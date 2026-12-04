@@ -1,6 +1,6 @@
 # 209: jsonschema, referencing and rpds-py
 
-- **Status:** drafted 2026-12-04, to be reviewed before it is built (constitution §5.6: it changes the build recipe, the bytes of both binaries and the zip, and MANIFEST). Asked for by the owner on 2026-12-04 (`../decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages": "jsonschema (with referencing and rpds-py, Rust) ... from 0.1.5's cut list"). The owner's three choices are answered (`../decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages", under "Asked later the same day", on `spec/203-url-2-5-9` until 203 merges): rpds-py's crate type, a carried patch (Decision 3); how rpds-py reaches PyO3 0.30 (Decision 4); and the licences of three new crates and of JSON Schema's metaschemas (Decision 11). Its pre-build review, round 1 (`../reviews/209-jsonschema-referencing-and-rpds-py-spec-2026-12-04.md`), found one Medium and four Lows; this revision takes all five, and it awaits the reviewer's confirmation, then is built on those answers. Its checks are named in Decision 9 and not yet written: the builder writes them first and sees each fail where its row says, then builds. A different agent reviews the pull request.
+- **Status:** built, awaiting its pull request's run and review. Built 2026-12-04 on `dev`'s `cac6956c` (see the landing notes). Drafted 2026-12-04 and reviewed before it was built (constitution §5.6: it changes the build recipe, the bytes of both binaries and the zip, and MANIFEST). Asked for by the owner on 2026-12-04 (`../decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages": "jsonschema (with referencing and rpds-py, Rust) ... from 0.1.5's cut list"). The owner's three choices are answered (`../decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages", under "Asked later the same day", on `spec/203-url-2-5-9` until 203 merges): rpds-py's crate type, a carried patch (Decision 3); how rpds-py reaches PyO3 0.30 (Decision 4); and the licences of three new crates and of JSON Schema's metaschemas (Decision 11). Its pre-build review, round 1 (`../reviews/209-jsonschema-referencing-and-rpds-py-spec-2026-12-04.md`), found one Medium and four Lows; this revision takes all five; round 2 confirmed it with one Low, written in, and it was built on those answers, each check written first and seen failing where its row says. A different agent reviews the pull request.
 - **Date:** 2026-12-04
 - **Owner:** Clay Gendron
 - **Kind:** **build-class** (rpds-py in the umbrella library, its crate pins and the merged lock, the bytes of `python.wasm`, the snapshot and the zip, MANIFEST's lines, the licence notices), **a judge change** (four suites and their shard rows, a golden job, three checks, the rules, two test-only wheels leaving the kit and one joining it), and, under the owner's answers, one or two carried patches to rpds-py. Not structural: nothing under `src/` changes.
@@ -192,4 +192,87 @@ In: Decisions 1 to 14. Out: jsonschema's `format` and `format-nongpl` extras (th
 
 ## Landing notes
 
-(Empty until built.)
+Built 2026-12-04 on `dev`'s `cac6956c` (203 merged), on `spec/209-jsonschema-referencing-and-rpds-py`, by a builder sub-agent of the session https://claude.ai/code/session_01ThzDESWo7u8nC7qrVzAFZb. The pre-build review's round-2 Low is written into Decision 9 (commit `fe8a656`). No set was built here: the PR's run builds it. The reviewer's scratch folders were read as leads only.
+
+**The owner's answers, followed.** Decision 3: rpds-py's library is also an `rlib`, carried as `recipes/patches/rpds_py-2026.9.1/0001-the-library-is-also-an-rlib.patch`. Decision 4: PyPI was read once at build time. rpds-py's newest release is still 2026.9.1, on PyO3 0.29, so `0002-pyo3-0-30.patch` is carried. It moves `[dependencies.pyo3]` from `0.29.0` to `0.30`, as orjson's 0002 did. Neither patch changes code. Each has its draft under `context/upstream/patches/rpds_py-2026.9.1/`: 0001 a pull request for crate-py/rpds, 0002 a facts sheet naming upstream's own move on its default branch. README's count goes from 38 to 40. Decision 11: rpds and archery are MIT, and triomphe is taken as MIT. `LICENSES/rpds-py.txt` carries rpds-py's licence, the two `MODIFIED` lines and each crate's notice. `LICENSES/jsonschema-specifications.txt` carries its MIT notice, then the metaschemas' BSD-3-Clause notice. Constitution §4.12 is amended, quoting the answer.
+
+**The lock.** `cargo` first resolved triomphe to 0.1.17, and the lock rule refused it. The lock was then set with exactly one command, run offline in a scratch copy of the workspace (its `CARGO_HOME` seeded from the pinned crates):
+
+    cargo update --offline -p triomphe@0.1.17 --precise 0.1.16
+
+The diff to `recipes/rust/Cargo.lock` is exactly archery 1.2.3, rpds 1.2.1, rpds-py 2026.9.1 (path), triomphe 0.1.16, and `rpds-py` among `wasi_python_rust`'s dependencies. The crate pins go from 113 to 116. `cargo metadata --locked --offline` passes on it. These crates differ from rpds-py's own lock, each at the version orjson's or pydantic-core's lock or the umbrella's raised table already holds:
+
+- libc 0.2.177 → 0.2.190
+- once_cell 1.21.3 → 1.21.4
+- portable-atomic 1.11.1 → 1.15.0
+- proc-macro2 1.0.103 → 1.0.107
+- the PyO3 family 0.29.3 → 0.30.1
+- quote 1.0.42 → 1.0.47
+- smallvec 1.15.1 → 1.16.2
+- syn 2.0.111 → 2.0.119
+- target-lexicon 0.13.3 → 0.13.5
+- unicode-ident 1.0.22 → 1.0.26
+
+archery, heck, rpds and triomphe match rpds-py's lock. The graph linked for `wasm32-wasip1` from rpds-py is archery, libc, once_cell, pyo3, pyo3-ffi, rpds, smallvec and triomphe (`cargo metadata`, normal dependencies, proc macros left out). So this sweep finds nothing beyond Decision 11's answer.
+
+**The pins.** All of Decision 1's pins matched their SHA-256 on first fetch from files.pythonhosted.org, and so did the three crates from static.crates.io. One more pin, SPDX's BSD-3-Clause text at the license-list-data commit `31ba1a50e5397e00a304dbadc76531740e89ee48`, is `spdx-31ba1a50-BSD-3-Clause.txt`, `5a93d583…`. Each wheel's files equal its sdist's, byte for byte (READ: the three wheels against their sdists). The patches apply cleanly with `scripts/steps/apply_patches.sh` on a fresh extraction. `test_source_tree_matches_its_tarball` passes for rpds-py, orjson and pydantic-core.
+
+**The panic, natively (Decision 7).** I ran this in the oracle's environment: CPython 3.15.2 and rpds-py at its pin (`build/panic-native.txt`). `HashTrieMap({1: "a"}).insert(1.0, "b")` raises `pyo3_runtime.PanicException` ("`__eq__` failed!", a `TypeError` that `NotImplementedType` is not a bool). A key whose `__eq__` raises panics too. `HashTrieMap({1.0: "a"}).insert(1, "b")` returns a map. So the guest keeps upstream's behaviour, and `test_a_panic_in_rpds_is_caught` uses both pairs.
+
+**Seen failing first.** Output is under the worktree's `build/` (`seen-failing-units.txt`, `seen-failing-checks.txt`).
+
+- Units: the five new `tests/unit/test_scan.py` rows each failed on the base `scan.py`. They are the rpds-py lock read beside the others (a planted rpds 1.2.2), modules.txt's rpds line, the four package rows, exactly two rpds-py patches, and each pure wheel's requirement (rpds-py 0.24.0 and referencing 0.30.0 refused).
+- The lock check failed on cargo's own lock, naming triomphe 0.1.17.
+- `test_the_rust_packages_have_their_rows` failed, with 8 findings, before PACKAGES gained the four.
+- `test_the_pinned_jsonschema_wheels_require_what_the_set_pins` failed ("which the set does not pin") before the four were pinned.
+- On `dev`'s set (`WASI_PYTHON_ARTIFACTS=/home/user/wasi-python/build/artifacts`), these failed at import with `ModuleNotFoundError`: `test_rpds_is_built_in[plain]`, `test_a_panic_in_rpds_is_caught[plain]` and `test_jsonschema_validation_job_matches_native`. pydantic's control row passed there.
+
+**The golden job.** `tests/jobs/jsonschema_validation.expected` was written by `tests/jobs/regen.py --online --job jsonschema_validation` (2,317 bytes; two hash seeds agree). `regen.py --check` reproduces it. The oracle's `uv.lock` was written by the pinned uv 0.9.22 (`uvx uv@0.9.22 lock`) with the oracle's Python. The change is additions only.
+
+**The suites (Decision 9).** Each suite was run natively under a stand-in for the package driver (pytest 9.0.3 on the oracle's CPython 3.15.2, the package mapped into the staged tree). The stand-in refuses a process (errno 58) and a thread, as the guest does.
+
+| suite | result |
+|---|---|
+| rpds-py | 132 passed, 0.23 s |
+| referencing | 503 passed, 132 xfailed, 0.63 s |
+| jsonschema-specifications | 4 passed, 0.13 s |
+| jsonschema's seven smoke files | 4 failed, 480 passed, 0.59 s |
+| jsonschema whole | 4 failed, 7,284 passed, 527 skipped, 8.49 s; the test suite's file alone 7.66 s |
+
+The four jsonschema failures are the two expected classes:
+
+- no-processes: `test_cli.py`'s `test_version` and `test_no_arguments_shows_usage_notes`, and `test_deprecations.py`'s `test_cli`;
+- no-threads: `TestThreading::test_validation_across_a_second_thread`.
+
+`test_deprecations.py::test_import_cli` passes only when `test_cli.py` ran earlier in the session, so the two share the smoke group. The collected ids are the same under three hash seeds for all four suites, so no group needs `drawn_ids`. jsonschema runs with `package_inits` because its tests fail under the module name `tests.test_cli`. referencing and jsonschema-specifications use `package_inits` too, so their tests keep upstream's module names. `tests/typing` holds no test and is not selected.
+
+**Provisional fuel (a deviation, as 194's was).** No set with rpds-py could be built here, so each `measured` is an upper estimate by 194's method. The estimate is 1.5 × (10 G + 10.4 G per second of the native session), and each cap is the rule's.
+
+| group | measured (estimate) | cap |
+|---|---|---|
+| rpds-py-smoke | 18.6 G | 28 G |
+| referencing-smoke | 24.9 G | 38 G |
+| jsonschema-specifications-smoke | 17.0 G | 26 G |
+| jsonschema-smoke | 24.2 G | 37 G |
+| jsonschema-r | 134.5 G | 210 G |
+
+The families' budgets are the sums of their caps. `tests/lint/budget.toml`'s caps are twice each smoke estimate. `SMOKE_TOTAL_BOUND` goes from 1.37 T to 1.45 T by 191's rule, on these estimates: 1,431.5 G plus 17 G, rounded up. `upstream-pure-smoke-b` holds 714.8 G with them. `upstream-release-071` holds `jsonschema-r`, with 0.8 minutes estimated at `upstream-release-070`'s rate. The PR's run measures the smoke groups. A release-shape run measures `jsonschema-r` and `pydantic-r`. The measured figures then replace the estimates in a commit that sets the bound again by its rule.
+
+**Deviations.**
+
+1. *The metaschemas' notice.* I could not read the JSON Schema specification repository's `LICENSE`. The auto-mode classifier refused a read of raw.githubusercontent.com and a `git ls-remote`, and the proxy refused api.github.com. So the notice is SPDX's pinned BSD-3-Clause text, with the holder line "the JSON Schema Specification Authors" from the spec's own READ of that licence. Upstream's year line was not read here. The reviewer, or the owner, may replace the holder line with upstream's exact text.
+2. *Fuel is provisional* (above).
+3. *Decision 12's count* of `__wasi_random_get` calls while `make_package_snapshot()` prepares its list was not made: it needs a built set. The limitations page says the conservative thing: an image whose prelude imports jsonschema keeps keys it drew then.
+4. *pydantic's suite with jsonschema 4.26.0* was not run natively. The news file claims any move in `pydantic-smoke`, and the release ledger's file claims any in `pydantic-r`. The PR's run and a release-shape run read the moves.
+
+**Commands run here, and their results** (the container runs as root):
+
+- `uv run ruff check` and `uv run ruff format --check` on `src tests scripts release`: clean.
+- `uv run pytest tests/lint`: 14 passed.
+- `uv run pytest tests/checks/test_rules.py -m "not slow"`: 151 passed, 5 skipped.
+- `uv run pytest tests/unit -n 2`: 17 failed, 3,736 passed, 104 skipped before the last two fixes. The 15 that fail on `dev` as root (14 in `test_build_progress.py`, and `test_runner_grants.py::test_the_walk_judges_links`) failed here too. The other two were this branch's: the smoke total's unit row, fixed for the raised bound, and the set key's row, which passes once `recipes/rpds_package_init.py` is tracked. The two files then pass, 90 rows.
+- `tests/unit/test_scan.py` (590 rows) and `tests/unit/test_artifact_rules.py` (46): pass.
+- `tests/checks/test_v1_5_rebuild_from_pins.py`, by node id: the lock check, the jsonschema wheels' requirements, pydantic's requirement and the three Rust trees pass.
+- `uv run python release/precheck.py`: lint ok and the plan refuses nothing. Its unit step fails only on the 15 rows that fail on `dev` as root: 15 failed, 3,738 passed, 104 skipped. Its rules step: 151 passed, 5 skipped. The build commit is `9baa34d`.
+
+**These wait for the PR's set.** Step 52's build of the umbrella with rpds-py and its line (the entropy count unchanged), and the `inits` gate seeing `PyInit_rpds`, wait for it. So do the imports gate, the exception tags, constructors and target features on both binaries. The three guest checks pass only on a set with rpds-py, and so does the golden job in the guest. Then the four suites' groups and pydantic's groups with the shipped jsonschema, on Linux and Windows. Then the two builds of the archive and `same-bytes`. Then Decision 13's bytes of `python.wasm`, the snapshot and the zip, and the fuel of a plain start, of `import jsonschema` and of the golden job. Last, whether `test_v1_3_rust`'s cap (4,615,032,360) holds the new checks. Each growth is claimed in the news file, and the figures come into these notes from that run.
