@@ -202,10 +202,11 @@ async def _awaited(
     pool's size, and `build` gives the function and its arguments, with the coroutine's own
     delivery and the running loop in place. A session's turn passes `claim`, run before it is
     queued, and `release`, which gives the claim back if the turn never starts. An `OutputFeed`
-    is claimed here, after every check and the turn's claim, so a call refused before it starts
-    leaves its feed unused; once claimed, it is ended whatever the outcome, so its follower
-    ends. If the awaiting task is cancelled, a queued future never starts, and a running one is
-    stopped and awaited to its end before `asyncio.CancelledError` is raised."""
+    is claimed here, after every check and the turn's claim, so a call refused for its
+    arguments, or because its session is busy, leaves its feed unused; once claimed, it is
+    ended whatever the outcome, so its follower ends. If the awaiting task is cancelled, a
+    queued future never starts, and a running one is stopped and awaited to its end before
+    `asyncio.CancelledError` is raised."""
     import asyncio
 
     loop = asyncio.get_running_loop()  # async tools await here
@@ -230,9 +231,9 @@ async def _awaited(
         if feed is not None:
             feed._end()
         raise
-    if release is not None:
-        _keep_release(event, future, release)
     try:
+        if release is not None:
+            _keep_release(event, future, release)
         try:
             done: Completed = await asyncio.wrap_future(future)
             _outputs._Late.check(late)

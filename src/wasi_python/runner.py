@@ -239,15 +239,15 @@ def run(
             0 refuses every open, the stdlib's included. It protects your process only within
             the process's own soft descriptor limit. Default: `defaults().open_files`, 1,024.
             `None` means no limit.
-        on_output: Called with each `OutputChunk` of the guest's stdout and stderr while it
-            runs: under `run`, on the thread that made the call, in turn with your `host` and
-            providers, which wait while it runs; under `run_async`, on the event loop's thread.
-            Keep it short. At most `output_bytes` of each stream are delivered, every chunk
-            before the call returns. An `Exception` from it is warned as a `RuntimeWarning` and
-            ends delivery for the call, which goes on; any other `BaseException` stops the call
-            and is raised. It must be synchronous: an async one raises `TypeError`. An
-            `OutputFeed` iterates the chunks under `run_async`, beside the call's task, and
-            serves one call; a call refused before it starts does not use it. `run` refuses one.
+        on_output: Called with each `OutputChunk` of the guest's stdout and stderr while it runs:
+            under `run`, on the thread that made the call, in turn with your `host` and providers,
+            which wait while it runs; under `run_async`, on the event loop's thread. Keep it short.
+            At most `output_bytes` of each stream are delivered, every chunk before the call
+            returns. An `Exception` from it is warned as a `RuntimeWarning` and ends delivery for
+            the call, which goes on; any other `BaseException` stops the call and is raised. It must
+            be synchronous: an async one raises `TypeError`. An `OutputFeed` iterates the chunks
+            under `run_async`, beside the call's task, and serves one call; a call refused for its
+            arguments, or because its session is busy, does not use it. `run` refuses one.
         output_keep: What a stream past `output_bytes` keeps: "head" (the default) its first
             bytes, "tail" its last, after a first line `[N bytes cut]`, where N counts the bytes
             past `output_bytes` and the line takes the place of the tail's first bytes. A value
@@ -439,15 +439,15 @@ async def run_async(
             0 refuses every open, the stdlib's included. It protects your process only within
             the process's own soft descriptor limit. Default: `defaults().open_files`, 1,024.
             `None` means no limit.
-        on_output: Called with each `OutputChunk` of the guest's stdout and stderr while it
-            runs: under `run`, on the thread that made the call, in turn with your `host` and
-            providers, which wait while it runs; under `run_async`, on the event loop's thread.
-            Keep it short. At most `output_bytes` of each stream are delivered, every chunk
-            before the call returns. An `Exception` from it is warned as a `RuntimeWarning` and
-            ends delivery for the call, which goes on; any other `BaseException` stops the call
-            and is raised. It must be synchronous: an async one raises `TypeError`. An
-            `OutputFeed` iterates the chunks under `run_async`, beside the call's task, and
-            serves one call; a call refused before it starts does not use it. `run` refuses one.
+        on_output: Called with each `OutputChunk` of the guest's stdout and stderr while it runs:
+            under `run`, on the thread that made the call, in turn with your `host` and providers,
+            which wait while it runs; under `run_async`, on the event loop's thread. Keep it short.
+            At most `output_bytes` of each stream are delivered, every chunk before the call
+            returns. An `Exception` from it is warned as a `RuntimeWarning` and ends delivery for
+            the call, which goes on; any other `BaseException` stops the call and is raised. It must
+            be synchronous: an async one raises `TypeError`. An `OutputFeed` iterates the chunks
+            under `run_async`, beside the call's task, and serves one call; a call refused for its
+            arguments, or because its session is busy, does not use it. `run` refuses one.
         output_keep: What a stream past `output_bytes` keeps: "head" (the default) its first
             bytes, "tail" its last, after a first line `[N bytes cut]`, where N counts the bytes
             past `output_bytes` and the line takes the place of the tail's first bytes. A value

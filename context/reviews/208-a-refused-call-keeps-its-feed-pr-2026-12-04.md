@@ -48,10 +48,10 @@ Kind says **not structural**, and the diff bears it out. No module-level mutable
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
 
-1.
-2.
-3.
-4.
+1. Fixed: `test_runner_sessions.py::test_a_turn_handed_a_spent_feed_gives_the_session_back` runs a turn with a feed, hands the spent feed to a second turn (`TypeError` naming `OutputFeed`), then asserts `ended` is None and a third turn prints `c`. With `release()` dropped from `_awaited`'s first `except` it fails, "a turn is already running in this session"; with it, it passes (EXECUTED, the worktree's `build/208/mutant-no-release.log`, `row-with-release.log`). `units` is 5.
+2. Fixed: `_keep_release` is now the first statement inside the outer `try`, so its `finally` takes the call out of `live` and ends the feed if it raises.
+3. Fixed: the review's text at `run`'s and `run_async`'s `on_output` (one text in both) and in `_awaited`'s docstring; `python-api.md` regenerated. The `on_output` paragraph is reflowed in both, so `run` and `run_async` keep their listed lengths, 183 and 195.
+4. The coordinator ticks the description's Windows box; no change to the branch.
 
 ## Verdict
 

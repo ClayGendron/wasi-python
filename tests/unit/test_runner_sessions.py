@@ -612,6 +612,28 @@ def test_a_refused_turn_keeps_its_feed() -> None:
     assert b"".join(c.data for c in chunks) == done.stdout == b"a\n"
 
 
+def test_a_turn_handed_a_spent_feed_gives_the_session_back() -> None:
+    """A turn handed a feed that served a turn already is refused after it has claimed the
+    session: it raises the feed's `TypeError` and gives the claim back, so the session stays
+    open and the next turn runs."""
+    from wasi_python import OutputFeed
+
+    make = _session()
+
+    async def main():
+        with make() as s:
+            feed = OutputFeed()
+            task = asyncio.ensure_future(s.run_async("print('a')", on_output=feed))
+            chunks = [c async for c in feed.follow(task)]
+            assert b"".join(c.data for c in chunks) == (await task).stdout == b"a\n"
+            with pytest.raises(TypeError, match="OutputFeed"):
+                await s.run_async("print('b')", on_output=feed)
+            assert s.ended is None
+            return await s.run_async("print('c')")
+
+    assert asyncio.run(main()).stdout == b"c\n"
+
+
 def test_a_non_string_output_keep_is_a_type_error() -> None:
     """A turn given `output_keep=3`, under `run` or `run_async`, raises `TypeError` before any
     work, and the session stays open."""
