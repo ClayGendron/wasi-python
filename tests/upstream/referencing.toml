@@ -3,16 +3,15 @@
 # Its suite test reads the referencing suite three folders up from itself, so `suite` is staged
 # beside the tests. Its `subtests` fixture is the kit's pytest's own.
 #
-# The group's `measured` is provisional, an upper estimate until the first run of a set built with
-# this group measures it: one and a half times 10 G for a session's start plus 10.4 G per second of
-# the native pytest session of its own files (0.63 s), and its cap the rule's of that.
+# The group's `measured` is its fuel in run 47387619546 on linux, the first run of a set built with
+# this group, and its cap the rule's of it.
 
 package = "referencing"
 driver = "package"
 grant = "/upstream-referencing"
 test_source = true
 wheel = "referencing-0.37.0-py3-none-any.whl"
-budget = 38_000_000_000
+budget = 24_000_000_000
 stage_folders = ["referencing/tests", "suite"]
 cwd = "tree"
 markers = []
@@ -21,5 +20,5 @@ package_inits = true
 [groups.referencing-smoke]
 paths = ["referencing/tests"]
 smoke = "the whole suite: a smaller smoke group would cost as much, a session's start being most of it"
-fuel = 38_000_000_000
-measured = 24_900_000_000
+fuel = 24_000_000_000
+measured = 15_875_576_424

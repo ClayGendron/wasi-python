@@ -2,16 +2,16 @@
 # edit is a judge change. The whole suite, one file, is the smoke group, in the normal tier: each
 # test in exactly one tier. Its tests read the metaschemas from the package in the zip.
 #
-# The group's `measured` is provisional, an upper estimate until the first run of a set built with
-# this group measures it: one and a half times 10 G for a session's start plus 10.4 G per second of
-# the native pytest session of its own files (0.13 s), and its cap the rule's of that.
+# The group's `measured` is its fuel on linux on the set run 47387619546 built, the first set built
+# with this group, read by node id from that set, since that run's record of a failing group holds
+# no fuel; its cap is the rule's of it.
 
 package = "jsonschema-specifications"
 driver = "package"
 grant = "/upstream-jsonschema-specifications"
 test_source = true
 wheel = "jsonschema_specifications-2025.9.1-py3-none-any.whl"
-budget = 26_000_000_000
+budget = 16_000_000_000
 stage_folders = ["jsonschema_specifications/tests"]
 cwd = "tree"
 markers = []
@@ -20,8 +20,8 @@ package_inits = true
 [groups.jsonschema-specifications-smoke]
 paths = ["jsonschema_specifications/tests"]
 smoke = "the whole suite: the metaschemas read from the package in the zip"
-fuel = 26_000_000_000
-measured = 17_000_000_000
+fuel = 16_000_000_000
+measured = 10_330_761_885
 
 [[expected]]
 id = "package-in-zip"

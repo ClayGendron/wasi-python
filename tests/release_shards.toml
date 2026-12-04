@@ -716,8 +716,8 @@ systems = ["linux"]
 # cssselect2's, cairocffi's, CairoSVG's and imageio's, 105.9 G, 18.0 G, 14.1 G, 16.3 G and 47.0 G,
 # and plotly's, 11.5 G, on darwin-arm64; then pydantic-core's, pydantic's, annotated-types' and
 # typing-inspection's, 62.4 G, 78.8 G, 11.4 G and 11.2 G measured on linux and windows, 630.1 G in
-# all; then rpds-py's, referencing's, jsonschema-specifications' and jsonschema's, 18.6 G, 24.9 G,
-# 17.0 G and 24.2 G, upper estimates until a run measures them: 714.8 G
+# all; then rpds-py's, referencing's, jsonschema-specifications' and jsonschema's, 14.7 G, 15.9 G,
+# 10.3 G and 16.3 G measured on linux on the set of run 47387619546: 687.3 G
 groups = ["tomli-w-smoke", "charset-normalizer-smoke", "markupsafe-smoke", "more-itertools-smoke", "tzdata-smoke", "defusedxml-smoke", "interface-meta-smoke", "xlrd-smoke", "webencodings-smoke", "cycler-smoke", "cloudpickle-smoke", "python-docx-smoke", "python-pptx-smoke", "pdfplumber-smoke", "pdfminer-six-smoke", "xarray-smoke", "tinycss2-smoke", "cssselect2-smoke", "cairocffi-smoke", "cairosvg-smoke", "imageio-smoke", "plotly-smoke", "pydantic-core-smoke", "pydantic-smoke", "annotated-types-smoke", "typing-inspection-smoke", "rpds-py-smoke", "referencing-smoke", "jsonschema-specifications-smoke", "jsonschema-smoke"]
 systems = ["linux"]
 

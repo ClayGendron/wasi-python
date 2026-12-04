@@ -1524,11 +1524,10 @@ def rule_errors(
 # with pydantic-core's, pydantic's, annotated-types' and typing-inspection's smoke groups, to the
 # sum of every test-source smoke group's `measured` (1,346.8 G, those four's 163.7 G measured in
 # runs 43887736757 and 43912197491) plus 17 G, rounded up to 10 G. It rose by the same rule with
-# rpds-py's, referencing's, jsonschema-specifications' and jsonschema's smoke groups, to 1.45 T:
-# 1,431.5 G with their 84.7 G, which are upper estimates until a run of a set built with them
-# measures them, when the rule sets the bound again.
+# rpds-py's, referencing's, jsonschema-specifications' and jsonschema's smoke groups, to 1.43 T:
+# 1,404.0 G with their 57.2 G, measured on the set of run 47387619546.
 SMOKE_GROUP_BOUND = 110 * 10**9
-SMOKE_TOTAL_BOUND = 145 * 10**10
+SMOKE_TOTAL_BOUND = 143 * 10**10
 
 
 def source_rule_errors(pkg: str, cfg: upstream.Config, members: set[str] | None) -> list[str]:

@@ -5,17 +5,18 @@
 # package is in the zip, so the stage holds it and the environment names it. The tests import
 # jsonpath-ng, a test-only wheel, and attrs and referencing, which the set ships.
 #
-# Each group's `measured` is provisional, an upper estimate until the first run of a set built with
-# these groups measures it: one and a half times 10 G for a session's start plus 10.4 G per second
-# of the native pytest session of its own files (0.59 s for the smoke group's seven files, 7.66 s
-# for the test suite's file), and each cap the rule's of that.
+# The smoke group's `measured` is its fuel on linux on the set run 47387619546 built, the first set
+# built with it, read by node id from that set, since that run's record of a failing group holds no
+# fuel. The release group's is provisional, an upper estimate until a release-shape run measures
+# it: one and a half times 10 G for a session's start plus 10.4 G per second of the native pytest
+# session of the test suite's file (7.66 s). Each cap is the rule's.
 
 package = "jsonschema"
 driver = "package"
 grant = "/upstream-jsonschema"
 test_source = true
 wheel = "jsonschema-4.26.0-py3-none-any.whl"
-budget = 247_000_000_000
+budget = 235_000_000_000
 stage_folders = ["jsonschema/tests", "json"]
 cwd = "tree"
 markers = []
@@ -37,8 +38,8 @@ paths = [
     "jsonschema/tests/test_validators.py",
 ]
 smoke = "the validators, their errors, formats, types and the command line's parsing, the package and referencing from the zip and rpds' maps from Rust"
-fuel = 37_000_000_000
-measured = 24_200_000_000
+fuel = 25_000_000_000
+measured = 16_335_147_908
 
 [groups.jsonschema-r]
 paths = ["jsonschema/tests"]

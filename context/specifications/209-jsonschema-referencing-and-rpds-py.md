@@ -246,17 +246,17 @@ The four jsonschema failures are the two expected classes:
 
 `test_deprecations.py::test_import_cli` passes only when `test_cli.py` ran earlier in the session, so the two share the smoke group. The collected ids are the same under three hash seeds for all four suites, so no group needs `drawn_ids`. jsonschema runs with `package_inits` because its tests fail under the module name `tests.test_cli`. referencing and jsonschema-specifications use `package_inits` too, so their tests keep upstream's module names. `tests/typing` holds no test and is not selected.
 
-**Provisional fuel (a deviation, as 194's was).** No set with rpds-py could be built here, so each `measured` is an upper estimate by 194's method. The estimate is 1.5 × (10 G + 10.4 G per second of the native session), and each cap is the rule's.
+**Fuel, measured where a run could.** No set with rpds-py could be built here, so the first commit's `measured` figures were upper estimates by 194's method: 1.5 × (10 G + 10.4 G per second of the native session), each cap the rule's. The pull request's first run (47387619546, head `87c4e61`) built the set, and its figures replace the smoke groups' estimates. rpds-py-smoke and referencing-smoke passed there, so their fuel is the record's, the larger of Linux's and Windows'. jsonschema-smoke and jsonschema-specifications-smoke failed there (the two package-in-zip findings below), and a failed suite's record holds no fuel, so theirs was measured on Linux on that run's set, by node id, once their classes held.
 
-| group | measured (estimate) | cap |
-|---|---|---|
-| rpds-py-smoke | 18.6 G | 28 G |
-| referencing-smoke | 24.9 G | 38 G |
-| jsonschema-specifications-smoke | 17.0 G | 26 G |
-| jsonschema-smoke | 24.2 G | 37 G |
-| jsonschema-r | 134.5 G | 210 G |
+| group | estimate | measured | cap before | cap now | where measured |
+|---|---|---|---|---|---|
+| rpds-py-smoke | 18.6 G | 14,660,224,327 | 28 G | 22 G | failed-record-linux-upstream-pure-smoke-b-1 (Windows 14,658,116,491 in failed-record-windows-upstream-windows-pydantic-1) |
+| referencing-smoke | 24.9 G | 15,875,576,424 | 38 G | 24 G | failed-record-linux-upstream-pure-smoke-b-1 |
+| jsonschema-specifications-smoke | 17.0 G | 10,330,761,885 | 26 G | 16 G | the run's set, by node id |
+| jsonschema-smoke | 24.2 G | 16,335,147,908 | 37 G | 25 G | the run's set, by node id |
+| jsonschema-r | 134.5 G | provisional | 210 G | 210 G | waits for a release-shape run |
 
-The families' budgets are the sums of their caps. `tests/lint/budget.toml`'s caps are twice each smoke estimate. `SMOKE_TOTAL_BOUND` goes from 1.37 T to 1.45 T by 191's rule, on these estimates: 1,431.5 G plus 17 G, rounded up. `upstream-pure-smoke-b` holds 714.8 G with them. `upstream-release-071` holds `jsonschema-r`, with 0.8 minutes estimated at `upstream-release-070`'s rate. The PR's run measures the smoke groups. A release-shape run measures `jsonschema-r` and `pydantic-r`. The measured figures then replace the estimates in a commit that sets the bound again by its rule.
+The families' budgets are the sums of their caps: rpds-py 22 G, referencing 24 G, jsonschema-specifications 16 G, jsonschema 235 G. `tests/lint/budget.toml`'s caps are twice each smoke group's measured fuel: 29,320,448,654, 31,751,152,848, 20,661,523,770 and 32,670,295,816. `SMOKE_TOTAL_BOUND` goes from 1.37 T to 1.43 T by 191's rule: the head's test-source smoke groups measure 1,404.0 G (the four new ones 57.2 G), plus 17 G, rounded up to 10 G. The estimates had set it at 1.45 T. `upstream-pure-smoke-b` holds 687.3 G with the measured figures, down from 714.8 G. `upstream-release-071` holds `jsonschema-r`, with 0.8 minutes still estimated at `upstream-release-070`'s rate. `jsonschema-r` is release tier, so this pull request's runs leave it unmeasured: its fuel, its cap and that shard's minutes stay provisional until a release-shape run, which measures `pydantic-r` too.
 
 **The pull request's first run (47387619546) and what it moved.** Three findings, fixed as judge changes with their reasons:
 
@@ -280,7 +280,7 @@ What moves it was not isolated (two strikes, EXECUTED on linux, with jsonschema 
 **Deviations.**
 
 1. *The metaschemas' notice.* I could not read the JSON Schema specification repository's `LICENSE`. The auto-mode classifier refused a read of raw.githubusercontent.com and a `git ls-remote`, and the proxy refused api.github.com. So the notice is SPDX's pinned BSD-3-Clause text, with the holder line "the JSON Schema Specification Authors" from the spec's own READ of that licence. Upstream's year line was not read here. The reviewer, or the owner, may replace the holder line with upstream's exact text.
-2. *Fuel is provisional* (above).
+2. *Fuel was provisional* (above). The smoke groups' figures are now measured; `jsonschema-r`'s stays provisional.
 3. *Decision 12's count* of `__wasi_random_get` calls while `make_package_snapshot()` prepares its list was not made: it needs a built set. The limitations page says the conservative thing: an image whose prelude imports jsonschema keeps keys it drew then.
 4. *pydantic's suite with jsonschema 4.26.0* was not run natively. The news file claims any move in `pydantic-smoke`, and the release ledger's file claims any in `pydantic-r`. The PR's run and a release-shape run read the moves.
 
@@ -293,5 +293,19 @@ What moves it was not isolated (two strikes, EXECUTED on linux, with jsonschema 
 - `tests/unit/test_scan.py` (590 rows) and `tests/unit/test_artifact_rules.py` (46): pass.
 - `tests/checks/test_v1_5_rebuild_from_pins.py`, by node id: the lock check, the jsonschema wheels' requirements, pydantic's requirement and the three Rust trees pass.
 - `uv run python release/precheck.py`: lint ok and the plan refuses nothing. Its unit step fails only on the 15 rows that fail on `dev` as root: 15 failed, 3,738 passed, 104 skipped. Its rules step: 151 passed, 5 skipped. The build commit is `9baa34d`.
+
+**What the first run's records answered** (run 47387619546, head `87c4e61`; the records of its 58 shards):
+
+- *Guest checks: answered.* `test_rpds_is_built_in`, `test_a_panic_in_rpds_is_caught` and `test_jsonschema_validation_job_matches_native` pass on Linux, macOS and Windows, in record-linux-own-guest-c, record-macos-own-guest-c and record-windows-own-guest-c. Their fuel is the same on all three: `test_rpds_is_built_in` 1,346,565,449 plain and 1,299,994,059 snapshot; `test_a_panic_in_rpds_is_caught` 1,138,715,612 and 1,028,791,797; the golden job 1,489,436,750. `test_rust_reads_entropy_through_the_wrap` passes beside them.
+- *`test_v1_3_rust`'s cap: answered, it holds.* The module's largest fuel is `test_pydantic_models_job_matches_native`'s 2,371,318,037 (Linux), under its cap of 4,615,032,360, so the cap is unchanged.
+- *Bytes: answered.* From record-linux-own-guest-a, against the accepted figures of `06e3052`: `python.wasm` 109,562,123 to 109,867,349 (+305,226), the snapshot 116,408,662 to 116,740,182 (+331,520), the zip 73,389,030 to 73,541,350 (+152,320).
+- *Fuel of a plain start: answered.* `test_main_starts_as_native[plain]` 138,311,373 to 139,160,725 (+0.61%), the same in record-linux-own-embedding-a, record-macos-own-embedding-a and record-windows-own-embedding-a.
+- *The suites: answered for the smoke groups.* failed-record-linux-upstream-pure-smoke-b-1 holds the four new groups (rpds-py and referencing pass; jsonschema and jsonschema-specifications failed on the two package-in-zip findings, fixed since). failed-record-windows-upstream-windows-pydantic-1 holds rpds-py-smoke on Windows (passes) and pydantic-smoke with the shipped jsonschema (78,194,242,665; Linux 78,156,525,929).
+- *The imports gate: answered for the binaries' imports.* `test_imports_are_wasi_and_the_door_only` passes, plain and snapshot, in record-{linux,macos,windows}-own-guest-a.
+- *Step 52's line, the `inits` gate, the exception tags, constructors and target features: implied, not recorded.* The set these records ran on was built with rpds-py, and its guest checks import `rpds` from both binaries, so the build and its gates passed. No build shard's record is among the 58, so none of these is read from a record.
+- *`same-bytes`: not answered.* `test_same_bytes_passed_on_three_systems` is blocked in every own-guest-c record: a pull request's run does not run the two builds of the archive.
+- *`jsonschema-r` and `pydantic-r`: not answered.* Release tier.
+
+What the paragraph below listed, as written before the run:
 
 **These wait for the PR's set.** Step 52's build of the umbrella with rpds-py and its line (the entropy count unchanged), and the `inits` gate seeing `PyInit_rpds`, wait for it. So do the imports gate, the exception tags, constructors and target features on both binaries. The three guest checks pass only on a set with rpds-py, and so does the golden job in the guest. Then the four suites' groups and pydantic's groups with the shipped jsonschema, on Linux and Windows. Then the two builds of the archive and `same-bytes`. Then Decision 13's bytes of `python.wasm`, the snapshot and the zip, and the fuel of a plain start, of `import jsonschema` and of the golden job. Last, whether `test_v1_3_rust`'s cap (4,615,032,360) holds the new checks. Each growth is claimed in the news file, and the figures come into these notes from that run.
