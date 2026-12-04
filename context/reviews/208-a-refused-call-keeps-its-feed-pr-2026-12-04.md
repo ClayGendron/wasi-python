@@ -53,6 +53,22 @@ Kind says **not structural**, and the diff bears it out. No module-level mutable
 3. Fixed: the review's text at `run`'s and `run_async`'s `on_output` (one text in both) and in `_awaited`'s docstring; `python-api.md` regenerated. The `on_output` paragraph is reflowed in both, so `run` and `run_async` keep their listed lengths, 183 and 195.
 4. The coordinator ticks the description's Windows box; no change to the branch.
 
+## Round 2
+
+Read `git diff defdcd2 27cc7aa`: `_entry.py`, `runner.py`, `python-api.md`, `test_runner_sessions.py`, the news file and this file's Disposition. Nothing else changed. Re-ran (EXECUTED, `-n 2` or less, with the set):
+
+- The Medium's mutant, in a fresh scratch copy of `27cc7aa`'s `src/` (`release()` dropped from `_awaited`'s first `except`), on the new row alone: "1 failed in 0.92s", `RuntimeError: a turn is already running in this session`. The process then did not exit, and `timeout 900` ended it. A claim nobody gives back holds the interpreter's exit as well, so the row is red either way. On the branch's own code the row passes.
+- `test_runner_sessions.py`, `test_runner_streaming.py` and `test_runner_env_keys.py::test_the_key_on_a_planted_root_is_refused_before_the_guest_runs` (the row whose worker crashed in the author's precheck) → 47 passed. On its own and at `-n 2`, that row does not fail.
+- `tests/checks/test_rules.py -m "not slow"` → 151 passed, 4 skipped, 0 fail. `tests/lint` → 14 passed. `ruff check` and `ruff format --check` → clean. `typecheck.py` → "both passes are clean". `api.py --check` → exit 0.
+- By `ast`: `run` 183, `run_async` 195 (both as listed in `LONG_FUNCTIONS`), `_awaited` 66.
+
+Each finding's state at `27cc7aa`:
+
+1. Medium: closed. `test_a_turn_handed_a_spent_feed_gives_the_session_back` holds the release, and the mutant turns it red. `units = 5` counts it.
+2. Low: fixed. `_keep_release` is the first statement inside the outer `try`, so its `finally` covers it. A queued turn cancelled before it starts still releases once, because `_take_live` hands the release to whoever takes it (READ).
+3. Low: fixed. The text is in both docstrings and in `_awaited`'s, and the page is current. The reflow leaves every line within ruff's width and changes no length in the allowance.
+4. Low: answered in writing. The box is ticked in the description, which no commit carries.
+
 ## Verdict
 
-Does not land yet: the session's claim given back on a spent feed, the one new path this change puts after the turn's claim, needs a committed row (finding 1); the three Lows may be answered in writing or fixed in the same commit.
+Lands: a call or turn refused before it is submitted keeps its `OutputFeed`, a submitted one always ends it, the turn's claim comes back on the one refusal after it (now held by a row a mutant turns red), and a non-string `output_keep` is both `TypeError` and `ValueError` from all four entry points.
