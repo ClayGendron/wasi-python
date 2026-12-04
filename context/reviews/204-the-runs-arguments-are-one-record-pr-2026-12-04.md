@@ -50,9 +50,9 @@ Kind carries **structural**; the pre-build review has its Structure section (REA
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
 
-1. Base and run wording —
-2. Stale commit ids —
-3. Windows box —
+1. Base and run wording — fixed in `f0857d7` (`context/` only), with the review's fix text at lines 147 and 160.
+2. Stale commit ids — fixed in `f0857d7`: `156a753` and `f407fbd`.
+3. Windows box — ticked in one edit of the description, before this head's push.
 
 ## Verdict
 
