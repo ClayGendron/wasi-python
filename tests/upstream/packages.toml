@@ -576,3 +576,8 @@ kind = "suite"
 # its own suite from its test source, groups in tests/upstream/qrcode-artistic.toml: the whole
 # suite is its smoke group, in the normal tier
 kind = "suite"
+
+[package.python-barcode]
+# its own suite from its test source, groups in tests/upstream/python-barcode.toml: the whole
+# suite is its smoke group, in the normal tier
+kind = "suite"

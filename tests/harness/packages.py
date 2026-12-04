@@ -1528,9 +1528,10 @@ def rule_errors(
 # 1,404.0 G with their 57.2 G, measured on the set of run 47387619546. It rose by the same rule
 # with segno's and qrcode-artistic's smoke groups, to 1.52 T: 1,500.9 G with their 96.9 G,
 # measured in a plain-binary session on a set built with them, provisional until their pull
-# request's run.
+# request's run; and again with python-barcode's, to 1.54 T: 1,518.8 G with its 17.9 G, measured
+# the same way.
 SMOKE_GROUP_BOUND = 110 * 10**9
-SMOKE_TOTAL_BOUND = 152 * 10**10
+SMOKE_TOTAL_BOUND = 154 * 10**10
 
 
 def source_rule_errors(pkg: str, cfg: upstream.Config, members: set[str] | None) -> list[str]:

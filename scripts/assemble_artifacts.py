@@ -165,6 +165,8 @@ PACKAGES = {
     # pure wheels
     "segno": "1.6.6",
     "qrcode-artistic": "3.0.2",
+    # barcodes: python-barcode, its pure wheel without its docs folder and its font
+    "python-barcode": "0.16.1",
 }
 WHEELS = {
     "python-dateutil": "python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
@@ -234,6 +236,8 @@ WHEELS = {
     # QR codes
     "segno": "segno-1.6.6-py3-none-any.whl",
     "qrcode-artistic": "qrcode_artistic-3.0.2-py3-none-any.whl",
+    # barcodes
+    "python-barcode": "python_barcode-0.16.1-py3-none-any.whl",
 }
 # The Unicode data terms of HarfBuzz's tables, pinned as a file.
 UNICODE_TERMS = "unicodetools-4fd8eca9-LICENSE"

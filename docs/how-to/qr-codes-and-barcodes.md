@@ -1,6 +1,6 @@
 # Make QR codes and barcodes
 
-This guide makes QR codes with segno and qrcode-artistic. Each runs in memory, so nothing needs to be writable.
+This guide makes QR codes with segno and qrcode-artistic, and barcodes with python-barcode. Each runs in memory, so nothing needs to be writable.
 
 ## Make a QR code
 
@@ -51,4 +51,36 @@ img.save(out, format="PNG")
 qr.to_artistic(background="/data/photo.jpg", target=out, kind="png", scale=8)
 ```
 
-In one line: segno makes the code, Pillow pastes the logo, and error correction H keeps it readable.
+## Make a barcode
+
+python-barcode writes SVG by default, with the digits under the bars.
+
+```python
+import io
+import barcode
+
+ean = barcode.get("ean13", "5901234123457")
+svg = io.BytesIO()
+ean.write(svg)
+```
+
+`barcode.PROVIDED_BARCODES` lists the names it takes: EAN, UPC, ISBN, ISSN, JAN, Code 39, Code 128, GS1-128, ITF, Codabar and PZN.
+
+For a PNG with its digits, draw the SVG with CairoSVG.
+
+```python
+import cairosvg
+
+png = cairosvg.svg2png(bytestring=svg.getvalue(), scale=3)
+```
+
+`ImageWriter` draws a PNG through Pillow, but without its text. The text needs Pillow's FreeType module, which the set lacks, so asking for it raises `ImportError`.
+
+```python
+from barcode.writer import ImageWriter
+
+png = io.BytesIO()
+barcode.get("ean13", "5901234123457", writer=ImageWriter()).write(png, options={"write_text": False})
+```
+
+In one line: segno makes the code, Pillow pastes the logo, error correction H keeps it readable, and python-barcode's SVG keeps its digits.

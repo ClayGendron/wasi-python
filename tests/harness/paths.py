@@ -238,9 +238,10 @@ LICENCE_COMPONENTS = (
     "referencing",
     "jsonschema-specifications",
     "jsonschema",
-    # segno and qrcode-artistic, each its wheel's licence
+    # segno, qrcode-artistic and python-barcode, each its wheel's licence
     "segno",
     "qrcode-artistic",
+    "python-barcode",
 )
 # SQLite's package line is named as its pin names it (sqlite-autoconf 3540100 is SQLite 3.54.1).
 PACKAGES = (
@@ -351,6 +352,7 @@ PACKAGES = (
     "jsonschema",
     "segno",
     "qrcode-artistic",
+    "python-barcode",
 )
 
 # What the snapshot pre-imports (recipes/reactor_main.c, PREIMPORT): the stdlib's bootstrap, no

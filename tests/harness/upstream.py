@@ -62,7 +62,7 @@ PURE_SUITES = (
     "plotly",
     "pydantic-core", "pydantic", "annotated-types", "typing-inspection",
     "rpds-py", "referencing", "jsonschema-specifications", "jsonschema",
-    "segno", "qrcode-artistic",
+    "segno", "qrcode-artistic", "python-barcode",
 )  # fmt: skip
 PACKAGE_SUITES = COMPILED_SUITES + PURE_SUITES
 GRANT = "/upstream"

@@ -935,6 +935,15 @@ wheels = [
 ]
 
 [[package]]
+name = "python-barcode"
+version = "0.16.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/0e/f2/4c0b07f100e1e184ba682021322c336bbba6aa7adfabd2616f70eff917d9/python_barcode-0.16.1.tar.gz", hash = "sha256:665ed09516b0088b5593061c5ac8662caa0b08d56bdad328388b1cab39939ac5", size = 233777 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b2/34/810885dca784b02e5ad0f71ced9c06ba5e9d33a6493bc886f7470ce82a39/python_barcode-0.16.1-py3-none-any.whl", hash = "sha256:5776567478c9a0dae473374bb86631ba0b5ea99aaf302763b364e367ac51f367", size = 228046 },
+]
+
+[[package]]
 name = "python-dateutil"
 version = "2.9.0.post0"
 source = { registry = "https://pypi.org/simple" }
@@ -1476,6 +1485,7 @@ dependencies = [
     { name = "pygments" },
     { name = "pyparsing" },
     { name = "pypdf" },
+    { name = "python-barcode" },
     { name = "python-dateutil" },
     { name = "python-docx" },
     { name = "python-pptx" },
@@ -1561,6 +1571,7 @@ requires-dist = [
     { name = "pygments", specifier = "==2.21.0" },
     { name = "pyparsing", specifier = "==3.3.3" },
     { name = "pypdf", specifier = "==6.21.4" },
+    { name = "python-barcode", specifier = "==0.16.1" },
     { name = "python-dateutil", specifier = "==2.9.0.post0" },
     { name = "python-docx", specifier = "==1.2.0" },
     { name = "python-pptx", specifier = "==1.0.2" },

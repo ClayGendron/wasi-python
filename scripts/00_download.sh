@@ -462,6 +462,9 @@ get https://raw.githubusercontent.com/spdx/license-list-data/31ba1a50e5397e00a30
 # plugin for Pillow images and codes over a picture
 get https://files.pythonhosted.org/packages/d6/02/12c73fd423eb9577b97fc1924966b929eff7074ae6b2e15dd3d30cb9e4ae/segno-1.6.6-py3-none-any.whl segno-1.6.6-py3-none-any.whl
 get https://files.pythonhosted.org/packages/10/62/81f17a375319b3d0242a3b93dd2d30ce16e5592544e1762f8c2e7514c9d2/qrcode_artistic-3.0.2-py3-none-any.whl qrcode_artistic-3.0.2-py3-none-any.whl
+# python-barcode, its pure wheel: EAN, UPC, ISBN, Code 39, Code 128 and more, as SVG or through
+# Pillow; step 70 leaves out its docs folder and its font
+get https://files.pythonhosted.org/packages/b2/34/810885dca784b02e5ad0f71ced9c06ba5e9d33a6493bc886f7470ce82a39/python_barcode-0.16.1-py3-none-any.whl python_barcode-0.16.1-py3-none-any.whl
 
 # Licence notices of what wasi-sdk 34 links in (its tarball carries none), at the commits its VERSION
 # names (wasi-libc 2e6fb9d8, LLVM 895aa2c8, 23.1.0)
@@ -568,6 +571,8 @@ tests https://files.pythonhosted.org/packages/b3/fc/e067678238fa451312d4c62bf6e6
 # segno's and qrcode-artistic's sdists, which carry their tests
 tests https://files.pythonhosted.org/packages/1c/2e/b396f750c53f570055bf5a9fc1ace09bed2dff013c73b7afec5702a581ba/segno-1.6.6.tar.gz segno-1.6.6.tar.gz
 tests https://files.pythonhosted.org/packages/4f/cf/5fff014b4ba48c7e985343bc59827e134a11bae71227c15a47bee3b999aa/qrcode-artistic-3.0.2.tar.gz qrcode-artistic-3.0.2.tar.gz
+# python-barcode's sdist, which carries its tests
+tests https://files.pythonhosted.org/packages/0e/f2/4c0b07f100e1e184ba682021322c336bbba6aa7adfabd2616f70eff917d9/python_barcode-0.16.1.tar.gz python_barcode-0.16.1.tar.gz
 
 # Research inputs: the reference build the harness self-tests use
 research https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.14.7/python-3.14.7-wasi_sdk-24.zip python-3.14.7-wasi_sdk-24.zip

@@ -519,6 +519,7 @@ DISTRIBUTIONS = (
     "pygments",
     "pyparsing",
     "pypdf",
+    "python-barcode",
     "python-dateutil",
     "python-docx",
     "python-pptx",
