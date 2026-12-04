@@ -1,6 +1,7 @@
 """What the run family's entry points share: the check of every argument a call's guest
 depends on, the pool `run_async` runs on, the registry of its live calls and the exit hook that
-stops them, and the one async wrapper that both `run_async`s await.
+stops them, and the one async wrapper that both `run_async`s await. Each entry point hands
+the check one record of what it was given, every argument by name.
 
 The defaults are read above, in the runner, where `set_defaults` replaces them, and passed
 down: a call's limits as the one `Defaults` its entry point read, and the pool's size as the
@@ -18,7 +19,8 @@ import functools
 import queue
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import TYPE_CHECKING, Any, NamedTuple
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from wasi_python import _limits, _outputs, _places, _results, _snapshot
 from wasi_python._call import _CheckedCall
@@ -28,9 +30,13 @@ from wasi_python._process import process
 if TYPE_CHECKING:
     import asyncio
     import concurrent.futures
+    import os
 
     from wasi_python._call import Completed
     from wasi_python._outputs import OutputChunk
+    from wasi_python._places import Grant
+    from wasi_python._snapshot import Snapshot
+    from wasi_python.mounts import Mount
     from wasi_python.runner import Defaults
     from wasi_python.tools import Tool, ToolCall
 
@@ -253,66 +259,77 @@ async def _awaited(
         _take_live(event)
 
 
-def _checked(
-    argv: Any,
-    env: Any,
-    stdin: Any,
-    fuel: Any,
-    deadline_s: Any,
-    memory_bytes: Any,
-    output_bytes: Any,
-    cancel: Any,
-    *,
-    host: Any = None,
-    tools: Any = None,
-    gate: Any = None,
-    max_tool_calls: Any = _UNSET,
-    max_tool_request_bytes: Any = _UNSET,
-    root: Any = False,
-    grants: Any = (),
-    mounts: Any = (),
-    max_file_calls: Any = _UNSET,
-    import_path: Any = (),
-    max_open_files: Any = _UNSET,
-    limits: Defaults,
-    snapshot: Any = True,
-    on_output: Any = None,
-    output_keep: Any = "head",
-    results: Any = False,
-    figures: Any = False,
-    asynchronous: bool = False,
-) -> _CheckedCall:
+@dataclass(frozen=True, kw_only=True, slots=True)
+class _Given:
+    """The run family's arguments as the caller passed them, before any check, in `run`'s order
+    without `cache_dir` and `artifacts`, which no check here reads. Each field is typed as the
+    public signature types it, so the type checker reads every entry point's hand-off; each is
+    required and named, so a new argument is a field every entry point must pass, and no two
+    can trade places. A limit left `_UNSET` takes its value from the defaults `_checked` gets."""
+
+    argv: Iterable[str]
+    root: str | os.PathLike[str] | bool | None
+    grants: Iterable[Grant]
+    mounts: Iterable[Mount]
+    import_path: Iterable[str]
+    env: Mapping[str, str] | None
+    stdin: bytes | bytearray | memoryview | None
+    host: Callable[[bytes], bytes | bytearray | memoryview] | None
+    snapshot: bool | Snapshot
+    fuel: int | None
+    deadline_s: float | None
+    memory_bytes: int | None
+    output_bytes: int | None
+    cancel: threading.Event | None
+    max_file_calls: int | None
+    tools: Iterable[Tool | Callable[..., Any]] | None
+    gate: Callable[[ToolCall], Any] | None
+    max_tool_calls: int | None
+    max_tool_request_bytes: int | None
+    max_open_files: int | None
+    on_output: Callable[[OutputChunk], object] | None
+    output_keep: Literal["head", "tail"]
+    results: bool
+    figures: bool
+
+
+def _checked(given: _Given, limits: Defaults, *, asynchronous: bool = False) -> _CheckedCall:
     """Every argument a call's guest depends on, checked before any work, as one frozen record
     built from its typed parts. The `limits` are the defaults its entry point read, once, so a
     `set_defaults` on another thread never gives a call a mix of the old and new limits
     (`async_workers` is `_submit`'s, read under the pool's lock); `asynchronous` says an event
     loop awaits the call, as an `OutputFeed` needs; `results` and `figures` set its mode."""
     tool_args = _check_tools(
-        host, tools, gate, max_tool_calls, limits, max_tool_request_bytes=max_tool_request_bytes
-    )
-    memory_bytes = limits.memory_bytes if memory_bytes is _UNSET else memory_bytes
-    deadline_s = limits.deadline_s if deadline_s is _UNSET else deadline_s
-    output_bytes = limits.output_bytes if output_bytes is _UNSET else output_bytes
-    cancel = _limits._check_cancel(cancel)
-    bounds = _limits._check_limits(fuel, deadline_s, memory_bytes, output_bytes)
-    binary, start = _snapshot._start(snapshot, bounds.memory_bytes)
-    inputs = _limits._check_inputs(argv, env, stdin)
-    places = _places._check_places(
-        root,
-        grants,
-        mounts,
-        max_file_calls,
+        given.host,
+        given.tools,
+        given.gate,
+        given.max_tool_calls,
         limits,
-        import_path=import_path,
-        max_open_files=max_open_files,
+        max_tool_request_bytes=given.max_tool_request_bytes,
+    )
+    memory_bytes = limits.memory_bytes if given.memory_bytes is _UNSET else given.memory_bytes
+    deadline_s = limits.deadline_s if given.deadline_s is _UNSET else given.deadline_s
+    output_bytes = limits.output_bytes if given.output_bytes is _UNSET else given.output_bytes
+    cancel = _limits._check_cancel(given.cancel)
+    bounds = _limits._check_limits(given.fuel, deadline_s, memory_bytes, output_bytes)
+    binary, start = _snapshot._start(given.snapshot, bounds.memory_bytes)
+    inputs = _limits._check_inputs(given.argv, given.env, given.stdin)
+    places = _places._check_places(
+        given.root,
+        given.grants,
+        given.mounts,
+        given.max_file_calls,
+        limits,
+        import_path=given.import_path,
+        max_open_files=given.max_open_files,
     )
     return _CheckedCall(
         fuel=bounds.fuel,
         deadline_s=bounds.deadline_s,
         memory_bytes=bounds.memory_bytes,
         output_bytes=bounds.output_bytes,
-        output_keep=_limits._check_output_keep(output_keep),
-        on_output=_outputs._check_on_output(on_output, asynchronous=asynchronous),
+        output_keep=_limits._check_output_keep(given.output_keep),
+        on_output=_outputs._check_on_output(given.on_output, asynchronous=asynchronous),
         argv=inputs.argv,
         env=inputs.env,
         stdin=inputs.stdin,
@@ -330,7 +347,7 @@ def _checked(
         open_files=places.open_files,
         binary=binary,
         start=start,
-        results=_results._check_results(results, figures, host, inputs.argv),
+        results=_results._check_results(given.results, given.figures, given.host, inputs.argv),
     )
 
 

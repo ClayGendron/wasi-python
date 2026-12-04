@@ -285,33 +285,33 @@ def run(
     # Every argument is checked before any work; the exceptions are the ones the docstring names.
     _platform._refuse_forked()
     wt = _engines._wasmtime()
-    checked = _entry._checked(
-        argv,
-        env,
-        stdin,
-        fuel,
-        deadline_s,
-        memory_bytes,
-        output_bytes,
-        cancel,
+    given = _entry._Given(
+        argv=argv,
+        root=root,
+        grants=grants,
+        mounts=mounts,
+        import_path=import_path,
+        env=env,
+        stdin=stdin,
         host=host,
+        snapshot=snapshot,
+        fuel=fuel,
+        deadline_s=deadline_s,
+        memory_bytes=memory_bytes,
+        output_bytes=output_bytes,
+        cancel=cancel,
+        max_file_calls=max_file_calls,
         tools=tools,
         gate=gate,
         max_tool_calls=max_tool_calls,
         max_tool_request_bytes=max_tool_request_bytes,
-        root=root,
-        grants=grants,
-        mounts=mounts,
-        max_file_calls=max_file_calls,
-        import_path=import_path,
         max_open_files=max_open_files,
-        limits=_current_defaults(),
-        snapshot=snapshot,
         on_output=on_output,
         output_keep=output_keep,
         results=results,
         figures=figures,
     )
+    checked = _entry._checked(given, _current_defaults())
     cache = _engines._cache_given(cache_dir)
     return _run_checked_flushed(wt, checked, host, cache, artifacts, None)
 
@@ -482,34 +482,33 @@ async def run_async(
     with _entry._serving(on_output):  # a feed serves one call
         _platform._refuse_forked()
         event = threading.Event()  # the call's cancel, set when the awaiting task is cancelled
-        checked = _entry._checked(
-            argv,
-            env,
-            stdin,
-            fuel,
-            deadline_s,
-            memory_bytes,
-            output_bytes,
-            event,
+        given = _entry._Given(
+            argv=argv,
+            root=root,
+            grants=grants,
+            mounts=mounts,
+            import_path=import_path,
+            env=env,
+            stdin=stdin,
             host=host,
+            snapshot=snapshot,
+            fuel=fuel,
+            deadline_s=deadline_s,
+            memory_bytes=memory_bytes,
+            output_bytes=output_bytes,
+            cancel=event,
+            max_file_calls=max_file_calls,
             tools=tools,
             gate=gate,
             max_tool_calls=max_tool_calls,
             max_tool_request_bytes=max_tool_request_bytes,
-            root=root,
-            grants=grants,
-            mounts=mounts,
-            max_file_calls=max_file_calls,
-            import_path=import_path,
             max_open_files=max_open_files,
-            limits=_current_defaults(),
-            snapshot=snapshot,
             on_output=on_output,
             output_keep=output_keep,
             results=results,
             figures=figures,
-            asynchronous=True,
         )
+        checked = _entry._checked(given, _current_defaults(), asynchronous=True)
         cache = _engines._cache_given(cache_dir)
         _entry._check_executor(executor)
         wt = _engines._wasmtime()
@@ -702,31 +701,33 @@ class Session:
         _platform._refuse_forked()
         wt = _engines._wasmtime()
         limits = _current_defaults()
-        c = _entry._checked(
-            [],
-            env,
-            None,
-            fuel,
-            deadline_s,
-            memory_bytes,
-            output_bytes,
-            None,
+        given = _entry._Given(
+            argv=(),
+            root=root,
+            grants=grants,
+            mounts=mounts,
+            import_path=import_path,
+            env=env,
+            stdin=None,
             host=host,
+            snapshot=snapshot,
+            fuel=fuel,
+            deadline_s=deadline_s,
+            memory_bytes=memory_bytes,
+            output_bytes=output_bytes,
+            cancel=None,
+            max_file_calls=max_file_calls,
             tools=tools,
             gate=gate,
             max_tool_calls=max_tool_calls,
             max_tool_request_bytes=max_tool_request_bytes,
-            root=root,
-            grants=grants,
-            mounts=mounts,
-            max_file_calls=max_file_calls,
-            import_path=import_path,
             max_open_files=max_open_files,
-            limits=limits,
-            snapshot=snapshot,
+            on_output=None,
+            output_keep="head",
             results=results,
             figures=figures,
         )
+        c = _entry._checked(given, limits)
         cache = _engines._cache_given(cache_dir)
         state = _State(c, wt)
         state.idle_s = _limits._seconds_limit(

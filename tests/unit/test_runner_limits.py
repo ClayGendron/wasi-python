@@ -11,6 +11,7 @@ from fractions import Fraction
 
 import pytest
 
+from harness import calls
 from wasi_python import _artifacts, _call, _entry, _limits, runner
 
 TOP = 2**63 - 1
@@ -116,13 +117,9 @@ def test_the_open_file_cap_is_a_limit_with_a_default(monkeypatch) -> None:
         with pytest.raises(error, match="open_files"):
             runner.Defaults(1 << 30, 60.0, 16 << 20, open_files=bad)
 
-    unset = _limits._UNSET
-
     def checked(**kw) -> _call._CheckedCall:
         read = wasi_python.defaults()
-        return _entry._checked(
-            ["-c", "pass"], None, None, None, unset, unset, unset, None, limits=read, **kw
-        )
+        return _entry._checked(calls.given(**kw), read)
 
     assert checked().open_files == 1024
     assert checked(max_open_files=5).open_files == 5

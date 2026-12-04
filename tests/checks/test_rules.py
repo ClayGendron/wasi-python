@@ -1689,11 +1689,13 @@ LONG_FUNCTIONS_FIX = (
     "length it has: lower when it shrank, higher only with its reason in the news file's claim)"
 )
 LONG_FUNCTIONS = {
-    # The two entry points and the session's opening each validate every argument before any
-    # work; a shared argument object would carry the checks out of them.
+    # The two entry points and the session's opening each spell their public signature, their
+    # full docstring and the one record their check reads, a line each.
     "runner.py:run": 183,
-    "runner.py:run_async": 197,
-    "runner.py:Session.__init__": 187,
+    "runner.py:run_async": 196,
+    "runner.py:Session.__init__": 189,
+    # A session's opening: find the set, judge the folders, make the store and instantiate it,
+    # in that order.
     "_sessions.py:_open_session": 140,
     # The engine instance's assembly: the linker, the store and the imports, one builder each.
     "_call.py:_instance": 146,

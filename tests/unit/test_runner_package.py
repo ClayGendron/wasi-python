@@ -4,7 +4,8 @@ Five checks hold the package's shape: the modules import in one written order wi
 and the tool protocol's three in an order of their own beside it; a module imports by `from`
 only what never changes, so a patched seam, a re-made lock or a cleared cache is seen by every
 caller; every runner name is defined in exactly one module; and a module imports its siblings
-only by `from wasi_python…`, the one form the other checks read.
+only by `from wasi_python…`, the one form the other checks read. A sixth holds the run
+family's hand-off: each entry point passes its check one record, every argument by name.
 The fork reset is the process state's owner's, and tests/unit/test_process.py holds it.
 """
 
@@ -385,4 +386,86 @@ def test_a_module_imports_its_siblings_only_by_from() -> None:
     """No module of the package imports itself as `import wasi_python…`, so every import of a
     sibling is one the order and by-name checks read."""
     errors = _bare_errors(PACKAGE)
+    assert not errors, scan.report(errors)
+
+
+# Each entry point of the run family: its parameters that are not the record's fields, and the
+# fields it passes something other than its own parameter of the same name.
+HAND_OFFS = {
+    "run": ({"cache_dir", "artifacts"}, {}),
+    "run_async": ({"cache_dir", "artifacts", "executor"}, {"cancel": "event"}),
+    "Session.__init__": (
+        {"self", "cache_dir", "artifacts", "idle_s", "lifetime_s", "shutdown_s"},
+        {
+            "argv": "()",
+            "stdin": "None",
+            "cancel": "None",
+            "on_output": "None",
+            "output_keep": "'head'",
+        },
+    ),
+}
+
+
+def _entry_points(tree: ast.Module) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+    found: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found[node.name] = node
+        elif isinstance(node, ast.ClassDef):
+            for inner in node.body:
+                if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    found[f"{node.name}.{inner.name}"] = inner
+    return {name: found[name] for name in HAND_OFFS}
+
+
+def _hand_off_errors(fields: list[str], source: str) -> list[str]:
+    """Each entry point takes no argument the record lacks, builds the record once, and passes
+    each field its own parameter of the same name, but for the fields HAND_OFFS names."""
+    errors = []
+    for name, node in _entry_points(ast.parse(source)).items():
+        own, passed = HAND_OFFS[name]
+        args = node.args
+        params = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
+        params |= {a.arg for a in (args.vararg, args.kwarg) if a is not None}
+        stray = params - set(fields) - own
+        if stray:
+            errors.append(f"{name} takes {sorted(stray)}, which the record lacks")
+        builds = [
+            call
+            for call in ast.walk(node)
+            if isinstance(call, ast.Call) and ast.unparse(call.func) == "_entry._Given"
+        ]
+        if len(builds) != 1:
+            errors.append(f"{name} builds the record {len(builds)} times, not once")
+            continue
+        handed = {k.arg: ast.unparse(k.value) for k in builds[0].keywords}
+        wanted = {field: passed.get(field, field) for field in fields}
+        errors += [
+            f"{name} passes {field}={handed.get(field)}, not {wanted.get(field)}"
+            for field in sorted(set(handed) | set(wanted), key=str)
+            if handed.get(field) != wanted.get(field)
+        ]
+    return errors
+
+
+def test_the_run_familys_arguments_reach_the_check_as_one_record() -> None:
+    """The run family hands its check one record of what the caller passed: its fields are
+    `run`'s parameters in `run`'s order and types, but for the two the check never reads; the
+    check takes that record, the defaults read once and the entry point's kind; every other
+    entry point's parameter is a field or one of its own; and each entry point passes every
+    field its own parameter of the same name, so none is dropped or traded on the way."""
+    import dataclasses
+    import inspect
+
+    from wasi_python import _entry, runner
+
+    record = dataclasses.fields(_entry._Given)
+    fields = [f.name for f in record]
+    run = inspect.signature(runner.run).parameters
+    assert fields == [p for p in run if p not in ("cache_dir", "artifacts")]
+    assert {f.name: f.type for f in record} == {n: run[n].annotation for n in fields}
+    checked = list(inspect.signature(_entry._checked).parameters)
+    assert checked == ["given", "limits", "asynchronous"]
+    errors = _hand_off_errors(fields, (PACKAGE / "runner.py").read_text(encoding="utf-8"))
     assert not errors, scan.report(errors)
