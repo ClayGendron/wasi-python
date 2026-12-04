@@ -35,11 +35,13 @@
 - `.github/` and `release/` (4b): `.github/workflows/release.yml` changes only the three zero-patch steps (the build job on a source run and the two rebuild jobs): a comment and the required count from `^45 passed` to `^46 passed`. No permission, token or selection changes; nothing under `release/`.
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
-1. Finding 1 —
-2. Finding 2 —
-3. Finding 3 —
-4. Finding 4 —
-5. Finding 5 —
+1. Finding 1 — fixed in `82a10f6a`: `metaschemas_bsd_3_text()` writes `Copyright (c) the JSON Schema Specification Authors.` in place of SPDX's template line, and stops unless the pinned text has exactly one. Confirmed: on the pinned download the text opens with the holder line (EXECUTED); ruff clean, `test_artifact_rules.py` and `test_scan.py` pass. The next run on the pushed head rebuilds the set and judges it; upstream's year line stays unread, as the landing notes say.
+2. Finding 2 — answered: the description is updated before the push (the author's word; read on the pushed pull request).
+3. Finding 3 — fixed in `82a10f6a`: `pydantic.toml`'s reason, the news file's claim and the ledger's now say the move came when packages joined the set and the mechanism is not isolated (INFERRED). Membership, match and digests unchanged. Confirmed.
+4. Finding 4 — answered in writing in the landing notes: the owner's release-shape run measures `jsonschema-r`, claimed in the ledger. Accepted.
+5. Finding 5 — fixed in `82a10f6a`: `fe1aa08c`, `cb393fd2` and the rebase onto `e9f7ce6c`. Confirmed.
+
+Round 2 (re-ran on `82a10f6a`): `tests/lint`, `tests/unit/test_artifact_rules.py` and `tests/unit/test_scan.py` → 650 passed; `tests/checks/test_rules.py -m "not slow"` → 151 passed, 5 skipped; `ruff check scripts tests` clean (EXECUTED).
 
 ## Verdict
-Does not land yet: Medium 1, the metaschemas' licence notice ships SPDX's `<year> <owner>` template line, closed by upstream's notice, the holder line in its place, or the owner's written answer.
+Lands on `82a10f6a`: Medium 1 is fixed in code and read, the Lows are fixed or answered, and the pushed head's run must be green, with only `review` waiting, before the merge.
