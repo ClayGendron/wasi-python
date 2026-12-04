@@ -146,6 +146,10 @@ For whoever takes the row up again: the probe's program must make a reused solve
 - `uv run pytest tests/lint -q`: 14 passed. `tests/checks/test_rules.py::test_the_news_files_have_their_shape`: passed.
 - `uv run ruff check src tests scripts release`, `uv run ruff format --check src tests scripts release`: clean. `uv run mypy --strict src`: no issues in 32 files.
 
+### The precheck
+
+`uv run python release/precheck.py` on `748528e`: ruff, mypy, the rules checks (151 passed, 4 skipped, within their time budget) and lint (14 passed) are ok. Its unit step fails 15 of 3,826 (3,811 passed, 25 skipped), exactly the 15 that fail on `dev` in a container that runs as root, in the same place: `tests/unit/test_build_progress.py`'s fourteen and `tests/unit/test_runner_grants.py::test_the_walk_judges_links`. No other test fails. The plan's only note is that the review file is not yet among the changed paths, which waits without failing the run.
+
 ### Deviations
 
 - 3c is dropped, as above; the news file's claim names no new check under `tests/checks/`.
