@@ -231,6 +231,13 @@ LICENCE_COMPONENTS = (
     "annotated-types",
     "typing-inspection",
     "pydantic",
+    # rpds-py with what its patches change and each crate it links beyond pydantic-core's and
+    # PyO3's; referencing, jsonschema-specifications (with the metaschemas' BSD-3-Clause) and
+    # jsonschema, each its wheel's licence
+    "rpds-py",
+    "referencing",
+    "jsonschema-specifications",
+    "jsonschema",
 )
 # SQLite's package line is named as its pin names it (sqlite-autoconf 3540100 is SQLite 3.54.1).
 PACKAGES = (
@@ -335,6 +342,10 @@ PACKAGES = (
     "annotated-types",
     "typing-inspection",
     "pydantic",
+    "rpds-py",
+    "referencing",
+    "jsonschema-specifications",
+    "jsonschema",
 )
 
 # What the snapshot pre-imports (recipes/reactor_main.c, PREIMPORT): the stdlib's bootstrap, no

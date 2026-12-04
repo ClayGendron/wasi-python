@@ -83,6 +83,11 @@
 # package's loader, so they are found in the zip, and with recipes/branca_version_stand_in.py as
 # its _version.py, the module its wheel's build writes, byte for byte, so branca.__version__ is
 # the release's, as folium's version check reads it.
+# jsonschema, referencing and jsonschema-specifications: their pure wheels, whole (the
+# metaschemas, most of them files with no suffix, ride along as data). rpds-py's compiled module
+# is in the binary (step 52); its package is recipes/rpds_package_init.py staged as
+# rpds/__init__.py, the file its wheels' build tool writes, which the sdist lacks, and its METADATA
+# its PKG-INFO.
 # Last, make_stdlib_zip.py writes the folder table into the zip's archive comment: each top-level
 # folder's run of the directory, which a plain start reads only when a program first uses that
 # folder. The snapshot reads the whole directory at build time, as before.
@@ -109,6 +114,8 @@ done
 [ -f "$B/orjson-3.13.0/pysrc/orjson/__init__.py" ] || die "build/orjson-3.13.0 is missing: run step 52"
 # pydantic-core's Python package, as its wheel lays it out: its compiled module is in the binary too
 [ -f "$B/pydantic_core-2.50.4/python/pydantic_core/__init__.py" ] || die "build/pydantic_core-2.50.4 is missing: run step 52"
+# rpds-py's PKG-INFO, from the tree step 52 unpacked; its compiled module is in the binary too
+[ -f "$B/rpds_py-2026.9.1/PKG-INFO" ] || die "build/rpds_py-2026.9.1 is missing: run step 52"
 BACKENDS="__init__.py,registry.py,_backend_pdf_ps.py,backend_mixed.py,backend_agg.py,backend_pdf.py"
 BACKENDS="$BACKENDS,backend_ps.py,backend_svg.py,backend_pgf.py,backend_template.py"
 # The build-Python CPython's driver built, found as scripts/python-wasi-cross finds it: its
@@ -189,6 +196,8 @@ cp -R "$B/plotly-7.1.0/_plotly_utils" "$B/pure-install/_plotly_utils"
 cp -R "$B/folium-0.20.0/folium" "$B/pure-install/folium"
 stage "$B/branca-0.8.2/branca" "$B/pure-install/branca" "" \
   "_version.py=$HERE/recipes/branca_version_stand_in.py"
+mkdir -p "$B/pure-install/rpds"
+cp "$HERE/recipes/rpds_package_init.py" "$B/pure-install/rpds/__init__.py"
 mkdir -p "$OUT"
 host_from_source
 PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
@@ -241,6 +250,9 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --wheel "$(pinned annotated_types-0.8.0-py3-none-any.whl)" \
   --wheel "$(pinned typing_inspection-0.4.5-py3-none-any.whl)" \
   --wheel "$(pinned pydantic-2.14.3-py3-none-any.whl)" \
+  --wheel "$(pinned referencing-0.37.0-py3-none-any.whl)" \
+  --wheel "$(pinned jsonschema_specifications-2025.9.1-py3-none-any.whl)" \
+  --wheel "$(pinned jsonschema-4.26.0-py3-none-any.whl)" \
   --wheel "$(pinned joblib-1.6.0-py3-none-any.whl)" \
   --wheel "$(pinned cloudpickle-3.1.2-py3-none-any.whl)" \
   --wheel "$(pinned threadpoolctl-3.7.0-py3-none-any.whl)" \
@@ -290,6 +302,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --metadata "$B/branca-0.8.2/PKG-INFO=branca" \
   --metadata "$B/orjson-3.13.0/PKG-INFO=orjson" \
   --metadata "$B/pydantic_core-2.50.4/PKG-INFO=pydantic_core" \
+  --metadata "$B/rpds_py-2026.9.1/PKG-INFO=rpds" \
   --keep "matplotlib/backends=$BACKENDS" \
   --drop matplotlib/testing \
   --drop matplotlib/sphinxext \

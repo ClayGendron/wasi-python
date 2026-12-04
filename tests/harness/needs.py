@@ -192,6 +192,7 @@ SOURCE_COMPONENTS = (
     "branca",
     "orjson",
     "pydantic-core",
+    "rpds-py",
 )
 
 # The test sources: every other pinned source the judge stages but never builds (the pure-Python

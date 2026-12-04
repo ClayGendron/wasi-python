@@ -2206,10 +2206,19 @@ def test_the_rust_packages_have_their_rows() -> None:
 
 
 def test_modules_txt_lists_each_rust_module() -> None:
-    """recipes/rust/modules.txt lists orjson's, pydantic-core's and the probe's builtin modules,
-    each with its init function, which step 52's gate then finds in the archive."""
+    """recipes/rust/modules.txt lists orjson's, pydantic-core's, rpds-py's and the probe's builtin
+    modules, each with its init function, which step 52's gate then finds in the archive."""
     text = (paths.REPO / "recipes" / "rust" / "modules.txt").read_text()
     errors = scan.rust_module_errors(text)
+    assert not errors, scan.report(errors)
+
+
+def test_rpds_py_carries_the_patches_the_owner_chose() -> None:
+    """recipes/patches/rpds_py-2026.9.1/ holds exactly the two patches the owner chose: the rlib,
+    and PyO3 0.30 while no rpds-py release asks for it."""
+    top = "rpds_py-2026.9.1"
+    folder = paths.REPO / "recipes" / "patches" / top
+    errors = scan.chosen_patch_errors(top, (p.name for p in folder.glob("*.patch")))
     assert not errors, scan.report(errors)
 
 

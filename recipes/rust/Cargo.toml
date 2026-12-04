@@ -1,8 +1,8 @@
 # The Rust workspace of the build. Step 52 copies this file and Cargo.lock to build/, so the
 # workspace's root is build/ and every path crate lies inside it: cargo hashes a path crate's place
 # relative to the root into its symbol names, so the bytes do not depend on where the checkout is.
-# orjson's tree sits at build/orjson-3.13.0 and pydantic-core's at build/pydantic_core-2.50.4,
-# where the source-tree check reads them.
+# orjson's tree sits at build/orjson-3.13.0, pydantic-core's at build/pydantic_core-2.50.4 and
+# rpds-py's at build/rpds_py-2026.9.1, where the source-tree check reads them.
 [workspace]
 resolver = "3"
 members = ["rust/modules", "rust/modules/probe"]

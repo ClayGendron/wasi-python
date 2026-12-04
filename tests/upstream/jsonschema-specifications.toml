@@ -1,0 +1,24 @@
+# jsonschema-specifications' own tests in the guest, from its test source. A judge file: every
+# edit is a judge change. The whole suite, one file, is the smoke group, in the normal tier: each
+# test in exactly one tier. Its tests read the metaschemas from the package in the zip.
+#
+# The group's `measured` is provisional, an upper estimate until the first run of a set built with
+# this group measures it: one and a half times 10 G for a session's start plus 10.4 G per second of
+# the native pytest session of its own files (0.13 s), and its cap the rule's of that.
+
+package = "jsonschema-specifications"
+driver = "package"
+grant = "/upstream-jsonschema-specifications"
+test_source = true
+wheel = "jsonschema_specifications-2025.9.1-py3-none-any.whl"
+budget = 26_000_000_000
+stage_folders = ["jsonschema_specifications/tests"]
+cwd = "tree"
+markers = []
+package_inits = true
+
+[groups.jsonschema-specifications-smoke]
+paths = ["jsonschema_specifications/tests"]
+smoke = "the whole suite: the metaschemas read from the package in the zip"
+fuel = 26_000_000_000
+measured = 17_000_000_000

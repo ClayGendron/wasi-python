@@ -1,8 +1,8 @@
-"""v1.3: Rust, built in: orjson, pydantic-core and the build's own probe module are compiled into
-both binaries from one umbrella library, a panic behind PyO3 raises `PanicException` and the run
-goes on, a panic where nothing can catch it ends the call with its message, and Rust's standard
-library and pydantic-core's hash keys draw their entropy through the same wrap as CPython's while
-an image is prepared.
+"""v1.3: Rust, built in: orjson, pydantic-core, rpds-py and the build's own probe module are
+compiled into both binaries from one umbrella library, a panic behind PyO3 raises `PanicException`
+and the run goes on, a panic where nothing can catch it ends the call with its message, and Rust's
+standard library and pydantic-core's hash keys draw their entropy through the same wrap as
+CPython's while an image is prepared.
 
 `_rust_probe` is the build's own module: it panics on purpose and builds a standard `HashMap`, so
 these rows reach Rust's panic and entropy paths without depending on what orjson happens to do.
@@ -39,6 +39,18 @@ def test_pydantic_models_job_matches_native(guest) -> None:
     JSON schema and a ValidationError's JSON give native pydantic 2.14.3's bytes over pydantic-core
     2.50.4, each result's length and SHA-256."""
     job = "pydantic_models"
+    why = jobs.compare(jobs.expected_path(job).read_bytes(), jobs.run_in_guest(guest, job))
+    assert why is None, f"{job}: {why}"
+
+
+@pytest.mark.slow
+def test_jsonschema_validation_job_matches_native(guest) -> None:
+    """jsonschema's validation of a draft 2020-12 tool-input schema (errors sorted by path,
+    best_match, an ErrorTree), its format checker, check_schema, drafts 7 and 4, a referencing
+    Registry with a reference across two resources, and rpds' four types used directly give native
+    jsonschema 4.26.0's bytes over referencing 0.37.0, jsonschema-specifications 2025.9.1 and
+    rpds-py 2026.9.1, each result's length and SHA-256."""
+    job = "jsonschema_validation"
     why = jobs.compare(jobs.expected_path(job).read_bytes(), jobs.run_in_guest(guest, job))
     assert why is None, f"{job}: {why}"
 
@@ -236,3 +248,70 @@ def test_pydantic_core_reads_entropy_through_the_wrap(guest_turns) -> None:
             if first[i : i + 65536] != second[i : i + 65536]
         ]
         pytest.fail(f"the two prepared images differ: {len(pages)} pages, first {pages[:8]}")
+
+
+JSONSCHEMA_BUILT_IN = """
+import importlib.metadata as md, json, sys
+import jsonschema, jsonschema_specifications, referencing, rpds
+print(json.dumps({
+    "builtin": "rpds.rpds" in sys.builtin_module_names,
+    "files": [m.__file__ for m in (rpds, referencing, jsonschema, jsonschema_specifications)],
+    "versions": [md.version(d) for d in (
+        "rpds-py", "referencing", "jsonschema-specifications", "jsonschema")],
+    "map": repr(rpds.HashTrieMap({"a": 1}).insert("b", 2).remove("a")),
+}))
+"""
+
+
+@BINARY
+def test_rpds_is_built_in(guest, which) -> None:
+    """rpds-py's compiled module is a builtin module, rpds' package and referencing's, jsonschema's
+    and jsonschema-specifications' are read from the stdlib zip, each distribution's metadata gives
+    its pin, and a persistent map answers as native rpds does."""
+    r = guest(which, ["-c", JSONSCHEMA_BUILT_IN])
+    assert (r.exit_code, r.trapped) == (0, None), r.describe()
+    got = json.loads(r.text)
+    assert got["builtin"] is True, got
+    names = ("rpds", "referencing", "jsonschema", "jsonschema_specifications")
+    for name, file in zip(names, got["files"], strict=True):
+        assert f".zip/{name}/__init__.py" in file, (name, file)
+    assert got["versions"] == ["2026.9.1", "0.37.0", "2025.9.1", "4.26.0"], got
+    assert got["map"] == "HashTrieMap({'b': 2})", got
+
+
+RPDS_PANIC = """
+import json
+from rpds import HashTrieMap
+from jsonschema import Draft202012Validator
+
+class Raises:
+    def __hash__(self):
+        return 1
+    def __eq__(self, other):
+        raise ValueError("no")
+
+caught = []
+for stored, inserted in ((Raises(), Raises()), (1, 1.0)):
+    try:
+        HashTrieMap({stored: "a"}).insert(inserted, "b")
+    except BaseException as e:
+        caught.append([type(e).__module__, type(e).__name__])
+schema = {"type": "object", "required": ["n"], "properties": {"n": {"type": "integer"}}}
+v = Draft202012Validator(schema)
+after = [v.is_valid({"n": 1}), [e.message for e in v.iter_errors({"n": "x"})]]
+print(json.dumps({"caught": caught, "after": after}))
+"""
+
+
+@BINARY
+def test_a_panic_in_rpds_is_caught(guest, which) -> None:
+    """rpds-py compares two keys of one hash with the stored key's `__eq__` and panics when it
+    raises or answers anything but a bool: a key whose `__eq__` raises, and
+    `HashTrieMap({1: "a"}).insert(1.0, "b")`, where `int.__eq__(1.0)` answers `NotImplemented`,
+    each raise `pyo3_runtime.PanicException` from `insert`, as natively, and the same run then
+    validates a document with jsonschema."""
+    r = guest(which, ["-c", RPDS_PANIC])
+    assert (r.exit_code, r.trapped) == (0, None), r.describe()
+    got = json.loads(r.text)
+    assert got["caught"] == [["pyo3_runtime", "PanicException"]] * 2, got
+    assert got["after"] == [True, ["'x' is not of type 'integer'"]], got

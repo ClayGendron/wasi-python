@@ -1,0 +1,11 @@
+[[claim]]
+spec = "209"
+new = [
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[jsonschema-r]",
+]
+passes = ["tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[pydantic-r]"]
+fewer = "pydantic's conftest checks every JSON Schema it builds with jsonschema; it now checks them with the set's jsonschema 4.26.0 over referencing and rpds-py, in place of the test-only jsonschema 4.17.3 with pyrsistent, so a schema 4.26.0's metaschemas judge differently may move a count"
+grows = [
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[pydantic-r]",
+]
+growth = "pydantic's release group checks its schemas with jsonschema 4.26.0, which builds a registry of metaschemas over rpds' maps compiled from Rust, in place of the pure jsonschema 4.17.3; measured by a release-shape run of this pull request's head"

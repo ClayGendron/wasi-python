@@ -2,10 +2,9 @@
 # wheel leaves out. A judge file: every edit is a judge change. The smoke group runs in the normal
 # tier, every other test file in the release tier: each test in exactly one tier. The tests import
 # dirty-equals and pytest-mock, test-only wheels. Every test's autouse fixture checks each JSON
-# Schema it builds with jsonschema, imported on every platform but emscripten, so jsonschema
-# 4.17.3 (the last release without the compiled rpds-py) and pyrsistent, its one dependency the set
-# does not carry, are test-only wheels too. Its tests read paths relative to the test source's
-# root, so they run there.
+# Schema it builds with jsonschema, imported on every platform but emscripten: the set's own
+# jsonschema, from the zip, with rpds' maps compiled into the interpreter. Its tests read paths
+# relative to the test source's root, so they run there.
 #
 # Each group's `measured` is its fuel on the first set built with these groups: the smoke group's
 # in run 43887736757 (linux, the larger of linux's and windows'), the release group's in the
@@ -21,7 +20,7 @@ stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
 markers = []
-kit_extra = ["dirty-equals", "pytest-mock", "jsonschema", "pyrsistent"]
+kit_extra = ["dirty-equals", "pytest-mock"]
 
 [groups.pydantic-smoke]
 paths = [

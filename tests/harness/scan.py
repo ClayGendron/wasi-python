@@ -6493,6 +6493,10 @@ UMBRELLA_RAISED = {"portable-atomic": "1.15.0", "syn": "2.0.119"}
 ADVISORY_RAISED = {"url": "2.5.9", "form_urlencoded": "1.2.3"}
 
 
+# The Rust packages whose own Cargo.lock the rule reads, each from its unpacked tree.
+RUST_PACKAGE_LOCKS = ("orjson", "pydantic-core", "rpds-py")
+
+
 def package_version_errors(lock: str, package_locks: dict[str, str]) -> list[str]:
     """Each crate a Rust package's own Cargo.lock names (`package_locks`: package -> its lock), and
     recipes/rust/Cargo.lock names too, is there on that semver line at exactly the highest version
@@ -6580,7 +6584,8 @@ def raised_table_errors(
 
 # The MANIFEST packages the Rust library brings, each in both package tables, or step 90's
 # snapshot rows and the licence notices have no package to name: orjson, Rust's standard library
-# and PyO3, then pydantic-core and the three pure wheels pydantic needs beside it.
+# and PyO3, then pydantic-core and the three pure wheels pydantic needs beside it, then rpds-py and
+# the three pure wheels of jsonschema that stand on it.
 RUST_PACKAGE_ROWS = (
     "orjson",
     "rust-std",
@@ -6589,6 +6594,10 @@ RUST_PACKAGE_ROWS = (
     "annotated-types",
     "typing-inspection",
     "pydantic",
+    "rpds-py",
+    "referencing",
+    "jsonschema-specifications",
+    "jsonschema",
 )
 
 
@@ -6626,6 +6635,7 @@ def pydantic_pair_errors(metadata: str, core_version: str) -> list[str]:
 RUST_MODULE_LINES = (
     "orjson.orjson PyInit_orjson",
     "pydantic_core._pydantic_core PyInit__pydantic_core",
+    "rpds.rpds PyInit_rpds",
     "_rust_probe PyInit__rust_probe",
 )
 
@@ -6649,11 +6659,69 @@ ORJSON_PATCHES = (
 )
 
 
+# The carried patches the owner chose for each Rust package's tree, by the tree's top folder.
+# rpds-py 2026.9.1's two, chosen on 2026-12-04: the rlib, as orjson's, and PyO3 0.30, since no
+# rpds-py release on PyPI asked for it yet; the second goes at the next pin.
+CHOSEN_PATCHES = {
+    "orjson-3.13.0": ORJSON_PATCHES,
+    "rpds_py-2026.9.1": (
+        "0001-the-library-is-also-an-rlib.patch",
+        "0002-pyo3-0-30.patch",
+    ),
+}
+
+
+def chosen_patch_errors(top: str, names: Iterable[str]) -> list[str]:
+    """recipes/patches/<top>/ holds exactly the patches CHOSEN_PATCHES names for it."""
+    chosen = CHOSEN_PATCHES[top]
+    have = set(names)
+    errors = [f"recipes/patches/{top}: no {n}" for n in chosen if n not in have]
+    return errors + [
+        f"recipes/patches/{top}: {n} is not one the owner chose" for n in sorted(have - set(chosen))
+    ]
+
+
 def orjson_patch_errors(names: Iterable[str]) -> list[str]:
     """recipes/patches/orjson-3.13.0/ holds exactly ORJSON_PATCHES."""
-    have = set(names)
-    errors = [f"recipes/patches/orjson-3.13.0: no {n}" for n in ORJSON_PATCHES if n not in have]
-    return errors + [
-        f"recipes/patches/orjson-3.13.0: {n} is not one the owner chose"
-        for n in sorted(have - set(ORJSON_PATCHES))
-    ]
+    return chosen_patch_errors("orjson-3.13.0", names)
+
+
+# The environment a pure wheel's requirement markers are read in: the guest's CPython on wasi.
+GUEST_MARKERS = {
+    "implementation_name": "cpython",
+    "implementation_version": "3.15.2",
+    "os_name": "posix",
+    "platform_machine": "wasm32",
+    "platform_python_implementation": "CPython",
+    "platform_release": "",
+    "platform_system": "",
+    "platform_version": "",
+    "python_full_version": "3.15.2",
+    "python_version": "3.15",
+    "sys_platform": "wasi",
+    "extra": "",
+}
+
+
+def requirement_errors(wheel: str, metadata: str, pinned: dict[str, str]) -> list[str]:
+    """Each Requires-Dist of a pinned pure wheel's METADATA that applies in the guest (no extra,
+    its marker true for GUEST_MARKERS) names a distribution `pinned` holds (its name, normalised,
+    to its version) at a version the requirement admits."""
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    errors = []
+    for line in metadata.splitlines():
+        if not line.startswith("Requires-Dist:"):
+            continue
+        req = Requirement(line.split(":", 1)[1].strip())
+        if req.marker is not None and not req.marker.evaluate(GUEST_MARKERS):
+            continue
+        name = canonicalize_name(req.name)
+        version = {canonicalize_name(k): v for k, v in pinned.items()}.get(name)
+        wanted = f"{wheel}: requires {req.name}{req.specifier}"
+        if version is None:
+            errors.append(f"{wanted}, which the set does not pin")
+        elif not req.specifier.contains(version, prereleases=True):
+            errors.append(f"{wanted}, the set pins {version}")
+    return errors

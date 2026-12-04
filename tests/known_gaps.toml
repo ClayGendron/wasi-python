@@ -2109,6 +2109,18 @@ match = "1 finding(s), digest e3cafde1091b"
 reason = "pydantic-core's recursion guard stops at 49 levels on every wasm build, where native stops at 255 (limitations), so a union serializer 1,000 levels deep does not give the depth warning the test expects"
 closes_with = "docs/reference/limitations.md"
 
+[[gap]]
+check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[jsonschema-smoke-no-processes]"
+match = "3 finding(s), digest 98c57a99a656"
+reason = "no processes: the guest cannot start one (README); these tests run `python -m jsonschema` in another process for its version and its usage notes"
+closes_with = "docs/reference/limitations.md"
+
+[[gap]]
+check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[jsonschema-smoke-no-threads]"
+match = "1 finding(s), digest d679d3234b08"
+reason = "no threads: the guest cannot start one (README); the test validates a document in a second thread"
+closes_with = "docs/reference/limitations.md"
+
 # The pure-Python packages' own tests. (end)
 
 [[gap]]

@@ -4993,6 +4993,7 @@ def test_the_pydantic_wheel_requires_exactly_the_pinned_core() -> None:
 MODULES_TXT = (
     "orjson.orjson PyInit_orjson\n"
     "pydantic_core._pydantic_core PyInit__pydantic_core\n"
+    "rpds.rpds PyInit_rpds\n"
     "_rust_probe PyInit__rust_probe\n"
 )
 
@@ -5017,4 +5018,105 @@ def test_orjson_carries_exactly_its_three_patches() -> None:
     ]
     assert scan.orjson_patch_errors([*names, "0004-more.patch"]) == [
         "recipes/patches/orjson-3.13.0: 0004-more.patch is not one the owner chose"
+    ]
+
+
+def test_the_lock_rule_reads_rpds_pys_lock_beside_the_others() -> None:
+    assert scan.RUST_PACKAGE_LOCKS == ("orjson", "pydantic-core", "rpds-py")
+    rpds = _cargo_lock(("rpds", "1.2.1"), ("archery", "1.2.3"), ("triomphe", "0.1.16"))
+    locks = {"orjson": _cargo_lock(("libc", "0.2.190")), "rpds-py": rpds}
+    ours = _cargo_lock(("libc", "0.2.190"), ("rpds", "1.2.1"), ("archery", "1.2.3"))
+    assert scan.package_version_errors(ours + rpds.split("\n\n", 1)[1], locks) == []
+    planted = ours.replace('"1.2.1"', '"1.2.2"')
+    assert scan.package_version_errors(planted, locks) == [
+        "rpds: rpds-py's Cargo.lock names 1.2.1, recipes/rust/Cargo.lock 1.2.2"
+    ]
+
+
+def test_modules_txt_lists_rpds_pys_module() -> None:
+    assert scan.rust_module_errors(MODULES_TXT) == []
+    without = MODULES_TXT.replace("rpds.rpds PyInit_rpds\n", "")
+    assert scan.rust_module_errors(without) == [
+        "recipes/rust/modules.txt: no line rpds.rpds PyInit_rpds"
+    ]
+
+
+def test_jsonschema_and_its_companions_are_rust_package_rows() -> None:
+    rows = ("rpds-py", "referencing", "jsonschema-specifications", "jsonschema")
+    assert set(rows) <= set(scan.RUST_PACKAGE_ROWS)
+    names = [n for n in scan.RUST_PACKAGE_ROWS if n != "jsonschema"]
+    assert scan.rust_package_row_errors(names, scan.RUST_PACKAGE_ROWS) == [
+        "jsonschema: not in scripts/assemble_artifacts.py's PACKAGES"
+    ]
+
+
+def test_rpds_py_carries_exactly_its_two_patches() -> None:
+    top = "rpds_py-2026.9.1"
+    names = list(scan.CHOSEN_PATCHES[top])
+    assert names == ["0001-the-library-is-also-an-rlib.patch", "0002-pyo3-0-30.patch"]
+    assert scan.chosen_patch_errors(top, names) == []
+    assert scan.chosen_patch_errors(top, names[:1]) == [
+        "recipes/patches/rpds_py-2026.9.1: no 0002-pyo3-0-30.patch"
+    ]
+    assert scan.chosen_patch_errors(top, [*names, "0003-more.patch"]) == [
+        "recipes/patches/rpds_py-2026.9.1: 0003-more.patch is not one the owner chose"
+    ]
+    orjson = list(scan.CHOSEN_PATCHES["orjson-3.13.0"])
+    assert orjson == list(scan.ORJSON_PATCHES)
+
+
+JSONSCHEMA_METADATA = """Metadata-Version: 2.4
+Name: jsonschema
+Version: 4.26.0
+Requires-Dist: attrs>=22.2.0
+Requires-Dist: jsonschema-specifications>=2023.03.6
+Requires-Dist: referencing>=0.28.4
+Requires-Dist: rpds-py>=0.25.0
+Requires-Dist: fqdn; extra == 'format'
+Requires-Dist: rfc3987; extra == 'format'
+"""
+REFERENCING_METADATA = """Metadata-Version: 2.4
+Name: referencing
+Version: 0.37.0
+Requires-Dist: attrs>=22.2.0
+Requires-Dist: rpds-py>=0.7.0
+Requires-Dist: typing-extensions>=4.4.0; python_version < '3.13'
+"""
+SPECIFICATIONS_METADATA = """Metadata-Version: 2.4
+Name: jsonschema-specifications
+Version: 2025.9.1
+Requires-Dist: referencing>=0.31.0
+"""
+SET_PINS = {
+    "attrs": "26.1.0",
+    "rpds-py": "2026.9.1",
+    "referencing": "0.37.0",
+    "jsonschema-specifications": "2025.9.1",
+    "jsonschema": "4.26.0",
+}
+
+
+def test_each_pure_wheels_requirement_is_a_pin_it_admits() -> None:
+    for wheel, metadata in (
+        ("jsonschema", JSONSCHEMA_METADATA),
+        ("referencing", REFERENCING_METADATA),
+        ("jsonschema-specifications", SPECIFICATIONS_METADATA),
+    ):
+        assert scan.requirement_errors(wheel, metadata, SET_PINS) == []
+    old_rpds = {**SET_PINS, "rpds-py": "0.24.0"}
+    assert scan.requirement_errors("jsonschema", JSONSCHEMA_METADATA, old_rpds) == [
+        "jsonschema: requires rpds-py>=0.25.0, the set pins 0.24.0"
+    ]
+    old_referencing = {**SET_PINS, "referencing": "0.30.0"}
+    assert scan.requirement_errors("jsonschema", JSONSCHEMA_METADATA, old_referencing) == []
+    assert scan.requirement_errors(
+        "jsonschema-specifications", SPECIFICATIONS_METADATA, old_referencing
+    ) == ["jsonschema-specifications: requires referencing>=0.31.0, the set pins 0.30.0"]
+    no_attrs = {k: v for k, v in SET_PINS.items() if k != "attrs"}
+    assert scan.requirement_errors("referencing", REFERENCING_METADATA, no_attrs) == [
+        "referencing: requires attrs>=22.2.0, which the set does not pin"
+    ]
+    below_313 = REFERENCING_METADATA.replace("< '3.13'", ">= '3.13'")
+    assert scan.requirement_errors("referencing", below_313, SET_PINS) == [
+        "referencing: requires typing-extensions>=4.4.0, which the set does not pin"
     ]
