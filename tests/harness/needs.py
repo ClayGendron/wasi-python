@@ -195,6 +195,7 @@ SOURCE_COMPONENTS = (
     "rpds-py",
     "holidays",
     "fpdf2",
+    "python-calamine",
 )
 
 # The test sources: every other pinned source the judge stages but never builds (the pure-Python

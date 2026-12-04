@@ -1,8 +1,9 @@
-"""v1.3: Rust, built in: orjson, pydantic-core, rpds-py and the build's own probe module are
-compiled into both binaries from one umbrella library, a panic behind PyO3 raises `PanicException`
-and the run goes on, a panic where nothing can catch it ends the call with its message, and Rust's
-standard library and pydantic-core's hash keys draw their entropy through the same wrap as
-CPython's while an image is prepared.
+"""v1.3: Rust, built in: orjson, pydantic-core, rpds-py, python-calamine and the build's own probe
+module are compiled into both binaries from one umbrella library, a panic behind PyO3 raises
+`PanicException` and the run goes on, a panic where nothing can catch it ends the call with its
+message, and Rust's standard library and pydantic-core's hash keys draw their entropy through the
+same wrap as CPython's while an image is prepared. python-calamine reads a workbook from a grant,
+an open file and bytes, releasing the interpreter while it reads.
 
 `_rust_probe` is the build's own module: it panics on purpose and builds a standard `HashMap`, so
 these rows reach Rust's panic and entropy paths without depending on what orjson happens to do.
@@ -11,6 +12,8 @@ these rows reach Rust's panic and entropy paths without depending on what orjson
 from __future__ import annotations
 
 import json
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -315,3 +318,83 @@ def test_a_panic_in_rpds_is_caught(guest, which) -> None:
     got = json.loads(r.text)
     assert got["caught"] == [["pyo3_runtime", "PanicException"]] * 2, got
     assert got["after"] == [True, ["'x' is not of type 'integer'"]], got
+
+
+@pytest.mark.slow
+def test_calamine_excel_job_matches_native(guest) -> None:
+    """A workbook xlsxwriter writes in memory, with two sheets, every cell type and a merged
+    range, read through python-calamine alone and through pandas' calamine engine beside its
+    openpyxl engine, one openpyxl writes, and a file that is no workbook give native
+    python-calamine 0.10.0's results, each result's length and SHA-256."""
+    job = "calamine_excel"
+    why = jobs.compare(jobs.expected_path(job).read_bytes(), jobs.run_in_guest(guest, job))
+    assert why is None, f"{job}: {why}"
+
+
+CALAMINE_BUILT_IN = """
+import json, sys
+from importlib.metadata import version
+import python_calamine
+print(json.dumps({
+    "builtin": "python_calamine._python_calamine" in sys.builtin_module_names,
+    "file": python_calamine.__file__,
+    "version": version("python-calamine"),
+}))
+"""
+
+
+@BINARY
+def test_python_calamine_is_built_in(guest, which) -> None:
+    """python-calamine's compiled module is a builtin module, its Python package is read from the
+    stdlib zip, and its metadata names the pinned 0.10.0."""
+    r = guest(which, ["-c", CALAMINE_BUILT_IN])
+    assert (r.exit_code, r.trapped) == (0, None), r.describe()
+    got = json.loads(r.text)
+    assert (got["builtin"], got["version"]) == (True, "0.10.0"), got
+    assert ".zip/python_calamine/__init__.py" in got["file"], got["file"]
+
+
+CALAMINE_WRITE = """
+import datetime, io, xlsxwriter
+b = io.BytesIO()
+wb = xlsxwriter.Workbook(b, {"in_memory": True})
+ws = wb.add_worksheet("rows")
+ws.write_row(0, 0, ["name", "count", "share", "kept"])
+ws.write_row(1, 0, ["a", 1, 0.5, True])
+ws.write_row(2, 0, ["b", 2, 1.25, False])
+wb.close()
+with open("/rw/book.xlsx", "wb") as f:
+    f.write(b.getvalue())
+"""
+
+CALAMINE_READ = """
+import io, json
+import python_calamine as pc
+
+def rows(book):
+    return book.get_sheet_by_index(0).to_python()
+
+by_path = rows(pc.CalamineWorkbook.from_path("/ro/book.xlsx"))
+with open("/ro/book.xlsx", "rb") as f:
+    by_file = rows(pc.CalamineWorkbook.from_filelike(f))
+with open("/ro/book.xlsx", "rb") as f:
+    by_bytes = rows(pc.load_workbook(io.BytesIO(f.read())))
+print(json.dumps({"path": by_path, "file": by_file, "bytes": by_bytes}))
+"""
+
+CALAMINE_ROWS = [["name", "count", "share", "kept"], ["a", 1, 0.5, True], ["b", 2, 1.25, False]]
+
+
+@BINARY
+def test_calamine_reads_from_a_grant_a_file_and_bytes(guest, guest_workdir, which) -> None:
+    """One workbook, written into a writable grant by one run, is read by the next from the same
+    folder granted read-only three ways: by its path, from an open file and from bytes in memory.
+    The last two read through a Python object while python-calamine has released the interpreter,
+    which it takes again for each read; all three give the same rows, and the run exits 0."""
+    folder = Path(tempfile.mkdtemp(prefix="book-", dir=guest_workdir))
+    w = guest(which, ["-c", CALAMINE_WRITE], preopens=[("/rw", folder, True)])
+    assert (w.exit_code, w.trapped) == (0, None), w.describe()
+    r = guest(which, ["-c", CALAMINE_READ], preopens=[("/ro", folder, False)])
+    assert (r.exit_code, r.trapped) == (0, None), r.describe()
+    got = json.loads(r.text)
+    assert got == {"path": CALAMINE_ROWS, "file": CALAMINE_ROWS, "bytes": CALAMINE_ROWS}, got

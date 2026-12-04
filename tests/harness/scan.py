@@ -6482,9 +6482,10 @@ def _semver_line(version: str) -> tuple[int, ...]:
 
 
 # The crates recipes/rust/Cargo.lock holds above every Rust package's own lock, each at this
-# version exactly: the umbrella's own crates brought them before pydantic-core joined, and cargo
-# keeps one version per semver line, so pydantic-core builds on these too.
-UMBRELLA_RAISED = {"portable-atomic": "1.15.0", "syn": "2.0.119"}
+# version exactly, where the umbrella's own crates bring a version no package's lock names. It may
+# be empty, and is: the two crates it once raised, portable-atomic and syn, are now named at those
+# versions by python-calamine's own lock, so neither entry raised anything.
+UMBRELLA_RAISED: dict[str, str] = {}
 
 # The crates recipes/rust/Cargo.lock holds above a package's own lock to carry a published fix, each
 # at this version exactly. url 2.5.9 ends an unbounded recursion in a blob: URL's origin, where each
@@ -6493,18 +6494,25 @@ UMBRELLA_RAISED = {"portable-atomic": "1.15.0", "syn": "2.0.119"}
 ADVISORY_RAISED = {"url": "2.5.9", "form_urlencoded": "1.2.3"}
 
 
-# The Rust packages whose own Cargo.lock the rule reads, each from its unpacked tree.
-RUST_PACKAGE_LOCKS = ("orjson", "pydantic-core", "rpds-py")
+# The Rust packages whose own Cargo.lock the rule reads, each from its unpacked tree, each the name
+# of its source tree.
+RUST_PACKAGE_LOCKS = ("orjson", "pydantic-core", "rpds-py", "python-calamine")
 
 
-def package_version_errors(lock: str, package_locks: dict[str, str]) -> list[str]:
+def package_version_errors(
+    lock: str,
+    package_locks: dict[str, str],
+    umbrella: dict[str, str] = UMBRELLA_RAISED,
+    advisory: dict[str, str] = ADVISORY_RAISED,
+) -> list[str]:
     """Each crate a Rust package's own Cargo.lock names (`package_locks`: package -> its lock), and
     recipes/rust/Cargo.lock names too, is there on that semver line at exactly the highest version
     the packages' locks name on it: the umbrella builds each package against what it was released
     with, or against the higher version where two packages' locks name two compatible ones. A crate
-    of UMBRELLA_RAISED or ADVISORY_RAISED is at the version it names there, where that is higher
-    still; no other crate sits above its packages' locks. The PyO3 family is PYO3_VERSION alone,
-    whatever a package's lock names."""
+    of the umbrella's raised table or the advisories' (`umbrella`, `advisory`: UMBRELLA_RAISED and
+    ADVISORY_RAISED unless given) is at the version it names there, where that is higher still; no
+    other crate sits above its packages' locks. The PyO3 family is PYO3_VERSION alone, whatever a
+    package's lock names."""
     ours: dict[str, set[str]] = {}
     for p in lock_packages(lock):
         if p.get("source") == CRATES_IO:
@@ -6527,7 +6535,7 @@ def package_version_errors(lock: str, package_locks: dict[str, str]) -> list[str
                 highest[key] = (version, package)
     for (name, line), (version, package) in highest.items():
         want = version
-        raised = UMBRELLA_RAISED.get(name) or ADVISORY_RAISED.get(name)
+        raised = umbrella.get(name) or advisory.get(name)
         if raised and _semver_line(raised) == line and _semver(raised) > _semver(version):
             want = raised
         same = sorted((v for v in ours[name] if _semver_line(v) == line), key=_semver)
@@ -6585,7 +6593,7 @@ def raised_table_errors(
 # The MANIFEST packages the Rust library brings, each in both package tables, or step 90's
 # snapshot rows and the licence notices have no package to name: orjson, Rust's standard library
 # and PyO3, then pydantic-core and the three pure wheels pydantic needs beside it, then rpds-py and
-# the three pure wheels of jsonschema that stand on it.
+# the three pure wheels of jsonschema that stand on it, then python-calamine.
 RUST_PACKAGE_ROWS = (
     "orjson",
     "rust-std",
@@ -6598,6 +6606,7 @@ RUST_PACKAGE_ROWS = (
     "referencing",
     "jsonschema-specifications",
     "jsonschema",
+    "python-calamine",
 )
 
 
@@ -6636,6 +6645,7 @@ RUST_MODULE_LINES = (
     "orjson.orjson PyInit_orjson",
     "pydantic_core._pydantic_core PyInit__pydantic_core",
     "rpds.rpds PyInit_rpds",
+    "python_calamine._python_calamine PyInit__python_calamine",
     "_rust_probe PyInit__rust_probe",
 )
 
@@ -6662,12 +6672,18 @@ ORJSON_PATCHES = (
 # The carried patches the owner chose for each Rust package's tree, by the tree's top folder.
 # rpds-py 2026.9.1's two, chosen on 2026-12-04: the rlib, as orjson's, and PyO3 0.30, since no
 # rpds-py release on PyPI asked for it yet; the second goes at the next pin.
+# The one carried patch the owner chose for python-calamine 0.10.0, on 2026-12-04: its library is
+# also an rlib, as orjson's first patch makes its own, so the umbrella links it.
+CALAMINE_PATCHES = ("0001-the-library-is-also-an-rlib.patch",)
+
+
 CHOSEN_PATCHES = {
     "orjson-3.13.0": ORJSON_PATCHES,
     "rpds_py-2026.9.1": (
         "0001-the-library-is-also-an-rlib.patch",
         "0002-pyo3-0-30.patch",
     ),
+    "python_calamine-0.10.0": CALAMINE_PATCHES,
 }
 
 
@@ -6725,3 +6741,8 @@ def requirement_errors(wheel: str, metadata: str, pinned: dict[str, str]) -> lis
         elif not req.specifier.contains(version, prereleases=True):
             errors.append(f"{wanted}, the set pins {version}")
     return errors
+
+
+def calamine_patch_errors(names: Iterable[str]) -> list[str]:
+    """recipes/patches/python_calamine-0.10.0/ holds exactly CALAMINE_PATCHES."""
+    return chosen_patch_errors("python_calamine-0.10.0", names)

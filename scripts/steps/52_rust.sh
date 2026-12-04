@@ -1,16 +1,17 @@
 #!/bin/sh
 # Step 52: the Rust modules (recipes/rust/modules.txt: orjson 3.13.0, pydantic-core 2.50.4, rpds-py
-# 2026.9.1 and the build's own probe, _rust_probe) as one static library, build/rust/lib/librust_modules.a, for step 60. One umbrella
-# crate links them all, so Rust's standard library is linked once. The standard library itself is
-# rebuilt from rust-src with the line's panic strategy (RUST_PANIC), on the pinned stable compiler,
-# which RUSTC_BOOTSTRAP=1 lets take -Zbuild-std. Cargo runs offline from an empty cargo home whose
-# one file points crates-io at the pinned crates, unpacked here with each file's SHA-256, and the
-# host's own Rust settings are unset first. Every compile goes through scripts/rust_ids.py, which
-# names each crate by a hash of its own compile, not cargo's, so no build host's triple reaches the
-# bytes. Then the archive keeps only the crates' own objects
-# (scripts/rust_objects.py keep), its direct WASI imports are routed through the wrapped entropy
-# call by a written shim (imports), and it must define exactly the listed init functions (inits)
-# and none of the SDK runtime's names (foreign). Needs steps 10 and 20.
+# 2026.9.1, python-calamine 0.10.0 and the build's own probe, _rust_probe) as one static library,
+# build/rust/lib/librust_modules.a, for step 60. One umbrella crate links them all, so Rust's
+# standard library is linked once. The standard library itself is rebuilt from rust-src with the
+# line's panic strategy (RUST_PANIC), on the pinned stable compiler, which RUSTC_BOOTSTRAP=1 lets
+# take -Zbuild-std. Cargo runs offline from an empty cargo home whose one file points crates-io at
+# the pinned crates, unpacked here with each file's SHA-256, and the host's own Rust settings are
+# unset first. Every compile goes through scripts/rust_ids.py, which names each crate by a hash of
+# its own compile, not cargo's, so no build host's triple reaches the bytes. Then the archive keeps
+# only the crates' own objects (scripts/rust_objects.py keep), its direct WASI imports are routed
+# through the wrapped entropy call by a written shim (imports), and it must define exactly the
+# listed init functions (inits) and none of the SDK runtime's names (foreign). Needs steps 10 and
+# 20.
 set -eu
 . "$(dirname "$0")/common.sh"
 
@@ -27,10 +28,11 @@ R="$B/rust"
 O="$B/orjson-3.13.0"
 P="$B/pydantic_core-2.50.4"
 RP="$B/rpds_py-2026.9.1"
+C="$B/python_calamine-0.10.0"
 VENDOR="$R/vendor"
 CH="$R/cargo-home"
 TARGET="$R/target"
-remove "$R" "$O" "$P" "$RP" "$B/Cargo.toml" "$B/Cargo.lock"
+remove "$R" "$O" "$P" "$RP" "$C" "$B/Cargo.toml" "$B/Cargo.lock"
 mkdir -p "$VENDOR" "$CH" "$R/lib"
 
 # Cargo reads .cargo/config.toml from every folder above the one it runs in, $HOME/.cargo among
@@ -69,14 +71,22 @@ patch_tree "$RP"
 RPDS_PY_VERSION=$(sed -n 's/^Version: //p' "$RP/PKG-INFO" | head -n 1)
 [ "$RPDS_PY_VERSION" = 2026.9.1 ] || die "rpds-py's PKG-INFO says version $RPDS_PY_VERSION"
 
-# 4. The crates: each crates.io package of the lock from its pin, then rust-src's vendored crates,
+# 4. python-calamine's tree, with its carried patch: its library is also an rlib, so the umbrella
+# links it.
+tar -xzf "$(pinned python_calamine-0.10.0.tar.gz)" -C "$B"
+[ -d "$C" ] || die "the pinned sdist did not unpack to build/python_calamine-0.10.0"
+patch_tree "$C"
+CALAMINE_VERSION=$(sed -n 's/^Version: //p' "$C/PKG-INFO" | head -n 1)
+[ "$CALAMINE_VERSION" = 0.10.0 ] || die "python-calamine's PKG-INFO says version $CALAMINE_VERSION"
+
+# 5. The crates: each crates.io package of the lock from its pin, then rust-src's vendored crates,
 # which the standard library's build resolves through crates-io too.
 "$HOSTPY" -I "$HERE/scripts/rust_vendor.py" crates "$HERE/recipes/rust/Cargo.lock" "$D/SHA256SUMS" "$D" "$VENDOR" \
   > "$R/vendor.log" 2>&1 || { grep '^ERROR' "$R/vendor.log" | head -n 20; die "the pinned crates did not unpack (build/rust/vendor.log)"; }
 "$HOSTPY" -I "$HERE/scripts/rust_vendor.py" std "$RUST/lib/rustlib/src/rust/library/vendor" "$VENDOR" \
   >> "$R/vendor.log" 2>&1 || { grep '^ERROR' "$R/vendor.log" | head -n 20; die "rust-src's vendored crates did not join the pinned ones (build/rust/vendor.log)"; }
 
-# 5. The workspace, rooted at build/ so every path crate hashes into its symbols by a path inside
+# 6. The workspace, rooted at build/ so every path crate hashes into its symbols by a path inside
 # it; the source replacement; PyO3's view of the line's CPython, static and 32-bit.
 cp "$HERE/recipes/rust/Cargo.toml" "$HERE/recipes/rust/Cargo.lock" "$B/"
 cp -R "$HERE/recipes/rust/modules" "$R/modules"
@@ -101,14 +111,15 @@ build_flags=
 suppress_build_script_link_lines=true
 EOF
 
-# 6. The build. The host's own Rust settings are unset: a RUSTFLAGS, a wrapper (sccache would put
+# 7. The build. The host's own Rust settings are unset: a RUSTFLAGS, a wrapper (sccache would put
 # an unpinned tool in the compile), a CARGO_BUILD_* or CARGO_PROFILE_* would each change the bytes.
 # The target's flags go by CARGO_ENCODED_RUSTFLAGS, which cargo reads before any other, and reach
 # only the target's crates, not build scripts or proc macros. The more specific path prefix comes
 # last, since rustc applies the last that matches: the standard library's sources read as Rust's
-# own release builds name them. orjson's, pydantic-core's and rpds-py's libraries are cdylibs too, which cargo
-# links though nothing uses them, and CPython's functions are not there to resolve: the link leaves them undefined, as an
-# extension module's do until the interpreter loads it. The static library takes no link flags.
+# own release builds name them. orjson's, pydantic-core's, rpds-py's and python-calamine's
+# libraries are cdylibs too, which cargo links though nothing uses them, and CPython's functions are
+# not there to resolve: the link leaves them undefined, as an extension module's do until the
+# interpreter loads it. The static library takes no link flags.
 unset RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS
 for v in $(env | sed -n 's/^\(CARGO_BUILD_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CARGO_PROFILE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CARGO_TARGET_[A-Za-z0-9_]*\)=.*/\1/p'); do
   unset "$v"
@@ -151,7 +162,7 @@ STD_FEATURES=""
 LIB="$TARGET/wasm32-wasip1/release/libwasi_python_rust.a"
 [ -s "$LIB" ] || die "cargo wrote no target/wasm32-wasip1/release/libwasi_python_rust.a"
 
-# 7. Only the crates' own objects: the umbrella's, and the C orjson's build script compiles.
+# 8. Only the crates' own objects: the umbrella's, and the C orjson's build script compiles.
 OBJS="$HERE/scripts/rust_objects.py"
 A="$R/lib/librust_modules.a"
 "$HOSTPY" -I "$OBJS" keep "$SDK/bin/llvm-ar" "$LIB" "$A" "$TARGET" wasi_python_rust orjson rust_probe \
@@ -159,7 +170,7 @@ A="$R/lib/librust_modules.a"
 kept=$(sed -n 's/^keep: \([0-9]*\) kept.*/\1/p' "$R/keep.log")
 dropped=$(sed -n 's/^keep: [0-9]* kept, \([0-9]*\) dropped.*/\1/p' "$R/keep.log")
 
-# 8. The direct WASI imports, each routed through __wasi_random_get, which the reactor's link
+# 9. The direct WASI imports, each routed through __wasi_random_get, which the reactor's link
 # wraps; anything else the link's inputs do not define stops the step.
 SYSROOT="$CSDK/share/wasi-sysroot/lib/wasm32-wasip1"
 set -- "$CSDK"/lib/clang/*/lib/wasm32-unknown-wasip1/libclang_rt.builtins.a
@@ -176,11 +187,11 @@ shimmed=$(sed -n 's/^imports: \([0-9]*\) entropy.*/\1/p' "$R/imports.log")
   || { cat "$R/shim.log"; die "build/rust/entropy_shim.c did not compile"; }
 "$SDK/bin/llvm-ar" rsD "$A" "$R/entropy_shim.o"
 
-# 9. The archive's gates: exactly the listed init functions, and nothing the runtime defines.
+# 10. The archive's gates: exactly the listed init functions, and nothing the runtime defines.
 "$HOSTPY" -I "$OBJS" inits "$SDK/bin/llvm-nm" "$A" "$HERE/recipes/rust/modules.txt" > "$R/inits.log" 2>&1 \
   || { cat "$R/inits.log"; die "the Rust library's init functions are not modules.txt's (build/rust/inits.log)"; }
 # shellcheck disable=SC2086
 "$HOSTPY" -I "$OBJS" foreign "$SDK/bin/llvm-nm" "$A" $RUNTIME > "$R/foreign.log" 2>&1 \
   || { head -n 20 "$R/foreign.log"; die "the Rust library defines a name the SDK's runtime defines (build/rust/foreign.log)"; }
 cat "$R/keep.log" "$R/imports.log" "$R/inits.log" "$R/foreign.log" | grep -v '^shimmed:' || :
-echo "rust: orjson $ORJSON_VERSION, pydantic-core $PYDANTIC_CORE_VERSION, rpds-py $RPDS_PY_VERSION, _rust_probe, panic=$RUST_PANIC, $kept kept, $dropped dropped, $shimmed shimmed, $(wc -c < "$A" | tr -d ' ') bytes"
+echo "rust: orjson $ORJSON_VERSION, pydantic-core $PYDANTIC_CORE_VERSION, rpds-py $RPDS_PY_VERSION, python-calamine $CALAMINE_VERSION, _rust_probe, panic=$RUST_PANIC, $kept kept, $dropped dropped, $shimmed shimmed, $(wc -c < "$A" | tr -d ' ') bytes"

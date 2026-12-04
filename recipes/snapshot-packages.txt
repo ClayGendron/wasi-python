@@ -39,6 +39,7 @@ openpyxl: openpyxl
 et-xmlfile: et_xmlfile
 xlsxwriter: xlsxwriter
 xlrd: xlrd
+python-calamine: python_calamine
 pypdf: pypdf
 beautifulsoup4: bs4
 soupsieve: soupsieve

@@ -1,0 +1,12 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -6,7 +6,7 @@
+ 
+ [lib]
+ name = "python_calamine"
+-crate-type = ["cdylib"]
++crate-type = ["cdylib", "rlib"]
+ 
+ [dependencies]
+ calamine = { version = "0.38.0", features = ["chrono"] }

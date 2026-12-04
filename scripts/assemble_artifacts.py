@@ -175,6 +175,8 @@ PACKAGES = {
     # its sdist with its carried patch
     "altair": "6.3.0",
     "fpdf2": "2.9.0",
+    # python-calamine, compiled into the same library from its sdist with its carried patch
+    "python-calamine": "0.10.0",
 }
 WHEELS = {
     "python-dateutil": "python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
@@ -475,9 +477,9 @@ STATSMODELS_LEFT_OUT = (
 )  # fmt: skip
 # OpenBLAS's terms: its own licence and Reference-LAPACK's, whose C translation it carries.
 OPENBLAS_NOTICES = ("LICENSE", "lapack-netlib/LICENSE")
-# What each carried patch to an Apache-2.0 file changes, for the notice Apache-2.0 §4(b) asks of
-# a modified file: keyed by the patch's path, which the notice names, so a
-# patch added or deleted without its line here stops the build.
+# What each carried patch changes, for the notice of a modified file that Apache-2.0 §4(b) asks of
+# regex's and that python-calamine's notice gives too: keyed by the patch's path, which the notice
+# names, so a patch added or deleted without its line here stops the build.
 MODIFIED = {
     "recipes/patches/regex-2026.9.29/0001-callback-signatures.patch": (
         "five callbacks gain the parameter CPython passes"
@@ -495,6 +497,9 @@ MODIFIED = {
     "recipes/patches/holidays-0.109/0001-read-translations-through-the-package-loader.patch": (
         "the translations' catalogues read through the package's loader when its locale folder"
         " is not on disk"
+    ),
+    "recipes/patches/python_calamine-0.10.0/0001-the-library-is-also-an-rlib.patch": (
+        "the library is declared an rlib as well as a cdylib, and no code changes"
     ),
 }
 # tqdm is MPL-2.0 AND MIT, and the zip ships it as bytecode, MPL-2.0's Executable Form:
@@ -1199,7 +1204,7 @@ ORJSON_CRATES = (
     ("bytecount", "0.6.9", "LICENSE.MIT"),
     ("itoap", "1.0.1", "LICENSE"),
     ("jiff-core", "0.1.1", "LICENSE-MIT"),
-    ("libc", "0.2.190", "LICENSE-MIT"),
+    ("libc", "0.2.191", "LICENSE-MIT"),
     ("once_cell", "1.21.4", "LICENSE-MIT"),
     ("pyo3-ffi", "0.30.1", "LICENSE-MIT"),
     ("simdutf8", "0.1.5", "LICENSE-MIT"),
@@ -1216,7 +1221,7 @@ PYDANTIC_CORE_CRATES = (
     ("arrayvec", "0.7.8", "LICENSE-MIT"),
     ("base64", "0.23.1", "LICENSE-MIT"),
     ("bitvec", "1.0.1", "LICENSE.txt"),
-    ("cfg-if", "1.0.0", "LICENSE-MIT"),
+    ("cfg-if", "1.0.5", "LICENSE-MIT"),
     ("equivalent", "1.0.3", "LICENSE-MIT"),
     ("foldhash", "0.2.0", "LICENSE"),
     ("form_urlencoded", "1.2.3", "LICENSE-MIT"),
@@ -1234,7 +1239,7 @@ PYDANTIC_CORE_CRATES = (
     ("icu_provider", "1.5.0", "LICENSE"),
     ("idna", "1.1.0", "LICENSE-MIT"),
     ("idna_adapter", "1.2.0", "LICENSE-MIT"),
-    ("indexmap", "2.14.0", "LICENSE-MIT"),
+    ("indexmap", "2.14.2", "LICENSE-MIT"),
     ("itoa", "1.0.11", "LICENSE-MIT"),
     ("jiter", "0.18.0", "LICENSE"),
     ("lexical-parse-float", "1.0.6", "LICENSE-MIT"),
@@ -1242,7 +1247,7 @@ PYDANTIC_CORE_CRATES = (
     ("lexical-util", "1.0.7", "LICENSE-MIT"),
     ("litemap", "0.7.3", "LICENSE"),
     ("lru", "0.18.5", "LICENSE"),
-    ("memchr", "2.7.4", "LICENSE-MIT"),
+    ("memchr", "2.8.3", "LICENSE-MIT"),
     ("num-bigint", "0.4.6", "LICENSE-MIT"),
     ("num-integer", "0.1.46", "LICENSE-MIT"),
     ("num-traits", "0.2.19", "LICENSE-MIT"),
@@ -1350,6 +1355,40 @@ def holder_text(d: Path, name: str, template: bytes, holder: bytes) -> bytes:
     return text.replace(template, holder)
 
 
+# The crates python-calamine links beyond the other tables', each with its licence file in its
+# pinned .crate: the MIT side where a crate offers a choice (byteorder's is Unlicense OR MIT);
+# encoding_rs's code is MIT and its index tables, derived from the WHATWG Encoding Standard's data,
+# BSD-3-Clause; Zlib for zlib-rs; Apache-2.0 alone for zopfli, with its contributors' list.
+# pyo3-file ships no licence file: it is offered under MIT among others, and its notice is SPDX's
+# MIT text with its manifest's author.
+CALAMINE_CRATES = (
+    ("atoi_simd", "0.18.1", "LICENSE-MIT"),
+    ("bumpalo", "3.20.3", "LICENSE-MIT"),
+    ("byteorder", "1.5.0", "LICENSE-MIT"),
+    ("calamine", "0.38.0", "LICENSE-MIT.md"),
+    ("chrono", "0.4.45", "LICENSE.txt"),
+    ("codepage", "0.1.3", "COPYRIGHT"),
+    ("codepage", "0.1.3", "LICENSE-MIT"),
+    ("crc32fast", "1.5.4", "LICENSE-MIT"),
+    ("debug_unsafe", "0.1.4", "LICENSE-MIT"),
+    ("encoding_rs", "0.8.44", "COPYRIGHT"),
+    ("encoding_rs", "0.8.44", "LICENSE-MIT"),
+    ("encoding_rs", "0.8.44", "LICENSE-WHATWG"),
+    ("fast-float2", "0.2.4", "LICENSE-MIT"),
+    ("flate2", "1.1.10", "LICENSE-MIT"),
+    ("getrandom", "0.4.3", "LICENSE-MIT"),
+    ("log", "0.4.35", "LICENSE-MIT"),
+    ("pyo3-file", "0.18.0", None),
+    ("quick-xml", "0.42.0", "LICENSE-MIT.md"),
+    ("scopeguard", "1.2.0", "LICENSE-MIT"),
+    ("simd-adler32", "0.3.10", "LICENSE.md"),
+    ("typed-path", "0.13.0", "LICENSE-MIT"),
+    ("zip", "9.2.2", "LICENSE"),
+    ("zlib-rs", "0.6.8", "LICENSE"),
+    ("zopfli", "0.8.4", "COPYING"),
+    ("zopfli", "0.8.4", "CONTRIBUTORS"),
+)
+CALAMINE_TOP = "python_calamine-0.10.0"
 # The standard library's own crates for wasm32-wasip1, read from rust-src's vendor folder (pinned
 # by rust-src's SHA-256). wasip1 ships no licence file: it is offered under MIT among others, and
 # its notice is SPDX's MIT text with the crate's repository named.
@@ -1479,9 +1518,39 @@ def rpds_py_parts(root: Path, b: Path, d: Path) -> list[tuple[str, bytes]]:
     return own + [(f"{n} {v} {m}", crate_file(d, n, v, m)) for n, v, m in RPDS_PY_CRATES]
 
 
+def calamine_parts(root: Path, b: Path, d: Path) -> list[tuple[str, bytes]]:
+    """python-calamine's own MIT licence and what its carried patch changes, then each crate it
+    links beyond the other tables'."""
+    parts = [
+        ("python-calamine LICENSE", (b / CALAMINE_TOP / "LICENSE").read_bytes()),
+        ("python-calamine, as this build compiles it", modified_notice(root, CALAMINE_TOP)),
+    ]
+    for name, version, member in CALAMINE_CRATES:
+        if member is not None:
+            parts.append((f"{name} {version} {member}", crate_file(d, name, version, member)))
+            continue
+        manifest = crate_file(d, name, version, "Cargo.toml").decode()
+        found = re.search(r"^authors = \[(.*)\]$", manifest, re.M)
+        if found is None:
+            raise SystemExit(f"{name}-{version}.crate: its Cargo.toml names no authors")
+        authors = ", ".join(re.findall(r'"([^"<]+?)\s*(?:<[^>]*>)?"', found[1]))
+        line = f"{name} {version}, by {authors}, which ships no licence file, under MIT:\n"
+        parts.append(
+            (f"{name} {version} (SPDX's MIT text)", line.encode() + pinned_bytes(d, SPDX_MIT))
+        )
+    return parts
+
+
 def crate_notice_errors(b: Path) -> list[str]:
     """The notice tables against step 52's build graph: one name each way."""
-    tables = ORJSON_CRATES + PYO3_CRATES + PYDANTIC_CORE_CRATES + RPDS_PY_CRATES + STD_CRATES
+    tables = (
+        ORJSON_CRATES
+        + PYO3_CRATES
+        + PYDANTIC_CORE_CRATES
+        + RPDS_PY_CRATES
+        + CALAMINE_CRATES
+        + STD_CRATES
+    )
     ours = {(n, v) for n, v, _ in tables}
     graph = linked_crates(b)
     out = [f"{n} {v} is linked and has no notice" for n, v in sorted(graph - ours)]
@@ -1862,6 +1931,7 @@ def main() -> None:
         "pyo3": [(f"{n} {v} {m}", crate_file(d, n, v, m)) for n, v, m in PYO3_CRATES],
         "pydantic-core": pydantic_core_parts(b, d),
         "rpds-py": rpds_py_parts(root, b, d),
+        "python-calamine": calamine_parts(root, b, d),
         "wasi-libc": [(name, pinned_bytes(d, name)) for name in WASI_LIBC],
         "llvm-runtimes": [(name, pinned_bytes(d, name)) for name in LLVM],
     }

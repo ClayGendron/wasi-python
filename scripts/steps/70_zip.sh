@@ -136,6 +136,8 @@ done
 [ -f "$B/pydantic_core-2.50.4/python/pydantic_core/__init__.py" ] || die "build/pydantic_core-2.50.4 is missing: run step 52"
 # rpds-py's PKG-INFO, from the tree step 52 unpacked; its compiled module is in the binary too
 [ -f "$B/rpds_py-2026.9.1/PKG-INFO" ] || die "build/rpds_py-2026.9.1 is missing: run step 52"
+# python-calamine's Python package, as its wheel lays it out: its compiled module is in the binary too
+[ -f "$B/python_calamine-0.10.0/python/python_calamine/__init__.py" ] || die "build/python_calamine-0.10.0 is missing: run step 52"
 BACKENDS="__init__.py,registry.py,_backend_pdf_ps.py,backend_mixed.py,backend_agg.py,backend_pdf.py"
 BACKENDS="$BACKENDS,backend_ps.py,backend_svg.py,backend_pgf.py,backend_template.py"
 # The build-Python CPython's driver built, found as scripts/python-wasi-cross finds it: its
@@ -240,6 +242,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --tree "$B/statsmodels-install" \
   --tree "$B/orjson-3.13.0/pysrc" \
   --tree "$B/pydantic_core-2.50.4/python" \
+  --tree "$B/python_calamine-0.10.0/python" \
   --wheel "$(pinned python_dateutil-2.9.0.post0-py2.py3-none-any.whl)" \
   --wheel "$(pinned tzdata-2026.6-py2.py3-none-any.whl)" \
   --wheel "$(pinned six-1.17.0-py2.py3-none-any.whl)" \
@@ -336,6 +339,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --metadata "$B/rpds_py-2026.9.1/PKG-INFO=rpds" \
   --metadata "$B/fpdf2-2.9.0/PKG-INFO=fpdf" \
   --entry-points "$B/fpdf2-2.9.0/PKG-INFO" "$B/fpdf2-2.9.0/fpdf2.egg-info/entry_points.txt" \
+  --metadata "$B/python_calamine-0.10.0/PKG-INFO=python_calamine" \
   --keep "matplotlib/backends=$BACKENDS" \
   --drop matplotlib/testing \
   --drop matplotlib/sphinxext \
