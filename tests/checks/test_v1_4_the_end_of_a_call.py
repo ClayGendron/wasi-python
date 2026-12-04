@@ -800,8 +800,11 @@ def test_a_sessions_shutdown_ends_as_native(guest_turns, which) -> None:
 
 # Teardown's fuel on a bare call, each binary: 19.8 M and 33.8 M measured at the first build, with
 # the zip's directory kept past teardown; 23.3 M and 40.1 M with the directory kept and every free
-# made, 39.1 M and 53.3 M before either.
-TEARDOWN_FUEL = {"plain": 22_000_000, "snapshot": 36_000_000}
+# made, 39.1 M and 53.3 M before either. The snapshot's teardown still grows with the directory it
+# keeps, which it reads whole when it is built, by about 370 to 570 fuel an entry: 35.65 M at
+# 12,489 entries, and 36.25 M once segno, python-barcode, icalendar and holidays added 1,239
+# members. The plain binary reads only the folders a start needs, so its teardown does not grow.
+TEARDOWN_FUEL = {"plain": 22_000_000, "snapshot": 38_000_000}
 
 
 @pytest.mark.parametrize("which", WHICH)
