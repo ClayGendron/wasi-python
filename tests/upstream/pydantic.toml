@@ -107,7 +107,7 @@ id = "no-asyncio-loop"
 group = "pydantic-smoke"
 outcome = "failed"
 match = "\\[Errno 58\\] Not supported|unraisable exception warnings|Exception ignored while calling deallocator"
-reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README); the two async tests fail, and two synchronous ones carry the report, test_json_schema and test_validate_call_with_pep_695_syntax since packages joined the set and moved where the collector runs"
+reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README); the two async tests fail, and two synchronous ones carry the report, test_json_schema and test_validate_call_with_pep_695_syntax since packages joined the set; what moved it is not isolated"
 closes_with = "docs/reference/limitations.md"
 
 [[expected]]

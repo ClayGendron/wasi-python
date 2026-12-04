@@ -1213,13 +1213,26 @@ RPDS_PY_CRATES = (
 RPDS_PY_TOP = "rpds_py-2026.9.1"
 # The JSON Schema metaschemas jsonschema-specifications carries are the JSON Schema
 # specification's, under BSD-3-Clause, whose text its wheel does not carry; SPDX's text, from the
-# same commit as the other texts, after a line naming the holder.
+# same commit as the other texts, after a line naming the holder. SPDX's text opens with a template
+# copyright line, which names the holder here in place of its placeholders.
 BSD_3_TEXT = "spdx-31ba1a50-BSD-3-Clause.txt"
 METASCHEMAS_HOLDER = (
     "jsonschema-specifications ships the JSON Schema metaschemas (jsonschema_specifications/"
     "schemas/), which are the JSON Schema specification's, Copyright the JSON Schema "
     "Specification Authors, under BSD-3-Clause:\n"
 )
+METASCHEMAS_TEMPLATE_LINE = b"Copyright (c) <year> <owner>."
+METASCHEMAS_COPYRIGHT_LINE = b"Copyright (c) the JSON Schema Specification Authors."
+
+
+def metaschemas_bsd_3_text(d: Path) -> bytes:
+    """SPDX's BSD-3-Clause text with its template copyright line naming the metaschemas' holder."""
+    text = pinned_bytes(d, BSD_3_TEXT)
+    if text.count(METASCHEMAS_TEMPLATE_LINE) != 1:
+        raise SystemExit(f"downloads/{BSD_3_TEXT} has no single template copyright line")
+    return text.replace(METASCHEMAS_TEMPLATE_LINE, METASCHEMAS_COPYRIGHT_LINE)
+
+
 # The standard library's own crates for wasm32-wasip1, read from rust-src's vendor folder (pinned
 # by rust-src's SHA-256). wasip1 ships no licence file: it is offered under MIT among others, and
 # its notice is SPDX's MIT text with the crate's repository named.
@@ -1677,7 +1690,7 @@ def main() -> None:
     licences["jsonschema-specifications"].append(
         (
             f"the JSON Schema metaschemas (SPDX's {BSD_3_TEXT})",
-            METASCHEMAS_HOLDER.encode() + pinned_bytes(d, BSD_3_TEXT),
+            METASCHEMAS_HOLDER.encode() + metaschemas_bsd_3_text(d),
         )
     )
     for component, parts in licences.items():

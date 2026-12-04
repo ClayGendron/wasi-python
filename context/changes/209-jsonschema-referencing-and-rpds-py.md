@@ -87,7 +87,7 @@ new = [
 ]
 changed = ["tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pydantic-smoke-no-asyncio-loop]"]
 [claim.judge]
-"tests/upstream/expected/pydantic-smoke/no-asyncio-loop.txt" = "test_item_method and test_field_that_is_being_validated_is_excluded_from_validator_values leave, test_json_schema and test_validate_call_with_pep_695_syntax join: the failed loop's report lands on the test the collector next runs during, and adding packages to the set moved it; seen on linux and windows in run 47387619546, on linux by node id, and in 212's run 47405860286"
+"tests/upstream/expected/pydantic-smoke/no-asyncio-loop.txt" = "test_item_method and test_field_that_is_being_validated_is_excluded_from_validator_values leave, test_json_schema and test_validate_call_with_pep_695_syntax join: the failed loop's report lands on the test the collector next runs during, and it moved when packages joined the set, on this branch and on 212's; the mechanism is not isolated (INFERRED); seen on linux and windows in run 47387619546, on linux by node id, and in 212's run 47405860286"
 "tests/upstream/expected/jsonschema-smoke/package-in-zip.txt" = "test_import_cli compares a warning's filename, importlib's `.py` as its bytecode names it, with importlib.__file__, its `.pyc` in the zip; seen in the guest on the pull request's set"
 "tests/upstream/expected/jsonschema-specifications-smoke/package-in-zip.txt" = "test_it_copes_with_dotfiles touches a .DS_Store beside the metaschemas, in the read-only zip, which answers EPERM; seen in the guest on the pull request's set"
 "tests/upstream/jsonschema.toml" = "a package-in-zip class in the smoke group, for test_import_cli"
