@@ -7,7 +7,7 @@ This page says what the `wasi-python` wheel runs on, which names are public, and
 | | supported |
 |---|---|
 | Host Python | 3.11 or later. |
-| WebAssembly engine | wasmtime-py 51 (`wasmtime>=51,<52`), installed with the wheel. |
+| WebAssembly engine | wasmtime-py 51 (`wasmtime>=51,<52`), installed with the wheel. Another wasmtime-py, or one whose version cannot be read, runs with one `RuntimeWarning` per process. |
 | Host systems | macOS, Linux and Windows. The release is tested on all three. |
 | Guest Python | CPython 3.15.2, for `wasm32-wasip1`. |
 
@@ -19,7 +19,7 @@ On Linux, install `faulthandler` and any crash reporter before your first call. 
 
 The artifact set runs on any engine that supports WebAssembly's exception-handling proposal in its standard form (`exnref`, part of WebAssembly 3.0), plus multi-value and reference types (WebAssembly 2.0). Exception handling is what makes C++ exceptions work, and matplotlib needs them. An engine without it cannot load the binaries.
 
-The project runs only wasmtime 51 itself (`wasmtime>=51,<52`). The list of other engines that run the binaries, and those that do not, is on [Embed from other languages](../how-to/embed-from-other-languages.md).
+The project runs only wasmtime 51 itself (`wasmtime>=51,<52`). `run` takes whatever wasmtime-py is installed, and names one outside that range, or one whose version cannot be read, in one `RuntimeWarning` per process; see [Install without wasmtime-py](../get-started/install.md#install-without-wasmtime-py). The list of other engines that run the binaries, and those that do not, is on [Embed from other languages](../how-to/embed-from-other-languages.md).
 
 An older alpha, `0.1.0a1`, built on CPython 3.14.8, runs on hosts without exception handling: use the `v0.1.0a1` release's assets. On it a C++ `throw` ends the guest, it has no matplotlib, and the promises on this page do not cover it.
 

@@ -845,6 +845,60 @@ def test_a_wasmtime_that_cannot_load_is_named(error) -> None:
     assert "wasmtime>=51,<52" in got[2], got
 
 
+@pytest.mark.parametrize("installed", ["50.0.1", "52.0.0"])
+def test_a_wasmtime_outside_the_pin_is_named(installed, tmp_path) -> None:
+    """A wasmtime-py whose recorded version is outside the pin, as after an install that skipped
+    the resolver, is named once per process in a `RuntimeWarning` an embedder can filter, and
+    the call runs on. The stand-in is a distribution record holding only its metadata, first on
+    `sys.path` in a child process, so the real wasmtime-py loads and reads as `installed`. The
+    child points at an empty artifact folder, so each call ends at `ArtifactsMissing`, after the
+    engine has loaded."""
+    record = tmp_path / "standin" / f"wasmtime-{installed}.dist-info"
+    record.mkdir(parents=True)
+    (record / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: wasmtime\nVersion: {installed}\n", encoding="utf-8"
+    )
+    (tmp_path / "empty").mkdir()
+    env = {**os.environ, "WASI_PYTHON_ARTIFACTS": str(tmp_path / "empty")}
+    quiet = (
+        "warnings.filterwarnings('ignore', message='wasi_python: wasmtime-py', "
+        "category=RuntimeWarning)\n"
+    )
+    seen = []
+    for filtered in (False, True):
+        code = (
+            "import importlib.metadata, json, sys, warnings\n"
+            f"sys.path.insert(0, {str(paths.REPO / 'src')!r})\n"
+            f"sys.path.insert(0, {str(tmp_path / 'standin')!r})\n"
+            "import wasi_python\n"
+            "calls = []\n"
+            "with warnings.catch_warnings(record=True) as got:\n"
+            "    warnings.simplefilter('always')\n"
+            + ("    " + quiet if filtered else "")
+            + "    for _ in range(2):\n"
+            "        try:\n"
+            "            wasi_python.run(['-c', 'pass'])\n"
+            "            calls.append('returned')\n"
+            "        except wasi_python.ArtifactsMissing:\n"
+            "            calls.append('ArtifactsMissing')\n"
+            "print(json.dumps({'version': importlib.metadata.version('wasmtime'), 'calls': calls,"
+            " 'warnings': [[w.category.__name__, str(w.message)] for w in got]}))\n"
+        )
+        out = subprocess.run(
+            [sys.executable, "-I", "-c", code], capture_output=True, text=True, env=env
+        )
+        assert out.returncode == 0, out.stderr
+        seen.append(json.loads(out.stdout))
+    named, quietened = seen
+    assert named["version"] == installed, named
+    assert named["calls"] == ["ArtifactsMissing", "ArtifactsMissing"], named
+    assert len(named["warnings"]) == 1, named
+    category, text = named["warnings"][0]
+    assert category == "RuntimeWarning" and text.startswith("wasi_python: wasmtime-py"), text
+    assert installed in text and "wasmtime>=51,<52" in text, text
+    assert quietened["calls"] == named["calls"] and quietened["warnings"] == [], quietened
+
+
 def test_a_failed_instantiation_reports_no_fuel(guest_workdir) -> None:
     """A memory cap below the module's own minimum fails instantiation: the call traps and
     reports 0 instructions, never the unmetered budget instantiation ran on."""
