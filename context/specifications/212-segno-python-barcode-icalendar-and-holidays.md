@@ -1,7 +1,7 @@
 # 212: segno, python-barcode, icalendar and holidays
 
-- **Status:** drafted 2026-12-04; asked for by the owner 2026-12-04 (`../decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages": "segno + qrcode-artistic", python-barcode, icalendar and holidays, each licence approved by the choice; of QR codes, "This is a simple task that office people need to get done regularly"). The owner chose holidays **0.109**, not 0.110, on 2026-12-04, because 0.110 needs python-dateutil 4 and the set pins 2.9.0.post0 (the orchestrating session's brief; it answers that entry's last line, and is recorded in `../decisions.md` before the build). Not yet reviewed: it changes the artifact set and the build recipe and carries one patch, so it is reviewed before it is built (constitution §5.6). The owner's choices 1 and 2 below each carry a default this specification builds on.
-- **The owner's choices:** two, each written below with its default first: 1, icalendar's table from Unicode's CLDR; 2, holidays' Thai calendar code, adapted from a PHP implementation that states no terms.
+- **Status:** drafted 2026-12-04; asked for by the owner 2026-12-04 (`../decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages": "segno + qrcode-artistic", python-barcode, icalendar and holidays, each licence approved by the choice; of QR codes, "This is a simple task that office people need to get done regularly"). The owner chose holidays **0.109**, not 0.110, on 2026-12-04, because 0.110 needs python-dateutil 4 and the set pins 2.9.0.post0 (`../decisions.md`, the 0.1.7 section, "Asked later the same day": "holidays 0.109"; recorded on 203's branch, which lands first). The owner's choices are answered (2026-12-04, by AskUserQuestion, the same entry), the carried patch of Decision 5 among them, and the specification awaits its pre-build review: it changes the artifact set and the build recipe and carries one patch, so it is reviewed before it is built (constitution §5.6).
+- **The owner's choices:** three, all answered 2026-12-04 and written below as recorded: 1, icalendar's table from Unicode's CLDR, approved; 2, holidays' Thai calendar code, adapted from a PHP implementation that states no terms, approved; 3, holidays' carried patch, approved.
 - **Date:** 2026-12-04
 - **Owner:** Clay Gendron
 - **Kind:** **build-class** (the zip's bytes and members, `MANIFEST`'s package lines, five pins and their test sources in `downloads/SHA256SUMS`, the licence notices, one carried patch, `recipes/snapshot-packages.txt`), **a judge change** (five families, four golden jobs, two guest checks, the oracle's pins and environment, `SMOKE_TOTAL_BOUND`). Not structural: nothing under `src/` changes, and the guest's imports and exports do not change.
@@ -86,8 +86,8 @@ Rejected: an inner archive under `holidays/locale` that the runner extracts and 
 
 `scripts/assemble_artifacts.py`'s `PACKAGES` and `WHEELS` gain the five; each notice is its wheel's licence files, or holidays' sdist's `LICENSE` and `CONTRIBUTORS`. Decision 6's pattern of 191 over every file packed (EXECUTED in scratch) finds, beyond the licences the owner approved by choosing the packages:
 
-- icalendar: the CLDR table of Decision 4 (Unicode-3.0, INFERRED from CLDR's licence; the owner's choice 1). Its text is pinned from `unicode-org/cldr` at the commit the file names.
-- holidays: `calendars/thai.py:96`, "based on Ninenik Narkdee's PHP implementation", a blog article that states no terms (READ; the owner's choice 2). The rest of the pattern's hits are references to sources of dates, facts, named in the sweep's notes.
+- icalendar: the CLDR table of Decision 4 (Unicode-3.0, INFERRED from CLDR's licence; approved by the owner's answer to the choice 1). Its text is pinned from `unicode-org/cldr` at the commit the file names.
+- holidays: `calendars/thai.py:96`, "based on Ninenik Narkdee's PHP implementation", a blog article that states no terms (READ; approved under holidays' MIT notice by the owner's answer to the choice 2). The rest of the pattern's hits are references to sources of dates, facts, named in the sweep's notes.
 - segno, qrcode-artistic and python-barcode: their own copyright lines only.
 
 The builder repeats the sweep on the staged trees and asks again for any notice beyond this list (§4.12).
@@ -117,7 +117,7 @@ Each package gets `tests/upstream/<name>.toml` and `.ini`, a smoke group in the 
 | icalendar | sdist, `src/icalendar/tests`, staged as xarray's `xarray/tests` are (`stage_folders`, `package_inits`) | 346 files, 1,266 tests | hypothesis (in the kit), pytz (in the zip) | `examples-beside-the-package` (tests that call `example()`); `test_cli_tool.py` if it runs a process |
 | holidays | tag `vacanza/holidays` `v0.109`, a lightweight tag at `28162f79f01d58d56f7bf0b8b9c13a4229f80ea1` | 319 files, 4.9 MB, 6,119 test functions (unittest) | polib for `test_l10n.py`, which reads the tag's `.po` files | `no-processes` (`test_utils.py`'s `ProcessPoolExecutor`); `tests/scripts/` not selected (the repository's scripts) |
 
-The tags of the others, for the record (EXECUTED): segno `1.6.6` peels to `9b67a3f2`, qrcode-artistic `3.0.2` to `d4f53350`, python-barcode `v0.16.1` to `cf58852b`, icalendar `v7.3.2` is `3451fdb2`. holidays' archive is pinned by SHA-256 at the first fetch, as plotly's is.
+The tags of the others, for the record (EXECUTED): segno `1.6.6` peels to `9b67a3f2`, qrcode-artistic `3.0.2` to `d4f53350`, python-barcode `v0.16.1` to `cf58852b`, icalendar `v7.3.2` is `3451fdb2`. holidays' tag archive is fetched by the build in CI by its pinned URL and SHA-256 (recorded at the first fetch), as 191's and plotly's are. Its test folder was read here through a shallow sparse `git clone`, as research data only; the build does not use that route.
 
 holidays' localized tests (`tests/common.py:602-641`, `assertLocalizedHolidays` with `language=`) are the suite's own measure of the patch: on an unpatched tree each raises `FileNotFoundError` (INFERRED, Decision 5).
 
@@ -162,7 +162,7 @@ In: Decisions 1 to 9 in the four pull requests of Design. Out: holidays 0.110 an
 
 ## Acceptance criteria
 
-1. The owner's choice of holidays 0.109 and the answers to the choices 1 and 2 are recorded in `../decisions.md`, and constitution §4.12 names the five licences with their notices, before the first pull request is built. Each pull request's landing notes carry the builder's sweep (191's pattern), and any notice beyond Decision 6 is asked first.
+1. The owner's choice of holidays 0.109 and the answers to the choices 1 to 3 are in `../decisions.md` (recorded 2026-12-04 on 203's branch, which lands first); constitution §4.12 is amended to name the five licences with their notices as a step of each build, in its pull request. Each pull request's landing notes carry the builder's sweep (191's pattern), and any notice beyond Decision 6 is asked first.
 2. Every pin's SHA-256 matches PyPI's or, for the tag archive and a notice file, the bytes recorded at its first fetch (EXECUTED).
 3. The zip's names differ from the base set's by exactly the computed additions: no top-level `docs`, nothing under `barcode/fonts` or `icalendar/tests`; holidays' tree is its sdist plus its patch (the build shard).
 4. The four golden jobs match native (`tests/jobs/regen.py --check`, and their checks in the guest), the qr_codes job's logo among them.
@@ -173,12 +173,11 @@ In: Decisions 1 to 9 in the four pull requests of Design. Out: holidays 0.110 an
 
 ## The owner's choices
 
-1. **icalendar's CLDR table (§4.12).** `timezone/windows_to_olson.py` is data from Unicode's CLDR (Decision 4). The owner approved "Unicode's data terms" for matplotlib (2026-10-17) and Unicode-3.0 for pydantic-core's ICU4X crates and Rust's Unicode tables (2026-11-14 and 15).
-   - **A, recommended:** those approvals cover it; icalendar's notice carries CLDR's licence text, pinned at the commit the file names. icalendar then reads a Windows `TZID` as natively.
-   - **B:** leave icalendar out of 0.1.7. Removing the table by a patch would break reading Outlook's calendars, which name Windows zones, so it is not offered.
-2. **holidays' Thai lunisolar code (§4.12).** `calendars/thai.py:96` says the code "is based on Ninenik Narkdee's PHP implementation", a public article that states no terms (Decision 6). `holidays.calendars` imports it at import, so it cannot be dropped.
-   - **A, recommended:** approve it under holidays' MIT notice, with the line naming its source carried in that notice, as the owner approved Pygments' terminal colour routines adapted from xterm256-conv on 2026-11-15.
-   - **B:** leave holidays out of 0.1.7.
+All three were asked on 2026-12-04 by AskUserQuestion, and the owner approved each (`../decisions.md`, the 0.1.7 section, "Asked later the same day": "The packages' licences" and "Three carried patches"). The build follows all three answers.
+
+1. **icalendar's CLDR table (§4.12).** **Answered 2026-12-04: approved**, recorded as "icalendar's CLDR Windows-to-IANA table (Unicode-3.0)". `timezone/windows_to_olson.py` is data from Unicode's CLDR (Decision 4); icalendar's notice carries CLDR's licence text, pinned at the commit the file names, and icalendar reads a Windows `TZID` as natively. The alternative offered, leaving icalendar out of 0.1.7, is not taken.
+2. **holidays' Thai lunisolar code (§4.12).** **Answered 2026-12-04: approved**, recorded as "holidays' Thai calendar code under holidays' MIT notice". `calendars/thai.py:96` says the code "is based on Ninenik Narkdee's PHP implementation", a public article that states no terms (Decision 6); holidays' notice carries that line, as Pygments' xterm256-conv line was carried on 2026-11-15. The alternative offered, leaving holidays out of 0.1.7, is not taken.
+3. **holidays' carried patch (§4.1).** **Answered 2026-12-04: approved**, recorded as "Approve all three", the third being "holidays reading its `.mo` files through `importlib.resources` inside the zip". Decision 5's patch is recorded under `recipes/patches/holidays-0.109/`, hashed in `MANIFEST`, named in the changelog, with its upstream pull request drafted under `../upstream/patches/holidays-0.109/` for the owner to send.
 
 ## Landing notes
 
