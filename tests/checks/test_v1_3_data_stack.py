@@ -487,6 +487,7 @@ DISTRIBUTIONS = (
     "folium",
     "fonttools",
     "formulaic",
+    "holidays",
     "html5lib",
     "icalendar",
     "imageio",

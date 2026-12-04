@@ -1,0 +1,135 @@
+diff --git a/holidays/holiday_base.py b/holidays/holiday_base.py
+index 313bf7b..63e4b80 100644
+--- a/holidays/holiday_base.py
++++ b/holidays/holiday_base.py
+@@ -14,13 +14,18 @@ __all__ = ("DateLike", "HolidayBase", "HolidaySum")
+ 
+ import contextlib
+ import copy
++import io
++import locale
++import os
+ import warnings
+ from bisect import bisect_left, bisect_right
+ from calendar import isleap
+ from collections.abc import Iterable
+ from datetime import UTC, date, datetime, timedelta
++from errno import ENOENT
+ from functools import cached_property
+-from gettext import gettext, translation
++from gettext import GNUTranslations, NullTranslations, gettext, translation
++from importlib.resources import files
+ from pathlib import Path
+ from typing import Any, Literal, Union, cast
+ 
+@@ -56,6 +61,81 @@ SubstitutedHoliday = (
+ )
+ YearArg = int | Iterable[int]
+ 
++# The catalogues read through the package's loader, parsed once each, by resource path.
++_PACKAGE_CATALOGUES: dict[str, GNUTranslations] = {}
++
++
++def _expand_language(language: str) -> list[str]:
++    """The locale names gettext tries for a language, most specific first: its normalized form
++    with every combination of its territory, codeset and modifier, as `gettext.find` expands it."""
++    rest, at, modifier = locale.normalize(language).partition("@")
++    rest, dot, codeset = rest.partition(".")
++    base, underscore, territory = rest.partition("_")
++    parts = ((underscore + territory, 2), (dot + codeset, 1), (at + modifier, 4))
++    mask = sum(bit for text, bit in parts if text)
++    return [
++        base + "".join(text for text, bit in parts if i & bit)
++        for i in range(mask, -1, -1)
++        if not i & ~mask
++    ]
++
++
++def _package_translation(
++    domain: str, languages: list[str] | None, fallback: bool
++) -> NullTranslations:
++    """`gettext.translation` for the package's own locale folder, read through the package's
++    loader, so the catalogues are found when the package is imported from a zip, where `find`'s
++    path checks fail. It tries the same names in the same order, chains every catalogue found,
++    and caches and copies them as `translation` does."""
++    if languages is None:
++        languages = []
++        for name in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
++            if value := os.environ.get(name):
++                languages = value.split(":")
++                break
++        if "C" not in languages:
++            languages.append("C")
++    names: list[str] = []
++    for language in languages:
++        for name in _expand_language(language):
++            if name not in names:
++                names.append(name)
++    folder = files("holidays").joinpath("locale")
++    result = None
++    for name in names:
++        if name == "C":
++            break
++        path = f"{name}/LC_MESSAGES/{domain}.mo"
++        catalogue = _PACKAGE_CATALOGUES.get(path)
++        if catalogue is None:
++            resource = folder.joinpath(*path.split("/"))
++            if not resource.is_file():
++                continue
++            catalogue = _PACKAGE_CATALOGUES.setdefault(
++                path, GNUTranslations(io.BytesIO(resource.read_bytes()))
++            )
++        catalogue = copy.copy(catalogue)
++        if result is None:
++            result = catalogue
++        else:
++            result.add_fallback(catalogue)
++    if result is None:
++        if fallback:
++            return NullTranslations()
++        raise FileNotFoundError(ENOENT, "No translation file found for domain", domain)
++    return result
++
++
++def _translation(domain: str, languages: list[str] | None, fallback: bool) -> NullTranslations:
++    """The domain's translations from the package's locale folder: through `gettext` when the
++    folder is on disk, else through the package's loader."""
++    locale_directory = Path(__file__).with_name("locale")
++    if locale_directory.is_dir():
++        return translation(
++            domain, fallback=fallback, languages=languages, localedir=str(locale_directory)
++        )
++    return _package_translation(domain, languages, fallback)
++
+ 
+ class HolidayBase(dict[date, str]):
+     """Represent a dictionary-like collection of holidays for a specific country or region.
+@@ -754,24 +834,17 @@ class HolidayBase(dict[date, str]):
+         if self._entity_code is not None:
+             fallback = self.language not in supported_languages
+             languages = [self.language] if self.language in supported_languages else None
+-            locale_directory = str(Path(__file__).with_name("locale"))
+ 
+             # Add entity native content translations.
+-            entity_translation = translation(
+-                self._entity_code,
+-                fallback=fallback,
+-                languages=languages,
+-                localedir=locale_directory,
+-            )
++            entity_translation = _translation(self._entity_code, languages, fallback)
+             # Add a fallback if entity has parent translations.
+             if parent_entity := self.parent_entity:
+                 entity_translation.add_fallback(
+-                    translation(
++                    _translation(
+                         getattr(parent_entity, "country", None)
+                         or getattr(parent_entity, "market", None),  # type: ignore[arg-type]
+-                        fallback=fallback,
+-                        languages=languages,
+-                        localedir=locale_directory,
++                        languages,
++                        fallback,
+                     )
+                 )
+             self.tr = entity_translation.gettext

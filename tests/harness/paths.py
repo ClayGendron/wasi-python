@@ -239,11 +239,12 @@ LICENCE_COMPONENTS = (
     "jsonschema-specifications",
     "jsonschema",
     # segno, qrcode-artistic and python-barcode, each its wheel's licence; icalendar, with its
-    # CLDR table's terms
+    # CLDR table's terms; holidays, from its sdist's tree
     "segno",
     "qrcode-artistic",
     "python-barcode",
     "icalendar",
+    "holidays",
 )
 # SQLite's package line is named as its pin names it (sqlite-autoconf 3540100 is SQLite 3.54.1).
 PACKAGES = (
@@ -356,6 +357,7 @@ PACKAGES = (
     "qrcode-artistic",
     "python-barcode",
     "icalendar",
+    "holidays",
 )
 
 # What the snapshot pre-imports (recipes/reactor_main.c, PREIMPORT): the stdlib's bootstrap, no

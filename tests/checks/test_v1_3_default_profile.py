@@ -212,6 +212,15 @@ def test_calendars_job_matches_native(guest) -> None:
 
 
 @pytest.mark.slow
+def test_public_holidays_job_matches_native(guest) -> None:
+    """holidays lists the holidays of the United States, Bavaria in three languages, Ukraine in
+    two, Thailand, Saudi Arabia and China from their own calendars, and the New York Stock
+    Exchange; finds them by name and date; feeds pandas' business days; and writes them as
+    iCalendar, as natively."""
+    _job(guest, "public_holidays")
+
+
+@pytest.mark.slow
 def test_labelled_arrays_job_matches_native(guest) -> None:
     """xarray aligns two arrays on their labels, groups, rolls, resamples and interpolates through
     scipy, round-trips a DataFrame and netCDF3 bytes, and draws its HTML view from the package's
@@ -383,6 +392,32 @@ def test_barcode_names_what_the_set_lacks(guest, which) -> None:
         "fonts": False,
         "text": ["ImportError", True],
         "png": ["PNG", "RGB", True],
+    }
+
+
+HOLIDAYS_LANGUAGES = """
+import json
+from datetime import date
+import holidays
+day = date(2026, 1, 1)
+names = {lang: holidays.DE(years=2026, language=lang).get(day) for lang in ("en_US", "uk", "th")}
+names["default"] = holidays.DE(years=2026).get(day)
+print(json.dumps(names, ensure_ascii=False))
+"""
+
+
+@BINARY
+def test_holidays_reads_its_translations_from_the_zip(guest, which) -> None:
+    """holidays reads each language's catalogue from the zip, where its locale folder is not a
+    folder on disk: Germany's New Year's Day is named as natively in American English, Ukrainian
+    and Thai, and, with no language named, in the language the call's LANGUAGE gives."""
+    r = guest(which, ["-c", HOLIDAYS_LANGUAGES], env={"LANGUAGE": "uk"})
+    assert r.exit_code == 0, r.describe()
+    assert json.loads(r.text) == {
+        "en_US": "New Year's Day",
+        "uk": "Новий рік",
+        "th": "วันขึ้นปีใหม่",
+        "default": "Новий рік",
     }
 
 

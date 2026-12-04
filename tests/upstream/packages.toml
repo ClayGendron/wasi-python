@@ -586,3 +586,8 @@ kind = "suite"
 # its own suite from its test source, groups in tests/upstream/icalendar.toml: a smoke group in the
 # normal tier, the rest in the release tier
 kind = "suite"
+
+[package.holidays]
+kind = "later"
+reason = "its suite and its localized tests, from its release tag's archive (its sdist holds no tests), join the tiers once that archive is pinned by SHA-256; its golden job and the guest check of its translations run it until then"
+closes_with = "spec 213"

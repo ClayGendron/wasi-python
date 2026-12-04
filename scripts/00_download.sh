@@ -467,6 +467,9 @@ get https://files.pythonhosted.org/packages/10/62/81f17a375319b3d0242a3b93dd2d30
 get https://files.pythonhosted.org/packages/b2/34/810885dca784b02e5ad0f71ced9c06ba5e9d33a6493bc886f7470ce82a39/python_barcode-0.16.1-py3-none-any.whl python_barcode-0.16.1-py3-none-any.whl
 # icalendar, its pure wheel: read and write .ics calendars; step 70 leaves out its tests
 get https://files.pythonhosted.org/packages/a5/f9/ececbb7618626dd6f70603d2b8d6faa39d7c81631b434fa242288ede4719/icalendar-7.3.2-py3-none-any.whl icalendar-7.3.2-py3-none-any.whl
+# holidays, from its sdist, which step 70 stages with its carried patch: public and market
+# holidays, their names translated
+get https://files.pythonhosted.org/packages/f3/34/5ed9d852606552e19ac76eb9966ce6b1f40f943ad22978fc0012b7d2ff58/holidays-0.109.tar.gz holidays-0.109.tar.gz
 
 # Licence notices of what wasi-sdk 34 links in (its tarball carries none), at the commits its VERSION
 # names (wasi-libc 2e6fb9d8, LLVM 895aa2c8, 23.1.0)

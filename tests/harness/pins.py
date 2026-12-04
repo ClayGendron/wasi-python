@@ -83,6 +83,8 @@ SOURCE_PATTERNS = {
     # folium and branca from their sdists, so each carried patch has a tree
     "folium": re.compile(r"folium-[\w.]+\.tar\.gz"),
     "branca": re.compile(r"branca-[\w.]+\.tar\.gz"),
+    # holidays from its sdist, so its carried patch has a tree
+    "holidays": re.compile(r"holidays-[\w.]+\.tar\.gz"),
     # orjson from its sdist, built by step 52 with its carried patch
     "orjson": re.compile(r"orjson-[\w.]+\.tar\.gz"),
     # pydantic-core from its sdist, built by step 52; the same tree is its suite's test source

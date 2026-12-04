@@ -320,6 +320,18 @@ wheels = [
 ]
 
 [[package]]
+name = "holidays"
+version = "0.109"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "python-dateutil" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f3/34/5ed9d852606552e19ac76eb9966ce6b1f40f943ad22978fc0012b7d2ff58/holidays-0.109.tar.gz", hash = "sha256:b1ebc71e8fdb62c7cbf043f781f19e2ea1c69c02ecff5c13dcfda4ebd1d3bb69", size = 1114391 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0c/91/59812b67d8f5082f6f5b658bb2b23cb99be93d572389950d43dfc5bbbfa9/holidays-0.109-py3-none-any.whl", hash = "sha256:7d39c910167116d41fa6aae18d5e72b4541700cdd37743d799c83db3419201b0", size = 1744125 },
+]
+
+[[package]]
 name = "html5lib"
 version = "1.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1466,6 +1478,7 @@ dependencies = [
     { name = "folium" },
     { name = "fonttools" },
     { name = "formulaic" },
+    { name = "holidays" },
     { name = "html5lib" },
     { name = "icalendar" },
     { name = "interface-meta" },
@@ -1553,6 +1566,7 @@ requires-dist = [
     { name = "folium", specifier = "==0.20.0" },
     { name = "fonttools", specifier = "==4.67.0" },
     { name = "formulaic", specifier = "==1.2.2" },
+    { name = "holidays", specifier = "==0.109" },
     { name = "html5lib", specifier = "==1.1" },
     { name = "icalendar", specifier = "==7.3.2" },
     { name = "interface-meta", specifier = "==2.0.1" },
