@@ -104,8 +104,6 @@ extend-exclude = [
     "scripts/bench_native_pandas.py",
     "scripts/openblas_make_void.py",
     "scripts/audit_openblas_void.py",
-    "scripts/assemble_artifacts.py",
-    "scripts/make_stdlib_zip.py",
     "build",
     "downloads",
     "context",

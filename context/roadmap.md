@@ -71,7 +71,19 @@ Follow-ups from spec 068's pre-build review (2026-10-18): **spec 072, a bound on
 
 Reserved (the owner, 2026-10-31, with pandas 3.1.0): scikit-learn's next release after 1.9.1 and statsmodels' next after 0.15.0, each moved by the next pin specification once it supports pandas 3.1. They close the classes `pandas-categories` of `scikit-learn-datasets` (27 openml tests: pandas 3.1.0's `read_csv(dtype="category")` infers numeric categories, which scikit-learn 1.9.1's ARFF parser passes to `re.search`) and `pandas-inplace-deprecated` of three statsmodels groups (14 tests: pandas 3.1.0's `Pandas4Warning` on the `inplace` keyword statsmodels 0.15.0 passes), the same natively; and xarray's next release after 2026.9.0 closes `xarray-r-rest`'s class `pandas-multiindex-sel` (1 test: pandas 3.1.0's `MultiIndex.get_loc` raises `KeyError` for a key longer than the index's depth where xarray's test expects its own error), the 42nd test the owner accepted on 2026-10-31 (spec 166's landing notes).
 
-Reserved (carried by the next build-class specification that edits a file under `scripts/`): `scripts/assemble_artifacts.py`'s two `F402` (the loop variable `line` at `:587` and `:601`, which shadows the imported module `line`, renamed `text`) and its format, and `scripts/make_stdlib_zip.py`'s `E501` and `I001`; both leave `[tool.ruff] extend-exclude`, so ruff reads every build script; build-class, since `MANIFEST` hashes each tracked file under `scripts/` as a `recipe` line and `SHA256SUMS` hashes `MANIFEST`, so the change rides a run that compares the three artifacts anyway.
+## 0.1.7: the url fix, the runtime's carried items and office packages
+
+Decided by the owner on 2026-12-04 (`decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages"). Every specification is built by a pull request into `dev` under the nine steps of `AGENTS.md`, in this order, cut from the bottom of the packages if the release slips.
+
+**The security fix first.** 203, url 2.5.9: `url` moves from 2.5.8 to 2.5.9 and `form_urlencoded` from 1.2.2 to 1.2.3, past pydantic-core's own lock, for GHSA-hrj5-67jp-wqp9; `SECURITY.md` says the flaw does not reach wasi-python. Build-class, reviewed before it is built.
+
+**The structure the runtime's items stand on.** 115's second half: a typed argument record for `_checked` and the docstrings that say "as for `run`" (structural, reviewed before it is built).
+
+**The runtime.** Each its own specification, numbered when drafted, from the roadmap's "Moved to 0.1.7": the trap an uncaught wasm exception ends a run with is named; the runner warns about a wasmtime-py outside its pin when it runs (with L14, the pin in `_engines._wasmtime`'s message read from one constant); the module cache's file name carries the engine's features; the output feed is claimed after the checks and a non-string `output_keep` raises `TypeError` (a judge change).
+
+**Packages,** in this order: jsonschema with referencing and rpds-py, and python-calamine, both on 0.1.5's Rust pipeline; altair (after jsonschema); fpdf2 (LGPL-3.0-only, approved); segno with qrcode-artistic; python-barcode; icalendar; holidays (its dateutil question to the owner first). Each runs its own suite in the release (spec 063), and the wheel's size is measured against PyPI's limit as each lands.
+
+**The release.** As 0.1.6's: a fresh agent's structural review and another's security review, the preparation pull request with `bump --to 0.1.7` and `date`, the release pull request from `dev` to `main`, and the owner moves `main` and tags `v0.1.7`.
 
 ## 0.1.6: wasmtime 51, a security release
 

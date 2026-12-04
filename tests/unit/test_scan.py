@@ -4886,6 +4886,55 @@ def test_the_umbrella_holds_no_version_above_the_packages_unless_named() -> None
     ]
 
 
+def _core_lock(**moved: str) -> str:
+    """pydantic-core's own lock as it names the raised crates, with `moved` replacing some."""
+    names = {
+        "syn": "2.0.82",
+        "portable-atomic": "1.6.0",
+        "url": "2.5.8",
+        "form_urlencoded": "1.2.2",
+    }
+    names.update(moved)
+    return _cargo_lock(*names.items())
+
+
+def test_an_advisory_raises_a_crate_above_its_packages_lock() -> None:
+    assert scan.ADVISORY_RAISED == {"url": "2.5.9", "form_urlencoded": "1.2.3"}
+    core = _cargo_lock(("url", "2.5.8"), ("form_urlencoded", "1.2.2"))
+    raised = _cargo_lock(*scan.ADVISORY_RAISED.items())
+    assert scan.package_version_errors(raised, {"pydantic-core": core}) == []
+    past = _cargo_lock(("url", "2.5.10"), ("form_urlencoded", "1.2.3"))
+    assert scan.package_version_errors(past, {"pydantic-core": core}) == [
+        "url: recipes/rust/Cargo.lock holds 2.5.10, not 2.5.9, "
+        "which it names above pydantic-core's 2.5.8"
+    ]
+    assert scan.raised_table_errors({"pydantic-core": _core_lock()}) == []
+
+
+def test_a_raised_entry_a_packages_lock_caught_up_with_is_refused() -> None:
+    caught_up = {"pydantic-core": _core_lock(url="2.5.9", syn="2.0.120")}
+    assert scan.raised_table_errors(caught_up) == [
+        "syn: pydantic-core's Cargo.lock names 2.0.120, so UMBRELLA_RAISED's 2.0.119 "
+        "raises nothing; remove the entry",
+        "url: pydantic-core's Cargo.lock names 2.5.9, so ADVISORY_RAISED's 2.5.9 "
+        "raises nothing; remove the entry",
+    ]
+
+
+def test_a_raised_entry_no_packages_lock_names_is_refused() -> None:
+    other_line = {"pydantic-core": _core_lock(form_urlencoded="2.0.0")}
+    assert scan.raised_table_errors(other_line) == [
+        "form_urlencoded: ADVISORY_RAISED raises it to 1.2.3, "
+        "but no package's Cargo.lock names it on that line"
+    ]
+
+
+def test_a_crate_raised_in_both_tables_is_refused() -> None:
+    locks = {"pydantic-core": _core_lock()}
+    both = scan.raised_table_errors(locks, umbrella={"url": "2.5.9"}, advisory={"url": "2.5.9"})
+    assert both[0] == "url: named in both UMBRELLA_RAISED and ADVISORY_RAISED"
+
+
 def test_the_umbrella_holds_one_pyo3_whatever_the_packages_locks_name() -> None:
     orjson = _cargo_lock(("pyo3-ffi", "0.29.3"), ("pyo3-build-config", "0.29.3"))
     ours = _cargo_lock(("pyo3-ffi", scan.PYO3_VERSION), ("pyo3-build-config", scan.PYO3_VERSION))
