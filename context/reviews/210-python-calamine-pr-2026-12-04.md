@@ -41,5 +41,45 @@ Outside this change: `docs/explanation/pinned-releases-and-patches.md:35` says 2
 4. Answered in writing: the value the judge takes is the `measured` field under the comment, Windows' 17,157,972,893; the parenthesis gives Linux's figure beside it. Rewording a judge file's comment would need a code commit and a second signing, so it waits for the file's next judge change, where the parenthesis will read "(linux's was …)".
 5. Fixed in cc87e6ad: `context/release-claims/210-python-calamine.toml` claims growth for `pydantic-core-r` and `pydantic-r`, and the landing notes name it; their figures follow the release-shape run.
 
+## Round 2
+
+- **Date:** 2026-12-04
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01ThzDESWo7u8nC7qrVzAFZb; not the author
+- **Reviewed:** `git diff 6764846c a3fe76c3` on `scratch/210-on-211`, the 211 stack's tip as base. Within it: the rebase (`80942d0f`) checked file by file against round 1's diff, where it differs only in the stack's counts and neighbours; RUSTSEC-2026-0628's second patch (`32063f3a`); and cfb's licence (`a3fe76c3`).
+- **Run:** none on this head. The calamine 0.39.0 module has not been compiled for `wasm32-wasip1`, nor run in a guest.
+- **Box:** 45 minutes. Done inside it.
+- **Re-ran (all EXECUTED):**
+  - Checks: `tests/lint` → 14 passed. The scan, artifact-rules, patches and pure-suites unit files at `-n 2` → 722 passed. `test_rules.py -m "not slow"` → 152 passed. `ruff check` and `ruff format --check` are clean.
+  - By node id, on the trees under `build/`: `test_the_rust_lock_keeps_the_packages_versions` and `test_source_tree_matches_its_tarball` for python-calamine and rpds-py → 3 passed. The tree check collects 49 trees, as `release.yml` expects.
+  - Counts: 159 crate pins in the script, in `SHA256SUMS` and in the lock. 44 patch files, as README says. The four new crates' SHA-256 equal their pins.
+  - Probe: the lock rule is clean on the real locks. With the sdist's unpatched lock in place of the tree's, it refuses calamine, "names 0.38.0, recipes/rust/Cargo.lock 0.39.0". So 0002's lock half is what the rule reads, and the source-tree check fixes it.
+  - Sums: the test-source smoke `measured` totals 1,580.0 G, which by the rule gives 1.6 T. Smoke-b totals 704.4 G, under 725 G. The Windows Rust shard totals 172.9 G.
+  - cfb 0.16.0 reads the clock only when it writes: `Timestamp::now` for a new storage, `touch`, and `create`'s root entry. Opening a file never reads it.
+
+### Round 1's dispositions
+Lows 2, 3 and 5 are fixed in the specification and the ledger (READ). Low 4's written answer stands. Low 1 is in the pull request's description, which I did not re-read.
+
+### Findings, most severe first
+6. **Medium: the head that ships calamine 0.39.0 has no run** (`recipes/patches/python_calamine-0.10.0/0002-calamine-0-39-for-rustsec-2026-0628.patch`). Round 1 read a guest built on calamine 0.38.0. Since then 0.39.0, cfb, fnv and web-time compile into the binary, checked only by `cargo check` on the host and natively. Failure it would hide: a direct clock or entropy import from the new crates, a notice-table miss, a changed byte in the golden job, or new fuel in the guest. It closes when the pull request's run on the rebased head shows, read by the reviewer with no code change in between:
+   - (a) The build job: step 52's line with python-calamine and its shimmed count (two expected), assembly passing `crate_notice_errors` with cfb, fnv and web-time, and the tree step at "49 passed".
+   - (b) `own-guest-a` on three systems: imports, tags, constructors, target features and the licence notices, on both binaries.
+   - (c) `own-guest-c` on three systems: the three calamine checks, the golden job byte for byte, and `test_packages_carry_their_metadata`. `own-guest-b`: `excel`.
+   - (d) The python-calamine smoke group on Linux and Windows: 69 passed and 1 xfailed, its fuel within the 1.5× rule of its `measured` (if not, `measured`, the caps and `SMOKE_TOTAL_BOUND` are set again, as a claimed judge change), and smoke-b under 725 G.
+   - (e) Every `GROWTH` row of the gather claimed.
+7. **Low: the growth figures name the calamine 0.38.0 set** (`context/changes/210-python-calamine.md:44`, the landing notes' "The run's figures"). The bytes and fuel are run 47387195316's, and cfb changes them. Fix: once the new run is in, replace them with its figures and run id. This touches only `context/`.
+8. **Low: "its carried patch" in three code comments** (`scripts/steps/52_rust.sh:74-75`, `scripts/00_download.sh:196`, `tests/harness/pins.py:97`). The tree now carries two patches, and 52's comment gives only the rlib's reason. Fix: "with its carried patches: its library is also an rlib, so the umbrella links it, and it asks calamine 0.39.0". The fix is the author's, in the round's fix commit if one is needed.
+9. **Low: a table's comment came apart in the rebase** (`tests/harness/scan.py:6672-6674`). "The carried patches the owner chose for each Rust package's tree…" and rpds-py's two lines now sit above `CALAMINE_PATCHES`, not above `CHOSEN_PATCHES`. Fix: move those three lines to just above `CHOSEN_PATCHES`.
+10. **Low: smoke-b's first figure was rewritten** (`tests/release_shards.toml:716`). The line opens "647.2 G measured", a figure left from the pre-stack branch. The base has "465.8 G measured", the list's opening total, and the comment's own running total ends at 704.5 G. Fix: restore "465.8 G measured". This is a judge file, so the author fixes it, in the fix commit if one is made; otherwise answer in writing.
+11. **Low, written in (`92239c7f`): the specification after 0002.** Decision 4 said "the patch changes only `Cargo.toml`, so the tree's lock is the sdist's own". Design counted 41 pins and one patch. Deviation 5 said no ledger file existed. All three now match the tree.
+
+### Constitution checks
+- §4.1: holds for 0002. It is a manifest line and a lock change, applied after 0001. MANIFEST hashes it among the recipe lines. The Security line in the news file names its path. Its draft says to check upstream first. `MODIFIED`, `CHOSEN_PATCHES`, a rule and a unit row hold it, and the rule fails if it is absent.
+- §4.2: holds for the four new pins.
+- §4.12: cfb's MIT is approved and quoted in §4.12 and `decisions.md`. fnv and web-time offer MIT and are taken as MIT. All three ship their `LICENSE` files.
+- Judge changes: `SMOKE_TOTAL_BOUND`, the rule's rename and the renamed unit row are claimed with true reasons. Nothing is weakened: the unit row now also asserts that each patch alone is refused when missing.
+- `release.yml`: only the count, 48 to 49.
+- §7: nothing tripped.
+- Structure: nothing under `src/`.
+
 ## Verdict
-Lands: the build follows the owner's answers and the spec, every judge change is claimed with a true reason and matches the records, the run is green on three systems, and the five Lows are write-ins that need no further round.
+Does not land yet: Medium 6, the head that compiles calamine 0.39.0 into the guest has no run; the pull request's run on the rebased head, showing (a) to (e) with no code commit after it, closes it, and Lows 7 to 10 need no further round unless a fix commit changes code.
