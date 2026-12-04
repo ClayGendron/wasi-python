@@ -722,10 +722,9 @@ groups = ["tomli-w-smoke", "charset-normalizer-smoke", "markupsafe-smoke", "more
 systems = ["linux"]
 
 [shard.upstream-pure-smoke-c]
-# segno's, qrcode-artistic's, python-barcode's and icalendar's smoke groups, 66.0 G, 31.0 G, 17.9 G
-# and 63.7 G, measured in a plain-binary session on a set built with them, provisional until their
-# pull request's run, 178.5 G together. They open a third shard, since upstream-pure-smoke-b's
-# 687.3 G with them would pass the 725 G a shard.
+# segno's, qrcode-artistic's, python-barcode's and icalendar's smoke groups, 61.5 G, 23.9 G, 11.2 G
+# and 62.2 G, measured on linux in run 47405860286, 158.9 G together. They open a third shard,
+# since upstream-pure-smoke-b's 687.3 G with them would pass the 725 G a shard.
 groups = ["segno-smoke", "qrcode-artistic-smoke", "python-barcode-smoke", "icalendar-smoke"]
 systems = ["linux"]
 

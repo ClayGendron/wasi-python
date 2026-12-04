@@ -3,16 +3,16 @@
 # every other test file in the release tier: each test in exactly one tier. Its PNG tests read
 # the codes back with pypng, a test-only wheel.
 #
-# Each group's `measured` is its fuel in a plain-binary session of its files on a set built with
-# the package, provisional: the pull request's own run replaces the smoke group's, a release-shape
-# run the release group's, and each cap is the rule's of it.
+# The smoke group's `measured` is its fuel in its pull request's first run (47405860286, linux).
+# The release group's is its fuel in a plain-binary session of its files on a set built with the
+# package, provisional until a release-shape run replaces it. Each cap is the rule's of it.
 
 package = "segno"
 driver = "package"
 grant = "/upstream-segno"
 test_source = true
 wheel = "segno-1.6.6-py3-none-any.whl"
-budget = 359_000_000_000
+budget = 353_000_000_000
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
@@ -79,8 +79,8 @@ paths = [
     "tests/test_xpm.py",
 ]
 smoke = "every test file but the two that encode the whole of QR's version and mode tables: the writers, the helpers, the command line, Micro QR codes and the plugin entry points, the package from the zip"
-fuel = 99_000_000_000
-measured = 65_965_215_603
+fuel = 93_000_000_000
+measured = 61_540_931_564
 
 [groups.segno-r]
 paths = ["tests"]

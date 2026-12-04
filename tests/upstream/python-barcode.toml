@@ -4,15 +4,14 @@
 # sdist's names the tag's, so the two differ in that one generated file, and every other file of
 # the wheel is the sdist's (compared once, by hand, when the pin was set).
 #
-# The group's `measured` is its fuel in a plain-binary session of the whole suite on a set built
-# with the package, provisional: the pull request's own run replaces it, and its cap is the
-# rule's of it.
+# The group's `measured` is its fuel in its pull request's first run (47405860286, linux), and
+# its cap is the rule's of it.
 
 package = "python-barcode"
 driver = "package"
 grant = "/upstream-python-barcode"
 test_source = true
-budget = 27_000_000_000
+budget = 17_000_000_000
 stage_folders = ["tests"]
 extra_sys_path = ["."]
 cwd = "tree"
@@ -21,8 +20,8 @@ markers = []
 [groups.python-barcode-smoke]
 paths = ["tests"]
 smoke = "the whole suite: every barcode's checksum, build and SVG, and ImageWriter through Pillow, the package from the zip"
-fuel = 27_000_000_000
-measured = 17_894_971_913
+fuel = 17_000_000_000
+measured = 11_185_308_586
 
 [[expected]]
 id = "read-only-source"

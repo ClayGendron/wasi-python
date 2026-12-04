@@ -5,16 +5,16 @@
 # from the zip; the test that runs every module's docstrings finds the staged test modules only,
 # and the documentation's files are not staged, so their examples run in no tier.
 #
-# Each group's `measured` is its fuel in a plain-binary session of its files on a set built with
-# the package, provisional: the pull request's own run replaces the smoke group's, a release-shape
-# run the release group's, and each cap is the rule's of it.
+# The smoke group's `measured` is its fuel in its pull request's first run (47405860286, linux).
+# The release group's is its fuel in a plain-binary session of its files on a set built with the
+# package, provisional until a release-shape run replaces it. Each cap is the rule's of it.
 
 package = "icalendar"
 driver = "package"
 grant = "/upstream-icalendar"
 test_source = true
 wheel = "icalendar-7.3.2-py3-none-any.whl"
-budget = 956_000_000_000
+budget = 954_000_000_000
 stage_folders = ["src/icalendar/tests"]
 support_files = ["funding.json"]
 cwd = "tree"
@@ -52,8 +52,8 @@ paths = [
     "src/icalendar/tests/test_unit_cal.py",
 ]
 smoke = "parsing and writing calendars, components, recurrence, periods, time zones, Windows zone names, jCal, vCard values, the command line and the error-tolerant parser, the package from the zip"
-fuel = 96_000_000_000
-measured = 63_740_702_407
+fuel = 94_000_000_000
+measured = 62_242_328_347
 
 [groups.icalendar-r]
 paths = ["src/icalendar/tests"]
