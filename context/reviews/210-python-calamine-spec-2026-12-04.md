@@ -62,3 +62,33 @@ All seven taken in the specification, in one revision (the commit after this rev
 
 ## Verdict
 Does not land yet: Medium 1, the patch and draft folders named `python_calamine-0.10.0`, and Medium 2, the two unit rows kept with the table passed explicitly; the Lows need no further round.
+
+## Round 2
+
+- **Date:** 2026-12-04
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01ThzDESWo7u8nC7qrVzAFZb; not the author
+- **Reviewed:** the revision `83db133` against round 1's findings and the Disposition at `bdf2c3e` (`git diff bdf2c3e 83db133`), read beside `spec/203-url-2-5-9` at `ed72615`: `tests/harness/scan.py` (`UMBRELLA_RAISED`, `package_version_errors`, `raised_table_errors`), `tests/unit/test_scan.py`, `tests/checks/test_v1_5_rebuild_from_pins.py`, `scripts/assemble_artifacts.py`'s crate tables and `MODIFIED`, and `README.md`.
+- **Run:** none; nothing built, nothing dispatched, no push.
+- **Re-ran** (EXECUTED unless marked; scratch under the session's scratchpad, `rev209-r2/`; the sdists unpacked afresh after their SHA-256 matched the pins, python-calamine's crate type changed by hand, orjson's three patches from 203's branch applied; `cargo` 1.97.0 with a scratch `CARGO_HOME`, `metadata` and `update` only, nothing compiled):
+  - 203's lock plus python-calamine, then each crate the rule refuses set with `cargo update -p <name>@<have> --precise <want>`, one at a time, the rule re-read after each, with `UMBRELLA_RAISED` `{}`: clean after 20 commands, among them `cc` to 1.11.0, `find-msvc-tools` back to 0.1.15 and `pin-project-lite` back to 0.2.17. The lock against 203's: 41 new crate versions, 17 moved, `wasm-bindgen-backend` dropped, 113 crate pins to 153. With 203's table unchanged, `raised_table_errors` refuses exactly portable-atomic and syn, "raises nothing; remove the entry". Decision 4 holds exactly.
+  - With 209's rpds-py too: 21 commands, 156 crate pins, clean with the table `{}`.
+  - `tests/unit/test_scan.py` from a scratch copy of 203's tree: 585 pass as it stands. With the table `{}`, exactly the two named rows fail. With Decision 4's three changes (the two parameters on `package_version_errors`, the two rows passing the old table as `umbrella=`, one new row asserting `{}`), all 586 pass, and `ruff check` is clean on both files. The author's numbers hold.
+  - The same rows against 203's `scan.py` unchanged, to test "each seen failing first": the first row fails (`package_version_errors` takes no `umbrella`) and the new row fails (the table is not `{}`), but `test_a_raised_entry_a_packages_lock_caught_up_with_is_refused` passes, since it calls `raised_table_errors`, which already takes `umbrella=` (finding 1).
+  - READ: `assemble_artifacts.py:1115`, `:1132`, `:1150` and `:1158`, the four rows Decision 10 moves (libc 0.2.190, cfg-if 1.0.0, indexmap 2.14.0, memchr 2.7.4), and the moves in the re-resolved lock (0.2.191, 1.0.5, 2.14.2, 2.8.3); `README.md:307`, 38; no file outside `tests/` names `UMBRELLA_RAISED` on 203's branch.
+
+### Round 1's findings against the revision
+1. Medium 1, the folders: fixed. Every path is `python_calamine-0.10.0`; no `python-calamine-0.10.0` path is left; Decision 3's new paragraph states the reason as the code has it (READ).
+2. Medium 2, the unit rows: fixed as asked, and re-derived above: the shipped tables still govern the lock check, and the umbrella path keeps its test through the parameter. One sentence about the rows overstates (finding 1).
+3. Low 3, the procedure: fixed; 20 commands, re-derived.
+4. Low 4, the notice tables and the patch's files: fixed; the four moved rows match the lock.
+5. Low 5, the count: fixed, 21.
+6. Low 6, the password workbook: fixed by dropping the clause; `test_password_errors` covers `PasswordError` (READ, round 1).
+7. Low 7, write-ins: all four fixed; no "Decision 3's A" and no speed claim are left.
+
+### Findings, most severe first
+1. **Low: one rewritten row is not seen failing first** (Decision 9's rules paragraph). It says the two rewritten rows "pass on today's `scan.py` only once the parameter exists". That holds for `test_the_umbrella_holds_no_version_above_the_packages_unless_named`. It does not hold for `test_a_raised_entry_a_packages_lock_caught_up_with_is_refused`. That row calls `raised_table_errors`, which already takes `umbrella=`, so it passes on today's `scan.py` (EXECUTED, above). Nothing is weakened; it is a rewrite that keeps its coverage, not a new behaviour. Fix: say that the first rewritten row and the new row are seen failing first; the second passes before and after, and keeps its assertions word for word.
+
+No new problem otherwise.
+
+### Verdict
+Lands. Both Mediums are fixed and the five Lows are taken. Round 2's Low touches only the specification; the author or the builder takes it, and it needs no further signing.
