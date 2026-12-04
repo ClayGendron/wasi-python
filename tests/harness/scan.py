@@ -6672,9 +6672,15 @@ ORJSON_PATCHES = (
 # The carried patches the owner chose for each Rust package's tree, by the tree's top folder.
 # rpds-py 2026.9.1's two, chosen on 2026-12-04: the rlib, as orjson's, and PyO3 0.30, since no
 # rpds-py release on PyPI asked for it yet; the second goes at the next pin.
-# The one carried patch the owner chose for python-calamine 0.10.0, on 2026-12-04: its library is
-# also an rlib, as orjson's first patch makes its own, so the umbrella links it.
-CALAMINE_PATCHES = ("0001-the-library-is-also-an-rlib.patch",)
+# The two carried patches the owner chose for python-calamine 0.10.0, both on 2026-12-04: its
+# library is also an rlib, as orjson's first patch makes its own, so the umbrella links it; and it
+# asks calamine 0.39.0, which fixes the panics and unbounded allocations a crafted .xls, .xlsb or
+# .ods file caused in 0.38.0, since no python-calamine release on PyPI asked for it yet. The second
+# goes at the next pin.
+CALAMINE_PATCHES = (
+    "0001-the-library-is-also-an-rlib.patch",
+    "0002-calamine-0-39-for-rustsec-2026-0628.patch",
+)
 
 
 CHOSEN_PATCHES = {

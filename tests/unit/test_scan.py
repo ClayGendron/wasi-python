@@ -5160,13 +5160,21 @@ def test_each_pure_wheels_requirement_is_a_pin_it_admits() -> None:
     ]
 
 
-def test_python_calamine_carries_exactly_its_one_patch() -> None:
-    names = ["0001-the-library-is-also-an-rlib.patch"]
-    assert scan.CALAMINE_PATCHES == tuple(names)
-    assert scan.calamine_patch_errors(names) == []
-    assert scan.calamine_patch_errors([]) == [
-        "recipes/patches/python_calamine-0.10.0: no 0001-the-library-is-also-an-rlib.patch"
+def test_python_calamine_carries_exactly_its_two_patches() -> None:
+    names = [
+        "0001-the-library-is-also-an-rlib.patch",
+        "0002-calamine-0-39-for-rustsec-2026-0628.patch",
     ]
-    assert scan.calamine_patch_errors([*names, "0002-more.patch"]) == [
-        "recipes/patches/python_calamine-0.10.0: 0002-more.patch is not one the owner chose"
+    assert scan.CALAMINE_PATCHES == tuple(names)
+    assert scan.CHOSEN_PATCHES["python_calamine-0.10.0"] == tuple(names)
+    assert scan.calamine_patch_errors(names) == []
+    assert scan.calamine_patch_errors(names[:1]) == [
+        "recipes/patches/python_calamine-0.10.0: no 0002-calamine-0-39-for-rustsec-2026-0628.patch"
+    ]
+    assert scan.calamine_patch_errors([]) == [
+        "recipes/patches/python_calamine-0.10.0: no 0001-the-library-is-also-an-rlib.patch",
+        "recipes/patches/python_calamine-0.10.0: no 0002-calamine-0-39-for-rustsec-2026-0628.patch",
+    ]
+    assert scan.calamine_patch_errors([*names, "0003-more.patch"]) == [
+        "recipes/patches/python_calamine-0.10.0: 0003-more.patch is not one the owner chose"
     ]

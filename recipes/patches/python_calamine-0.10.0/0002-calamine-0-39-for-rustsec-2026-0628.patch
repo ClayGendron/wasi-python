@@ -1,0 +1,96 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -9,7 +9,7 @@
+ crate-type = ["cdylib", "rlib"]
+ 
+ [dependencies]
+-calamine = { version = "0.38.0", features = ["chrono"] }
++calamine = { version = "0.39.0", features = ["chrono"] }
+ pyo3 = { version = "0.30.1", features = ["chrono"] }
+ chrono = { version = "0.4.42", features = ["serde"] }
+ pyo3-file = "0.18.0"
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -47,12 +47,13 @@
+ 
+ [[package]]
+ name = "calamine"
+-version = "0.38.0"
++version = "0.39.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f431b67cba6122a1f7d26b7adafc71bbdf07026095fe811f5efc025d8748e1d8"
++checksum = "9398389a38765d5f346e2c6fff6515d2b222b3d1578c1177bc2222e9e5f17710"
+ dependencies = [
+  "atoi_simd",
+  "byteorder",
++ "cfb",
+  "chrono",
+  "codepage",
+  "encoding_rs",
+@@ -73,6 +74,17 @@
+  "shlex",
+ ]
+ 
++[[package]]
++name = "cfb"
++version = "0.16.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fef29b910ef2b9dbecc60168d1568d643c633b0518af970c17e83bd5f6e2c94f"
++dependencies = [
++ "fnv",
++ "uuid",
++ "web-time",
++]
++
+ [[package]]
+ name = "cfg-if"
+ version = "1.0.5"
+@@ -176,6 +188,12 @@
+  "zlib-rs",
+ ]
+ 
++[[package]]
++name = "fnv"
++version = "1.0.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
++
+ [[package]]
+ name = "futures-core"
+ version = "0.3.34"
+@@ -550,6 +568,16 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+ 
++[[package]]
++name = "uuid"
++version = "1.23.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "bf80a72845275afea99e7f2b434723d3bc7e38470fcd1c7ed39a599c73319a53"
++dependencies = [
++ "js-sys",
++ "wasm-bindgen",
++]
++
+ [[package]]
+ name = "wasm-bindgen"
+ version = "0.2.130"
+@@ -594,6 +622,16 @@
+  "unicode-ident",
+ ]
+ 
++[[package]]
++name = "web-time"
++version = "1.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
++dependencies = [
++ "js-sys",
++ "wasm-bindgen",
++]
++
+ [[package]]
+ name = "windows-core"
+ version = "0.62.2"

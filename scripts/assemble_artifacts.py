@@ -175,7 +175,7 @@ PACKAGES = {
     # its sdist with its carried patch
     "altair": "6.3.0",
     "fpdf2": "2.9.0",
-    # python-calamine, compiled into the same library from its sdist with its carried patch
+    # python-calamine, compiled into the same library from its sdist with its carried patches
     "python-calamine": "0.10.0",
 }
 WHEELS = {
@@ -500,6 +500,10 @@ MODIFIED = {
     ),
     "recipes/patches/python_calamine-0.10.0/0001-the-library-is-also-an-rlib.patch": (
         "the library is declared an rlib as well as a cdylib, and no code changes"
+    ),
+    "recipes/patches/python_calamine-0.10.0/0002-calamine-0-39-for-rustsec-2026-0628.patch": (
+        "calamine 0.39.0 is asked for in place of 0.38.0, for its fixes to malformed files, and "
+        "no code changes"
     ),
 }
 # tqdm is MPL-2.0 AND MIT, and the zip ships it as bytecode, MPL-2.0's Executable Form:
@@ -1365,7 +1369,8 @@ CALAMINE_CRATES = (
     ("atoi_simd", "0.18.1", "LICENSE-MIT"),
     ("bumpalo", "3.20.3", "LICENSE-MIT"),
     ("byteorder", "1.5.0", "LICENSE-MIT"),
-    ("calamine", "0.38.0", "LICENSE-MIT.md"),
+    ("calamine", "0.39.0", "LICENSE-MIT.md"),
+    ("cfb", "0.16.0", "LICENSE"),
     ("chrono", "0.4.45", "LICENSE.txt"),
     ("codepage", "0.1.3", "COPYRIGHT"),
     ("codepage", "0.1.3", "LICENSE-MIT"),
@@ -1376,6 +1381,7 @@ CALAMINE_CRATES = (
     ("encoding_rs", "0.8.44", "LICENSE-WHATWG"),
     ("fast-float2", "0.2.4", "LICENSE-MIT"),
     ("flate2", "1.1.10", "LICENSE-MIT"),
+    ("fnv", "1.0.7", "LICENSE-MIT"),
     ("getrandom", "0.4.3", "LICENSE-MIT"),
     ("log", "0.4.35", "LICENSE-MIT"),
     ("pyo3-file", "0.18.0", None),
@@ -1383,6 +1389,7 @@ CALAMINE_CRATES = (
     ("scopeguard", "1.2.0", "LICENSE-MIT"),
     ("simd-adler32", "0.3.10", "LICENSE.md"),
     ("typed-path", "0.13.0", "LICENSE-MIT"),
+    ("web-time", "1.1.0", "LICENSE-MIT"),
     ("zip", "9.2.2", "LICENSE"),
     ("zlib-rs", "0.6.8", "LICENSE"),
     ("zopfli", "0.8.4", "COPYING"),
@@ -1519,7 +1526,7 @@ def rpds_py_parts(root: Path, b: Path, d: Path) -> list[tuple[str, bytes]]:
 
 
 def calamine_parts(root: Path, b: Path, d: Path) -> list[tuple[str, bytes]]:
-    """python-calamine's own MIT licence and what its carried patch changes, then each crate it
+    """python-calamine's own MIT licence and what its carried patches change, then each crate it
     links beyond the other tables'."""
     parts = [
         ("python-calamine LICENSE", (b / CALAMINE_TOP / "LICENSE").read_bytes()),

@@ -212,8 +212,9 @@ get https://static.crates.io/crates/bitvec/bitvec-1.0.1.crate bitvec-1.0.1.crate
 get https://static.crates.io/crates/bumpalo/bumpalo-3.20.3.crate bumpalo-3.20.3.crate
 get https://static.crates.io/crates/bytecount/bytecount-0.6.9.crate bytecount-0.6.9.crate
 get https://static.crates.io/crates/byteorder/byteorder-1.5.0.crate byteorder-1.5.0.crate
-get https://static.crates.io/crates/calamine/calamine-0.38.0.crate calamine-0.38.0.crate
+get https://static.crates.io/crates/calamine/calamine-0.39.0.crate calamine-0.39.0.crate
 get https://static.crates.io/crates/cc/cc-1.11.0.crate cc-1.11.0.crate
+get https://static.crates.io/crates/cfb/cfb-0.16.0.crate cfb-0.16.0.crate
 get https://static.crates.io/crates/cfg-if/cfg-if-1.0.5.crate cfg-if-1.0.5.crate
 get https://static.crates.io/crates/cfg_aliases/cfg_aliases-0.2.2.crate cfg_aliases-0.2.2.crate
 get https://static.crates.io/crates/chrono/chrono-0.4.45.crate chrono-0.4.45.crate
@@ -229,6 +230,7 @@ get https://static.crates.io/crates/equivalent/equivalent-1.0.3.crate equivalent
 get https://static.crates.io/crates/fast-float2/fast-float2-0.2.4.crate fast-float2-0.2.4.crate
 get https://static.crates.io/crates/find-msvc-tools/find-msvc-tools-0.1.15.crate find-msvc-tools-0.1.15.crate
 get https://static.crates.io/crates/flate2/flate2-1.1.10.crate flate2-1.1.10.crate
+get https://static.crates.io/crates/fnv/fnv-1.0.7.crate fnv-1.0.7.crate
 get https://static.crates.io/crates/foldhash/foldhash-0.2.0.crate foldhash-0.2.0.crate
 get https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.3.crate form_urlencoded-1.2.3.crate
 get https://static.crates.io/crates/funty/funty-2.0.0.crate funty-2.0.0.crate
@@ -330,6 +332,7 @@ get https://static.crates.io/crates/wasm-bindgen/wasm-bindgen-0.2.130.crate wasm
 get https://static.crates.io/crates/wasm-bindgen-macro/wasm-bindgen-macro-0.2.130.crate wasm-bindgen-macro-0.2.130.crate
 get https://static.crates.io/crates/wasm-bindgen-macro-support/wasm-bindgen-macro-support-0.2.130.crate wasm-bindgen-macro-support-0.2.130.crate
 get https://static.crates.io/crates/wasm-bindgen-shared/wasm-bindgen-shared-0.2.130.crate wasm-bindgen-shared-0.2.130.crate
+get https://static.crates.io/crates/web-time/web-time-1.1.0.crate web-time-1.1.0.crate
 get https://static.crates.io/crates/windows-core/windows-core-0.62.2.crate windows-core-0.62.2.crate
 get https://static.crates.io/crates/windows-implement/windows-implement-0.60.2.crate windows-implement-0.60.2.crate
 get https://static.crates.io/crates/windows-interface/windows-interface-0.59.3.crate windows-interface-0.59.3.crate

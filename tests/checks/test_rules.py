@@ -2226,9 +2226,10 @@ def test_rpds_py_carries_the_patches_the_owner_chose() -> None:
     assert not errors, scan.report(errors)
 
 
-def test_python_calamine_carries_the_patch_the_owner_chose() -> None:
-    """recipes/patches/python_calamine-0.10.0/ holds exactly the one patch the owner chose: the
-    library is also an rlib, so the umbrella links it."""
+def test_python_calamine_carries_the_patches_the_owner_chose() -> None:
+    """recipes/patches/python_calamine-0.10.0/ holds exactly the two patches the owner chose: the
+    library is also an rlib, so the umbrella links it, and it asks calamine 0.39.0, whose fixes for
+    malformed files 0.38.0 lacks."""
     folder = paths.REPO / "recipes" / "patches" / "python_calamine-0.10.0"
     errors = scan.calamine_patch_errors(p.name for p in folder.glob("*.patch"))
     assert not errors, scan.report(errors)
