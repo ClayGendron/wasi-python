@@ -55,3 +55,30 @@ All five taken in the specification, in one revision (the commit after this revi
 
 ## Verdict
 Does not land yet: Medium 1, the patch and draft folders, must be named `rpds_py-2026.9.1` before the build; the Lows need no further round.
+
+## Round 2
+
+- **Date:** 2026-12-04
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01ThzDESWo7u8nC7qrVzAFZb; not the author
+- **Reviewed:** the revision `c1eda99` against round 1's findings and the Disposition at `10cbcf1` (`git diff 10cbcf1 c1eda99`), read beside `spec/203-url-2-5-9` at `ed72615`: `tests/harness/scan.py`, `tests/unit/test_scan.py`, `tests/checks/test_v1_5_rebuild_from_pins.py`, `scripts/steps/70_zip.sh`, `scripts/assemble_artifacts.py`'s `MODIFIED` and crate tables, and `README.md`.
+- **Run:** none; nothing built, nothing dispatched, no push.
+- **Re-ran** (EXECUTED unless marked; scratch under the session's scratchpad, `rev209-r2/`; the four sdists, orjson, pydantic-core, rpds-py and python-calamine, unpacked afresh after their SHA-256 matched the pins; orjson's three patches from 203's branch applied; rpds-py's two changes and python-calamine's one made by hand; `cargo` 1.97.0 with a scratch `CARGO_HOME`, `metadata` and `update` only, nothing compiled):
+  - 203's lock plus rpds-py: cargo adds archery 1.2.3, rpds 1.2.1 and triomphe 0.1.17, 116 crate pins. The rule, 203's tables, refuses triomphe alone. After `cargo update -p triomphe@0.1.17 --precise 0.1.16` it is clean, `raised_table_errors` included, and the lock's diff is the three crates and the path package. Decision 5 holds exactly.
+  - 203's lock plus both packages, each crate the rule refuses set with `--precise` until clean with `UMBRELLA_RAISED` `{}`: 21 commands, triomphe's among them, 156 crate pins; the diff over 210's lock alone is archery, rpds, rpds-py and triomphe. Decision 5's last paragraph holds.
+  - Natively, with the host's rpds-py 2026.6.3 (a wheel under the system Python 3.13; its `Key::eq` reads as 2026.9.1's `src/lib.rs:51-60`): `HashTrieMap({1: "a"}).insert(1.0, "b")` raises `pyo3_runtime.PanicException` ("'NotImplementedType' object is not an instance of 'bool'"); a key whose `__eq__` raises does too; `HashTrieMap({1.0: "a"}).insert(1, "b")` gives `HashTrieMap({1: 'b'})`, with no panic. Round 1's Low 3 holds, and the order matters (finding 1).
+  - READ: `patch_tree` and `patch_errors` against the new folder names; `70_zip.sh:205` (`--tree "$B/pure-install"`) and `:291` (`--metadata "$B/orjson-3.13.0/PKG-INFO=orjson"`); `test_the_rust_lock_keeps_the_packages_versions` (`needs.need("source tree orjson", "source tree pydantic-core")`, each lock read from `pins.source_pair`'s tree); `test_the_pinned_pydantic_requires_the_pinned_core`; `README.md:307`, `upstream patches carried: 38`.
+
+### Round 1's findings against the revision
+1. Medium 1, the folders: fixed. No `rpds-py-2026.9.1` path is left; Decisions 2, 3 and 10 and Design name `recipes/patches/rpds_py-2026.9.1/` and `context/upstream/patches/rpds_py-2026.9.1/`, and Decision 3's new paragraph states the reason as the code has it (READ).
+2. Low 2, the third wheel: fixed. Decision 1 names `referencing>=0.31.0`; Decision 10's rule reads three wheels, and the planted referencing 0.30.0 is refused only by that third requirement (jsonschema's floor is 0.28.4), so the plant tests the new wheel and nothing else.
+3. Low 3, ordinary keys: taken. The panic is now EXECUTED natively, on a neighbouring release; the builder's native run at the pin still decides, as Decision 7 says.
+4. Low 4, the patch rules' files: fixed. Design names the `MODIFIED` lines and `README.md`'s count, 38 on 203's branch (READ).
+5. Low 5, write-ins: all three fixed. Decision 5 reads the unpacked tree as the check does today. Decision 2's copy into `build/pure-install/` and its `--metadata` line match step 70's own form. Criterion 3 lists the `--precise` commands, and Decision 5's one command is the one cargo needs.
+
+### Findings, most severe first
+1. **Low: the check row leaves the pair's order open** (Decision 9, `test_a_panic_in_rpds_is_caught`). It says "`1` beside `1.0`". Only one order panics: the stored key's `__eq__` is the one called. `{1: …}.insert(1.0, …)` panics; `{1.0: …}.insert(1, …)` returns a map (EXECUTED, natively, above). Built the other way round, the row would pass natively and fail in the guest for no fault of the guest's. Fix: the row names Decision 7's expression, `HashTrieMap({1: "a"}).insert(1.0, "b")`, and says the stored key is `1`.
+
+No new problem otherwise: the counts, the commands and the paths the revision added are each re-derived or read above.
+
+### Verdict
+Lands. Medium 1 is fixed and the four Lows are taken. Round 2's Low touches only the specification; the author or the builder takes it, and it needs no further signing.
