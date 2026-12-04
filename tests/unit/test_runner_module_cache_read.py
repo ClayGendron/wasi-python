@@ -40,7 +40,6 @@ import wasmtime as wt
 import wasi_python
 from harness import wat
 from wasi_python import ArtifactsMissing, _artifacts, _engines, _platform, _platform_posix, runner
-from wasi_python import _wasmtime_ffi as ffi
 from wasi_python._process import process
 
 POSIX = os.name == "posix"
@@ -55,7 +54,7 @@ def _tiny(work: Path) -> tuple[Path, str]:
 
 
 def _name(digest: str) -> str:
-    return f"{digest[:32]}-wasmtime{ffi.version()}-plain.cwasm"
+    return _engines._cwasm_name(wt, _engines._engine(False), False, digest)
 
 
 def _serialized(text: str = "(module)") -> bytes:
