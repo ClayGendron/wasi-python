@@ -388,8 +388,18 @@ def test_two_engines_keep_their_own_cached_module(work) -> None:
 
 @pytest.mark.parametrize(
     "changed",
-    [{"cranelift_opt_level": "none"}, {"native_unwind_info": False}],
-    ids=["no-optimisation", "no-unwind-info"],
+    [
+        pytest.param({"cranelift_opt_level": "none"}, id="no-optimisation"),
+        pytest.param(
+            {"native_unwind_info": False},
+            id="no-unwind-info",
+            # Windows needs unwind information for every frame, so wasmtime makes no engine
+            # without it there, and no such engine can write a file into the cache.
+            marks=pytest.mark.skipif(
+                not POSIX, reason="wasmtime makes no engine without unwind information on Windows"
+            ),
+        ),
+    ],
 )
 def test_a_module_cached_under_other_settings_is_not_loaded(work, changed) -> None:
     """A setting wasmtime leaves out of its own check of a `.cwasm` still keeps the runner from
