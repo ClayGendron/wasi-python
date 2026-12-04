@@ -73,6 +73,20 @@ Reserved (the owner, 2026-10-31, with pandas 3.1.0): scikit-learn's next release
 
 Reserved (carried by the next build-class specification that edits a file under `scripts/`): `scripts/assemble_artifacts.py`'s two `F402` (the loop variable `line` at `:587` and `:601`, which shadows the imported module `line`, renamed `text`) and its format, and `scripts/make_stdlib_zip.py`'s `E501` and `I001`; both leave `[tool.ruff] extend-exclude`, so ruff reads every build script; build-class, since `MANIFEST` hashes each tracked file under `scripts/` as a `recipe` line and `SHA256SUMS` hashes `MANIFEST`, so the change rides a run that compares the three artifacts anyway.
 
+## 0.1.7: the url fix, the runtime's carried items and office packages
+
+Decided by the owner on 2026-12-04 (`decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages"). Every specification is built by a pull request into `dev` under the nine steps of `AGENTS.md`, in this order, cut from the bottom of the packages if the release slips.
+
+**The security fix first.** 203, url 2.5.9: `url` moves from 2.5.8 to 2.5.9 and `form_urlencoded` from 1.2.2 to 1.2.3, past pydantic-core's own lock, for GHSA-hrj5-67jp-wqp9; `SECURITY.md` says the flaw does not reach wasi-python. Build-class, reviewed before it is built.
+
+**The structure the runtime's items stand on.** 115's second half: a typed argument record for `_checked` and the docstrings that say "as for `run`" (structural, reviewed before it is built).
+
+**The runtime.** Each its own specification, numbered when drafted, from the roadmap's "Moved to 0.1.7": the trap an uncaught wasm exception ends a run with is named; the runner refuses a wasmtime-py outside its pin when it runs (with L14, the pin in `_engines._wasmtime`'s message read from one constant); the module cache's file name carries the engine's features; the output feed is claimed after the checks and a non-string `output_keep` raises `TypeError` (a judge change).
+
+**Packages,** in this order: jsonschema with referencing and rpds-py, and python-calamine, both on 0.1.5's Rust pipeline; altair (after jsonschema); fpdf2 (LGPL-3.0-only, approved); segno with qrcode-artistic; python-barcode; icalendar; holidays (its dateutil question to the owner first). Each runs its own suite in the release (spec 063), and the wheel's size is measured against PyPI's limit as each lands.
+
+**The release.** As 0.1.6's: a fresh agent's structural review and another's security review, the preparation pull request with `bump --to 0.1.7` and `date`, the release pull request from `dev` to `main`, and the owner moves `main` and tags `v0.1.7`.
+
 ## 0.1.6: wasmtime 51, a security release
 
 Decided by the owner on 2026-11-22 (`decisions.md`, "0.1.6 is a security release"): the move to wasmtime 51 first, because wasmtime-py 51 is the only wasmtime-py with the fix for GHSA-f2pq-268w-886c, a Windows sandbox escape that reached every call of 0.1.5's runner.
