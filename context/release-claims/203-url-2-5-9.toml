@@ -1,0 +1,7 @@
+[[claim]]
+spec = "203"
+grows = [
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[pydantic-core-r]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[pydantic-r]",
+]
+growth = "url 2.5.9 and form_urlencoded 1.2.3 replace 2.5.8 and 1.2.2 under pydantic-core's URL validators; 2.5.9's path parser is reworked so many `..` segments cost linear time, and a `^` in a path is now percent-encoded. Measured on pull request 132's own set (run 47350940394, linux x86_64, wasmtime 51.0.0) against the accepted figures: pydantic-core-r 153,547,340,671 fuel against 153,506,544,711 (+0.027%), pydantic-r 190,154,045,276 against 190,095,484,353 (+0.031%); the same passes, 3,014 and 8,234, and the same members in each expected class"
