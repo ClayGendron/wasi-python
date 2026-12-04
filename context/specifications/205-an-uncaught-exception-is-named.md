@@ -1,6 +1,6 @@
 # 205: An uncaught exception is named
 
-- **Status:** built 2026-12-04, awaiting its pull request's run and review; the real-guest row 3c was dropped after two attempts (landing notes). Drafted 2026-12-04. Asked for by the owner on 2026-12-04, one of the four runtime items chosen for 0.1.7 ("the runner names the trap an uncaught wasm exception ends a run with"; `../decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages"). Not structural (Decision 5), and it changes no import or export of the guest, no artifact and no build recipe, so **no pre-build review is required** (constitution §5.6). Its checks are named in Decision 3 and not yet written: the builder writes them first and sees each fail where the row says, then builds. A different agent reviews the pull request.
+- **Status:** built 2026-12-04, its pull request's run green (run 47372469478) and its review signed "Lands" (`../reviews/205-an-uncaught-exception-is-named-pr-2026-12-04.md`); the real-guest row 3c was dropped after two attempts (landing notes). Drafted 2026-12-04. Asked for by the owner on 2026-12-04, one of the four runtime items chosen for 0.1.7 ("the runner names the trap an uncaught wasm exception ends a run with"; `../decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages"). Not structural (Decision 5), and it changes no import or export of the guest, no artifact and no build recipe, so **no pre-build review is required** (constitution §5.6). Its checks are named in Decision 3 and not yet written: the builder writes them first and sees each fail where the row says, then builds. A different agent reviews the pull request.
 - **Date:** 2026-12-04
 - **Owner:** Clay Gendron
 - **Kind:** **parallel-safe**, **not structural** (Decision 5), a runner change. It touches `src/wasi_python/_call.py` (`_trap_name` and one helper), `tests/` (the checks of Decision 3), `docs/reference/results-and-errors.md`, a draft under `../upstream/`, and its news file. An embedder can observe one change: a run, a session's turn or a snapshot's code that ends in a WebAssembly exception nothing caught reports `trapped == "uncaught exception"`, where it reported `"error while executing at wasm backtrace:"`.
@@ -145,6 +145,10 @@ For whoever takes the row up again: the probe's program must make a reused solve
 - `uv run pytest tests/unit -q -m "not slow" -n 4`: 3,809 passed, 25 skipped, 16 failed. Fifteen are the known failures of a container that runs as root, which fail on `dev` too (`test_build_progress.py`'s fourteen, `test_runner_grants.py::test_the_walk_judges_links`). The sixteenth, `test_several_cores.py::test_each_allowed_option_judges_as_serial`, was a worker the kernel killed for memory while another run shared the machine; alone it passes.
 - `uv run pytest tests/lint -q`: 14 passed. `tests/checks/test_rules.py::test_the_news_files_have_their_shape`: passed.
 - `uv run ruff check src tests scripts release`, `uv run ruff format --check src tests scripts release`: clean. `uv run mypy --strict src`: no issues in 32 files.
+
+### The pull request's run
+
+Run 47372469478 on `26e40a9` (READ): every Linux and Windows judge leg green; the gather reads `wasi_python v1: 1272/2422 pass · 136 gap · 6 blocked · 0 fail`, nothing under `GROWTH`; `ci-status`'s only refusal was the review file still to come.
 
 ### The precheck
 
