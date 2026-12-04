@@ -131,6 +131,8 @@ PIN_FILES = {
     "python_barcode-0.16.1-py3-none-any.whl": b"python-barcode pin",
     "icalendar-7.3.2-py3-none-any.whl": b"icalendar pin",
     "holidays-0.109.tar.gz": b"holidays pin",
+    "altair-6.3.0-py3-none-any.whl": b"altair pin",
+    "fpdf2-2.9.0.tar.gz": b"fpdf2 pin",
     "wasi-sdk-24.0-arm64-macos.tar.gz": b"sdk",
     "wasmtime-v49.0.3-aarch64-macos.tar.xz": b"wasmtime",
 }
@@ -246,6 +248,8 @@ PACKAGES = {
     "python-barcode": "0.16.1",
     "icalendar": "7.3.2",
     "holidays": "0.109",
+    "altair": "6.3.0",
+    "fpdf2": "2.9.0",
 }
 TREE = {"recipes/a.c": sha(b"a"), "scripts/b.sh": sha(b"b")}
 
@@ -1150,3 +1154,30 @@ def test_the_manifest_rule_reads_the_snapshot_package_lines() -> None:
     assert rules.snapshot_package_errors(late, PACKAGE_KEYS) == [
         "the x-snapshot-package lines do not follow the x-preimport line together"
     ]
+
+
+def test_the_tree_source_rule_names_a_missing_an_extra_and_a_changed_source(tmp_path) -> None:
+    tree = tmp_path / "tree"
+    (tree / "pkg" / "sub").mkdir(parents=True)
+    (tree / "pkg" / "__init__.py").write_bytes(b"a = 1\n")
+    (tree / "pkg" / "sub" / "mod.py").write_bytes(b"b = 2\n")
+    (tree / "pkg" / "gone.py").write_bytes(b"c = 3\n")
+    (tree / "pkg" / "__pycache__").mkdir()
+    (tree / "pkg" / "__pycache__" / "cached.py").write_bytes(b"never compared\n")
+    z = tmp_path / "lib.zip"
+    with zipfile.ZipFile(z, "w") as archive:
+        archive.writestr("pkg/__init__.py", b"a = 1\n")
+        archive.writestr("pkg/__init__.pyc", b"bytecode")
+        archive.writestr("pkg/sub/mod.py", b"b = 20\n")
+        archive.writestr("pkg/extra.py", b"d = 4\n")
+        archive.writestr("other/pkg.py", b"not under the folder\n")
+    assert rules.tree_source_errors(z, tree, "pkg/") == [
+        "pkg/gone.py: not in the zip",
+        "pkg/extra.py: in the zip, not in the tree",
+        "pkg/sub/mod.py: not the tree's bytes",
+    ]
+    (tree / "pkg" / "gone.py").unlink()
+    with zipfile.ZipFile(z, "w") as archive:
+        archive.writestr("pkg/__init__.py", b"a = 1\n")
+        archive.writestr("pkg/sub/mod.py", b"b = 2\n")
+    assert rules.tree_source_errors(z, tree, "pkg/") == []

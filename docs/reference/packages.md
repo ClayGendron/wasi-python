@@ -38,7 +38,7 @@ A *golden job* is a fixed program whose output the project compares with native 
 
 ## Pure-Python packages
 
-matplotlib brings fontTools 4.67.0, cycler, pyparsing and packaging. The zip also carries python-dateutil, tzdata and six. Besides these, the stdlib zip carries thirty pure-Python packages, plus pydantic with annotated-types and typing-inspection, jsonschema with referencing and jsonschema-specifications, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG with tinycss2 and cssselect2, imageio, plotly, pytz, rich with markdown-it-py, mdurl and Pygments, Faker, folium with branca and xyzservices, segno with qrcode-artistic, python-barcode, icalendar, and holidays:
+matplotlib brings fontTools 4.67.0, cycler, pyparsing and packaging. The zip also carries python-dateutil, tzdata and six. Besides these, the stdlib zip carries thirty pure-Python packages, plus pydantic with annotated-types and typing-inspection, jsonschema with referencing and jsonschema-specifications, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG with tinycss2 and cssselect2, imageio, plotly, pytz, rich with markdown-it-py, mdurl and Pygments, Faker, folium with branca and xyzservices, segno with qrcode-artistic, python-barcode, icalendar, holidays, altair, and fpdf2:
 
 | family | distribution and version | what it is for |
 |---|---|---|
@@ -47,6 +47,7 @@ matplotlib brings fontTools 4.67.0, cycler, pyparsing and packaging. The zip als
 | | xlrd 2.0.2 | read old `.xls` files |
 | plotting | seaborn 0.13.2 (beside matplotlib) | statistical plots over pandas frames |
 | | plotly 7.1.0 | interactive figures: JSON, and HTML pages with plotly.js inside or from its CDN |
+| | altair 6.3.0 | interactive Vega-Lite charts: JSON, and HTML pages that load Vega from its CDN |
 | maps | folium 0.20.0, branca 0.8.2 | Leaflet maps as HTML pages: markers, GeoJSON, choropleths, colour scales |
 | | xyzservices 2026.9.1 | tile providers' URLs and attributions |
 | drawing | drawsvg 2.4.2 | vector drawings and SMIL animations, saved as SVG, HTML, PNG or GIF |
@@ -55,6 +56,7 @@ matplotlib brings fontTools 4.67.0, cycler, pyparsing and packaging. The zip als
 | labelled arrays | xarray 2026.9.0 | n-dimensional arrays with named dimensions and labels; netCDF3 through scipy |
 | PDF | pypdf 6.21.4 | read, extract text, merge, split, encrypt (RC4) |
 | | reportlab 5.0.1 | write PDFs: text, tables, charts, Unicode text, images |
+| | fpdf2 2.9.0 | write PDFs from text, tables, images, SVG and simple HTML; LGPL-3.0, its source in the zip |
 | | pdfplumber 0.11.10, pdfminer.six 20260107 | text, words with their positions, and tables from PDF pages |
 | documents | python-docx 1.2.0 | read and write Word `.docx` |
 | | python-pptx 1.0.2 | read and write PowerPoint `.pptx`, charts included |
@@ -98,7 +100,9 @@ Each family has a golden job whose output equals native Python's at the same pin
 These are not in the set, so each raises its `ImportError`, as it does natively without it:
 
 - `requests`, for folium's `GeoJson` given a URL (the guest has no network either);
-- `cryptography`, which pypdf and pdfminer.six need for AES;
+- `cryptography`, which pypdf, pdfminer.six and fpdf2 need for AES;
+- `vl-convert-python`, for altair's PNG, SVG and PDF output and its inline HTML;
+- `uharfbuzz`, for fpdf2's text shaping;
 - `pypdfium2`, for pdfplumber's page images;
 - `kaleido`, for plotly's static images, and `anywidget`, for its `FigureWidget`;
 - `antlr4` and `lark`, for sympy's `parse_latex`;
@@ -115,6 +119,10 @@ rich writes plain text when nothing is a terminal, as it does natively when pipe
 
 folium writes a map's HTML page, which loads Leaflet, jQuery and Bootstrap from their CDNs when a browser opens it, as it does natively. A `GeoJson` given a URL raises `ModuleNotFoundError` naming `requests`; give it a dict or a file instead.
 
+altair writes a chart's JSON and HTML. The HTML page loads Vega, Vega-Lite and vega-embed from their CDN when a browser opens it, as it does natively. Saving to PNG, SVG or PDF raises `ValueError`, and `to_html(inline=True)` raises `ImportError`; both name vl-convert-python. `Chart.show()` needs a browser, and `altair.datasets` needs the network. For a static image, draw it with matplotlib.
+
+fpdf2 writes PDFs in memory: `bytes(pdf.output())`. The fourteen core fonts need no file and cover Latin-1; for other text, add DejaVu Sans from `matplotlib.get_data_path()`. Text shaping raises `FPDFException` naming uharfbuzz, and AES encryption `OSError` naming cryptography; RC4 encryption works. An image given by URL fails, since the guest has no network and no `ssl`.
+
 reportlab's bitmap renderer needs rlPyCairo, which is not carried either; it raises `RenderPMError`. Draw reportlab charts to PDF or SVG instead.
 
 CairoSVG and cairocffi draw through cairo, which is built in. Text is drawn in matplotlib's DejaVu fonts: serif families in DejaVu Serif, monospace ones in DejaVu Sans Mono, and every other family in DejaVu Sans. imageio writes GIFs and reads and writes the formats Pillow knows; its plugins that need a program or a compiled package it does not carry (ffmpeg, PyAV, FreeImage, OpenCV, GDAL and others) raise when used.
@@ -124,6 +132,8 @@ CairoSVG and cairocffi draw through cairo, which is built in. Text is drawn in m
 You cannot add a compiled package: the guest has no `dlopen` and loads no shared library. A pure-Python package can come from a read-only grant named in `import_path=`, as on the [guest filesystem](guest-filesystem.md#the-import-path) page. It comes after the runtime on the import path, so a module the set already has is the set's, unless the program moves that folder ahead of the zip on `sys.path` before the module's first import.
 
 There is no `pip` inside the guest.
+
+fpdf2 and CairoSVG are LGPL-3.0, so each ships with its source beside its bytecode in the zip, and a program can use a modified copy instead. Grant a folder holding it with `import_path=`, and move that folder ahead of the zip on `sys.path` before the first import. A package snapshot imports the package while it is made, so leave it out with `packages=`. The licence notices are in `LICENSES/fpdf2.txt` and `LICENSES/cairosvg.txt`.
 
 To build a package into the artifact set itself, see [Adding a package](../contributing/adding-a-package.md).
 
@@ -154,4 +164,4 @@ The list is the runtime's. A package a grant adds through `import_path=` is not 
 
 ## In one line
 
-CPython 3.15.2 with numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, lxml, regex, orjson, pydantic-core and rpds-py compiled in, and thirty pure-Python packages plus pydantic, jsonschema, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG, imageio and plotly in the zip, each at one pinned version.
+CPython 3.15.2 with numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, lxml, regex, orjson, pydantic-core and rpds-py compiled in, and thirty pure-Python packages plus pydantic, jsonschema, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG, imageio, plotly, altair and fpdf2 in the zip, each at one pinned version.

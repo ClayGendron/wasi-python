@@ -591,3 +591,15 @@ kind = "suite"
 kind = "later"
 reason = "its suite and its localized tests, from its release tag's archive (its sdist holds no tests), join the tiers once that archive is pinned by SHA-256; its golden job and the guest check of its translations run it until then"
 closes_with = "spec 213"
+
+# altair's Vega-Lite charts and fpdf2's PDFs, pure Python (altair's wheel, fpdf2's patched sdist).
+
+[package.altair]
+kind = "later"
+reason = "its suite, from its release tag's archive (its sdist holds no tests), joins the tiers once that archive is pinned by SHA-256; its golden job and guest checks run it until then"
+closes_with = "spec 213"
+
+[package.fpdf2]
+kind = "later"
+reason = "its suite, from its release tag's archive (its sdist holds no tests), joins the tiers once that archive is pinned by SHA-256; its golden job and guest checks run it until then"
+closes_with = "spec 213"

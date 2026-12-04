@@ -469,6 +469,7 @@ def test_npy_files_round_trip(guest, which) -> None:
 # The zip keeps each distribution's METADATA, so a package that asks for its own
 # version gets it. A later specification that adds a distribution adds it here.
 DISTRIBUTIONS = (
+    "altair",
     "annotated-types",
     "attrs",
     "beautifulsoup4",
@@ -487,6 +488,7 @@ DISTRIBUTIONS = (
     "folium",
     "fonttools",
     "formulaic",
+    "fpdf2",
     "holidays",
     "html5lib",
     "icalendar",

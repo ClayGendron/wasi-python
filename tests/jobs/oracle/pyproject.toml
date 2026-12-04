@@ -144,6 +144,11 @@ dependencies = [
     # holidays at the guest's pin, its stock wheel (the guest's is its sdist with a carried patch,
     # which changes where a translation is read from, not what is read).
     "holidays==0.109",
+    # altair and fpdf2 at the guest's pins, the guest's own wheels: pure Python. Natively altair's
+    # extras (vl-convert-python, vegafusion, anywidget) and fpdf2's optional imports
+    # (cryptography, uharfbuzz) stay out, as in the guest.
+    "altair==6.3.0",
+    "fpdf2==2.9.0",
 ]
 
 [tool.uv.sources]

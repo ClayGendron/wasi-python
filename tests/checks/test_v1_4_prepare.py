@@ -352,8 +352,10 @@ def test_the_everything_prelude_prepares(guest, guest_turns, artifacts, metric, 
     names = [n for ln in lines if ln.startswith("x-snapshot-package ") for n in ln.split()[2:]]
     assert names, "MANIFEST has no x-snapshot-package line"
     prelude = "".join(f"import {n}\n" for n in names)
-    image, made = _image(guest_turns, prelude, env=MPL_ENV, mpl_data=True)
-    r = guest("snapshot", ["-c", "pass"], image=image, env=MPL_ENV, mpl_data=True)
+    # A HOME, as the runner gives every call: altair reads it while it is imported.
+    env = {**MPL_ENV, "HOME": "/home"}
+    image, made = _image(guest_turns, prelude, env=env, mpl_data=True)
+    r = guest("snapshot", ["-c", "pass"], image=image, env=env, mpl_data=True)
     assert (r.exit_code, r.stderr) == (0, b""), r.describe()
     fact("prelude_fuel", made.fuel)
     fact("image_pages", len(image) // 65536)

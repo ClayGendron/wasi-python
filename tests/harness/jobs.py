@@ -65,6 +65,8 @@ JOBS = (
     # seaborn's statistical plots and reportlab's PDF reports
     "statistical_plots",
     "pdf_reports",
+    # fpdf2's PDF documents, read back through pypdf
+    "pdf_documents",
     # statsmodels (Decision 12)
     "statistical_models",
     # python-docx and python-pptx from their default templates
@@ -80,6 +82,8 @@ JOBS = (
     "svg_to_png",
     # plotly's figures, HTML and JSON
     "plotly_figures",
+    # altair's Vega-Lite charts, JSON and HTML
+    "vega_charts",
     # pytz's zones; rich's terminal text with markdown-it-py, mdurl and Pygments; Faker's data;
     # folium's maps with branca and xyzservices
     "time_zones",

@@ -233,6 +233,16 @@ def test_the_pinned_jsonschema_wheels_require_what_the_set_pins() -> None:
     assert not errors, scan.report(errors)
 
 
+def test_fpdf2s_source_in_the_zip_is_its_tree(artifacts) -> None:
+    """fpdf2 is LGPL-3.0, so its source rides in the zip beside its bytecode: every fpdf/*.py of
+    its tree, its sdist plus its recorded patch, is in the zip, byte for byte, and the zip holds no
+    other. The tarball check holds the tree to its sdist and its patch."""
+    needs.need("stdlib zip", "source tree fpdf2")
+    _tarball, tree = pins.source_pair("fpdf2")
+    errors = rules.tree_source_errors(artifacts.path("python-stdlib.zip"), tree, "fpdf/")
+    assert not errors, scan.report(errors)
+
+
 OPENBLAS_PATCHES = (
     "0001-c-lapack-subroutines-return-void-1-of-2.patch",
     "0002-c-lapack-subroutines-return-void-2-of-2.patch",
