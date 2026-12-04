@@ -465,6 +465,8 @@ get https://files.pythonhosted.org/packages/10/62/81f17a375319b3d0242a3b93dd2d30
 # python-barcode, its pure wheel: EAN, UPC, ISBN, Code 39, Code 128 and more, as SVG or through
 # Pillow; step 70 leaves out its docs folder and its font
 get https://files.pythonhosted.org/packages/b2/34/810885dca784b02e5ad0f71ced9c06ba5e9d33a6493bc886f7470ce82a39/python_barcode-0.16.1-py3-none-any.whl python_barcode-0.16.1-py3-none-any.whl
+# icalendar, its pure wheel: read and write .ics calendars; step 70 leaves out its tests
+get https://files.pythonhosted.org/packages/a5/f9/ececbb7618626dd6f70603d2b8d6faa39d7c81631b434fa242288ede4719/icalendar-7.3.2-py3-none-any.whl icalendar-7.3.2-py3-none-any.whl
 
 # Licence notices of what wasi-sdk 34 links in (its tarball carries none), at the commits its VERSION
 # names (wasi-libc 2e6fb9d8, LLVM 895aa2c8, 23.1.0)
@@ -573,6 +575,8 @@ tests https://files.pythonhosted.org/packages/1c/2e/b396f750c53f570055bf5a9fc1ac
 tests https://files.pythonhosted.org/packages/4f/cf/5fff014b4ba48c7e985343bc59827e134a11bae71227c15a47bee3b999aa/qrcode-artistic-3.0.2.tar.gz qrcode-artistic-3.0.2.tar.gz
 # python-barcode's sdist, which carries its tests
 tests https://files.pythonhosted.org/packages/0e/f2/4c0b07f100e1e184ba682021322c336bbba6aa7adfabd2616f70eff917d9/python_barcode-0.16.1.tar.gz python_barcode-0.16.1.tar.gz
+# icalendar's sdist, which carries its tests
+tests https://files.pythonhosted.org/packages/9d/2d/db155eaa6ffe65b370b9899a69ac67cd439a33a9e9610327cef1ffaac86e/icalendar-7.3.2.tar.gz icalendar-7.3.2.tar.gz
 
 # Research inputs: the reference build the harness self-tests use
 research https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.14.7/python-3.14.7-wasi_sdk-24.zip python-3.14.7-wasi_sdk-24.zip

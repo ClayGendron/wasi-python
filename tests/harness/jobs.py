@@ -96,6 +96,8 @@ JOBS = (
     "qr_codes",
     # python-barcode's barcodes, as SVG and as a PNG without its text
     "barcodes",
+    # icalendar's calendars, written, read back and expanded
+    "calendars",
 )
 # Jobs whose native output may differ off the platform that recorded them:
 # native matplotlib's pixels may move by platform (its own tests allow it in 61 places), while the

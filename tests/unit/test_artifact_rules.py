@@ -129,6 +129,7 @@ PIN_FILES = {
     "segno-1.6.6-py3-none-any.whl": b"segno pin",
     "qrcode_artistic-3.0.2-py3-none-any.whl": b"qrcode-artistic pin",
     "python_barcode-0.16.1-py3-none-any.whl": b"python-barcode pin",
+    "icalendar-7.3.2-py3-none-any.whl": b"icalendar pin",
     "wasi-sdk-24.0-arm64-macos.tar.gz": b"sdk",
     "wasmtime-v49.0.3-aarch64-macos.tar.xz": b"wasmtime",
 }
@@ -242,6 +243,7 @@ PACKAGES = {
     "segno": "1.6.6",
     "qrcode-artistic": "3.0.2",
     "python-barcode": "0.16.1",
+    "icalendar": "7.3.2",
 }
 TREE = {"recipes/a.c": sha(b"a"), "scripts/b.sh": sha(b"b")}
 

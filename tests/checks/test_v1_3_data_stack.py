@@ -488,6 +488,7 @@ DISTRIBUTIONS = (
     "fonttools",
     "formulaic",
     "html5lib",
+    "icalendar",
     "imageio",
     "interface-meta",
     "jinja2",

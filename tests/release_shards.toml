@@ -722,11 +722,11 @@ groups = ["tomli-w-smoke", "charset-normalizer-smoke", "markupsafe-smoke", "more
 systems = ["linux"]
 
 [shard.upstream-pure-smoke-c]
-# segno's, qrcode-artistic's and python-barcode's smoke groups, 66.0 G, 31.0 G and 17.9 G, measured
-# in a plain-binary session on a set built with them, provisional until their pull request's run,
-# 114.8 G together. They open a third shard, since upstream-pure-smoke-b's 687.3 G with them would
-# pass the 725 G a shard.
-groups = ["segno-smoke", "qrcode-artistic-smoke", "python-barcode-smoke"]
+# segno's, qrcode-artistic's, python-barcode's and icalendar's smoke groups, 66.0 G, 31.0 G, 17.9 G
+# and 63.7 G, measured in a plain-binary session on a set built with them, provisional until their
+# pull request's run, 178.5 G together. They open a third shard, since upstream-pure-smoke-b's
+# 687.3 G with them would pass the 725 G a shard.
+groups = ["segno-smoke", "qrcode-artistic-smoke", "python-barcode-smoke", "icalendar-smoke"]
 systems = ["linux"]
 
 [shard.upstream-release-034]
@@ -1055,6 +1055,14 @@ systems = ["release"]
 # release run measures them.
 groups = ["segno-r"]
 minutes = 1.0
+systems = ["release"]
+
+[shard.upstream-release-073]
+# icalendar's release group, 571.1 G measured in a plain-binary session on a set built with it;
+# its minutes are estimated from that fuel at upstream-release-070's rate (343.6 G in 1.95 min)
+# until a release run measures them.
+groups = ["icalendar-r"]
+minutes = 3.3
 systems = ["release"]
 
 # --- the pure-Python packages' own tests: end

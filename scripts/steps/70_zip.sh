@@ -95,6 +95,8 @@
 # top-level docs folder (Sphinx's pages, which would be a package named `docs` in every guest)
 # and barcode/fonts, the one font ImageWriter reads through Pillow's FreeType module, which the
 # set lacks, so its PNG is drawn without text and its SVG, the default, keeps the text.
+# icalendar: its pure wheel; its icalendar/tests folder, which the wheel carries, stays out as
+# every package's tests do.
 # Last, make_stdlib_zip.py writes the folder table into the zip's archive comment: each top-level
 # folder's run of the directory, which a plain start reads only when a program first uses that
 # folder. The snapshot reads the whole directory at build time, as before.
@@ -283,6 +285,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --wheel "$(pinned segno-1.6.6-py3-none-any.whl)" \
   --wheel "$(pinned qrcode_artistic-3.0.2-py3-none-any.whl)" \
   --wheel "$(pinned python_barcode-0.16.1-py3-none-any.whl)" \
+  --wheel "$(pinned icalendar-7.3.2-py3-none-any.whl)" \
   --metadata "$B/numpy-2.5.4/PKG-INFO=numpy" \
   --metadata "$B/pandas-3.1.0/PKG-INFO=pandas" \
   --metadata "$B/pillow-13.0.0/PKG-INFO=PIL" \

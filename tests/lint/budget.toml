@@ -56,6 +56,7 @@ et-xmlfile = 31_169_444_052
 fonttools = 38_914_592_348
 formulaic = 60_794_518_400
 html5lib = 43_702_765_040
+icalendar = 127_481_404_814  # twice its smoke group's provisional measured fuel
 imageio = 93_968_145_638  # twice its smoke group's fuel measured at its first build
 interface-meta = 22_561_642_800
 jinja2 = 39_696_215_220

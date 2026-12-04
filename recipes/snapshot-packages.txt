@@ -113,3 +113,4 @@ pyo3:
 segno: segno
 qrcode-artistic: qrcode_artistic
 python-barcode: barcode barcode.writer
+icalendar: icalendar

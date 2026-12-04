@@ -138,6 +138,9 @@ dependencies = [
     # python-barcode at the guest's pin, its wheel, the guest's own file (the guest's leaves out its
     # docs folder and its font, which the job does not reach).
     "python-barcode==0.16.1",
+    # icalendar at the guest's pin, its wheel, the guest's own file (the guest's leaves out its
+    # tests, which the job does not reach).
+    "icalendar==7.3.2",
 ]
 
 [tool.uv.sources]

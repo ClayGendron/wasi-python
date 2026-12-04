@@ -140,6 +140,8 @@ SOURCE_PATTERNS = {
     "qrcode-artistic": re.compile(r"qrcode-artistic-[\w.]+\.tar\.gz"),
     # python-barcode's sdist
     "python-barcode": re.compile(r"python_barcode-[\w.]+\.tar\.gz"),
+    # icalendar's sdist
+    "icalendar": re.compile(r"icalendar-[\w.]+\.tar\.gz"),
     "python-dateutil": re.compile(r"python\-dateutil-[\w.]+\.tar\.gz"),
     "reportlab": re.compile(r"reportlab-[\w.]+\.tar\.gz"),
     "six": re.compile(r"six-[\w.]+\.tar\.gz"),

@@ -204,6 +204,14 @@ def test_barcodes_job_matches_native(guest) -> None:
 
 
 @pytest.mark.slow
+def test_calendars_job_matches_native(guest) -> None:
+    """icalendar writes a calendar with a zoned event, an all-day event, a weekly recurrence with
+    an exception and a to-do with an alarm, adds its time zone from tzdata, reads it back, writes
+    it as jCal, and reads a Windows TZID in its IANA zone, as natively."""
+    _job(guest, "calendars")
+
+
+@pytest.mark.slow
 def test_labelled_arrays_job_matches_native(guest) -> None:
     """xarray aligns two arrays on their labels, groups, rolls, resamples and interpolates through
     scipy, round-trips a DataFrame and netCDF3 bytes, and draws its HTML view from the package's

@@ -167,6 +167,8 @@ PACKAGES = {
     "qrcode-artistic": "3.0.2",
     # barcodes: python-barcode, its pure wheel without its docs folder and its font
     "python-barcode": "0.16.1",
+    # calendars: icalendar, its pure wheel without its tests
+    "icalendar": "7.3.2",
 }
 WHEELS = {
     "python-dateutil": "python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
@@ -238,8 +240,10 @@ WHEELS = {
     "qrcode-artistic": "qrcode_artistic-3.0.2-py3-none-any.whl",
     # barcodes
     "python-barcode": "python_barcode-0.16.1-py3-none-any.whl",
+    # calendars
+    "icalendar": "icalendar-7.3.2-py3-none-any.whl",
 }
-# The Unicode data terms of HarfBuzz's tables, pinned as a file.
+# The Unicode data terms of HarfBuzz's tables and of icalendar's CLDR table, pinned as a file.
 UNICODE_TERMS = "unicodetools-4fd8eca9-LICENSE"
 # The licence notices of what the SDK links in, named by the line's wasi-libc and LLVM commits.
 WASI_LIBC = [
@@ -554,6 +558,10 @@ PURE_NOTICES = {
     "xyzservices": (
         ("xyzservices-2026.9.1.dist-info/METADATA", 102, 108, ("leaflet-providers", "BSD")),
     ),
+    "icalendar": (
+        ("icalendar/timezone/windows_to_olson.py", 1, 20, ("Unicode Consortium", "c33a1f0a")),
+        ("icalendar/timezone/zoneinfo.py", 131, 147, ("copied from rrule.replace", "/64915638/")),
+    ),
 }
 # rich takes tables from wcwidth and code from PyFilesystem2, each MIT, whose licences its wheel
 # does not carry: each is read from that project's pinned wheel, which is not packed.
@@ -561,6 +569,10 @@ RICH_TAKEN = {
     "wcwidth": "wcwidth-0.9.4-py3-none-any.whl",
     "PyFilesystem2": "fs-2.4.16-py2.py3-none-any.whl",
 }
+ICALENDAR_DATEUTIL = """icalendar/timezone/zoneinfo.py, lines 131-147, pickle_rrule_with_cache, is,
+as its docstring says, mainly copied from python-dateutil's rrule.replace. python-dateutil
+2.9.0.post0 ships in this release; its terms are in LICENSES/python-dateutil.txt.
+"""
 TEXT_UNIDECODE = "text-unidecode-1.3.tar.gz"
 TEXT_UNIDECODE_LICENSE = "text-unidecode-1.3/LICENSE"
 BSD_2_TEXT = "spdx-31ba1a50-BSD-2-Clause.txt"
@@ -1508,6 +1520,17 @@ def xyzservices_parts(d: Path) -> list[tuple[str, bytes]]:
     ]
 
 
+def icalendar_parts(d: Path) -> list[tuple[str, bytes]]:
+    """icalendar's notice beyond its licence: its Windows-to-IANA table, which is CLDR's data, with
+    the Unicode License V3 that CLDR's data is under, and its function copied in the main from
+    python-dateutil, whose own notice the release carries."""
+    return [
+        *pure_notice_parts(d, "icalendar"),
+        (f"Unicode License V3, CLDR's terms ({UNICODE_TERMS})", pinned_bytes(d, UNICODE_TERMS)),
+        ("icalendar's lines from python-dateutil", ICALENDAR_DATEUTIL.encode()),
+    ]
+
+
 def main() -> None:
     root = Path(sys.argv[1]).resolve()
     b, d = root / "build", root / "downloads"
@@ -1704,6 +1727,7 @@ def main() -> None:
             METASCHEMAS_HOLDER.encode() + metaschemas_bsd_3_text(d),
         )
     )
+    licences["icalendar"] += icalendar_parts(d)
     for component, parts in licences.items():
         if not parts:
             raise SystemExit(f"no licence text found for {component}")

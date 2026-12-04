@@ -1,0 +1,14 @@
+[[claim]]
+spec = "212"
+new = [
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[icalendar-r]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-examples-beside-the-package]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-examples-beside-the-package-error]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-sdist-lacks-data]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-no-threads]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-dateutil-bundled-zones]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-module-named-by-its-stage]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-docs-not-staged]",
+]
+grows = ["tests/checks/test_v1_3_upstream_suites.py::*"]
+growth = "icalendar 7.3.2 joins the zip, 87 members, so every release group's start reads a longer directory; not measured on a built set here: the pull request's own run and a release-shape run record the figures"
