@@ -98,3 +98,48 @@ Measured on the base and the prototype by the README's commands (EXECUTED, Re-ra
 ## Verdict
 
 Does not land yet: finding 1 (Medium) — Decision 4 must name its reversal of 049's "stays complete, for `help()` and an editor's hover" line and put the docstring half to the owner beside Decision 10; once that text is in, the specification may be built, with the fix text of Lows 2 to 7 written in.
+
+## Round 2
+
+- **Date:** 2026-12-04
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01ThzDESWo7u8nC7qrVzAFZb; not the author
+- **Reviewed:** the revision `af807fc` against round 1's findings and the author's Disposition (`git diff c7ff1ca af807fc`: the specification alone). The owner's two answers read on `spec/203-url-2-5-9` at `b003c67`, `context/decisions.md:722` ("Keep 115, narrowed") and `:728` ("Keep full docstrings"). 206's draft read at `a54b326`.
+- **Run:** none; nothing dispatched, no `gh`.
+- **Box:** 30 minutes.
+- **Re-ran:** in my own folder, a fresh `git archive` of `f9bf678` ("base") and a copy of the author's record-only prototype (`scratchpad/proto2`; `src/` differs from the base only in `_entry.py` and `runner.py`, `tests/` only in the six judge files the Kind line names). Each number is my command (EXECUTED unless marked):
+  - Lengths by `ast`. Base: `run` 183, `run_async` 197, `Session.__init__` 187, `_checked` 79 lines with 26 parameters. Prototype: 183, 196, 189; `_checked` 57 with 3; `_Given` 31.
+  - The README's commands, base → prototype: `runner.py` 1,125 → 1,126; `_entry.py` 419 → 436; `src/` 17,431 → 17,449; `Any` 407 → 385 (`_entry.py` 38 → 16); `type: ignore` 4 → 4; mutables 0; private-API lines 90; platform reads 3; patched private names 37. `test_rules.py` differs only in the two lengths; `SEAM_ALLOWED` unchanged.
+  - Decision 5's row (the prototype's). On the base, with the row copied in: `AttributeError: module 'wasi_python._entry' has no attribute '_Given'`. On the prototype: passes. Mutants on the prototype, each from a clean copy: `novel: int = 0` on `run_async` alone, `run_async takes ['novel'], which the record lacks`; `memory_bytes=output_bytes, output_bytes=memory_bytes` in `run`'s call, `AssertionError: run` at the hand-off assert; `fuel: int` in `_Given`, red at the annotation assert. One of my own: the same swap in `Session.__init__`'s call, `AssertionError: Session.__init__`.
+  - `_checked`'s body, base and prototype, by `ast.dump` with `given.x` and `g.x` read as `x` (the prototype's `g = given` dropped): 11 statements each, identical; the calls identical in kind and order.
+  - The runner's unit files of Decision 6 plus `test_v1_4_public_api.py`, `-rA`, by node id: base 206 passed, 25 skipped; prototype 207 and 25, the one difference the new row. One failure on both, `test_the_package_is_typed`, because neither export is a git checkout.
+  - On the prototype: `tests/harness/api.py --check` exits 0 against the prototype's package; `docs/` and `tests/public_api.txt` identical to the base; `tests/harness/typecheck.py` "both passes are clean"; `ruff check` and `ruff format --check` clean; `import wasi_python` loads none of `asyncio`, `concurrent.futures`, `wasi_python.tools`, 181 modules.
+  - The specification: 2,492 words, `tests/lint`'s warning (past 2,000), down from 3,496.
+
+### Round 1's findings against the revision
+
+1. Medium, the docstring half: fixed, by the owner's answer, which `decisions.md:728` records in the words Decision 4 quotes (READ). The revision drops the half whole: no "As for", `AS_FOR`, rule or stand-in is left; Decision 4, the Kind line, Intent and Scope Out say the docstrings, 049's rule and the generated page stay (READ, a grep of the specification). The prototype bears it out: no docstring of `runner.py` moves, and the page is current (EXECUTED). Confirmed.
+2. Low, the base and citations: fixed (READ). The labels line names `f9bf678`, and its claim that only three test files differ at `764186d` is true (EXECUTED, `git diff --stat`). The decision and `roadmap.md:81` are cited "on `spec/203-url-2-5-9`", and Depends on orders the merges. Confirmed.
+3. Low, 206's overlap: moot, as answered. 206's draft says the `Raises` lines of `run`, `run_async` and `Session` "stay as they are" (READ, its line 78), and it edits no `runner.py` line. So `run` stays 183 with it. Confirmed.
+4. Low, the row held names only: fixed. The row now holds the annotations and the hand-off, and is red under each mutant Decision 5 names (EXECUTED above). Confirmed.
+5. Low, `AS_FOR` can go quiet: moot, as answered; the table left with the docstring half. Confirmed.
+6. Low, the length: fixed in part, which suffices. 2,492 words still warns; the warning is not red, and what is left is the record's own case. Confirmed.
+7. Low, 115's cost and channel: fixed. The owner was asked and answered, and Decision 9 records the cost round 1 named. One sentence attributes a reason to the owner that the record does not carry (R2-4 below).
+
+### Findings, round 2
+
+No High, no Medium. The revision is the draft less one half, and the half that stays is what round 1 measured, re-measured on a prototype built without the other. Every number the specification states agrees with mine. Each finding below touches only the specification.
+
+1. **Low: Decision 7's new comment does not hold for the fourth entry under it.** The comment above `LONG_FUNCTIONS`' first group governs four entries: `run`, `run_async`, `Session.__init__` and `_sessions.py:_open_session` 140 (READ, `tests/checks/test_rules.py:1692-1697`). The new text says each "spell their public signature, their full docstring and the one record their check reads". `_open_session` is private, takes six parameters, has a two-line docstring and builds no record (READ, `_sessions.py:1089-1098`). So the reason the judge prints would be false for one of its entries. Fix text, in Decision 7: "The comment covers `run`, `run_async` and `Session.__init__`; `_sessions.py:_open_session` gets a comment of its own, above it: 'A session's opening: find the set, judge the folders, make the store and instantiate it, in that order.'"
+2. **Low: Scope Out refuses a docstring change the Files list makes.** Out says "any change of behaviour, message or docstring". Files says `_entry.py`'s module docstring "gains one sentence", and `_Given` brings a docstring of its own. The draft's Out read "public text"; the revision dropped "public". Fix text: in Scope Out, "any change of behaviour, message or public docstring". (The prototype lacks the module sentence, so the builder's `_entry.py` measures a line or two over 436; the table is labelled "after (prototype)", so that needs no fix.)
+3. **Low: `roadmap.md:81` still names the docstring half.** On `spec/203-url-2-5-9`, line 81 reads "a typed argument record for `_checked` and the docstrings that say 'as for `run`'", and line 19 "the later docstrings that say 'as for `run`'" (READ, at `b003c67`). The owner declined that half after both were written. Decision 9 says the 0.1.7 preparation rewrites line 19; nothing says who rewrites 81, which 204 cites for its "structural" mark. Fix text, at the end of Decision 9: "Both of 115's lines, 19 and 81 (on 203's branch), still name the docstrings that point at `run`'s; the 0.1.7 preparation rewrites both to the record alone."
+4. **Low: Decision 9 gives the owner a reason the record does not hold.** "The owner chose it knowing that both lists only shrink by rule": `decisions.md:722` records the answer, not that reason (READ). The fact is true of `LONG_FUNCTIONS` ("none is ever added", READ, `test_rules.py:1685-1686`). Fix text: "…the owner chose it (`../decisions.md`, as cited); both lists only shrink by rule (`LONG_FUNCTIONS`' comment: 'none is ever added')."
+
+A note, not a finding: Decision 5's "a narrowed type" is red when the record or `run` narrows; a narrowing on `run_async` or `Session.__init__` alone is not this row's to catch, and the API snapshot shows it as a public change (INFERRED). The heading of this file keeps the draft's title, which round 1 reviewed.
+
+### Structure
+
+Round 1's table stands but for the rows the docstring half moved; on the record-only prototype (EXECUTED): `runner.py` 1,126; `src/` 17,449; `LONG_FUNCTIONS` six, at 183, 196, 189. Decision 8's table and its rows agree. R7 moves toward Strong and closes M2 (`_checked` −22 lines and −23 parameters, `Any` −22); the six listed functions are one line longer net, which Decision 8 says and the news file claims for `Session.__init__`. R2 now holds keyword trades too, by the row. No other row moves.
+
+### Verdict, round 2
+
+Lands: the Medium is fixed by the owner's answer and every round-1 Low is fixed or rightly moot; round 2's four Lows touch only the specification and need no third signing, so the builder may build once their fix text is written in.
