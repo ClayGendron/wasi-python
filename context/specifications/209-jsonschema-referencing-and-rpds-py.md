@@ -258,6 +258,25 @@ The four jsonschema failures are the two expected classes:
 
 The families' budgets are the sums of their caps. `tests/lint/budget.toml`'s caps are twice each smoke estimate. `SMOKE_TOTAL_BOUND` goes from 1.37 T to 1.45 T by 191's rule, on these estimates: 1,431.5 G plus 17 G, rounded up. `upstream-pure-smoke-b` holds 714.8 G with them. `upstream-release-071` holds `jsonschema-r`, with 0.8 minutes estimated at `upstream-release-070`'s rate. The PR's run measures the smoke groups. A release-shape run measures `jsonschema-r` and `pydantic-r`. The measured figures then replace the estimates in a commit that sets the bound again by its rule.
 
+**The pull request's first run (47387619546) and what it moved.** Three findings, fixed as judge changes with their reasons:
+
+- jsonschema-smoke's `test_import_cli` compares importlib's `.py`, as its bytecode names it, with `importlib.__file__`, its `.pyc` in the zip.
+- jsonschema-specifications-smoke's two dotfile cases write a `.DS_Store` into the read-only zip, which answers EPERM.
+
+Each was confirmed in the guest on the pull request's set, and each is now a package-in-zip class.
+
+pydantic-smoke's no-asyncio-loop keeps four members, but the two tests that carry the failed loop's report moved. `test_item_method` and `test_field_that_is_being_validated_is_excluded_from_validator_values` left, and `test_json_schema` and `test_validate_call_with_pep_695_syntax` joined. pydantic-r's report moved from `test_config_title` to `test_string_annotation`, which fails and errors. So that class is now node-limited, with either outcome, as tqdm's collector-timing class is. The counts are unchanged (pydantic-smoke 7 failed, 2,600 passed, 65 skipped, 8 xfailed).
+
+The report lands on the test the collector next runs during after a failed loop, and adding packages to the set moved it. 212's pull request (run 47405860286) adds no jsonschema and touches nothing of pydantic's, yet shows the same pydantic-smoke membership on Windows. So jsonschema 4.26.0's allocations, this branch's first reason, are not the cause alone.
+
+What moves it was not isolated (two strikes, EXECUTED on linux, with jsonschema 4.17.3 back in the kit):
+
+- dev's set reproduces the old membership;
+- the 56 entries of this branch's four packages, added to dev's zip under an unimported name, do not move it, with the dev snapshot;
+- nor do they with a snapshot rebuilt over that zip by step 80's wizer command, which rebuilds dev's own snapshot byte for byte.
+
+212 carries the same move. The post-merge run decides the state once both are on `dev`.
+
 **Deviations.**
 
 1. *The metaschemas' notice.* I could not read the JSON Schema specification repository's `LICENSE`. The auto-mode classifier refused a read of raw.githubusercontent.com and a `git ls-remote`, and the proxy refused api.github.com. So the notice is SPDX's pinned BSD-3-Clause text, with the holder line "the JSON Schema Specification Authors" from the spec's own READ of that licence. Upstream's year line was not read here. The reviewer, or the owner, may replace the holder line with upstream's exact text.

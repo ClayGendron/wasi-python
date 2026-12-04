@@ -107,7 +107,7 @@ id = "no-asyncio-loop"
 group = "pydantic-smoke"
 outcome = "failed"
 match = "\\[Errno 58\\] Not supported|unraisable exception warnings|Exception ignored while calling deallocator"
-reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README); the two async tests fail, and two synchronous ones carry the report: test_json_schema and test_validate_call_with_pep_695_syntax since jsonschema 4.26.0, over referencing and rpds-py, checks every schema the tests build, which moves where the collector runs"
+reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README); the two async tests fail, and two synchronous ones carry the report, test_json_schema and test_validate_call_with_pep_695_syntax since packages joined the set and moved where the collector runs"
 closes_with = "docs/reference/limitations.md"
 
 [[expected]]
@@ -126,10 +126,19 @@ match = "DID NOT WARN\\. No warnings of type \\(<class 'UserWarning'>,\\) were e
 reason = "pydantic-core's recursion guard stops at 49 levels on every wasm build, where native stops at 255 (limitations), so a union serializer 1,000 levels deep does not give the depth warning the test expects"
 closes_with = "docs/reference/limitations.md"
 
+# The deprecated decorator's async test fails on its event loop, and the failed loop's report lands
+# on the test the collector next runs during: test_string_annotation, on the sets this class was
+# written from, where it fails on the failed test's coroutine never awaited and errors on the
+# loop's deallocator. Which test carries it moves when packages join the set. The class names the
+# two tests, claims either outcome of each, and holds them to its causes, never a pass.
 [[expected]]
 id = "no-asyncio-loop"
 group = "pydantic-r"
 outcomes = ["failed", "error"]
+nodes = [
+    "tests/test_deprecated_validate_arguments.py::test_async",
+    "tests/test_deprecated_validate_arguments.py::test_string_annotation",
+]
 match = "\\[Errno 58\\] Not supported|unraisable exception warnings|Exception ignored while calling deallocator|RuntimeWarning: coroutine '\\S+' was never awaited"
-reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README); the deprecated decorator's async test fails, and the test after it carries the report: since jsonschema 4.26.0 checks the schemas, the collector runs during test_string_annotation, which fails on the failed test's coroutine never awaited and errors on the loop's report"
+reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README); the deprecated decorator's async test fails, and test_string_annotation carries the report, failing on the coroutine never awaited and erroring on the loop's deallocator; which test carries it moved when packages joined the set"
 closes_with = "docs/reference/limitations.md"
