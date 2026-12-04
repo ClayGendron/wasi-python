@@ -69,6 +69,12 @@ wasmtime's other fixes since 50.0.0 are carried and do not reach the runner. GHS
 
 These fixes live in the engine, not in the artifact set. An embedder that drives the artifacts with its own wasmtime needs 51.0.0, or 50.0.3, 49.0.7, 48.0.10 or 36.0.22 on its line, to get them all.
 
+### A url fix, in python.wasm
+
+pydantic-core parses URLs with the Rust crate `url`, which is built into `python.wasm`. GHSA-hrj5-67jp-wqp9 (fixed in url 2.5.9) is a stack overflow in `Url::origin()` on a URL with many nested `blob:` prefixes. It did not reach wasi-python: pydantic-core parses URLs and never asks for an origin. Had it been reached, the overflow is a trap that ends the call. From 0.1.7, `python.wasm` carries url 2.5.9, which also parses a URL with many `..` segments in linear time.
+
+This fix lives in the artifact set, not in the engine.
+
 ### The engine refuses WebAssembly GC types
 
 The runtime uses WebAssembly's exception-handling proposal but none of the GC proposal's structs, arrays or heap types. So the runner's engines turn the GC proposal off, and a module that declares a GC type is refused when it is compiled. This keeps that part of wasmtime out of a guest's reach. wasmtime still keeps a heap for exception objects, as it did before. Turning the proposal off closes no open advisory; it narrows what a guest can reach.

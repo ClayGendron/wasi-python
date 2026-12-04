@@ -587,7 +587,7 @@ plotly/data/__init__.py states; the others state none:
 - tips: https://vincentarelbundock.github.io/Rdatasets/doc/reshape2/tips.html
 - iris: https://en.wikipedia.org/wiki/Iris_flower_data_set
 - wind, election and election.geojson, carshare, stocks, experiment, medals: no source stated
-"""
+"""  # noqa: E501
 # reportlab's third-party notices, comments in its code that
 # compilation drops: each file's leading comment block, byte for byte from the pinned wheel, after
 # its wheel's LICENSE. (file, words the block must hold, what the heading says.) Sarna's notice
@@ -679,7 +679,7 @@ packages=, or its code moves the path first.
 
 These facts concern GPL-3.0 section 6(d) and LGPL-3.0 section 4(d)(1); this notice makes no claim
 that they are met.
-"""
+"""  # noqa: E501
 
 
 # The snapshot's pre-import list has one source, the recipe's #define.
@@ -882,10 +882,10 @@ def hash_notice(path: Path, words: tuple[str, ...]) -> bytes:
     if not path.is_file():
         raise SystemExit(f"{path.name} is missing: its licence notice cannot be read")
     lines = []
-    for line in path.read_text().splitlines():
-        if not line.startswith("#"):
+    for text in path.read_text().splitlines():
+        if not text.startswith("#"):
             break
-        lines.append(line)
+        lines.append(text)
     comment = "\n".join(lines) + "\n"
     if not all(w in comment for w in words):
         raise SystemExit(f"{path.name} no longer opens with the notice {words[0]!r}")
@@ -896,10 +896,10 @@ def leading_comment(data: bytes, name: str, words: tuple[str, ...]) -> bytes:
     """A Python file's leading comment block, byte for byte: its first lines that begin with `#`,
     up to the first that does not. It must hold every one of `words`."""
     lines = []
-    for line in data.splitlines(keepends=True):
-        if not line.startswith(b"#"):
+    for text in data.splitlines(keepends=True):
+        if not text.startswith(b"#"):
             break
-        lines.append(line)
+        lines.append(text)
     block = b"".join(lines)
     if not all(w.encode() in block for w in words):
         raise SystemExit(f"{name} no longer opens with the notice {words[0]!r}")
@@ -1132,7 +1132,7 @@ PYDANTIC_CORE_CRATES = (
     ("cfg-if", "1.0.0", "LICENSE-MIT"),
     ("equivalent", "1.0.3", "LICENSE-MIT"),
     ("foldhash", "0.2.0", "LICENSE"),
-    ("form_urlencoded", "1.2.2", "LICENSE-MIT"),
+    ("form_urlencoded", "1.2.3", "LICENSE-MIT"),
     ("funty", "2.0.0", "LICENSE.txt"),
     ("getrandom", "0.3.3", "LICENSE-MIT"),
     ("hex", "0.4.3", "LICENSE-MIT"),
@@ -1173,7 +1173,7 @@ PYDANTIC_CORE_CRATES = (
     ("strum", "0.28.0", "LICENSE"),
     ("tap", "1.0.1", "LICENSE.txt"),
     ("tinystr", "0.7.6", "LICENSE"),
-    ("url", "2.5.8", "LICENSE-MIT"),
+    ("url", "2.5.9", "LICENSE-MIT"),
     ("utf16_iter", "1.0.5", "LICENSE-MIT"),
     ("utf8_iter", "1.0.4", "LICENSE-MIT"),
     ("uuid", "1.23.4", "LICENSE-MIT"),

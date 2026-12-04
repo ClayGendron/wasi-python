@@ -6486,14 +6486,21 @@ def _semver_line(version: str) -> tuple[int, ...]:
 # keeps one version per semver line, so pydantic-core builds on these too.
 UMBRELLA_RAISED = {"portable-atomic": "1.15.0", "syn": "2.0.119"}
 
+# The crates recipes/rust/Cargo.lock holds above a package's own lock to carry a published fix, each
+# at this version exactly. url 2.5.9 ends an unbounded recursion in a blob: URL's origin, where each
+# nested blob: prefix cost one stack frame; it also requires form_urlencoded 1.2.3. Each entry goes
+# once the package's own lock names its version or higher.
+ADVISORY_RAISED = {"url": "2.5.9", "form_urlencoded": "1.2.3"}
+
 
 def package_version_errors(lock: str, package_locks: dict[str, str]) -> list[str]:
     """Each crate a Rust package's own Cargo.lock names (`package_locks`: package -> its lock), and
     recipes/rust/Cargo.lock names too, is there on that semver line at exactly the highest version
     the packages' locks name on it: the umbrella builds each package against what it was released
     with, or against the higher version where two packages' locks name two compatible ones. A crate
-    of UMBRELLA_RAISED is at the version it names there, where that is higher still. The PyO3
-    family is PYO3_VERSION alone, whatever a package's lock names."""
+    of UMBRELLA_RAISED or ADVISORY_RAISED is at the version it names there, where that is higher
+    still; no other crate sits above its packages' locks. The PyO3 family is PYO3_VERSION alone,
+    whatever a package's lock names."""
     ours: dict[str, set[str]] = {}
     for p in lock_packages(lock):
         if p.get("source") == CRATES_IO:
@@ -6516,7 +6523,7 @@ def package_version_errors(lock: str, package_locks: dict[str, str]) -> list[str
                 highest[key] = (version, package)
     for (name, line), (version, package) in highest.items():
         want = version
-        raised = UMBRELLA_RAISED.get(name)
+        raised = UMBRELLA_RAISED.get(name) or ADVISORY_RAISED.get(name)
         if raised and _semver_line(raised) == line and _semver(raised) > _semver(version):
             want = raised
         same = sorted((v for v in ours[name] if _semver_line(v) == line), key=_semver)
@@ -6533,6 +6540,42 @@ def package_version_errors(lock: str, package_locks: dict[str, str]) -> list[str
                 f"which it names above {package}'s {version}"
             )
     return errors
+
+
+def raised_table_errors(
+    package_locks: dict[str, str],
+    umbrella: dict[str, str] = UMBRELLA_RAISED,
+    advisory: dict[str, str] = ADVISORY_RAISED,
+) -> list[str]:
+    """Each raised crate still has its reason: no crate is in both tables, some package's own lock
+    names it on its semver line, and none names it at the raised version or higher, which would
+    leave the entry raising nothing."""
+    errors = [
+        f"{name}: named in both UMBRELLA_RAISED and ADVISORY_RAISED"
+        for name in sorted(umbrella.keys() & advisory.keys())
+    ]
+    highest: dict[tuple[str, tuple[int, ...]], tuple[str, str]] = {}
+    for package, text in package_locks.items():
+        for p in lock_packages(text):
+            if p.get("source") != CRATES_IO:
+                continue
+            key = (p["name"], _semver_line(p["version"]))
+            if key not in highest or _semver(p["version"]) > _semver(highest[key][0]):
+                highest[key] = (p["version"], package)
+    for table, entries in (("UMBRELLA_RAISED", umbrella), ("ADVISORY_RAISED", advisory)):
+        for name, raised in entries.items():
+            named = highest.get((name, _semver_line(raised)))
+            if named is None:
+                errors.append(
+                    f"{name}: {table} raises it to {raised}, "
+                    "but no package's Cargo.lock names it on that line"
+                )
+            elif _semver(named[0]) >= _semver(raised):
+                errors.append(
+                    f"{name}: {named[1]}'s Cargo.lock names {named[0]}, so {table}'s {raised} "
+                    "raises nothing; remove the entry"
+                )
+    return sorted(errors)
 
 
 # The MANIFEST packages the Rust library brings, each in both package tables, or step 90's

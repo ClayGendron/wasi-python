@@ -166,16 +166,18 @@ def test_source_tree_matches_its_tarball(component) -> None:
 
 def test_the_rust_lock_keeps_the_packages_versions() -> None:
     """Each crate recipes/rust/Cargo.lock shares with a Rust package's own Cargo.lock is at exactly
-    that package's version (the higher where orjson's and pydantic-core's locks differ, and the
-    two crates the umbrella names above both at the version it names), and PyO3 is one version,
-    read from each tree as its pinned sdist unpacks it."""
+    that package's version (the higher where orjson's and pydantic-core's locks differ), and PyO3
+    is one version, read from each tree as its pinned sdist unpacks it. A crate sits above its
+    packages' locks only as one of the two raised tables names it: the umbrella's own, or one
+    raised to carry a published fix. Each raised entry still raises something a package's lock
+    names."""
     needs.need("source tree orjson", "source tree pydantic-core")
     locks = {
         c: (pins.source_pair(c)[1] / "Cargo.lock").read_text() for c in ("orjson", "pydantic-core")
     }
     errors = scan.package_version_errors(
         (paths.REPO / "recipes" / "rust" / "Cargo.lock").read_text(), locks
-    )
+    ) + scan.raised_table_errors(locks)
     assert not errors, scan.report(errors)
 
 

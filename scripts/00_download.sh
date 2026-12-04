@@ -209,7 +209,7 @@ get https://static.crates.io/crates/enum_dispatch/enum_dispatch-0.3.13.crate enu
 get https://static.crates.io/crates/equivalent/equivalent-1.0.3.crate equivalent-1.0.3.crate
 get https://static.crates.io/crates/find-msvc-tools/find-msvc-tools-0.1.14.crate find-msvc-tools-0.1.14.crate
 get https://static.crates.io/crates/foldhash/foldhash-0.2.0.crate foldhash-0.2.0.crate
-get https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.2.crate form_urlencoded-1.2.2.crate
+get https://static.crates.io/crates/form_urlencoded/form_urlencoded-1.2.3.crate form_urlencoded-1.2.3.crate
 get https://static.crates.io/crates/funty/funty-2.0.0.crate funty-2.0.0.crate
 get https://static.crates.io/crates/getrandom/getrandom-0.3.3.crate getrandom-0.3.3.crate
 get https://static.crates.io/crates/gimli/gimli-0.34.0.crate gimli-0.34.0.crate
@@ -280,7 +280,7 @@ get https://static.crates.io/crates/target-lexicon/target-lexicon-0.13.5.crate t
 get https://static.crates.io/crates/tinystr/tinystr-0.7.6.crate tinystr-0.7.6.crate
 get https://static.crates.io/crates/unicode-ident/unicode-ident-1.0.26.crate unicode-ident-1.0.26.crate
 get https://static.crates.io/crates/unwinding/unwinding-0.2.10.crate unwinding-0.2.10.crate
-get https://static.crates.io/crates/url/url-2.5.8.crate url-2.5.8.crate
+get https://static.crates.io/crates/url/url-2.5.9.crate url-2.5.9.crate
 get https://static.crates.io/crates/utf16_iter/utf16_iter-1.0.5.crate utf16_iter-1.0.5.crate
 get https://static.crates.io/crates/utf8_iter/utf8_iter-1.0.4.crate utf8_iter-1.0.4.crate
 get https://static.crates.io/crates/uuid/uuid-1.23.4.crate uuid-1.23.4.crate
