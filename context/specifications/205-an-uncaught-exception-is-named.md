@@ -1,6 +1,6 @@
 # 205: An uncaught exception is named
 
-- **Status:** drafted 2026-12-04. Asked for by the owner on 2026-12-04, one of the four runtime items chosen for 0.1.7 ("the runner names the trap an uncaught wasm exception ends a run with"; `../decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages"). Not structural (Decision 5), and it changes no import or export of the guest, no artifact and no build recipe, so **no pre-build review is required** (constitution §5.6). Its checks are named in Decision 3 and not yet written: the builder writes them first and sees each fail where the row says, then builds. A different agent reviews the pull request.
+- **Status:** built 2026-12-04, awaiting its pull request's run and review; the real-guest row 3c was dropped after two attempts (landing notes). Drafted 2026-12-04. Asked for by the owner on 2026-12-04, one of the four runtime items chosen for 0.1.7 ("the runner names the trap an uncaught wasm exception ends a run with"; `../decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages"). Not structural (Decision 5), and it changes no import or export of the guest, no artifact and no build recipe, so **no pre-build review is required** (constitution §5.6). Its checks are named in Decision 3 and not yet written: the builder writes them first and sees each fail where the row says, then builds. A different agent reviews the pull request.
 - **Date:** 2026-12-04
 - **Owner:** Clay Gendron
 - **Kind:** **parallel-safe**, **not structural** (Decision 5), a runner change. It touches `src/wasi_python/_call.py` (`_trap_name` and one helper), `tests/` (the checks of Decision 3), `docs/reference/results-and-errors.md`, a draft under `../upstream/`, and its news file. An embedder can observe one change: a run, a session's turn or a snapshot's code that ends in a WebAssembly exception nothing caught reports `trapped == "uncaught exception"`, where it reported `"error while executing at wasm backtrace:"`.
@@ -103,7 +103,53 @@ In: `_trap_name` and its helper; the checks of Decision 3; the documentation par
 
 ## Landing notes
 
-(Empty until built.)
+Built 2026-12-04 by a builder sub-agent of session https://claude.ai/code/session_01ThzDESWo7u8nC7qrVzAFZb, in the worktree `../wasi_python-wt/205` on `spec/205-an-uncaught-exception-is-named`, made from `dev` at `f9bf678`, with the verified artifact set of `dev`'s tip through `WASI_PYTHON_ARTIFACTS` and wasmtime-py 51.0.0.
+
+### What was built
+
+- `src/wasi_python/_call.py`: `_trap_name` gains one branch: a trap with no code whose cause line is `THROWN` (`"thrown Wasm exception"`, a module-level string) is named `_trap_code_name(wt.TrapCode.UNCAUGHT_EXCEPTION)`, `"uncaught exception"`. The helper `_cause_line` returns the first line with text after the message's first `Caused by:`, stripped, or `None`, as the judge's driver's `trap_cause` reads it. Public names only (`Trap.trap_code`, `Trap.message`, `TrapCode`). The file grows from 1,411 to 1,426 lines; `_cause_line` is 9 lines.
+- `tests/unit/test_runner_sweep.py::test_an_uncaught_exception_is_named_by_its_cause` (3a), with the file's `FakeTrap`: the message of "The problem" gives `"uncaught exception"`; the same message with the cause `wasm trap: x` gives the heading; a message with no `Caused by:` gives its first line; and `_trap_code_name(TrapCode.UNCAUGHT_EXCEPTION)` is `"uncaught exception"`.
+- `tests/unit/test_runner_calls.py::test_an_uncaught_exception_is_the_calls_trap` (3b), two rows through `drive`: the file's `guest()` gains `(tag $t)`, mode 4 (host_alloc throws it) and mode 5 (run throws it before the door call). Both give `(exit_code, trapped, ran_on) == (None, "uncaught exception", 0)`; the door's answer is `HOST_FAULT` for the throw inside host_alloc and 0 (never written) for the throw from run.
+- `docs/reference/results-and-errors.md`: `"uncaught exception"` joins the examples of plain names, with one sentence on its meaning and one on `Session.ended` (Decision 4). `Completed`'s docstring is unchanged, so the generated API page does not move.
+- `../upstream/36-wasmtime-uncaught-exception-trap-code/notes.md` and its row in `../upstream/README.md` (Decision 6), numbered 36, the next after 35.
+- `../changes/205-an-uncaught-exception-is-named.md`: the CHANGELOG line of "Design", `new = []` and `units = 3`.
+
+### Seen failing first
+
+The two unit checks were written before `_call.py` was touched and run on `dev`'s `_call.py`; the output is kept in the worktree's `build/205-seen-failing.txt` (artifacts and logs are not in git). All three rows failed where Decision 3 says:
+
+```
+3a: AssertionError: assert 'error while ...sm backtrace:' == 'uncaught exception'
+3b (from run): AssertionError: assert (None, 'error...acktrace:', 0) == (None, 'uncau...exception', 0)
+               At index 1 diff: 'error while executing at wasm backtrace:' != 'uncaught exception'
+3b (in host_alloc): the same line
+3 failed in 0.87s
+```
+
+After the change all three pass.
+
+### 3c dropped after two attempts (acceptance criterion 2)
+
+The real-guest row was settled by running candidate programs through `wasi_python.run` on the artifact set, at `memory_bytes=256 * 2**20`, before any code change. Neither ended in an uncaught exception, so per Decision 3 and AGENTS.md's "two strikes" the row is dropped and 3a and 3b stand alone. The research memo records the probe's finding but not its program, so both attempts reconstruct it:
+
+1. One `Solver`, `addConstraint(x == 1)`, then `addConstraint(x == 2)` 20,000 times, each `UnsatisfiableConstraint` caught. The guest printed `survived 19999` and exited 0, `trapped None`, no stderr. A failed required equality leaves nothing in kiwi's tableau (INFERRED from kiwi's `addConstraint`: the row reduces to dummies with a non-zero constant and is refused before anything is inserted).
+2. The same with inequalities, `x <= 1` then `x >= 2` 20,000 times, on the reasoning that the probe's counts (about 2,500 at 256 MiB, 5,500 at 1 GiB, 11,500 at 3 GiB) grow like n squared, as a failed inequality's slack symbol left in the rows would. The guest again printed `survived 19999`, exit 0, in 2.6 s, so nothing grew.
+
+For whoever takes the row up again: the probe's program must make a reused solver grow on each failure, and neither of these does; a program that grows the solver by its successful constraints would test `std::bad_alloc` at the cap but is not the "unsatisfiable again and again" the row names. 3b already runs the installed engine end to end, so the name is held on the real path without it.
+
+### Commands and results
+
+- `uv sync`: wasmtime 51.0.0.
+- `uv run pytest tests/unit/test_runner_sweep.py tests/unit/test_runner_calls.py -q`: 66 passed, 2 skipped.
+- The rows of acceptance criteria 3 and 4 by node id (`test_a_trap_is_named_by_its_code`, `test_every_trap_code_has_a_plain_name`, `test_a_trap_in_host_alloc_is_the_calls_trap` both rows, `test_a_stack_overflow_is_named` on the artifact set, `test_generated_pages_are_current`) with the two new checks: 9 passed.
+- `uv run pytest tests/unit -q -m "not slow" -n 4`: 3,809 passed, 25 skipped, 16 failed. Fifteen are the known failures of a container that runs as root, which fail on `dev` too (`test_build_progress.py`'s fourteen, `test_runner_grants.py::test_the_walk_judges_links`). The sixteenth, `test_several_cores.py::test_each_allowed_option_judges_as_serial`, was a worker the kernel killed for memory while another run shared the machine; alone it passes.
+- `uv run pytest tests/lint -q`: 14 passed. `tests/checks/test_rules.py::test_the_news_files_have_their_shape`: passed.
+- `uv run ruff check src tests scripts release`, `uv run ruff format --check src tests scripts release`: clean. `uv run mypy --strict src`: no issues in 32 files.
+
+### Deviations
+
+- 3c is dropped, as above; the news file's claim names no new check under `tests/checks/`.
+- 3b's "from run" row expects the door's answer at 64 to be 0, since run throws before its door call; the specification names `HOST_FAULT` only for the host_alloc row, as built.
 
 ## One line
 

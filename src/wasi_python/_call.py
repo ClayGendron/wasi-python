@@ -1224,6 +1224,9 @@ def _first_line(text: str) -> str:
     return lines[0] if lines else "trap"
 
 
+THROWN = "thrown Wasm exception"  # wasmtime's cause line for an exception the guest did not catch
+
+
 def _trap_name(e: wasmtime.Trap) -> str:
     import wasmtime as wt
 
@@ -1233,7 +1236,19 @@ def _trap_name(e: wasmtime.Trap) -> str:
         return "deadline"
     if e.trap_code is not None:  # by its kind, not wasmtime's heading
         return _trap_code_name(e.trap_code)
+    if _cause_line(e.message) == THROWN:
+        return _trap_code_name(wt.TrapCode.UNCAUGHT_EXCEPTION)
     return _first_line(e.message)
+
+
+def _cause_line(message: str) -> str | None:
+    """The first line with text after the message's first "Caused by:", stripped, or None.
+    wasmtime gives a core module's uncaught exception no trap code, and its first line is the
+    heading every trap shares, so only this line tells that trap from the others."""
+    lines = [line.strip() for line in message.splitlines()]
+    if "Caused by:" not in lines:
+        return None
+    return next((line for line in lines[lines.index("Caused by:") + 1 :] if line), None)
 
 
 def _trap_code_name(code: wasmtime.TrapCode) -> str:

@@ -42,7 +42,7 @@ A *trap* is WebAssembly's word for an error that stops the guest at once. `trapp
 | `"cancelled"` | You set the `cancel` event, or cancelled the `run_async` task. |
 | `"out of file calls"` | A call with mounts made more provider calls than `max_file_calls`. |
 
-Any other value comes from wasmtime, the WebAssembly engine that runs the guest. It is a trap's plain name, such as `"stack overflow"`, `"unreachable"` or `"memory out of bounds"`, or, for an error with no trap code, the error's first line. These words are not promised: match only the four fixed strings.
+Any other value comes from wasmtime, the WebAssembly engine that runs the guest. It is a trap's plain name, such as `"stack overflow"`, `"unreachable"`, `"memory out of bounds"` or `"uncaught exception"`, or, for an error with no trap code, the error's first line. `"uncaught exception"` means a C++ exception, or another WebAssembly exception, that no code in the guest caught; the program ended where it was thrown, with no traceback. A session whose turn ends this way has `ended == "uncaught exception"`, as for any trap. These words are not promised: match only the four fixed strings.
 
 When `trapped` is set, `exit_code` is `None`. Output buffered inside the guest and not yet flushed is lost, as it is when a native process is killed. Run the program with `-u`, or flush, if you need every line up to the stop.
 
