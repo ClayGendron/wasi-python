@@ -76,7 +76,7 @@ Prototype: the runner's unit files (`test_runner_limits`, `_tools`, `_streaming`
 
 ### 7. What the judge's lists need
 
-- `LONG_FUNCTIONS` (`tests/checks/test_rules.py:1691-1702`): `run` 183, unchanged; `run_async` 197 → 196; `Session.__init__` 187 → 189, a rise claimed in the news file: it now names the five fields it passed positionally or left to defaults (prototype, EXECUTED). The comment's reason, "a shared argument object would carry the checks out of them", is false once the object exists; it becomes "The two entry points and the session's opening each spell their public signature, their full docstring and the one record their check reads, a line each."
+- `LONG_FUNCTIONS` (`tests/checks/test_rules.py:1691-1702`): `run` 183, unchanged; `run_async` 197 → 196; `Session.__init__` 187 → 189, a rise claimed in the news file: it now names the five fields it passed positionally or left to defaults (prototype, EXECUTED). The comment's reason, "a shared argument object would carry the checks out of them", is false once the object exists; it becomes "The two entry points and the session's opening each spell their public signature, their full docstring and the one record their check reads, a line each." That comment covers `run`, `run_async` and `Session.__init__`; `_sessions.py:_open_session`, which builds no record, gets a comment of its own, above it: "A session's opening: find the set, judge the folders, make the store and instantiate it, in that order."
 - `SEAM_ALLOWED` unchanged at 18: `_current_defaults` is how the judge counts one defaults read per call (READ, `test_v1_4_public_api.py:412-433`), which the record does not change; the other 17 are outside the argument list.
 - Unchanged: `ALLOWED`, `LINE_CEILING`, `ORDER`, `LATE`, `MAY_IMPORT_MOUNTS`, `RUNNER_FILES`, `UNTYPED`, `tests/public_api.txt`, `docs/reference/python-api.md`, the `ignores` count.
 
@@ -96,7 +96,7 @@ R1 Contract (Strong): unchanged; nothing public or printed moves. R2 Safety (Str
 
 ### 9. 115's roadmap line: the owner's answer
 
-The owner answered "Keep 115, narrowed": 115 stays reserved as the closer of spec 108's two allowances, the 18 seam names and the six long functions, with no release named; 204 closes the structural reviews' M2 (`../decisions.md`, as cited in Status). A reserved line with no release is what the 0.1.4 and 0.1.5 reviews flagged for this line; the owner chose it knowing that both lists only shrink by rule. The 0.1.7 preparation rewrites the line so; this specification does not edit the roadmap.
+The owner answered "Keep 115, narrowed": 115 stays reserved as the closer of spec 108's two allowances, the 18 seam names and the six long functions, with no release named; 204 closes the structural reviews' M2 (`../decisions.md`, as cited in Status). A reserved line with no release is what the 0.1.4 and 0.1.5 reviews flagged for this line; the owner chose it (`../decisions.md`, as cited); both lists only shrink by rule (`LONG_FUNCTIONS`' comment: "none is ever added"). Both of 115's lines, 19 and 81 (on 203's branch), still name the docstrings that point at `run`'s; the 0.1.7 preparation rewrites both to the record alone. This specification does not edit the roadmap.
 
 ## Design
 
@@ -128,7 +128,7 @@ The run family's arguments travel to their check as one typed, named record, so 
 
 **In:** Decisions 1 to 8, and the news file.
 
-**Out:** any change of behaviour, message or docstring; spec 049's equality rule and the generated page; `_check_tools`'s signature; the turn methods' own checks (`Session._turn_args`, `_turn_io`); `make_snapshot` (79 lines) and `make_package_snapshot` (80), under the ceiling; `_current_defaults` and the rest of `SEAM_ALLOWED`; L7 (the feed's claim, `output_keep`'s error), its own 0.1.7 specification, which leaves `_serving` where it is; `../roadmap.md` (Decision 9).
+**Out:** any change of behaviour, message or public docstring; spec 049's equality rule and the generated page; `_check_tools`'s signature; the turn methods' own checks (`Session._turn_args`, `_turn_io`); `make_snapshot` (79 lines) and `make_package_snapshot` (80), under the ceiling; `_current_defaults` and the rest of `SEAM_ALLOWED`; L7 (the feed's claim, `output_keep`'s error), its own 0.1.7 specification, which leaves `_serving` where it is; `../roadmap.md` (Decision 9).
 
 ## Acceptance criteria
 
