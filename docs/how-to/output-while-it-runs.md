@@ -52,7 +52,7 @@ async def main():
     done = await task
 ```
 
-`follow` ends once the task is done, whatever its outcome, after the chunks already delivered. A feed serves one call. `run` and `Session.run` refuse one.
+`follow` ends once the task is done, whatever its outcome, after the chunks already delivered. A feed serves one call. A call refused for its arguments does not use it, so you can pass the feed again. `run` and `Session.run` refuse one.
 
 ## Make the guest write as it goes
 

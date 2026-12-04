@@ -174,9 +174,18 @@ def _check_inputs(argv: Any, env: Any, stdin: Any) -> _Inputs:
 KEEPS = ("head", "tail")  # what a stream past its cap keeps: its first bytes, or its last
 
 
+class _KeepNotAString(TypeError, ValueError):
+    """An `output_keep` that is not a string: a `TypeError`, as every wrong type is, and a
+    `ValueError` too, since that was this argument's error for any value but the two words, so
+    code that catches it still does."""
+
+
 def _check_output_keep(value: Any) -> str:
-    """`output_keep` as "head" or "tail"; anything else is a ValueError."""
-    if not isinstance(value, str) or value not in KEEPS:
+    """`output_keep` as "head" or "tail": a value that is not a string is a TypeError (and a
+    ValueError), another string a ValueError."""
+    if not isinstance(value, str):
+        raise _KeepNotAString(f'output_keep must be "head" or "tail"; got {type(value).__name__}')
+    if value not in KEEPS:
         raise ValueError(f'output_keep must be "head" or "tail"; got {value!r}')
     return value
 

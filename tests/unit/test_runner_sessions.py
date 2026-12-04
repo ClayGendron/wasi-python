@@ -568,3 +568,57 @@ def test_a_turn_streams_under_run_async() -> None:
 
     chunks, done = asyncio.run(main())
     assert b"".join(c.data for c in chunks) == done.stdout == b"a\nb\n"
+
+
+def test_a_refused_turn_keeps_its_feed() -> None:
+    """A turn refused for its arguments, or because another turn runs, leaves its feed as it
+    was: a turn handed the same feed then streams its output through `follow`, and the session
+    stays open."""
+    from wasi_python import OutputFeed
+
+    make = _session()
+    started, release = threading.Event(), threading.Event()
+
+    def block() -> str:
+        """Hold the session's turn until the row releases it."""
+        started.set()
+        release.wait(60)  # a fail-safe, not a timing
+        return "ok"
+
+    async def main():
+        with make(tools=[block]) as s:
+            feed = OutputFeed()
+            with pytest.raises(ValueError, match="fuel"):
+                await s.run_async("print(1)", fuel=-1, on_output=feed)
+            with pytest.raises(ValueError, match="output_keep"):
+                await s.run_async("print(1)", output_keep="middle", on_output=feed)
+            busy = asyncio.ensure_future(
+                s.run_async("from host import tools\nprint(tools.block())")
+            )
+            try:
+                assert await asyncio.to_thread(started.wait, 60)
+                with pytest.raises(RuntimeError, match="already running"):
+                    await s.run_async("print(1)", on_output=feed)
+            finally:
+                release.set()
+            assert (await busy).stdout == b"ok\n"
+            task = asyncio.ensure_future(s.run_async("print('a')", on_output=feed))
+            chunks = [c async for c in feed.follow(task)]
+            done = await task
+            assert s.ended is None
+            return chunks, done
+
+    chunks, done = asyncio.run(main())
+    assert b"".join(c.data for c in chunks) == done.stdout == b"a\n"
+
+
+def test_a_non_string_output_keep_is_a_type_error() -> None:
+    """A turn given `output_keep=3`, under `run` or `run_async`, raises `TypeError` before any
+    work, and the session stays open."""
+    with _session()() as s:
+        with pytest.raises(TypeError, match="output_keep"):
+            s.run("print(1)", output_keep=3)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="output_keep"):
+            asyncio.run(s.run_async("print(1)", output_keep=3))  # type: ignore[arg-type]
+        assert s.ended is None
+        assert s.run("print(2)").stdout == b"2\n"

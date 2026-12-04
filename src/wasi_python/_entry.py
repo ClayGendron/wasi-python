@@ -13,12 +13,11 @@ reader itself, called under the pool's lock so that the newest `set_defaults` si
 from __future__ import annotations
 
 import atexit
-import contextlib
 import contextvars
 import functools
 import queue
 import threading
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -188,18 +187,6 @@ def _take_live(event: threading.Event) -> Callable[[], None]:
     return (lambda: None) if queued is None else queued[1]
 
 
-@contextlib.contextmanager
-def _serving(on_output: object) -> Iterator[None]:
-    """The feed `on_output` is, claimed for one call before any check, and ended whatever the
-    outcome, so its follower ends."""
-    feed = _outputs._claimed(on_output)  # a feed serves one call or turn
-    try:
-        yield
-    finally:
-        if feed is not None:
-            feed._end()
-
-
 async def _awaited(
     on_output: Callable[[OutputChunk], object] | None,
     event: threading.Event,
@@ -214,9 +201,11 @@ async def _awaited(
     `event` the cancel kept in `live` for the exit hook, `defaults` `_submit`'s reader of the
     pool's size, and `build` gives the function and its arguments, with the coroutine's own
     delivery and the running loop in place. A session's turn passes `claim`, run before it is
-    queued, and `release`, which gives the claim back if the turn never starts. If the awaiting
-    task is cancelled, a queued future never starts, and a running one is stopped and awaited
-    to its end before `asyncio.CancelledError` is raised."""
+    queued, and `release`, which gives the claim back if the turn never starts. An `OutputFeed`
+    is claimed here, after every check and the turn's claim, so a call refused before it starts
+    leaves its feed unused; once claimed, it is ended whatever the outcome, so its follower
+    ends. If the awaiting task is cancelled, a queued future never starts, and a running one is
+    stopped and awaited to its end before `asyncio.CancelledError` is raised."""
     import asyncio
 
     loop = asyncio.get_running_loop()  # async tools await here
@@ -225,7 +214,9 @@ async def _awaited(
         claim()
     late = _outputs._Late.around(on_output)  # the coroutine's: raised after the await
     p = process()
+    feed: _outputs.OutputFeed | None = None
     try:
+        feed = _outputs._claimed(on_output)  # a feed serves one call: a spent one is refused
         with p.live_lock:  # the exit hook sets `exiting` before it reads `live`
             if p.exiting:
                 raise RuntimeError("cannot schedule new futures after interpreter shutdown")
@@ -236,6 +227,8 @@ async def _awaited(
         _take_live(event)
         if release is not None:
             release()
+        if feed is not None:
+            feed._end()
         raise
     if release is not None:
         _keep_release(event, future, release)
@@ -257,6 +250,8 @@ async def _awaited(
             raise
     finally:
         _take_live(event)
+        if feed is not None:
+            feed._end()
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

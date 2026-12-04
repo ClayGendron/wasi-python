@@ -173,13 +173,20 @@ def test_a_base_exception_from_the_last_chunk_is_raised_by_run_async() -> None:
 
 
 def test_the_two_new_keywords_are_checked() -> None:
-    """`output_keep` is "head" or "tail" and nothing else; `on_output` is a synchronous
-    callable, and a feed is refused where no event loop delivers to it."""
+    """`output_keep` is "head" or "tail" and nothing else: another string is a `ValueError`, and
+    a value that is not a string a `TypeError`, as every wrong type is, which is a `ValueError`
+    too, so code that caught the old error still does; `on_output` is a synchronous callable,
+    and a feed is refused where no event loop delivers to it."""
     assert _limits._check_output_keep("head") == "head"
     assert _limits._check_output_keep("tail") == "tail"
-    for bad in ("HEAD", "", None, 1):
-        with pytest.raises(ValueError, match="output_keep"):
+    for bad in ("HEAD", ""):
+        with pytest.raises(ValueError, match="output_keep") as e:
             _limits._check_output_keep(bad)
+        assert not isinstance(e.value, TypeError), e.value
+    for bad in (None, 1):
+        with pytest.raises(TypeError, match="output_keep") as t:
+            _limits._check_output_keep(bad)
+        assert isinstance(t.value, ValueError), t.value
     assert _outputs._check_on_output(None, asynchronous=False) is None
     assert _outputs._check_on_output(print, asynchronous=False) is print
     with pytest.raises(TypeError, match="on_output"):
@@ -386,19 +393,62 @@ def test_a_feed_under_run_is_refused() -> None:
 
 
 def test_a_feed_used_twice_is_refused() -> None:
-    """A feed serves one call: the second `run_async` that is handed it refuses it, even when
-    the first refused its own arguments."""
+    """A feed serves one call: once a call has run with it, its chunk arrives through `follow`,
+    and a second `run_async` handed it refuses it before any work, so its host is never asked."""
+    wasi = _wasi()
+    asked: list[bytes] = []
+
+    def host(request: bytes) -> bytes:
+        asked.append(request)
+        return b""
+
+    async def main():
+        feed = OutputFeed()
+        task = asyncio.ensure_future(wasi.run_async(["-c", "print('x')"], on_output=feed))
+        chunks = [chunk async for chunk in feed.follow(task)]
+        done = await task
+        with pytest.raises(TypeError, match="OutputFeed"):
+            await wasi.run_async(
+                ["-c", "import _host\n_host.call(b'?')"], host=host, on_output=feed
+            )
+        return chunks, done
+
+    chunks, done = asyncio.run(main())
+    assert done.exit_code == 0 and _joined(chunks, "stdout") == done.stdout == b"x\n"
+    assert asked == []
+
+
+def test_a_call_refused_for_its_arguments_keeps_its_feed() -> None:
+    """A call refused before it starts leaves its feed as it was: each call handed the same
+    feed raises its own argument's error, never the feed's. Every call is refused before any
+    work, so no artifact set is needed."""
     from wasi_python import run_async
+
+    refusals = [
+        ({"fuel": -1}, ValueError, "fuel"),
+        ({"fuel": -1}, ValueError, "fuel"),
+        ({"output_keep": "middle"}, ValueError, "output_keep"),
+        ({"cache_dir": ""}, ValueError, "cache_dir"),
+        ({"executor": 5}, TypeError, "executor"),
+    ]
 
     async def main() -> None:
         feed = OutputFeed()
-        with pytest.raises(ValueError, match="fuel"):
-            await run_async(["-c", "pass"], on_output=feed, fuel=-1)
-        with pytest.raises(TypeError, match="OutputFeed"):
-            await run_async(["-c", "pass"], on_output=feed)
-        assert [chunk async for chunk in feed.follow(asyncio.ensure_future(asyncio.sleep(0)))] == []
+        for given, error, named in refusals:
+            with pytest.raises(error, match=named):
+                await run_async(["-c", "pass"], on_output=feed, **given)
 
     asyncio.run(main())
+
+
+def test_a_non_string_output_keep_is_a_type_error() -> None:
+    """`run` and `run_async` given `output_keep=3` raise `TypeError` before any work."""
+    from wasi_python import run, run_async
+
+    with pytest.raises(TypeError, match="output_keep"):
+        run(["-c", "pass"], output_keep=3)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="output_keep"):
+        asyncio.run(run_async(["-c", "pass"], output_keep=3))  # type: ignore[arg-type]
 
 
 def test_tail_keeps_the_end_and_marks_the_cut() -> None:

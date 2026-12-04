@@ -170,7 +170,7 @@ class OutputFeed:
         done = await task
 
     A feed serves one call, of `run_async` or `Session.run_async`; `run` and `Session.run`
-    refuse one, as does a second call.
+    refuse one, as does a second call. A call refused before it starts does not use the feed.
     """
 
     def __init__(self) -> None:
