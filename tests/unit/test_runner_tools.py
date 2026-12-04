@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from harness import calls
 from harness.calls import checked_call
 from wasi_python import (
     Artifacts,
@@ -852,23 +853,9 @@ def test_the_request_byte_budget_is_a_limit_with_a_default(monkeypatch) -> None:
         with pytest.raises(error, match="tool_request_bytes"):
             runner.Defaults(1 << 30, 60.0, 16 << 20, tool_request_bytes=bad)
 
-    unset = _limits._UNSET
-
     def checked(**kw: Any) -> _call._CheckedCall:
         read = wasi_python.defaults()
-        return _entry._checked(
-            ["-c", "pass"],
-            None,
-            None,
-            None,
-            unset,
-            unset,
-            unset,
-            None,
-            tools=[lookup],
-            limits=read,
-            **kw,
-        )
+        return _entry._checked(calls.given(tools=[lookup], **kw), read)
 
     assert checked().tool_request_bytes == 16 << 20
     assert checked(max_tool_request_bytes=5).tool_request_bytes == 5
