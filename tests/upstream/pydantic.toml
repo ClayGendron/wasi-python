@@ -107,7 +107,7 @@ id = "no-asyncio-loop"
 group = "pydantic-smoke"
 outcome = "failed"
 match = "\\[Errno 58\\] Not supported|unraisable exception warnings|Exception ignored while calling deallocator"
-reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README); the two async tests fail, and two synchronous ones carry the report"
+reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README); the two async tests fail, and two synchronous ones carry the report: test_json_schema and test_validate_call_with_pep_695_syntax since jsonschema 4.26.0, over referencing and rpds-py, checks every schema the tests build, which moves where the collector runs"
 closes_with = "docs/reference/limitations.md"
 
 [[expected]]
@@ -129,7 +129,7 @@ closes_with = "docs/reference/limitations.md"
 [[expected]]
 id = "no-asyncio-loop"
 group = "pydantic-r"
-outcome = "failed"
-match = "\\[Errno 58\\] Not supported|unraisable exception warnings|Exception ignored while calling deallocator"
-reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README); the deprecated decorator's async test fails, and the test after it carries the report"
+outcomes = ["failed", "error"]
+match = "\\[Errno 58\\] Not supported|unraisable exception warnings|Exception ignored while calling deallocator|RuntimeWarning: coroutine '\\S+' was never awaited"
+reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README); the deprecated decorator's async test fails, and the test after it carries the report: since jsonschema 4.26.0 checks the schemas, the collector runs during test_string_annotation, which fails on the failed test's coroutine never awaited and errors on the loop's report"
 closes_with = "docs/reference/limitations.md"

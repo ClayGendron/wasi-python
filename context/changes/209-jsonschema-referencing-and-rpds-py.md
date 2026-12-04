@@ -70,4 +70,28 @@ units = 5
 "tests/jobs/jsonschema_validation.py" = "a golden job: draft 2020-12 validation, errors, best_match, an ErrorTree, formats, drafts 7 and 4, a referencing registry and rpds' four types"
 "tests/jobs/oracle/pyproject.toml" = "the oracle pins rpds-py, referencing, jsonschema-specifications and jsonschema for the golden job's expected file"
 "context/release-claims/209-jsonschema-referencing-and-rpds-py.toml" = "209's block: jsonschema-r is a new release-tier group, and pydantic-r's schema check moves to the set's jsonschema"
+[[claim]]
+spec = "209"
+# The pull request's first run (47387619546) and the same groups on its set by node id: three
+# classes move or join. pydantic-smoke's no-asyncio-loop keeps four members, but the two tests that
+# carry the failed loop's report move: test_item_method and test_validators.py's
+# test_field_that_is_being_validated_is_excluded_from_validator_values pass now, and
+# test_json_schema and test_validate_call_with_pep_695_syntax carry it. The report lands wherever
+# the cyclic collector next runs, and jsonschema 4.26.0, over referencing and rpds-py, allocates
+# differently from 4.17.3 in the schema check every test runs, so the collector runs at other
+# tests; the group's counts are unchanged (7 failed, 2,600 passed, 65 skipped, 8 xfailed). Two
+# limits of the stdlib zip, each confirmed in the guest on the pull request's set, join as classes.
+new = [
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[jsonschema-smoke-package-in-zip]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[jsonschema-specifications-smoke-package-in-zip]",
+]
+changed = ["tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pydantic-smoke-no-asyncio-loop]"]
+[claim.judge]
+"tests/upstream/expected/pydantic-smoke/no-asyncio-loop.txt" = "test_item_method and test_field_that_is_being_validated_is_excluded_from_validator_values leave, test_json_schema and test_validate_call_with_pep_695_syntax join: the failed loop's report lands where the collector next runs, which jsonschema 4.26.0's schema check moves; seen on linux and windows in run 47387619546 and on linux by node id"
+"tests/upstream/expected/jsonschema-smoke/package-in-zip.txt" = "test_import_cli compares a warning's filename, importlib's `.py` as its bytecode names it, with importlib.__file__, its `.pyc` in the zip; seen in the guest on the pull request's set"
+"tests/upstream/expected/jsonschema-specifications-smoke/package-in-zip.txt" = "test_it_copes_with_dotfiles touches a .DS_Store beside the metaschemas, in the read-only zip, which answers EPERM; seen in the guest on the pull request's set"
+"tests/upstream/jsonschema.toml" = "a package-in-zip class in the smoke group, for test_import_cli"
+"tests/upstream/jsonschema-specifications.toml" = "a package-in-zip class in the smoke group, for the two dotfile cases"
+"tests/upstream/pydantic.toml" = "pydantic-smoke's no-asyncio-loop reason names the two tests that now carry the report; pydantic-r's class takes errors too and the never-awaited coroutine's warning, since its report now lands on test_string_annotation"
+"tests/known_gaps.toml" = "pydantic-smoke-no-asyncio-loop 4 finding(s), digest 32cd43c7e6dc; pydantic-r-no-asyncio-loop 2, 77bd930229c2; jsonschema-smoke-package-in-zip 1, c284ac038137; jsonschema-specifications-smoke-package-in-zip 2, 74f9d711dec0; each computed with scan.digest from its list file"
 ```

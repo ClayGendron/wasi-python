@@ -22,3 +22,11 @@ paths = ["jsonschema_specifications/tests"]
 smoke = "the whole suite: the metaschemas read from the package in the zip"
 fuel = 26_000_000_000
 measured = 17_000_000_000
+
+[[expected]]
+id = "package-in-zip"
+group = "jsonschema-specifications-smoke"
+outcome = "failed"
+match = "Operation not permitted: '/usr/local/lib/python\\d+\\.zip/jsonschema_specifications/"
+reason = "the package's files are in the read-only stdlib zip, not in folders, so a test that writes a file beside its metaschemas fails (README)"
+closes_with = "docs/reference/limitations.md"

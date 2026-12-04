@@ -1,2 +1,2 @@
 tests/test_deprecated_validate_arguments.py::test_async
-tests/test_deprecated_validate_arguments.py::test_config_title
+tests/test_deprecated_validate_arguments.py::test_string_annotation

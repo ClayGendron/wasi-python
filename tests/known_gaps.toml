@@ -2081,7 +2081,7 @@ closes_with = "docs/reference/limitations.md"
 
 [[gap]]
 check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pydantic-r-no-asyncio-loop]"
-match = "2 finding(s), digest 07e94848cc3e"
+match = "2 finding(s), digest 77bd930229c2"
 reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README)"
 closes_with = "docs/reference/limitations.md"
 
@@ -2093,7 +2093,7 @@ closes_with = "docs/reference/limitations.md"
 
 [[gap]]
 check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pydantic-smoke-no-asyncio-loop]"
-match = "4 finding(s), digest ec4eb17ca43d"
+match = "4 finding(s), digest 32cd43c7e6dc"
 reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README)"
 closes_with = "docs/reference/limitations.md"
 
@@ -2119,6 +2119,18 @@ closes_with = "docs/reference/limitations.md"
 check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[jsonschema-smoke-no-threads]"
 match = "1 finding(s), digest d679d3234b08"
 reason = "no threads: the guest cannot start one (README); the test validates a document in a second thread"
+closes_with = "docs/reference/limitations.md"
+
+[[gap]]
+check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[jsonschema-smoke-package-in-zip]"
+match = "1 finding(s), digest c284ac038137"
+reason = "the standard library is bytecode in the stdlib zip, so importlib's `__file__` names its `.pyc` while a warning raised from its code names the `.py` it was compiled from (README); the test compares the two"
+closes_with = "docs/reference/limitations.md"
+
+[[gap]]
+check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[jsonschema-specifications-smoke-package-in-zip]"
+match = "2 finding(s), digest 74f9d711dec0"
+reason = "the package's files are in the read-only stdlib zip, not in folders, so a test that writes a file beside its metaschemas fails (README)"
 closes_with = "docs/reference/limitations.md"
 
 # The pure-Python packages' own tests. (end)

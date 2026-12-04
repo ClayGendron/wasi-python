@@ -67,3 +67,11 @@ outcome = "failed"
 match = "can't start new thread|thread constructor failed|start_new_thread"
 reason = "no threads: the guest cannot start one (README); the test validates a document in a second thread"
 closes_with = "docs/reference/limitations.md"
+
+[[expected]]
+id = "package-in-zip"
+group = "jsonschema-smoke"
+outcome = "failed"
+match = "!= '/usr/local/lib/python\\d+\\.zip/importlib/__init__\\.pyc'"
+reason = "the standard library is bytecode in the stdlib zip, so importlib's `__file__` names its `.pyc` while a warning raised from its code names the `.py` it was compiled from (README); the test compares the two"
+closes_with = "docs/reference/limitations.md"
