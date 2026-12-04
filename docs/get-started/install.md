@@ -41,7 +41,13 @@ An *embedder* is a program that runs the artifact set itself. Perhaps it brings 
 pip install --no-deps wasi-python
 ```
 
-It then calls `wasi_python.artifacts()` for the files. The function returns an `Artifacts` value with four paths: `snapshot`, `plain`, `stdlib_zip` and `manifest`. Importing `wasi_python` never loads wasmtime; only `run` does.
+It then calls `wasi_python.artifacts()` for the files. The function returns an `Artifacts` value with four paths: `snapshot`, `plain`, `stdlib_zip` and `manifest`. Importing `wasi_python` never loads wasmtime; only `run` does. `artifacts()` needs no wasmtime-py at all.
+
+`run` uses whatever wasmtime-py is installed. If it is outside `wasmtime>=51,<52`, or its version cannot be read, the first call that needs the engine gives one `RuntimeWarning` and runs on. The warning comes once per process. The pinned engine carries the security fixes this release relies on, so install it with `pip install "wasmtime>=51,<52"` where you can. To silence the warning, filter it by its category and the start of its message:
+
+```python
+warnings.filterwarnings("ignore", message="wasi_python: wasmtime-py", category=RuntimeWarning)
+```
 
 `artifacts()` finds the set in this order:
 

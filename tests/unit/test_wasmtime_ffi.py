@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tomllib
+import warnings
 from types import SimpleNamespace
 
 import pytest
@@ -117,12 +118,14 @@ def test_check_raises_one_import_error_naming_the_version_the_names_and_the_pin(
     holders["wasmtime.Trap"] = SimpleNamespace()
     holders["wasmtime._wasi"] = SimpleNamespace()
     with pytest.raises(ImportError) as info:
-        ffi.check(holders)
+        ffi.check(holders, ffi.version())
     text = str(info.value)
     assert f"wasmtime-py {ffi.version()} lacks" in text
     assert "wasmtime._wasi.CUSTOM_OUTPUTS, wasmtime.Trap._from_ptr" in text
     assert ffi.PIN in text and "install a wasmtime-py inside that range" in text
-    ffi.check(real_holders())  # nothing missing: nothing raised
+    with pytest.raises(ImportError, match=r"wasmtime-py of unknown version lacks"):
+        ffi.check(holders, None)  # no metadata: the error still names the names and the pin
+    ffi.check(real_holders(), ffi.version())  # nothing missing: nothing raised
 
 
 # U3
@@ -160,6 +163,61 @@ def test_the_pin_is_written_the_same_in_three_places(monkeypatch) -> None:
     with pytest.raises(ImportError) as info:
         _engines._wasmtime()
     assert f"({ffi.PIN})" in str(info.value)
+
+
+# The pin's rule, and the warning the seam gives for a version outside it.
+
+OUTSIDE = ("50.0.1", "52.0.0", "51.0.0rc1", "51.0.0.dev0", "51.0.0.post1", "51.0.0+local", "")
+
+
+def test_a_version_is_inside_the_pin_only_as_a_final_release_of_its_major() -> None:
+    from wasi_python import _wasmtime_pin
+
+    assert _wasmtime_pin.inside("51.0.0") and _wasmtime_pin.inside("51.3.1")
+    for refused in (*OUTSIDE, None):
+        assert not _wasmtime_pin.inside(refused), refused
+
+
+def test_check_warns_of_a_version_outside_the_pin() -> None:
+    """A version outside the pin, or none read, is named in one `RuntimeWarning` and the engine
+    runs on; one inside it gives nothing; an engine that also lacks a name is refused, and
+    nothing is warned of it."""
+    broken = real_holders()
+    broken["wasmtime.Trap"] = SimpleNamespace()
+    for installed in (*OUTSIDE, None):
+        with warnings.catch_warnings(record=True) as got:
+            warnings.simplefilter("always")
+            ffi.check(real_holders(), installed)
+        assert [w.category for w in got] == [RuntimeWarning], (installed, got)
+        text = str(got[0].message)
+        assert text.startswith("wasi_python: wasmtime-py"), text
+        assert (installed or "could not be read") in text and ffi.PIN in text, text
+        assert "security fixes" in text and f'pip install "{ffi.PIN}"' in text, text
+        with warnings.catch_warnings(record=True) as got:
+            warnings.simplefilter("always")
+            with pytest.raises(ImportError, match=r"wasmtime\.Trap\._from_ptr") as info:
+                ffi.check(broken, installed)
+        assert got == [], (installed, got)
+        assert (installed or "of unknown version") in str(info.value), info.value
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ffi.check(real_holders(), "51.0.0")
+
+
+def test_the_pin_needs_no_wasmtime() -> None:
+    """The pin's module loads where wasmtime-py cannot, so the error for an engine that will
+    not load can name it; and it is the project's one dependency."""
+    code = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(paths.REPO / 'src')!r})\n"
+        "sys.modules['wasmtime'] = None\n"
+        "from wasi_python import _wasmtime_pin\n"
+        "print(_wasmtime_pin.PIN)\n"
+    )
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    project = tomllib.loads((paths.REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    assert project["project"]["dependencies"] == [out.stdout.strip()], out.stdout
 
 
 # U5

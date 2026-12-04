@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from wasi_python import _artifacts, _platform
+from wasi_python import _artifacts, _platform, _wasmtime_pin
 from wasi_python._artifacts import ArtifactsMissing
 from wasi_python._limits import TICK_S
 from wasi_python._platform import _WASM_STACK
@@ -34,7 +34,7 @@ def _wasmtime() -> Any:
         import wasmtime as wt
     except (ImportError, RuntimeError, OSError) as e:
         raise ImportError(
-            "wasi_python.run needs wasmtime-py (wasmtime>=51,<52), which installs with "
+            f"wasi_python.run needs wasmtime-py ({_wasmtime_pin.PIN}), which installs with "
             "wasi-python; reinstall it or install wasmtime directly"
         ) from e
     from wasi_python import _wasmtime_ffi  # noqa: F401  (its own ImportError names what moved)

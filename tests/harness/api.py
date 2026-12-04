@@ -35,7 +35,7 @@ SNAPSHOT = REPO / "tests" / "public_api.txt"
 PAGE = REPO / "docs" / "reference" / "python-api.md"
 PUBLIC = ("wasi_python", "wasi_python.tools")
 PUBLIC_FILES = {"wasi_python": "__init__.py", "wasi_python.tools": "tools.py"}
-# The runner's modules (one per concern), the engine seam, and the rest.
+# The runner's modules (one per concern), the engine's pin and seam, and the rest.
 RUNNER_FILES = (
     "_process.py",
     "_limits.py",
@@ -70,6 +70,7 @@ FILESYSTEM_FILES = (
 )
 INTERNAL_FILES = (
     *RUNNER_FILES,
+    "_wasmtime_pin.py",
     "_wasmtime_ffi.py",
     *FILESYSTEM_FILES,
     *TOOL_FILES,
@@ -78,7 +79,14 @@ INTERNAL_FILES = (
 )
 INTERNAL_MODULES = tuple(
     f"wasi_python.{f[:-3]}"
-    for f in (*RUNNER_FILES, "_wasmtime_ffi.py", *FILESYSTEM_FILES, *TOOL_FILES, "cli.py")
+    for f in (
+        *RUNNER_FILES,
+        "_wasmtime_pin.py",
+        "_wasmtime_ffi.py",
+        *FILESYSTEM_FILES,
+        *TOOL_FILES,
+        "cli.py",
+    )
 )
 DEFINING = (
     "__init__.py",

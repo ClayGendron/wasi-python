@@ -21,9 +21,10 @@ from harness import paths, scan
 PACKAGE = paths.REPO / "src" / "wasi_python"
 NAME = "wasi_python"
 
-# The order: a module imports only modules before it. The process state's owner stands first,
-# since it imports nothing of the package.
+# The order: a module imports only modules before it. The engine's pin and the process state's
+# owner stand first, since they import nothing of the package.
 ORDER = (
+    "_wasmtime_pin",
     "_process",
     "_wasmtime_ffi",
     "_limits",

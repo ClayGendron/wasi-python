@@ -1061,7 +1061,7 @@ def test_the_builds_wasmtime_is_the_runners_line() -> None:
     scripts/line.conf names a version whose major is the one the runner's pin admits."""
     pin = re.search(
         r'^PIN = "wasmtime>=(\d+),<(\d+)"$',
-        (paths.REPO / "src" / "wasi_python" / "_wasmtime_ffi.py").read_text(encoding="utf-8"),
+        (paths.REPO / "src" / "wasi_python" / "_wasmtime_pin.py").read_text(encoding="utf-8"),
         re.M,
     )
     assert pin and int(pin[2]) == int(pin[1]) + 1, "the runner's pin is not one wasmtime major"

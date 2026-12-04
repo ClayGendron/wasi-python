@@ -12,8 +12,12 @@ and one class; nothing here is reset at fork or released at exit.
 
 At import, `check` asserts that every private name in `NEEDED` exists, and raises one
 `ImportError` naming the wasmtime-py version, the names it lacks and the pin when one does not.
-`runner._wasmtime()` imports this module after wasmtime-py itself, so a moved symbol is seen at
-the first `run()`, before any engine, store or instance exists.
+When every name is there but the installed version is outside the pin, or cannot be read, it
+gives one `RuntimeWarning` instead and the engine runs: an embedder may run on an engine of its
+own choosing, and is told that the pinned one carries the security fixes this release relies on.
+`_engines._wasmtime()` imports this module after wasmtime-py itself, so a moved symbol is seen at
+the first `run()`, before any engine, store or instance exists; and since a module is imported
+once, the warning comes once per process, with no runner lock held.
 
 The debt, one line per private binding, with the public name wanted in its place (the rules
 check `test_the_private_api_debt_is_documented` holds this list, the tuples and the debt sheet
@@ -57,7 +61,9 @@ equal):
 
 A wasmtime-py major bump is done here, in one place:
 
-1. Change the range in `pyproject.toml` and `PIN`; `uv sync` (a unit row holds the two equal).
+1. Change the range in `pyproject.toml` and `_wasmtime_pin.PIN`, the one spelling of it under
+   `src/` (this module and the error for an engine that cannot load read it there); `uv sync`
+   (a unit row holds the two equal).
 2. `uv run python -c "import wasi_python._wasmtime_ffi"`: the import check names every name that
    moved. Nothing else in the package fails to import, because nothing else names the private
    API.
@@ -80,6 +86,8 @@ A wasmtime-py major bump is done here, in one place:
 from __future__ import annotations
 
 import ctypes
+import warnings
+from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _installed
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, cast
 
@@ -96,6 +104,8 @@ from wasmtime import (
     _func,
     _wasi,
 )
+
+from wasi_python import _wasmtime_pin
 
 __all__ = [
     "ASYNC_STACK_SETTER",
@@ -128,7 +138,7 @@ __all__ = [
     "watch_epochs",
 ]
 
-PIN = "wasmtime>=51,<52"
+PIN = _wasmtime_pin.PIN
 
 # The private names this module reads, as (holder, name) pairs: the holder is the dotted name of
 # the module or class, as the table given to `check` spells it. `OPTIONAL` is not checked.
@@ -197,15 +207,41 @@ def missing(holders: dict[str, object]) -> list[str]:
     return absent
 
 
-def check(holders: dict[str, object]) -> None:
-    """One `ImportError` naming the version, every missing name and the pin; else nothing."""
+def check(holders: dict[str, object], installed: str | None) -> None:
+    """One `ImportError` naming the version, every missing name and the pin; else, when the
+    `installed` version is outside the pin or is None (not read), one `RuntimeWarning` naming it,
+    the pin and what to install; else nothing. The names come first, so an engine is either
+    refused or warned of, never both."""
     absent = missing(holders)
     if absent:
         raise ImportError(
             "wasi_python drives wasmtime-py through its private API, and wasmtime-py "
-            f"{version()} lacks: {', '.join(absent)}. wasi_python was written against {PIN}; "
-            "install a wasmtime-py inside that range, or update wasi_python"
+            f"{installed or 'of unknown version'} lacks: {', '.join(absent)}. wasi_python was "
+            f"written against {PIN}; install a wasmtime-py inside that range, or update "
+            "wasi_python"
         )
+    if _wasmtime_pin.inside(installed):
+        return
+    found = (
+        f"wasmtime-py {installed} is installed, outside {PIN}"
+        if installed
+        else f"wasmtime-py's version could not be read, so it may be outside {PIN}"
+    )
+    warnings.warn(
+        f"wasi_python: {found}, the range this release was built and tested with; the pinned "
+        "engine carries the security fixes this release relies on. Running anyway. To install "
+        f'it: pip install "{PIN}"',
+        RuntimeWarning,
+        stacklevel=1,
+    )
+
+
+def _installed_version() -> str | None:
+    """The installed wasmtime-py's version, or None when it has no metadata to read."""
+    try:
+        return version()
+    except PackageNotFoundError:
+        return None
 
 
 check(
@@ -223,7 +259,8 @@ check(
         "wasmtime.Func": Func,
         "wasmtime._ffi.dll": getattr(_ffi, "dll", None),
         "wasmtime._func.FUNCTIONS": getattr(_func, "FUNCTIONS", None),
-    }
+    },
+    _installed_version(),
 )
 
 # A store's context pointer: what the C API takes for the store's state. `ctypes.POINTER`

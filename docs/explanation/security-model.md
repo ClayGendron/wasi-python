@@ -67,7 +67,7 @@ The pinned wasmtime-py bundles wasmtime 51.0.0. Four advisories fixed in earlier
 
 wasmtime's other fixes since 50.0.0 are carried and do not reach the runner. GHSA-5m8g-xhq4-4h93 is about empty writes to a custom output stream, which the runner uses on Windows, but a guest's write never hands the stream an empty buffer. The rest are in the GC proposal's heap, in builds without a feature, in the component model or in `wasi-http`, or need a call the runner never makes. wasmtime's advisories of 2026-10-19, fixed in wasmtime 49.0.4, do not reach the runner either: wasmtime 51.0.0 is outside the critical GHSA-mghf-wjfp-p5xm's range, and the rest are in parts of wasmtime the runner does not use.
 
-These fixes live in the engine, not in the artifact set. An embedder that drives the artifacts with its own wasmtime needs 51.0.0, or 50.0.3, 49.0.7, 48.0.10 or 36.0.22 on its line, to get them all.
+These fixes live in the engine, not in the artifact set. They are only as present as the installed wasmtime-py. When it is outside `wasmtime>=51,<52`, as after `pip install --no-deps` or with an old lock file, or its version cannot be read, the runner gives one `RuntimeWarning` per process and runs on; it does not stop. An embedder that drives the artifacts with its own wasmtime needs 51.0.0, or 50.0.3, 49.0.7, 48.0.10 or 36.0.22 on its line, to get them all.
 
 ### A url fix, in python.wasm
 
