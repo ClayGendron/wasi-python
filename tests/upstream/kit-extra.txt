@@ -14,3 +14,4 @@ b1d7093273fc2f9be12f443a8ead954ef6daaf6746fd42ef3a5616433ee85286  https://files.
 736e859c9f8701f11fcf516856f26f562e04776387824b43a35a1dfe21c84122  https://files.pythonhosted.org/packages/4d/dd/8bc67e7d5ffc1d88aa5af511189dfb76dc4e1e5b808fab186146ef2663e5/executing-2.3.0-py3-none-any.whl
 1b82aa4b37137248bd687055e109723debeb07b489de1565297dc9589c5f2d6b  https://files.pythonhosted.org/packages/e8/ea/47fbdc8f37410956fd445720e927589b1e2a47772c5f28109f0ce2fa26d9/pytest_mock-3.17.0-py3-none-any.whl
 5a44c1d0a02d3f83228256a4a87fcab017f843bf3e0c091a5bb0054fa89431db  https://files.pythonhosted.org/packages/4e/07/f775b290a5708098c6555454b3a2525b6836c566866879c073efb52d4af5/jsonpath_ng-1.17.0-py3-none-any.whl
+4a43e969b8f5aaafb2a415536c1a8ec7e341cd6a3f957fd5b5f32a4cfeed902c  https://files.pythonhosted.org/packages/3e/b9/3766cc361d93edb2ce81e2e1f87dd98f314d7d513877a342d31b30741680/pypng-0.20220715.0-py3-none-any.whl

@@ -132,6 +132,9 @@ dependencies = [
     "referencing==0.37.0",
     "jsonschema-specifications==2025.9.1",
     "jsonschema==4.26.0",
+    # segno and qrcode-artistic at the guest's pins, their wheels, the guest's own files.
+    "segno==1.6.6",
+    "qrcode-artistic==3.0.2",
 ]
 
 [tool.uv.sources]

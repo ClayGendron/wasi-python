@@ -92,6 +92,8 @@ JOBS = (
     "pydantic_models",
     # jsonschema, over rpds-py's maps compiled from Rust
     "jsonschema_validation",
+    # segno's QR codes, with qrcode-artistic's Pillow images
+    "qr_codes",
 )
 # Jobs whose native output may differ off the platform that recorded them:
 # native matplotlib's pixels may move by platform (its own tests allow it in 61 places), while the

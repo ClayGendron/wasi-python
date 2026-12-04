@@ -161,6 +161,10 @@ PACKAGES = {
     "referencing": "0.37.0",
     "jsonschema-specifications": "2025.9.1",
     "jsonschema": "4.26.0",
+    # QR codes: segno, and qrcode-artistic, its plugin for Pillow images and codes over a picture,
+    # pure wheels
+    "segno": "1.6.6",
+    "qrcode-artistic": "3.0.2",
 }
 WHEELS = {
     "python-dateutil": "python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
@@ -227,6 +231,9 @@ WHEELS = {
     "referencing": "referencing-0.37.0-py3-none-any.whl",
     "jsonschema-specifications": "jsonschema_specifications-2025.9.1-py3-none-any.whl",
     "jsonschema": "jsonschema-4.26.0-py3-none-any.whl",
+    # QR codes
+    "segno": "segno-1.6.6-py3-none-any.whl",
+    "qrcode-artistic": "qrcode_artistic-3.0.2-py3-none-any.whl",
 }
 # The Unicode data terms of HarfBuzz's tables, pinned as a file.
 UNICODE_TERMS = "unicodetools-4fd8eca9-LICENSE"

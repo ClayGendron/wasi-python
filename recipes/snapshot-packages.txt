@@ -110,3 +110,5 @@ xyzservices: xyzservices xyzservices.providers
 orjson: orjson
 rust-std:
 pyo3:
+segno: segno
+qrcode-artistic: qrcode_artistic

@@ -187,6 +187,15 @@ def test_web_maps_job_matches_native(guest) -> None:
 
 
 @pytest.mark.slow
+def test_qr_codes_job_matches_native(guest) -> None:
+    """segno makes QR and Micro QR codes at each error level, a structured-append sequence, its
+    payment, contact and Wi-Fi codes, and writes them as SVG, text, EPS and PNG; qrcode-artistic,
+    found through segno's plugin entry points in the zip, gives the Pillow image a logo is pasted
+    on and puts a code over each frame of an animated GIF, as natively."""
+    _job(guest, "qr_codes")
+
+
+@pytest.mark.slow
 def test_labelled_arrays_job_matches_native(guest) -> None:
     """xarray aligns two arrays on their labels, groups, rolls, resamples and interpolates through
     scipy, round-trips a DataFrame and netCDF3 bytes, and draws its HTML view from the package's

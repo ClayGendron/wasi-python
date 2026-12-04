@@ -135,6 +135,9 @@ SOURCE_PATTERNS = {
     "jsonschema": re.compile(r"jsonschema-[\w.]+\.tar\.gz"),
     "referencing": re.compile(r"referencing-[\w.]+\.tar\.gz"),
     "jsonschema-specifications": re.compile(r"jsonschema_specifications-[\w.]+\.tar\.gz"),
+    # segno's and qrcode-artistic's sdists
+    "segno": re.compile(r"segno-[\w.]+\.tar\.gz"),
+    "qrcode-artistic": re.compile(r"qrcode-artistic-[\w.]+\.tar\.gz"),
     "python-dateutil": re.compile(r"python\-dateutil-[\w.]+\.tar\.gz"),
     "reportlab": re.compile(r"reportlab-[\w.]+\.tar\.gz"),
     "six": re.compile(r"six-[\w.]+\.tar\.gz"),

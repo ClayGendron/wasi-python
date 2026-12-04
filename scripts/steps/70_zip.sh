@@ -88,6 +88,9 @@
 # is in the binary (step 52); its package is recipes/rpds_package_init.py staged as
 # rpds/__init__.py, the file its wheels' build tool writes, which the sdist lacks, and its METADATA
 # its PKG-INFO.
+# segno and qrcode-artistic: their pure wheels, whole (segno's .data copy of its man page stays
+# out); qrcode-artistic's entry_points.txt rides along, since segno finds its `to_pil` and
+# `to_artistic` through those entry points.
 # Last, make_stdlib_zip.py writes the folder table into the zip's archive comment: each top-level
 # folder's run of the directory, which a plain start reads only when a program first uses that
 # folder. The snapshot reads the whole directory at build time, as before.
@@ -273,6 +276,8 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --wheel "$(pinned pygments-2.21.0-py3-none-any.whl)" \
   --wheel "$(pinned faker-40.54.0-py3-none-any.whl)" \
   --wheel "$(pinned xyzservices-2026.9.1-py3-none-any.whl)" \
+  --wheel "$(pinned segno-1.6.6-py3-none-any.whl)" \
+  --wheel "$(pinned qrcode_artistic-3.0.2-py3-none-any.whl)" \
   --metadata "$B/numpy-2.5.4/PKG-INFO=numpy" \
   --metadata "$B/pandas-3.1.0/PKG-INFO=pandas" \
   --metadata "$B/pillow-13.0.0/PKG-INFO=PIL" \

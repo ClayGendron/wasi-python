@@ -721,6 +721,13 @@ systems = ["linux"]
 groups = ["tomli-w-smoke", "charset-normalizer-smoke", "markupsafe-smoke", "more-itertools-smoke", "tzdata-smoke", "defusedxml-smoke", "interface-meta-smoke", "xlrd-smoke", "webencodings-smoke", "cycler-smoke", "cloudpickle-smoke", "python-docx-smoke", "python-pptx-smoke", "pdfplumber-smoke", "pdfminer-six-smoke", "xarray-smoke", "tinycss2-smoke", "cssselect2-smoke", "cairocffi-smoke", "cairosvg-smoke", "imageio-smoke", "plotly-smoke", "pydantic-core-smoke", "pydantic-smoke", "annotated-types-smoke", "typing-inspection-smoke", "rpds-py-smoke", "referencing-smoke", "jsonschema-specifications-smoke", "jsonschema-smoke"]
 systems = ["linux"]
 
+[shard.upstream-pure-smoke-c]
+# segno's and qrcode-artistic's smoke groups, 66.0 G and 31.0 G, measured in a plain-binary session
+# on a set built with them, provisional until their pull request's run, 96.9 G together. They open a third
+# shard, since upstream-pure-smoke-b's 687.3 G with them would pass the 725 G a shard.
+groups = ["segno-smoke", "qrcode-artistic-smoke"]
+systems = ["linux"]
+
 [shard.upstream-release-034]
 # From upstream-pure-r-003 (2561.9 G measured, 6.52 min),
 # upstream-pure-r-005 (2199.3 G measured, 5.35 min).
@@ -1039,6 +1046,14 @@ systems = ["release"]
 # (343.6 G in 1.95 min).
 groups = ["jsonschema-r"]
 minutes = 0.8
+systems = ["release"]
+
+[shard.upstream-release-072]
+# segno's release group, 171.9 G measured in a plain-binary session on a set built with it; its
+# minutes are estimated from that fuel at upstream-release-070's rate (343.6 G in 1.95 min) until a
+# release run measures them.
+groups = ["segno-r"]
+minutes = 1.0
 systems = ["release"]
 
 # --- the pure-Python packages' own tests: end

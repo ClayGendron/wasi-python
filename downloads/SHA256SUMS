@@ -158,6 +158,8 @@ af4fddac0f1fa5f7951834e2c58e10109e722be548cb1fe4f1a8e8b18cef4c09  xyzservices-20
 660064febbccda264ae0b6bace80a8d1be9e089e0a5eb2427b7d517f9a91545c  fs-2.4.16-py2.py3-none-any.whl
 bad6603bb14d279193107714b288be206cac565dfa49aa5b105294dd5c4aab93  text-unidecode-1.3.tar.gz
 f32fb3b417a194167cfad068223fc975ba96c5960513a10f66a3c28720aec1df  spdx-31ba1a50-BSD-2-Clause.txt
+28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7  segno-1.6.6-py3-none-any.whl
+a2aa751a7f0220767f70842cceec206b21f9207478b9612d468273a1f46429ae  qrcode_artistic-3.0.2-py3-none-any.whl
 adf6b228c93126d67e84c40ed7c1b1dbf1ec44f26d9fe224261e1d8592646b52  mne-python-2c4a3b03-LICENSE.txt
 3cb57e6600ca77c0b1729cf8adc23bc0652633a37f18cfa934d9c7bc3de25519  fonttools-4.67.0.tar.gz
 928ae7e20211f3b6f3915a72f06a0cfd29ab9d24279dd6346b6b1a7146397d36  pyparsing-3.3.3.tar.gz
@@ -211,6 +213,8 @@ d339d2b616ba90ccce58da8495a78f46e55d4d25f9fd71dfd526f07e7d53f957  tinycss2-1.5.1
 44aefc3142c5b842538163acb373e24cce6632bd54bdb01b21ad5863489f50d8  referencing-0.37.0.tar.gz
 b540987f239e745613c7a9176f3edb72b832a4ac465cf02712288397832b5e8d  jsonschema_specifications-2025.9.1.tar.gz
 0c26707e2efad8aa1bfc5b7ce170f3fccc2e4918ff85989ba9ffa9facb2be326  jsonschema-4.26.0.tar.gz
+e60933afc4b52137d323a4434c8340e0ce1e58cec71439e46680d4db188f11b3  segno-1.6.6.tar.gz
+eb71f12673c89f638cf7252554a74ecbe4a22f1ce15920caa53da75a48c181f4  qrcode-artistic-3.0.2.tar.gz
 3fcd7f1709f62dda58bf4db2dcfd630a451e750aadaaa551a21cc4a627a37b4c  rustc-1.100.0-aarch64-apple-darwin.tar.xz
 7e18265d2d2cda8dec6cac4d0faa3bbafe927b401e5185350abc7d669f9adafb  cargo-1.100.0-aarch64-apple-darwin.tar.xz
 9345645b6f56eea28bf8cc2c0f628a61d507a688f91c1bec5ae6bfad216a16c7  rust-std-1.100.0-aarch64-apple-darwin.tar.xz
