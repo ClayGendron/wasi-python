@@ -30,22 +30,26 @@ from wasi_python._process import RENEW, process
 
 def guest(mode: int) -> str:
     """A guest whose door call makes the host allocate; host_alloc then exits (1), hits
-    unreachable (2), overflows the stack (3) or returns a buffer (0). Straight-line code stores
-    the door's answer at 64, before the next function entry; a 1 at 68 means the guest ran on
-    past that entry."""
+    unreachable (2), overflows the stack (3), throws an exception nothing catches (4) or returns
+    a buffer (0); with 5, run throws before the door call. Straight-line code stores the door's
+    answer at 64, before the next function entry; a 1 at 68 means the guest ran on past that
+    entry."""
     return f"""
 (module
   (import "host" "call" (func $call (param i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
   (memory (export "memory") 1)
+  (tag $t)
   (func $deep (param i32) (result i32) (call $deep (i32.add (local.get 0) (i32.const 1))))
   (func $empty)
   (func (export "host_alloc") (param i32) (result i32)
     (if (i32.eq (i32.const {mode}) (i32.const 1)) (then (call $exit (i32.const 7))))
     (if (i32.eq (i32.const {mode}) (i32.const 2)) (then unreachable))
     (if (i32.eq (i32.const {mode}) (i32.const 3)) (then (drop (call $deep (i32.const 0)))))
+    (if (i32.eq (i32.const {mode}) (i32.const 4)) (then (throw $t)))
     (i32.const 1024))
   (func (export "run") (result i32) (local $r i32)
+    (if (i32.eq (i32.const {mode}) (i32.const 5)) (then (throw $t)))
     (local.set $r (call $call (i32.const 0) (i32.const 3) (i32.const 16) (i32.const 20)))
     (i32.store (i32.const 64) (local.get $r))
     (call $empty)
@@ -118,6 +122,16 @@ def test_a_trap_in_host_alloc_is_the_calls_trap(mode) -> None:
     exit_code, trapped, answer, ran_on = drive(mode, lambda frame: b"ok")
     assert (exit_code, answer, ran_on) == (None, _call.HOST_FAULT, 0)
     assert trapped and trapped != "deadline", trapped
+
+
+@pytest.mark.parametrize("mode", [5, 4], ids=["from run", "in host_alloc"])
+def test_an_uncaught_exception_is_the_calls_trap(mode) -> None:
+    """The installed wasmtime reports an exception nothing in the guest catches with no trap
+    code; the call names it as that code would be named, from run itself or under the door,
+    where the door answers its fault and the guest runs no further."""
+    exit_code, trapped, answer, ran_on = drive(mode, lambda frame: b"ok")
+    assert (exit_code, trapped, ran_on) == (None, "uncaught exception", 0)
+    assert answer == (_call.HOST_FAULT if mode == 4 else 0)
 
 
 @pytest.mark.parametrize("raised", [asyncio.CancelledError, KeyboardInterrupt, SystemExit])

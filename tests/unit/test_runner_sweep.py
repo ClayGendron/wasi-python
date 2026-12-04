@@ -413,6 +413,30 @@ def test_every_trap_code_has_a_plain_name() -> None:
     assert {"stack overflow", "memory out of bounds", "integer division by zero"} <= names
 
 
+UNCAUGHT = """error while executing at wasm backtrace:
+    0:     0x4a - <unknown>!thrower
+    1:     0x51 - <unknown>!<wasm function 1>
+
+Caused by:
+    thrown Wasm exception
+"""
+
+
+def test_an_uncaught_exception_is_named_by_its_cause() -> None:
+    """wasmtime reports a core module's uncaught exception with no code; it is named by its cause
+    line as wasmtime's own code would name it, and any other trap without a code keeps its
+    message's first line."""
+    import wasmtime as wt
+
+    assert _call._trap_name(FakeTrap(None, UNCAUGHT)) == "uncaught exception"
+    other = UNCAUGHT.replace("thrown Wasm exception", "wasm trap: x")
+    assert _call._trap_name(FakeTrap(None, other)) == "error while executing at wasm backtrace:"
+    assert _call._trap_name(FakeTrap(None, "thrown Wasm exception\nmore")) == (
+        "thrown Wasm exception"
+    )
+    assert _call._trap_code_name(wt.TrapCode.UNCAUGHT_EXCEPTION) == "uncaught exception"
+
+
 def test_the_kernel_identity_is_one_line() -> None:
     if IDENTITY is None:
         assert sys.platform not in ("linux", "darwin", "win32")
