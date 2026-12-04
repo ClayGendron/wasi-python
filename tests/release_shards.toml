@@ -713,7 +713,7 @@ groups = ["pyyaml-smoke", "mpmath-smoke", "seaborn-smoke", "sympy-smoke", "formu
 systems = ["linux"]
 
 [shard.upstream-pure-smoke-b]
-# 647.2 G measured: 128.5 G, then python-docx's and python-pptx's smoke groups, 18.6 G and 13.4 G,
+# 465.8 G measured: 128.5 G, then python-docx's and python-pptx's smoke groups, 18.6 G and 13.4 G,
 # pdfplumber's, pdfminer.six's and xarray's, 41.4 G, 11.5 G and 39.7 G, and tinycss2's,
 # cssselect2's, cairocffi's, CairoSVG's and imageio's, 105.9 G, 18.0 G, 14.1 G, 16.3 G and 47.0 G,
 # and plotly's, 11.5 G, on darwin-arm64; then pydantic-core's, pydantic's, annotated-types' and

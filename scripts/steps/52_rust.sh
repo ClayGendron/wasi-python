@@ -71,8 +71,8 @@ patch_tree "$RP"
 RPDS_PY_VERSION=$(sed -n 's/^Version: //p' "$RP/PKG-INFO" | head -n 1)
 [ "$RPDS_PY_VERSION" = 2026.9.1 ] || die "rpds-py's PKG-INFO says version $RPDS_PY_VERSION"
 
-# 4. python-calamine's tree, with its carried patch: its library is also an rlib, so the umbrella
-# links it.
+# 4. python-calamine's tree, with its carried patches: its library is also an rlib, so the umbrella
+# links it, and it asks calamine 0.39.0.
 tar -xzf "$(pinned python_calamine-0.10.0.tar.gz)" -C "$B"
 [ -d "$C" ] || die "the pinned sdist did not unpack to build/python_calamine-0.10.0"
 patch_tree "$C"

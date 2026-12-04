@@ -193,7 +193,7 @@ get https://files.pythonhosted.org/packages/9c/0f/34f9ce4ba701dd0b815033ef94d99b
 # rpds-py: its sdist, whose Rust step 52 compiles with its carried patches, whose maps jsonschema's
 # registry is built on, and whose tests/ is its suite's test source
 get https://files.pythonhosted.org/packages/42/68/3bd46b8a5e01d3c2ebdf9c5e9497912e3fe0cde02bac21a7130ca866e403/rpds_py-2026.9.1.tar.gz rpds_py-2026.9.1.tar.gz
-# python-calamine: its sdist, whose Rust step 52 compiles with its carried patch, whose package goes
+# python-calamine: its sdist, whose Rust step 52 compiles with its carried patches, whose package goes
 # in the zip and whose tests/ is its suite's test source
 get https://files.pythonhosted.org/packages/86/8a/ddb5975f20a9ba6c4e4a6622fffd21481faddcd32a6a608c4a7e45c23477/python_calamine-0.10.0.tar.gz python_calamine-0.10.0.tar.gz
 # The Rust crates recipes/rust/Cargo.lock names, each the .crate file crates.io serves, its SHA-256
