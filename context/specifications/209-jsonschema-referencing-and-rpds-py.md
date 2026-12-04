@@ -128,7 +128,7 @@ jsonschema imports `urllib.request` only to fetch a remote `$ref` (READ, `valida
 **`tests/checks/test_v1_3_rust.py` gains,** each seen failing first on `dev`'s set, which lacks the modules (the row then fails at import), and passing on this branch's:
 
 - `test_rpds_is_built_in`: `rpds.rpds` is in `sys.builtin_module_names`; `rpds.__file__`, `referencing.__file__`, `jsonschema.__file__` and `jsonschema_specifications.__file__` are in the zip; `importlib.metadata.version` gives each pin.
-- `test_a_panic_in_rpds_is_caught`: Decision 7's pairs, the key whose `__eq__` raises and, where it panics natively, `1` beside `1.0`, each raise `pyo3_runtime.PanicException` from `HashTrieMap.insert`, and the same run then validates a document with jsonschema. Under `x-rust … panic=abort` it is a known gap, as 187's panic check is.
+- `test_a_panic_in_rpds_is_caught`: Decision 7's pairs, the key whose `__eq__` raises and, where it panics natively, Decision 7's exact expression `HashTrieMap({1: "a"}).insert(1.0, "b")`, with `1` the stored key (only that order panics: the stored key's `__eq__` is the one called, and `HashTrieMap({1.0: "a"}).insert(1, "b")` returns a map), each raise `pyo3_runtime.PanicException` from `HashTrieMap.insert`, and the same run then validates a document with jsonschema. Under `x-rust … panic=abort` it is a known gap, as 187's panic check is.
 - `test_jsonschema_validation_job_matches_native`: the golden job, exact bytes.
 
 No new entropy check: rpds adds no entropy name, and 187's `test_rust_reads_entropy_through_the_wrap` holds std's.
