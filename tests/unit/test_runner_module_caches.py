@@ -21,6 +21,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -72,14 +73,14 @@ def compiled() -> None:
 
 
 def _snapshot_name() -> str:
-    """The name the snapshot's unmetered `.cwasm` has: public, from the set's SHA256SUMS and
-    the installed wasmtime-py."""
+    """The name the snapshot's unmetered `.cwasm` has: public, from the set's SHA256SUMS, the
+    installed wasmtime-py and an engine set as the runner's is."""
     directory = paths.artifact_dir()
     assert directory is not None
     sums = dict(
         reversed(line.split()) for line in (directory / "SHA256SUMS").read_text().splitlines()
     )
-    return f"{sums['python-snapshot.wasm'][:32]}-wasmtime{ffi.version()}-plain.cwasm"
+    return _engines._cwasm_name(wt, _engines._engine(False), False, sums["python-snapshot.wasm"])
 
 
 def _serialized() -> bytes:
@@ -331,18 +332,91 @@ def _tiny(work: Path) -> tuple[Path, str]:
     return binary, hashlib.sha256(str(work).encode()).hexdigest()  # a digest of this test's own
 
 
-def _miss(binary: Path, cache: Path, digest: str) -> tuple[dict[str, int], list[str]]:
-    """One cache miss for the module named `digest`: the counts it moved, and its warnings."""
+def _miss(
+    binary: Path, cache: Path, digest: str, engine: wt.Engine | None = None
+) -> tuple[dict[str, int], list[str]]:
+    """One cache miss for the module named `digest`, by the runner's unmetered engine unless
+    another is given: the counts it moved, and its warnings."""
+    engine = _engines._engine(False) if engine is None else engine
     before = dict(process().counts)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
-        _engines._module_miss(wt, _engines._engine(False), False, binary, cache, digest, held=None)
+        _engines._module_miss(wt, engine, False, binary, cache, digest, held=None)
     counts = {k: process().counts[k] - before[k] for k in ("compiled", "loaded", "written")}
     return counts, [str(w.message) for w in seen]
 
 
 def _name(digest: str) -> str:
-    return f"{digest[:32]}-wasmtime{ffi.version()}-plain.cwasm"
+    return _engines._cwasm_name(wt, _engines._engine(False), False, digest)
+
+
+def _like_the_runners(stack: int = _platform._WASM_STACK, **changed: object) -> wt.Engine:
+    """An unmetered engine set as the runner sets its own, but for `stack` and the settings
+    `changed` names: a second engine to share a cache with the runner's."""
+    cfg = wt.Config()
+    cfg.consume_fuel = False
+    cfg.wasm_gc = False
+    cfg.epoch_interruption = True
+    ffi.set_async_stack(cfg, stack)  # first, as the runner does
+    cfg.max_wasm_stack = stack
+    for name, value in changed.items():
+        setattr(cfg, name, value)
+    return wt.Engine(cfg)
+
+
+def _cached(cache: Path) -> list[Path]:
+    return sorted(cache.glob("*.cwasm"))
+
+
+def test_two_engines_keep_their_own_cached_module(work) -> None:
+    """Two engines whose compiled code differs, sharing one cache, each keep a file of their
+    own: after one compile each, every later miss loads. Were they to share a name, each would
+    refuse the other's file and replace it, compiling on every turn."""
+    binary, digest = _tiny(work)
+    cache = work / "cache"
+    other = _like_the_runners(epoch_interruption=False)
+    turns = [_miss(binary, cache, digest, engine)[0] for engine in (other, None, other, None)]
+    total = {k: sum(turn[k] for turn in turns) for k in ("compiled", "loaded", "written")}
+    assert total == {"compiled": 2, "loaded": 2, "written": 2}, turns
+    names = [p.name for p in _cached(cache)]
+    assert len(names) == 2, names
+    named = re.compile(
+        re.escape(f"{digest[:32]}-wasmtime{ffi.version()}-plain-") + r"[0-9a-f]{16}\.cwasm"
+    )
+    assert all(named.fullmatch(name) for name in names), names
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [{"cranelift_opt_level": "none"}, {"native_unwind_info": False}],
+    ids=["no-optimisation", "no-unwind-info"],
+)
+def test_a_module_cached_under_other_settings_is_not_loaded(work, changed) -> None:
+    """A setting wasmtime leaves out of its own check of a `.cwasm` still keeps the runner from
+    loading a file compiled under it: the runner compiles its own, and the other stays as it
+    was."""
+    binary, digest = _tiny(work)
+    cache = work / "cache"
+    counts, _ = _miss(binary, cache, digest, _like_the_runners(**changed))
+    assert counts == {"compiled": 1, "loaded": 0, "written": 1}, counts
+    (theirs,) = _cached(cache)
+    kept = theirs.read_bytes()
+    counts, _ = _miss(binary, cache, digest)
+    assert counts == {"compiled": 1, "loaded": 0, "written": 1}, counts
+    assert theirs.read_bytes() == kept
+
+
+def test_a_runtime_setting_keeps_the_cached_modules_name(work) -> None:
+    """An engine that differs from the runner's only in its wasm stack, which no compiled code
+    depends on, writes the file the runner's engine loads."""
+    binary, digest = _tiny(work)
+    cache = work / "cache"
+    half = _like_the_runners(stack=_platform._WASM_STACK // 2)
+    counts, _ = _miss(binary, cache, digest, half)
+    assert counts == {"compiled": 1, "loaded": 0, "written": 1}, counts
+    counts, _ = _miss(binary, cache, digest)
+    assert counts == {"compiled": 0, "loaded": 1, "written": 0}, counts
+    assert len(_cached(cache)) == 1
 
 
 def test_the_runner_makes_its_cache_folder_0700_and_its_files_0600(work) -> None:

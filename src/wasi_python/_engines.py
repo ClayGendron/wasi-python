@@ -208,14 +208,11 @@ def _module_miss(
     `digest` is: True, the set's checked digest; False, the binary's hash taken for this call;
     None, a key the caller names itself, for which what is read is compiled as it is. `lstat`
     is the walk of the way to the cache, `reopen` the open that tries a descriptor's name."""
-    flavor = "fuel" if metered else "plain"
     cwasm = None
     try:
         folder = None if cache is None else _platform.PLATFORM.cache_folder(cache, lstat=lstat)
         if folder is not None:
-            from wasi_python import _wasmtime_ffi as ffi
-
-            cwasm = folder / f"{digest[:32]}-wasmtime{ffi.version()}-{flavor}.cwasm"
+            cwasm = folder / _cwasm_name(wt, engine, metered, digest)
     except OSError as e:
         cwasm = None  # unusable: compiled modules are kept in this process only
         _cache_warning(f"not using the module cache at {cache}", e)
@@ -232,6 +229,26 @@ def _module_miss(
     with process().cache_lock:
         process().modules[(metered, digest)] = mod
     return mod
+
+
+# The smallest module there is: a magic number and a version, and nothing else.
+_EMPTY_MODULE = b"\0asm\x01\0\0\0"
+
+
+def _cwasm_name(wt: Any, engine: wasmtime.Engine, metered: bool, digest: str) -> str:
+    """The file name a `.cwasm` of the binary `digest` has when `engine` compiles it. Besides
+    the binary, wasmtime's version and whether fuel is metered, which a reader can see, the name
+    carries a tag of the engine: the start of the hash of an empty module as the engine
+    serializes it, which records the engine's target, compiler settings and WebAssembly
+    features and holds no code. wasmtime checks only some of what it records when it loads a
+    file, so a name without the tag would let an engine load code compiled under other
+    settings, and two engines that refuse each other's files would replace them in turn."""
+    from wasi_python import _wasmtime_ffi as ffi
+
+    empty = wt.Module(engine, _EMPTY_MODULE).serialize()
+    tag = hashlib.sha256(empty).hexdigest()[:16]
+    flavor = "fuel" if metered else "plain"
+    return f"{digest[:32]}-wasmtime{ffi.version()}-{flavor}-{tag}.cwasm"
 
 
 def _compile(
