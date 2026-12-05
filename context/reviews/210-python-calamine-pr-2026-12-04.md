@@ -81,5 +81,39 @@ Lows 2, 3 and 5 are fixed in the specification and the ledger (READ). Low 4's wr
 - §7: nothing tripped.
 - Structure: nothing under `src/`.
 
+## Round 3: the run on the rebased head (7dabf3c0)
+
+- **Date:** 2026-12-05
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01ThzDESWo7u8nC7qrVzAFZb; not the author
+- **Reviewed:** `7dabf3c0` on `scratch/210-on-211`, rebased onto `dev` at `344979a1` (209, 212 and 211 merged). `git diff 344979a1 7dabf3c0` equals round 2's `git diff ffaf3cf4 e98c46a2` line for line, apart from index lines and hunk headers (EXECUTED). `git show 7dabf3c0` read whole.
+- **Run:** 47473366916 on `7dabf3c0`, read through the jobs API: 83 jobs. 68 succeeded. 13 were skipped, as on any pull request (both rebuilds, `same-bytes`, the release tier, publication, acceptance). `review` failed, and `ci-status` failed for `review` alone. Logs read: the build job, the gather, `upstream-pure-smoke-b`, `upstream-windows-pydantic`, `own-guest-a` and `own-guest-c` on three systems, `own-guest-b` on Linux. The gather's record artifact was not read: its storage host is refused by this session's network.
+- **Box:** 45 minutes. Done inside it.
+- **Re-ran (all EXECUTED):**
+  - `tests/unit/test_shards.py` and `test_ci_plan.py` → 352 passed. `test_pure_suites.py` → 41 passed.
+  - `own-guest-c` collected locally → 257 nodes, as the run's 255 and 2. They include the five calamine nodes and `test_packages_carry_their_metadata` on both binaries.
+  - Sums of `measured` on this base: smoke-b 704.4 G, smoke-c 158.9 G, `upstream-windows-pydantic` 172.9 G. The test-source smoke groups total 1,580.0 G; plus 17 G, rounded up, that is 1.6 T, the head's `SMOKE_TOTAL_BOUND` (the base's is 1.58 T, from 212). 212's third shard does not hold python-calamine's group.
+  - After this round's edits: `tests/lint`, `tests/unit/test_news.py` and `release/precheck.py --plan-only`.
+
+### Medium 6, item by item
+- **(a) Met; the entropy count is not in the log.** The build job built from the pins; its reuse steps were skipped (READ). Step 52's line reads `rust: orjson 3.13.0, pydantic-core 2.50.4, rpds-py 2026.9.1, python-calamine 0.10.0, _rust_probe, panic=unwind, 2 kept,  [1m17s]` (READ). The progress screen fits it to 80 columns, so the dropped and shimmed counts are cut. The step's `imports` gate stops the step on any direct import the shim does not route, and it passed. So did the binaries' import check in `own-guest-a`. Round 1 named these two as the wall. Assembly passed (`ok 90_artifacts`, READ). `crate_notice_errors` compares the notice tables with the linked graph both ways, and `CALAMINE_CRATES` names cfb 0.16.0, fnv 1.0.7 and web-time 1.1.0 (READ, `scripts/assemble_artifacts.py:1372-1392`); so all three are linked and noticed (INFERRED). The tree step printed `49 passed, 30 deselected` under the grep for 49 (READ).
+- **(b) Met.** `own-guest-a`: 156 passed on Linux, Windows and macOS, lost 0 (READ).
+- **(c) Met.** `own-guest-c`: 255 passed and 2 skipped (the accepted blocked pair) on each system, gained 5, lost 0 (READ). 211 added no node to that shard's files since the acceptance (EXECUTED, its diff), so the five gained are the calamine nodes; the golden job, `test_calamine_excel_job_matches_native`, is one, and it compares byte for byte. `test_packages_carry_their_metadata` is kept on both binaries. `own-guest-b`: green on three systems; on Linux 146 passed, lost 0; `excel` on macOS 7,079,059,464 to 7,083,022,045 (READ, the gather).
+- **(d) Met; the count is inferred.** The gather's budget lines give python-calamine's largest fuel: 17,274,216,586 on Linux and 17,272,816,071 on Windows (READ). That is 1.007 times its `measured`, 17,157,972,893, inside the 1.5× rule and under the 26 G cap; no judge change is needed. Both shards are green, lost 0, gained 1. The check fails on a failure outside a class (the group has none), a trap, a fuel overrun or a collection error, so the suite ran clean on both systems. The 69 and 1 sit in the shard records I could not fetch; I infer them from a clean group within 0.7% of the 69-and-1 run's fuel. Smoke-b's `measured` totals 704.4 G, under 725 G (EXECUTED).
+- **(e) Met.** 40 `GROWTH` rows, all on macOS (the accepted metrics are darwin-arm64's), each with a reason, none `unclaimed` (READ). The gather shows five a shard; macOS's `own-guest-c` log counts 189 grown. Every check node is under `tests/checks/`, which 210's `grows` names, so the unshown rows are claimed too (INFERRED).
+
+### Round 2's Lows
+- 7: written in by this round, as a bullet in the landing notes ("The third run") and as the news file's growth figures, from this run.
+- 8, 9 and 10: fixed in `7dabf3c0` as their fix texts said (READ). Comments only, and the comment's figure in `tests/release_shards.toml`; no value or assertion moved. The run judged that commit.
+
+### Findings, most severe first
+12. **Low, answered here: step 52's line hides its counts** (`scripts/steps/52_rust.sh:197`). With four packages named, the 80-column progress line ends at "2 kept,". The shimmed count is in `build/rust/imports.log`, which a green build does not keep. The gates hold the guarantee whatever the count. Fix at the step's next change: put the counts before the package names. No round needed.
+
+Outside this change: a pull request's gather gives each `GROWTH` row the reason of the first news file whose claim matches (`news.reason`). Here that is 209's, merged and accepted, though 210's claim names every row too. Queued apart.
+
+### Constitution checks
+- §4.1: holds. Both patches applied to the tree (READ, "applied 0002-calamine-0-39-for-rustsec-2026-0628.patch" in the smoke shards' logs).
+- §4.2: holds. The build verified 315 pins, `calamine-0.39.0.crate`, `cfb-0.16.0.crate`, `fnv-1.0.7.crate` and `web-time-1.1.0.crate` among them (READ).
+- §7: nothing tripped. Structure: nothing under `src/`.
+
 ## Verdict
-Does not land yet: Medium 6, the head that compiles calamine 0.39.0 into the guest has no run; the pull request's run on the rebased head, showing (a) to (e) with no code commit after it, closes it, and Lows 7 to 10 need no further round unless a fix commit changes code.
+Lands: run 47473366916 on `7dabf3c0` shows round 2's (a) to (e), calamine 0.39.0 built into both binaries behind its gates, its checks and golden job green on three systems, its smoke group at 1.007 times its measured fuel on Linux and Windows and every growth row claimed, with the entropy count and the suite's 69 and 1 inferred from the gates and a clean group, and Low 12 answered in writing.
