@@ -122,6 +122,10 @@ PIN_FILES = {
     "annotated_types-0.8.0-py3-none-any.whl": b"annotated-types pin",
     "typing_inspection-0.4.5-py3-none-any.whl": b"typing-inspection pin",
     "pydantic-2.14.3-py3-none-any.whl": b"pydantic pin",
+    "rpds_py-2026.9.1.tar.gz": b"rpds-py pin",
+    "referencing-0.37.0-py3-none-any.whl": b"referencing pin",
+    "jsonschema_specifications-2025.9.1-py3-none-any.whl": b"jsonschema-specifications pin",
+    "jsonschema-4.26.0-py3-none-any.whl": b"jsonschema pin",
     "wasi-sdk-24.0-arm64-macos.tar.gz": b"sdk",
     "wasmtime-v49.0.3-aarch64-macos.tar.xz": b"wasmtime",
 }
@@ -228,6 +232,10 @@ PACKAGES = {
     "annotated-types": "0.8.0",
     "typing-inspection": "0.4.5",
     "pydantic": "2.14.3",
+    "rpds-py": "2026.9.1",
+    "referencing": "0.37.0",
+    "jsonschema-specifications": "2025.9.1",
+    "jsonschema": "4.26.0",
 }
 TREE = {"recipes/a.c": sha(b"a"), "scripts/b.sh": sha(b"b")}
 

@@ -1,0 +1,32 @@
+# jsonschema-specifications' own tests in the guest, from its test source. A judge file: every
+# edit is a judge change. The whole suite, one file, is the smoke group, in the normal tier: each
+# test in exactly one tier. Its tests read the metaschemas from the package in the zip.
+#
+# The group's `measured` is its fuel on linux on the set run 47387619546 built, the first set built
+# with this group, read by node id from that set, since that run's record of a failing group holds
+# no fuel; its cap is the rule's of it.
+
+package = "jsonschema-specifications"
+driver = "package"
+grant = "/upstream-jsonschema-specifications"
+test_source = true
+wheel = "jsonschema_specifications-2025.9.1-py3-none-any.whl"
+budget = 16_000_000_000
+stage_folders = ["jsonschema_specifications/tests"]
+cwd = "tree"
+markers = []
+package_inits = true
+
+[groups.jsonschema-specifications-smoke]
+paths = ["jsonschema_specifications/tests"]
+smoke = "the whole suite: the metaschemas read from the package in the zip"
+fuel = 16_000_000_000
+measured = 10_330_761_885
+
+[[expected]]
+id = "package-in-zip"
+group = "jsonschema-specifications-smoke"
+outcome = "failed"
+match = "Operation not permitted: '/usr/local/lib/python\\d+\\.zip/jsonschema_specifications/"
+reason = "the package's files are in the read-only stdlib zip, not in folders, so a test that writes a file beside its metaschemas fails (README)"
+closes_with = "docs/reference/limitations.md"

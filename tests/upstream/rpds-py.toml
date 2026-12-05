@@ -1,0 +1,24 @@
+# rpds-py's own tests in the guest, from its test source: the pinned sdist, the tree the Rust
+# build compiles, which the set has no wheel of. A judge file: every edit is a judge change. The
+# whole suite, five files, is the smoke group, in the normal tier: each test in exactly one tier.
+# pytest alone runs it; pytest-run-parallel, which its tests may use, is optional.
+#
+# The group's `measured` is its fuel in run 47387619546 on linux, the larger of linux's and
+# windows' (14,658,116,491), the first run of a set built with this group, and its cap the rule's
+# of it.
+
+package = "rpds-py"
+driver = "package"
+grant = "/upstream-rpds-py"
+test_source = true
+budget = 22_000_000_000
+stage_folders = ["tests"]
+extra_sys_path = ["."]
+cwd = "/tmp/work"
+markers = []
+
+[groups.rpds-py-smoke]
+paths = ["tests"]
+smoke = "the whole suite: the four persistent types and the stack, compiled from Rust into the interpreter"
+fuel = 22_000_000_000
+measured = 14_660_224_327

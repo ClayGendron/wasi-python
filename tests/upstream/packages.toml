@@ -539,3 +539,27 @@ kind = "suite"
 # its own suite from its test source, groups in tests/upstream/typing-inspection.toml: the whole
 # suite is its smoke group, in the normal tier
 kind = "suite"
+
+# jsonschema and the two packages it imports that the set did not carry, referencing and
+# jsonschema-specifications, and rpds-py, whose persistent maps step 52 builds from Rust into the
+# umbrella library.
+
+[package.rpds-py]
+# its own suite from its test source, the sdist the Rust build compiles, groups in
+# tests/upstream/rpds-py.toml: the whole suite is its smoke group, in the normal tier
+kind = "suite"
+
+[package.referencing]
+# its own suite from its test source, with the referencing suite beside it, groups in
+# tests/upstream/referencing.toml: the whole suite is its smoke group, in the normal tier
+kind = "suite"
+
+[package.jsonschema-specifications]
+# its own suite from its test source, groups in tests/upstream/jsonschema-specifications.toml:
+# the whole suite is its smoke group, in the normal tier
+kind = "suite"
+
+[package.jsonschema]
+# its own suite from its test source, with the JSON Schema Test Suite beside it, groups in
+# tests/upstream/jsonschema.toml: a smoke group in the normal tier, the rest in the release tier
+kind = "suite"

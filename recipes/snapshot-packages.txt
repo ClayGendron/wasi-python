@@ -57,6 +57,10 @@ patsy: patsy
 sympy: sympy
 mpmath: mpmath
 attrs: attr attrs
+rpds-py: rpds
+referencing: referencing referencing.jsonschema
+jsonschema-specifications: jsonschema_specifications
+jsonschema: jsonschema jsonschema.validators
 more-itertools: more_itertools
 toolz: toolz
 tqdm: tqdm

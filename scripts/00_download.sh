@@ -190,10 +190,14 @@ get https://files.pythonhosted.org/packages/f2/72/380b97dc45bd162d23afe5194721ef
 # pydantic-core: its sdist, whose Rust step 52 compiles, whose package goes in the zip and whose
 # tests/ is its suite's test source
 get https://files.pythonhosted.org/packages/9c/0f/34f9ce4ba701dd0b815033ef94d99b56f66200e578ee6052aa3ac26f064e/pydantic_core-2.50.4.tar.gz pydantic_core-2.50.4.tar.gz
+# rpds-py: its sdist, whose Rust step 52 compiles with its carried patches, whose maps jsonschema's
+# registry is built on, and whose tests/ is its suite's test source
+get https://files.pythonhosted.org/packages/42/68/3bd46b8a5e01d3c2ebdf9c5e9497912e3fe0cde02bac21a7130ca866e403/rpds_py-2026.9.1.tar.gz rpds_py-2026.9.1.tar.gz
 # The Rust crates recipes/rust/Cargo.lock names, each the .crate file crates.io serves, its SHA-256
 # the lock's checksum
 get https://static.crates.io/crates/ahash/ahash-0.8.12.crate ahash-0.8.12.crate
 get https://static.crates.io/crates/aho-corasick/aho-corasick-1.1.3.crate aho-corasick-1.1.3.crate
+get https://static.crates.io/crates/archery/archery-1.2.3.crate archery-1.2.3.crate
 get https://static.crates.io/crates/arrayvec/arrayvec-0.7.8.crate arrayvec-0.7.8.crate
 get https://static.crates.io/crates/associative-cache/associative-cache-3.0.1.crate associative-cache-3.0.1.crate
 get https://static.crates.io/crates/autocfg/autocfg-1.3.0.crate autocfg-1.3.0.crate
@@ -261,6 +265,7 @@ get https://static.crates.io/crates/radium/radium-0.7.0.crate radium-0.7.0.crate
 get https://static.crates.io/crates/regex/regex-1.13.1.crate regex-1.13.1.crate
 get https://static.crates.io/crates/regex-automata/regex-automata-0.4.18.crate regex-automata-0.4.18.crate
 get https://static.crates.io/crates/regex-syntax/regex-syntax-0.8.11.crate regex-syntax-0.8.11.crate
+get https://static.crates.io/crates/rpds/rpds-1.2.1.crate rpds-1.2.1.crate
 get https://static.crates.io/crates/serde/serde-1.0.229.crate serde-1.0.229.crate
 get https://static.crates.io/crates/serde_core/serde_core-1.0.229.crate serde_core-1.0.229.crate
 get https://static.crates.io/crates/serde_derive/serde_derive-1.0.229.crate serde_derive-1.0.229.crate
@@ -278,6 +283,7 @@ get https://static.crates.io/crates/synstructure/synstructure-0.13.1.crate synst
 get https://static.crates.io/crates/tap/tap-1.0.1.crate tap-1.0.1.crate
 get https://static.crates.io/crates/target-lexicon/target-lexicon-0.13.5.crate target-lexicon-0.13.5.crate
 get https://static.crates.io/crates/tinystr/tinystr-0.7.6.crate tinystr-0.7.6.crate
+get https://static.crates.io/crates/triomphe/triomphe-0.1.16.crate triomphe-0.1.16.crate
 get https://static.crates.io/crates/unicode-ident/unicode-ident-1.0.26.crate unicode-ident-1.0.26.crate
 get https://static.crates.io/crates/unwinding/unwinding-0.2.10.crate unwinding-0.2.10.crate
 get https://static.crates.io/crates/url/url-2.5.9.crate url-2.5.9.crate
@@ -382,6 +388,11 @@ get https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393
 get https://files.pythonhosted.org/packages/72/b8/b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947/pydantic-2.14.3-py3-none-any.whl pydantic-2.14.3-py3-none-any.whl
 get https://files.pythonhosted.org/packages/99/91/8acff4f5e50511b911bbccb72b8628a49c68ce14148cd9f6431094859a90/annotated_types-0.8.0-py3-none-any.whl annotated_types-0.8.0-py3-none-any.whl
 get https://files.pythonhosted.org/packages/de/0c/ea2544850a7c135e15033a5c7a8e7211136184b7ae63e2239d557c2b3019/typing_inspection-0.4.5-py3-none-any.whl typing_inspection-0.4.5-py3-none-any.whl
+# jsonschema and the two pure packages it stands on beside attrs and rpds-py; rpds-py is its
+# sdist, below, whose Rust step 52 compiles
+get https://files.pythonhosted.org/packages/2c/58/ca301544e1fa93ed4f80d724bf5b194f6e4b945841c5bfd555878eea9fcb/referencing-0.37.0-py3-none-any.whl referencing-0.37.0-py3-none-any.whl
+get https://files.pythonhosted.org/packages/41/45/1a4ed80516f02155c51f51e8cedb3c1902296743db0bbc66608a0db2814f/jsonschema_specifications-2025.9.1-py3-none-any.whl jsonschema_specifications-2025.9.1-py3-none-any.whl
+get https://files.pythonhosted.org/packages/69/90/f63fb5873511e014207a475e2bb4e8b2e570d655b00ac19a9a0ca0a385ee/jsonschema-4.26.0-py3-none-any.whl jsonschema-4.26.0-py3-none-any.whl
 get https://files.pythonhosted.org/packages/18/53/84099323c2ec4be98d935f63c033ac4151ee83836ca1050ede3b3aadf155/joblib-1.6.0-py3-none-any.whl joblib-1.6.0-py3-none-any.whl
 get https://files.pythonhosted.org/packages/88/39/799be3f2f0f38cc727ee3b4f1445fe6d5e4133064ec2e4115069418a5bb6/cloudpickle-3.1.2-py3-none-any.whl cloudpickle-3.1.2-py3-none-any.whl
 get https://files.pythonhosted.org/packages/43/3f/f88a53f60a472b46f4023f56d204dd7de33d34c5d2acbfa0d70a674e639e/threadpoolctl-3.7.0-py3-none-any.whl threadpoolctl-3.7.0-py3-none-any.whl
@@ -472,6 +483,9 @@ get https://raw.githubusercontent.com/spdx/license-list-data/31ba1a50e5397e00a30
 # The MIT text for the wasip1 crate compiled into Rust's standard library, which ships no licence
 # file of its own; from the same SPDX commit
 get https://raw.githubusercontent.com/spdx/license-list-data/31ba1a50e5397e00a304dbadc76531740e89ee48/text/MIT.txt spdx-31ba1a50-MIT.txt
+# The BSD-3-Clause text for the JSON Schema metaschemas jsonschema-specifications ships, which
+# its wheel does not carry; from the same SPDX commit
+get https://raw.githubusercontent.com/spdx/license-list-data/31ba1a50e5397e00a304dbadc76531740e89ee48/text/BSD-3-Clause.txt spdx-31ba1a50-BSD-3-Clause.txt
 # The notices of three projects scikit-learn adapts code from with no full notice of their own:
 # numpydoc's docscrape, django's slugify and pytest's lines in
 # sklearn/utils/_testing.py, each at the last commit that touched the file
@@ -542,6 +556,11 @@ tests https://github.com/plotly/plotly.py/archive/refs/tags/v7.1.0.tar.gz plotly
 tests https://files.pythonhosted.org/packages/b4/fc/1203d011145c98ddce3cd2f505bb54375ef8d43223053df6bfcf3c746f46/pydantic-2.14.3.tar.gz pydantic-2.14.3.tar.gz
 tests https://files.pythonhosted.org/packages/5f/56/a8120250d128bed162cd73c76d45f6ef9991f3e068f62a8ee060afa3104a/annotated_types-0.8.0.tar.gz annotated_types-0.8.0.tar.gz
 tests https://files.pythonhosted.org/packages/ff/50/0195198eb1d75bab716bb0a813abea4cc394bfa17a92a189f021a34859af/typing_inspection-0.4.5.tar.gz typing_inspection-0.4.5.tar.gz
+# jsonschema's, referencing's and jsonschema-specifications' sdists, which carry their tests;
+# rpds-py's come from its sdist, the source step 52 builds, above
+tests https://files.pythonhosted.org/packages/22/f5/df4e9027acead3ecc63e50fe1e36aca1523e1719559c499951bb4b53188f/referencing-0.37.0.tar.gz referencing-0.37.0.tar.gz
+tests https://files.pythonhosted.org/packages/19/74/a633ee74eb36c44aa6d1095e7cc5569bebf04342ee146178e2d36600708b/jsonschema_specifications-2025.9.1.tar.gz jsonschema_specifications-2025.9.1.tar.gz
+tests https://files.pythonhosted.org/packages/b3/fc/e067678238fa451312d4c62bf6e6cf5ec56375422aee02f9cb5f909b3047/jsonschema-4.26.0.tar.gz jsonschema-4.26.0.tar.gz
 
 # Research inputs: the reference build the harness self-tests use
 research https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.14.7/python-3.14.7-wasi_sdk-24.zip python-3.14.7-wasi_sdk-24.zip

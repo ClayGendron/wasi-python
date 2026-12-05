@@ -61,6 +61,7 @@ PURE_SUITES = (
     "tinycss2", "cssselect2", "imageio", "cairocffi", "cairosvg",
     "plotly",
     "pydantic-core", "pydantic", "annotated-types", "typing-inspection",
+    "rpds-py", "referencing", "jsonschema-specifications", "jsonschema",
 )  # fmt: skip
 PACKAGE_SUITES = COMPILED_SUITES + PURE_SUITES
 GRANT = "/upstream"

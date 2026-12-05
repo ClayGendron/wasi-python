@@ -71,12 +71,15 @@ WORK = "/tmp/work"  # the writable working folder, in the guest's root
 # reason. scipy's runs its very slow cases in whichever tier their file is in; scikit-learn's runs
 # its float32 cases and fixes the global seed its package setup would otherwise draw;
 # reportlab's tests write their output where RL_TEST_OUTDIR says (its runAll.py otherwise
-# writes beside them), and narwhals' configuration sets three through pytest-env.
+# writes beside them), narwhals' configuration sets three through pytest-env, and jsonschema's
+# tests find the JSON Schema Test Suite where JSON_SCHEMA_TEST_SUITE says (beside the package
+# otherwise, which is in the zip).
 ENV_ALLOWED = {
     "scipy": ("SCIPY_XSLOW",),
     "scikit-learn": ("SKLEARN_RUN_FLOAT32_TESTS", "SKLEARN_SEED"),
     "reportlab": ("RL_TEST_OUTDIR",),
     "narwhals": ("MODIN_ENGINE", "PYARROW_IGNORE_TIMEZONE", "TZ"),
+    "jsonschema": ("JSON_SCHEMA_TEST_SUITE",),
 }
 # Never set by a family: the judge's own environment, the interpreter's (any PYTHON* name),
 # scipy's hypothesis profile (its conftest loads its own derandomized one), and scikit-learn's
@@ -1520,9 +1523,11 @@ def rule_errors(
 # the total from 1 T to 1.2 T, their smoke groups measuring 201.3 G together. The total rose again
 # with pydantic-core's, pydantic's, annotated-types' and typing-inspection's smoke groups, to the
 # sum of every test-source smoke group's `measured` (1,346.8 G, those four's 163.7 G measured in
-# runs 43887736757 and 43912197491) plus 17 G, rounded up to 10 G.
+# runs 43887736757 and 43912197491) plus 17 G, rounded up to 10 G. It rose by the same rule with
+# rpds-py's, referencing's, jsonschema-specifications' and jsonschema's smoke groups, to 1.43 T:
+# 1,404.0 G with their 57.2 G, measured on the set of run 47387619546.
 SMOKE_GROUP_BOUND = 110 * 10**9
-SMOKE_TOTAL_BOUND = 137 * 10**10
+SMOKE_TOTAL_BOUND = 143 * 10**10
 
 
 def source_rule_errors(pkg: str, cfg: upstream.Config, members: set[str] | None) -> list[str]:

@@ -166,14 +166,14 @@ def test_source_tree_matches_its_tarball(component) -> None:
 
 def test_the_rust_lock_keeps_the_packages_versions() -> None:
     """Each crate recipes/rust/Cargo.lock shares with a Rust package's own Cargo.lock is at exactly
-    that package's version (the higher where orjson's and pydantic-core's locks differ), and PyO3
-    is one version, read from each tree as its pinned sdist unpacks it. A crate sits above its
+    that package's version (the higher where two packages' locks differ), and PyO3 is one
+    version, read from each tree as its pinned sdist unpacks it. A crate sits above its
     packages' locks only as one of the two raised tables names it: the umbrella's own, or one
     raised to carry a published fix. Each raised entry still raises something a package's lock
     names."""
-    needs.need("source tree orjson", "source tree pydantic-core")
+    needs.need(*(f"source tree {c}" for c in scan.RUST_PACKAGE_LOCKS))
     locks = {
-        c: (pins.source_pair(c)[1] / "Cargo.lock").read_text() for c in ("orjson", "pydantic-core")
+        c: (pins.source_pair(c)[1] / "Cargo.lock").read_text() for c in scan.RUST_PACKAGE_LOCKS
     }
     errors = scan.package_version_errors(
         (paths.REPO / "recipes" / "rust" / "Cargo.lock").read_text(), locks
@@ -198,6 +198,38 @@ def test_the_pinned_pydantic_requires_the_pinned_core() -> None:
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         metadata = z.read(PYDANTIC_WHEEL.split("-py3")[0] + ".dist-info/METADATA").decode()
     errors = scan.pydantic_pair_errors(metadata, core)
+    assert not errors, scan.report(errors)
+
+
+# The pure wheels the set carries for jsonschema, each read for its requirements.
+JSONSCHEMA_WHEELS = (
+    "jsonschema-4.26.0-py3-none-any.whl",
+    "referencing-0.37.0-py3-none-any.whl",
+    "jsonschema_specifications-2025.9.1-py3-none-any.whl",
+)
+
+
+def test_the_pinned_jsonschema_wheels_require_what_the_set_pins() -> None:
+    """Each requirement of jsonschema's, referencing's and jsonschema-specifications' pinned
+    wheels that applies in the guest names a package the set ships at a version it admits, read
+    from each wheel once its bytes match its pin, against scripts/assemble_artifacts.py's
+    PACKAGES."""
+    needs.need("source tree rpds-py")
+    pinned = paths.read_pin_list(paths.DOWNLOADS / "SHA256SUMS")
+    text = (paths.REPO / "scripts" / "assemble_artifacts.py").read_text()
+    table = text.split("\nPACKAGES = {", 1)[1].split("\n}", 1)[0]
+    shipped = dict(re.findall(r'^\s+"([a-z0-9-]+)": "([^"]+)"', table, re.M))
+    errors = []
+    for name in JSONSCHEMA_WHEELS:
+        assert name in pinned, f"{name} is not pinned"
+        data = (paths.DOWNLOADS / name).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == pinned[name], f"{name} is not its pin"
+        dist = name.split("-py3")[0]
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            metadata = z.read(f"{dist}.dist-info/METADATA").decode()
+        errors += scan.requirement_errors(
+            dist.rsplit("-", 1)[0].replace("_", "-"), metadata, shipped
+        )
     assert not errors, scan.report(errors)
 
 

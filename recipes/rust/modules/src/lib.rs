@@ -3,4 +3,5 @@
 
 extern crate _pydantic_core as _;
 extern crate orjson as _;
+extern crate rpds as _;
 extern crate rust_probe as _;

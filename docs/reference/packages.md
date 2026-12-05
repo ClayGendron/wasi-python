@@ -32,13 +32,13 @@ CPython 3.15.2, built for `wasm32-wasip1`. `python.wasm -V` prints the version, 
 | HTML and XML | beautifulsoup4 4.15.0, soupsieve 4.1.1 | parse messy HTML, CSS selectors |
 | pydantic-core | 2.50.4 | Built in, compiled from Rust: the core of pydantic 2.14.3, which the zip carries with annotated-types and typing-inspection; validation, serialization, JSON and JSON Schema, with native pydantic's results. A recursive model nests at most 49 levels. |
 
-A *golden job* is a fixed program whose output the project compares with native Python's at the same pins. numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, Pillow, lxml, regex, orjson and pydantic each have golden jobs, and each gives native's answers.
+A *golden job* is a fixed program whose output the project compares with native Python's at the same pins. numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, Pillow, lxml, regex, orjson, pydantic and jsonschema each have golden jobs, and each gives native's answers.
 
 `_rust_probe` is a builtin module too: the build's own checks use it to panic on purpose and to test Rust's entropy. It is not an API; do not import it.
 
 ## Pure-Python packages
 
-matplotlib brings fontTools 4.67.0, cycler, pyparsing and packaging. The zip also carries python-dateutil, tzdata and six. Besides these, the stdlib zip carries thirty pure-Python packages, plus pydantic with annotated-types and typing-inspection, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG with tinycss2 and cssselect2, imageio, plotly, pytz, rich with markdown-it-py, mdurl and Pygments, Faker, and folium with branca and xyzservices:
+matplotlib brings fontTools 4.67.0, cycler, pyparsing and packaging. The zip also carries python-dateutil, tzdata and six. Besides these, the stdlib zip carries thirty pure-Python packages, plus pydantic with annotated-types and typing-inspection, jsonschema with referencing and jsonschema-specifications, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG with tinycss2 and cssselect2, imageio, plotly, pytz, rich with markdown-it-py, mdurl and Pygments, Faker, and folium with branca and xyzservices:
 
 | family | distribution and version | what it is for |
 |---|---|---|
@@ -75,6 +75,7 @@ matplotlib brings fontTools 4.67.0, cycler, pyparsing and packaging. The zip als
 | time zones | pytz 2026.6 | the tz database's zones, `localize` and `normalize`; pandas takes its zones |
 | test data | Faker 40.54.0 | fake names, addresses, e-mails and more, in 110 locales |
 | validation | pydantic 2.14.3, annotated-types 0.8.0, typing-inspection 0.4.5 | typed models: validation, serialization and JSON Schema, over the compiled pydantic-core |
+| | jsonschema 4.26.0, referencing 0.37.0, jsonschema-specifications 2025.9.1 | validate JSON documents against a schema of any draft, over the compiled rpds-py |
 | utilities | attrs 26.1.0, typing-extensions 4.16.0 | classes without boilerplate; typing backports |
 | | more-itertools 11.2.1, toolz 1.2.0 | iteration and functional helpers |
 | | tqdm 4.70.1 | progress bars |
@@ -149,4 +150,4 @@ The list is the runtime's. A package a grant adds through `import_path=` is not 
 
 ## In one line
 
-CPython 3.15.2 with numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, lxml, regex, orjson and pydantic-core compiled in, and thirty pure-Python packages plus pydantic, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG, imageio and plotly in the zip, each at one pinned version.
+CPython 3.15.2 with numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, lxml, regex, orjson, pydantic-core and rpds-py compiled in, and thirty pure-Python packages plus pydantic, jsonschema, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG, imageio and plotly in the zip, each at one pinned version.

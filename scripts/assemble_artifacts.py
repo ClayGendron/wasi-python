@@ -155,6 +155,12 @@ PACKAGES = {
     "annotated-types": "0.8.0",
     "typing-inspection": "0.4.5",
     "pydantic": "2.14.3",
+    # jsonschema: rpds-py's persistent maps compiled into the same library from its sdist, with its
+    # carried patches; referencing, jsonschema-specifications and jsonschema, pure wheels
+    "rpds-py": "2026.9.1",
+    "referencing": "0.37.0",
+    "jsonschema-specifications": "2025.9.1",
+    "jsonschema": "4.26.0",
 }
 WHEELS = {
     "python-dateutil": "python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
@@ -217,6 +223,10 @@ WHEELS = {
     "annotated-types": "annotated_types-0.8.0-py3-none-any.whl",
     "typing-inspection": "typing_inspection-0.4.5-py3-none-any.whl",
     "pydantic": "pydantic-2.14.3-py3-none-any.whl",
+    # jsonschema and the two it stands on beside attrs and rpds-py
+    "referencing": "referencing-0.37.0-py3-none-any.whl",
+    "jsonschema-specifications": "jsonschema_specifications-2025.9.1-py3-none-any.whl",
+    "jsonschema": "jsonschema-4.26.0-py3-none-any.whl",
 }
 # The Unicode data terms of HarfBuzz's tables, pinned as a file.
 UNICODE_TERMS = "unicodetools-4fd8eca9-LICENSE"
@@ -451,6 +461,13 @@ MODIFIED = {
     ),
     "recipes/patches/regex-2026.9.29/0002-timeout-ticks.patch": (
         "clock ticks kept in 64 bits, so timeout= fires past 2.147 s"
+    ),
+    # rpds-py is MIT; its notice names its patches the same way, so a reader sees what changed
+    "recipes/patches/rpds_py-2026.9.1/0001-the-library-is-also-an-rlib.patch": (
+        "the library is declared an rlib as well as a cdylib, and no code changes"
+    ),
+    "recipes/patches/rpds_py-2026.9.1/0002-pyo3-0-30.patch": (
+        "PyO3 0.30 is asked for in place of 0.29, and no code changes"
     ),
 }
 # tqdm is MPL-2.0 AND MIT, and the zip ships it as bytecode, MPL-2.0's Executable Form:
@@ -1185,6 +1202,37 @@ PYDANTIC_CORE_CRATES = (
     ("zerofrom", "0.1.4", "LICENSE"),
     ("zerovec", "0.10.4", "LICENSE"),
 )
+# The crates rpds-py links beyond pydantic-core's, PyO3's and the standard library's, each with
+# its licence file in its pinned .crate: MIT for rpds and archery, the MIT side of triomphe's
+# choice. smallvec, which rpds also links, is pydantic-core's already.
+RPDS_PY_CRATES = (
+    ("archery", "1.2.3", "LICENSE.md"),
+    ("rpds", "1.2.1", "LICENSE.md"),
+    ("triomphe", "0.1.16", "LICENSE-MIT"),
+)
+RPDS_PY_TOP = "rpds_py-2026.9.1"
+# The JSON Schema metaschemas jsonschema-specifications carries are the JSON Schema
+# specification's, under BSD-3-Clause, whose text its wheel does not carry; SPDX's text, from the
+# same commit as the other texts, after a line naming the holder. SPDX's text opens with a template
+# copyright line, which names the holder here in place of its placeholders.
+BSD_3_TEXT = "spdx-31ba1a50-BSD-3-Clause.txt"
+METASCHEMAS_HOLDER = (
+    "jsonschema-specifications ships the JSON Schema metaschemas (jsonschema_specifications/"
+    "schemas/), which are the JSON Schema specification's, Copyright the JSON Schema "
+    "Specification Authors, under BSD-3-Clause:\n"
+)
+METASCHEMAS_TEMPLATE_LINE = b"Copyright (c) <year> <owner>."
+METASCHEMAS_COPYRIGHT_LINE = b"Copyright (c) the JSON Schema Specification Authors."
+
+
+def metaschemas_bsd_3_text(d: Path) -> bytes:
+    """SPDX's BSD-3-Clause text with its template copyright line naming the metaschemas' holder."""
+    text = pinned_bytes(d, BSD_3_TEXT)
+    if text.count(METASCHEMAS_TEMPLATE_LINE) != 1:
+        raise SystemExit(f"downloads/{BSD_3_TEXT} has no single template copyright line")
+    return text.replace(METASCHEMAS_TEMPLATE_LINE, METASCHEMAS_COPYRIGHT_LINE)
+
+
 # The standard library's own crates for wasm32-wasip1, read from rust-src's vendor folder (pinned
 # by rust-src's SHA-256). wasip1 ships no licence file: it is offered under MIT among others, and
 # its notice is SPDX's MIT text with the crate's repository named.
@@ -1304,9 +1352,19 @@ def pydantic_core_parts(b: Path, d: Path) -> list[tuple[str, bytes]]:
     return own + [(f"{n} {v} {m}", crate_file(d, n, v, m)) for n, v, m in PYDANTIC_CORE_CRATES]
 
 
+def rpds_py_parts(root: Path, b: Path, d: Path) -> list[tuple[str, bytes]]:
+    """rpds-py's own MIT licence, what its carried patches change, then each crate it links
+    beyond pydantic-core's and PyO3's."""
+    own = [
+        ("rpds-py LICENSE", (b / RPDS_PY_TOP / "LICENSE").read_bytes()),
+        ("rpds-py, as this build compiles it", modified_notice(root, RPDS_PY_TOP)),
+    ]
+    return own + [(f"{n} {v} {m}", crate_file(d, n, v, m)) for n, v, m in RPDS_PY_CRATES]
+
+
 def crate_notice_errors(b: Path) -> list[str]:
     """The notice tables against step 52's build graph: one name each way."""
-    tables = ORJSON_CRATES + PYO3_CRATES + PYDANTIC_CORE_CRATES + STD_CRATES
+    tables = ORJSON_CRATES + PYO3_CRATES + PYDANTIC_CORE_CRATES + RPDS_PY_CRATES + STD_CRATES
     ours = {(n, v) for n, v, _ in tables}
     graph = linked_crates(b)
     out = [f"{n} {v} is linked and has no notice" for n, v in sorted(graph - ours)]
@@ -1608,6 +1666,7 @@ def main() -> None:
         "rust": rust_parts(b, d),
         "pyo3": [(f"{n} {v} {m}", crate_file(d, n, v, m)) for n, v, m in PYO3_CRATES],
         "pydantic-core": pydantic_core_parts(b, d),
+        "rpds-py": rpds_py_parts(root, b, d),
         "wasi-libc": [(name, pinned_bytes(d, name)) for name in WASI_LIBC],
         "llvm-runtimes": [(name, pinned_bytes(d, name)) for name in LLVM],
     }
@@ -1628,6 +1687,12 @@ def main() -> None:
     licences["pygments"] += pygments_parts(d)
     licences["faker"] += faker_parts(d)
     licences["xyzservices"] += xyzservices_parts(d)
+    licences["jsonschema-specifications"].append(
+        (
+            f"the JSON Schema metaschemas (SPDX's {BSD_3_TEXT})",
+            METASCHEMAS_HOLDER.encode() + metaschemas_bsd_3_text(d),
+        )
+    )
     for component, parts in licences.items():
         if not parts:
             raise SystemExit(f"no licence text found for {component}")
