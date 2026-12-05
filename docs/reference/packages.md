@@ -31,6 +31,8 @@ CPython 3.15.2, built for `wasm32-wasip1`. `python.wasm -V` prints the version, 
 | orjson | 3.13.0 | Built in, compiled from Rust: dumps and loads with every option, dataclasses, datetimes, UUIDs, enums and numpy arrays, with native orjson's bytes. A panic inside orjson ends the run, as natively. |
 | HTML and XML | beautifulsoup4 4.15.0, soupsieve 4.1.1 | parse messy HTML, CSS selectors |
 | pydantic-core | 2.50.4 | Built in, compiled from Rust: the core of pydantic 2.14.3, which the zip carries with annotated-types and typing-inspection; validation, serialization, JSON and JSON Schema, with native pydantic's results. A recursive model nests at most 49 levels. |
+| rpds-py | 2026.9.1 | Built in, compiled from Rust: the persistent maps, sets, lists and queues under jsonschema 4.26.0, which the zip carries with referencing and jsonschema-specifications; validation against every draft's schema, with native jsonschema's results. |
+| python-calamine | 0.10.0 | Built in, compiled from Rust: reads `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods` from a path, a file or bytes, alone or as pandas' `engine="calamine"`, with native python-calamine's results. It only reads. |
 
 A *golden job* is a fixed program whose output the project compares with native Python's at the same pins. numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, Pillow, lxml, regex, orjson, pydantic, jsonschema and python-calamine each have golden jobs, and each gives native's answers.
 
