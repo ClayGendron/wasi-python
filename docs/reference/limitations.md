@@ -70,6 +70,10 @@ The set is fixed at build time. See [Packages](packages.md) for what it carries.
 - **No `cssselect` and no `lxml_html_clean`**, so `lxml.cssselect` and `lxml.html.clean` raise lxml's own `ImportError`, as natively without them.
 - **No SQLite extensions** (`load_extension`), as above.
 - **Pillow has zlib and libjpeg-turbo, and none of its other codec libraries.** PNG and JPEG work, as do the formats Pillow reads itself, such as GIF, BMP and uncompressed TIFF. WebP, AVIF, JPEG 2000 and TIFF's compressions raise an error.
+- **python-barcode draws no text on a PNG.** Its `ImageWriter` draws the digits through Pillow's FreeType module, which the set's Pillow lacks, so a PNG with text raises `ImportError`. Pass `writer_options={"write_text": False}`, or draw the SVG, the default, which keeps its text, and turn it into a PNG with CairoSVG.
+- **dateutil's `gettz` reads its own zones.** The guest has no system zone folder, so `dateutil.tz.gettz` reads the zone tarball python-dateutil ships, tzdata 2024a. A linked zone takes its target's name there, so `gettz("Arctic/Longyearbyen")` is named `Atlantic/Jan_Mayen`. `zoneinfo.ZoneInfo` reads the set's own tzdata, which is newer.
+- **icalendar's `example()` raises.** `Calendar.example()` and its kin read sample `.ics` files from icalendar's tests folder, which the set does not ship. Read your own file with `Calendar.from_ical` instead.
+- **holidays names each country's holidays in that country's language.** The guest sets no locale variable, so `holidays.DE()` says "Neujahr". Pass `language="en_US"`, or pass `LANGUAGE` or `LANG` in the call's `env=`.
 - **No C extension of your own.** A compiled module must be linked into `python.wasm` when it is built; the guest cannot load one.
 
 ## On Windows

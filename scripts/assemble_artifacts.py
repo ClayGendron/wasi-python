@@ -161,6 +161,16 @@ PACKAGES = {
     "referencing": "0.37.0",
     "jsonschema-specifications": "2025.9.1",
     "jsonschema": "4.26.0",
+    # QR codes: segno, and qrcode-artistic, its plugin for Pillow images and codes over a picture,
+    # pure wheels
+    "segno": "1.6.6",
+    "qrcode-artistic": "3.0.2",
+    # barcodes: python-barcode, its pure wheel without its docs folder and its font
+    "python-barcode": "0.16.1",
+    # calendars: icalendar, its pure wheel without its tests; holidays from its sdist, with its
+    # carried patch
+    "icalendar": "7.3.2",
+    "holidays": "0.109",
 }
 WHEELS = {
     "python-dateutil": "python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
@@ -227,8 +237,15 @@ WHEELS = {
     "referencing": "referencing-0.37.0-py3-none-any.whl",
     "jsonschema-specifications": "jsonschema_specifications-2025.9.1-py3-none-any.whl",
     "jsonschema": "jsonschema-4.26.0-py3-none-any.whl",
+    # QR codes
+    "segno": "segno-1.6.6-py3-none-any.whl",
+    "qrcode-artistic": "qrcode_artistic-3.0.2-py3-none-any.whl",
+    # barcodes
+    "python-barcode": "python_barcode-0.16.1-py3-none-any.whl",
+    # calendars
+    "icalendar": "icalendar-7.3.2-py3-none-any.whl",
 }
-# The Unicode data terms of HarfBuzz's tables, pinned as a file.
+# The Unicode data terms of HarfBuzz's tables and of icalendar's CLDR table, pinned as a file.
 UNICODE_TERMS = "unicodetools-4fd8eca9-LICENSE"
 # The licence notices of what the SDK links in, named by the line's wasi-libc and LLVM commits.
 WASI_LIBC = [
@@ -469,6 +486,10 @@ MODIFIED = {
     "recipes/patches/rpds_py-2026.9.1/0002-pyo3-0-30.patch": (
         "PyO3 0.30 is asked for in place of 0.29, and no code changes"
     ),
+    "recipes/patches/holidays-0.109/0001-read-translations-through-the-package-loader.patch": (
+        "the translations' catalogues read through the package's loader when its locale folder"
+        " is not on disk"
+    ),
 }
 # tqdm is MPL-2.0 AND MIT, and the zip ships it as bytecode, MPL-2.0's Executable Form:
 # the release carries its source, the pinned wheel unchanged (its SHA-256 is the
@@ -543,6 +564,10 @@ PURE_NOTICES = {
     "xyzservices": (
         ("xyzservices-2026.9.1.dist-info/METADATA", 102, 108, ("leaflet-providers", "BSD")),
     ),
+    "icalendar": (
+        ("icalendar/timezone/windows_to_olson.py", 1, 20, ("Unicode Consortium", "c33a1f0a")),
+        ("icalendar/timezone/zoneinfo.py", 131, 147, ("copied from rrule.replace", "/64915638/")),
+    ),
 }
 # rich takes tables from wcwidth and code from PyFilesystem2, each MIT, whose licences its wheel
 # does not carry: each is read from that project's pinned wheel, which is not packed.
@@ -550,6 +575,10 @@ RICH_TAKEN = {
     "wcwidth": "wcwidth-0.9.4-py3-none-any.whl",
     "PyFilesystem2": "fs-2.4.16-py2.py3-none-any.whl",
 }
+ICALENDAR_DATEUTIL = """icalendar/timezone/zoneinfo.py, lines 131-147, pickle_rrule_with_cache, is,
+as its docstring says, mainly copied from python-dateutil's rrule.replace. python-dateutil
+2.9.0.post0 ships in this release; its terms are in LICENSES/python-dateutil.txt.
+"""
 TEXT_UNIDECODE = "text-unidecode-1.3.tar.gz"
 TEXT_UNIDECODE_LICENSE = "text-unidecode-1.3/LICENSE"
 BSD_2_TEXT = "spdx-31ba1a50-BSD-2-Clause.txt"
@@ -572,6 +601,10 @@ FAKER_DATA = """Faker's third-party data, with the terms its files state:
 # folium's notice: its licence, and the line of the plugin adapted from Leaflet.encoded.
 FOLIUM_TOP = "folium-0.20.0"
 FOLIUM_NOTICES = (("folium/plugins/encoded.py", 67, 67, ("Adapted from", "Leaflet.encoded")),)
+# holidays from its sdist's tree: its licence, the contributors it names, and the Thai lunisolar
+# calendar's line naming the PHP code it is based on, which states no terms.
+HOLIDAYS_TOP = "holidays-0.109"
+HOLIDAYS_NOTICES = (("holidays/calendars/thai.py", 95, 97, ("based on", "Ninenik Narkdee")),)
 BRANCA_TOP = "branca-0.8.2"
 BRANCA_DATA = """branca's colour schemes (branca/_schemes.json, read by branca/utilities.py's
 color_brewer and branca/colormap.py) are ColorBrewer's, by Cynthia Brewer, Mark Harrower and The
@@ -1485,6 +1518,21 @@ def branca_parts(b: Path, d: Path) -> list[tuple[str, bytes]]:
     ]
 
 
+def holidays_parts(b: Path, root: Path) -> list[tuple[str, bytes]]:
+    """holidays' notice from its sdist's tree: its licence, its contributors, the Thai calendar's
+    line, and what its carried patch changes."""
+    tree = b / HOLIDAYS_TOP
+    return [
+        ("holidays LICENSE", (tree / "LICENSE").read_bytes()),
+        ("holidays CONTRIBUTORS", (tree / "CONTRIBUTORS").read_bytes()),
+        *[
+            (f"holidays {n}, lines {a}-{c}", lines_notice(tree / n, a, c, words))
+            for n, a, c, words in HOLIDAYS_NOTICES
+        ],
+        ("holidays, as this build ships it", modified_notice(root, HOLIDAYS_TOP)),
+    ]
+
+
 def xyzservices_parts(d: Path) -> list[tuple[str, bytes]]:
     """xyzservices' notice beyond its licence: its README's lines on leaflet-providers' data, and
     the BSD-2-Clause text they name."""
@@ -1494,6 +1542,17 @@ def xyzservices_parts(d: Path) -> list[tuple[str, bytes]]:
             f"BSD 2-Clause License, the full text, for leaflet-providers ({BSD_2_TEXT})",
             pinned_bytes(d, BSD_2_TEXT),
         ),
+    ]
+
+
+def icalendar_parts(d: Path) -> list[tuple[str, bytes]]:
+    """icalendar's notice beyond its licence: its Windows-to-IANA table, which is CLDR's data, with
+    the Unicode License V3 that CLDR's data is under, and its function copied in the main from
+    python-dateutil, whose own notice the release carries."""
+    return [
+        *pure_notice_parts(d, "icalendar"),
+        (f"Unicode License V3, CLDR's terms ({UNICODE_TERMS})", pinned_bytes(d, UNICODE_TERMS)),
+        ("icalendar's lines from python-dateutil", ICALENDAR_DATEUTIL.encode()),
     ]
 
 
@@ -1645,6 +1704,7 @@ def main() -> None:
         # folium and branca from their sdists, each its notices from its tree
         "folium": folium_parts(b),
         "branca": branca_parts(b, d),
+        "holidays": holidays_parts(b, root),
         "xarray": [("xarray LICENSE", (b / XARRAY_TOP / "LICENSE").read_bytes())]
         + [
             (f"xarray licenses/{p.name}", p.read_bytes())
@@ -1693,6 +1753,7 @@ def main() -> None:
             METASCHEMAS_HOLDER.encode() + metaschemas_bsd_3_text(d),
         )
     )
+    licences["icalendar"] += icalendar_parts(d)
     for component, parts in licences.items():
         if not parts:
             raise SystemExit(f"no licence text found for {component}")

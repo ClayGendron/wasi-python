@@ -193,6 +193,7 @@ SOURCE_COMPONENTS = (
     "orjson",
     "pydantic-core",
     "rpds-py",
+    "holidays",
 )
 
 # The test sources: every other pinned source the judge stages but never builds (the pure-Python

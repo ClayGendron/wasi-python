@@ -1,0 +1,5 @@
+[[claim]]
+spec = "212"
+new = ["tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[segno-r]"]
+grows = ["tests/checks/test_v1_3_upstream_suites.py::*"]
+growth = "segno 1.6.6 and qrcode-artistic 3.0.2 join the zip, 15 members, so every release group's start reads a longer directory; not measured on a built set here: the pull request's own run and a release-shape run record the figures"

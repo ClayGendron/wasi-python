@@ -126,6 +126,11 @@ PIN_FILES = {
     "referencing-0.37.0-py3-none-any.whl": b"referencing pin",
     "jsonschema_specifications-2025.9.1-py3-none-any.whl": b"jsonschema-specifications pin",
     "jsonschema-4.26.0-py3-none-any.whl": b"jsonschema pin",
+    "segno-1.6.6-py3-none-any.whl": b"segno pin",
+    "qrcode_artistic-3.0.2-py3-none-any.whl": b"qrcode-artistic pin",
+    "python_barcode-0.16.1-py3-none-any.whl": b"python-barcode pin",
+    "icalendar-7.3.2-py3-none-any.whl": b"icalendar pin",
+    "holidays-0.109.tar.gz": b"holidays pin",
     "wasi-sdk-24.0-arm64-macos.tar.gz": b"sdk",
     "wasmtime-v49.0.3-aarch64-macos.tar.xz": b"wasmtime",
 }
@@ -236,6 +241,11 @@ PACKAGES = {
     "referencing": "0.37.0",
     "jsonschema-specifications": "2025.9.1",
     "jsonschema": "4.26.0",
+    "segno": "1.6.6",
+    "qrcode-artistic": "3.0.2",
+    "python-barcode": "0.16.1",
+    "icalendar": "7.3.2",
+    "holidays": "0.109",
 }
 TREE = {"recipes/a.c": sha(b"a"), "scripts/b.sh": sha(b"b")}
 

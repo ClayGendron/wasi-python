@@ -563,3 +563,31 @@ kind = "suite"
 # its own suite from its test source, with the JSON Schema Test Suite beside it, groups in
 # tests/upstream/jsonschema.toml: a smoke group in the normal tier, the rest in the release tier
 kind = "suite"
+
+# QR codes: segno and qrcode-artistic, its plugin for Pillow images and codes over a picture, pure
+# wheels, each suite from its sdist.
+
+[package.segno]
+# its own suite from its test source, groups in tests/upstream/segno.toml: a smoke group in the
+# normal tier, every other test file in the release tier
+kind = "suite"
+
+[package.qrcode-artistic]
+# its own suite from its test source, groups in tests/upstream/qrcode-artistic.toml: the whole
+# suite is its smoke group, in the normal tier
+kind = "suite"
+
+[package.python-barcode]
+# its own suite from its test source, groups in tests/upstream/python-barcode.toml: the whole
+# suite is its smoke group, in the normal tier
+kind = "suite"
+
+[package.icalendar]
+# its own suite from its test source, groups in tests/upstream/icalendar.toml: a smoke group in the
+# normal tier, the rest in the release tier
+kind = "suite"
+
+[package.holidays]
+kind = "later"
+reason = "its suite and its localized tests, from its release tag's archive (its sdist holds no tests), join the tiers once that archive is pinned by SHA-256; its golden job and the guest check of its translations run it until then"
+closes_with = "spec 213"

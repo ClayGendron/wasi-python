@@ -132,6 +132,18 @@ dependencies = [
     "referencing==0.37.0",
     "jsonschema-specifications==2025.9.1",
     "jsonschema==4.26.0",
+    # segno and qrcode-artistic at the guest's pins, their wheels, the guest's own files.
+    "segno==1.6.6",
+    "qrcode-artistic==3.0.2",
+    # python-barcode at the guest's pin, its wheel, the guest's own file (the guest's leaves out its
+    # docs folder and its font, which the job does not reach).
+    "python-barcode==0.16.1",
+    # icalendar at the guest's pin, its wheel, the guest's own file (the guest's leaves out its
+    # tests, which the job does not reach).
+    "icalendar==7.3.2",
+    # holidays at the guest's pin, its stock wheel (the guest's is its sdist with a carried patch,
+    # which changes where a translation is read from, not what is read).
+    "holidays==0.109",
 ]
 
 [tool.uv.sources]

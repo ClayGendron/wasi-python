@@ -88,6 +88,19 @@
 # is in the binary (step 52); its package is recipes/rpds_package_init.py staged as
 # rpds/__init__.py, the file its wheels' build tool writes, which the sdist lacks, and its METADATA
 # its PKG-INFO.
+# segno and qrcode-artistic: their pure wheels, whole (segno's .data copy of its man page stays
+# out); qrcode-artistic's entry_points.txt rides along, since segno finds its `to_pil` and
+# `to_artistic` through those entry points.
+# python-barcode: its pure wheel, without the two folders it would bring no reader of: its
+# top-level docs folder (Sphinx's pages, which would be a package named `docs` in every guest)
+# and barcode/fonts, the one font ImageWriter reads through Pillow's FreeType module, which the
+# set lacks, so its PNG is drawn without text and its SVG, the default, keeps the text.
+# icalendar: its pure wheel; its icalendar/tests folder, which the wheel carries, stays out as
+# every package's tests do.
+# holidays: from its sdist, staged as folium is, with its carried patch, which reads its
+# translations' catalogues through the package's loader when its locale folder is not on disk, so
+# a language named in the zip is found; its PKG-INFO is its METADATA, and its entry_points.txt
+# rides beside it.
 # Last, make_stdlib_zip.py writes the folder table into the zip's archive comment: each top-level
 # folder's run of the directory, which a plain start reads only when a program first uses that
 # folder. The snapshot reads the whole directory at build time, as before.
@@ -131,10 +144,11 @@ done
 TRIPLE=$(basename "$(dirname "$BUILD_PYTHON")")
 remove "$B/pyyaml-6.0.3" "$B/markupsafe-3.0.4" "$B/networkx-3.7" "$B/seaborn-0.13.2" \
   "$B/python_docx-1.2.0" "$B/python_pptx-1.0.2" "$B/pdfminer_six-20260107" "$B/xarray-2026.9.0" \
-  "$B/cairosvg-2.9.1" "$B/plotly-7.1.0" "$B/folium-0.20.0" "$B/branca-0.8.2" "$B/pure-install"
+  "$B/cairosvg-2.9.1" "$B/plotly-7.1.0" "$B/folium-0.20.0" "$B/branca-0.8.2" "$B/holidays-0.109" \
+  "$B/pure-install"
 for sdist in pyyaml-6.0.3 markupsafe-3.0.4 networkx-3.7 seaborn-0.13.2 python_docx-1.2.0 \
   python_pptx-1.0.2 pdfminer_six-20260107 xarray-2026.9.0 cairosvg-2.9.1 \
-  plotly-7.1.0 folium-0.20.0 branca-0.8.2; do
+  plotly-7.1.0 folium-0.20.0 branca-0.8.2 holidays-0.109; do
   tar -xzf "$(pinned "$sdist.tar.gz")" -C "$B"
   [ -d "$B/$sdist" ] || die "the pinned tarball did not unpack to build/$sdist"
   patch_tree "$B/$sdist"
@@ -198,6 +212,7 @@ stage "$B/branca-0.8.2/branca" "$B/pure-install/branca" "" \
   "_version.py=$HERE/recipes/branca_version_stand_in.py"
 mkdir -p "$B/pure-install/rpds"
 cp "$HERE/recipes/rpds_package_init.py" "$B/pure-install/rpds/__init__.py"
+cp -R "$B/holidays-0.109/holidays" "$B/pure-install/holidays"
 mkdir -p "$OUT"
 host_from_source
 PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
@@ -273,6 +288,10 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --wheel "$(pinned pygments-2.21.0-py3-none-any.whl)" \
   --wheel "$(pinned faker-40.54.0-py3-none-any.whl)" \
   --wheel "$(pinned xyzservices-2026.9.1-py3-none-any.whl)" \
+  --wheel "$(pinned segno-1.6.6-py3-none-any.whl)" \
+  --wheel "$(pinned qrcode_artistic-3.0.2-py3-none-any.whl)" \
+  --wheel "$(pinned python_barcode-0.16.1-py3-none-any.whl)" \
+  --wheel "$(pinned icalendar-7.3.2-py3-none-any.whl)" \
   --metadata "$B/numpy-2.5.4/PKG-INFO=numpy" \
   --metadata "$B/pandas-3.1.0/PKG-INFO=pandas" \
   --metadata "$B/pillow-13.0.0/PKG-INFO=PIL" \
@@ -300,6 +319,8 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --metadata "$B/plotly-7.1.0/PKG-INFO=plotly,_plotly_utils" \
   --metadata "$B/folium-0.20.0/PKG-INFO=folium" \
   --metadata "$B/branca-0.8.2/PKG-INFO=branca" \
+  --metadata "$B/holidays-0.109/PKG-INFO=holidays" \
+  --entry-points "$B/holidays-0.109/PKG-INFO" "$B/holidays-0.109/holidays.egg-info/entry_points.txt" \
   --metadata "$B/orjson-3.13.0/PKG-INFO=orjson" \
   --metadata "$B/pydantic_core-2.50.4/PKG-INFO=pydantic_core" \
   --metadata "$B/rpds_py-2026.9.1/PKG-INFO=rpds" \
@@ -336,6 +357,8 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --drop plotly/labextension \
   --drop plotly/package_data/widgetbundle.js \
   --drop folium/templates \
+  --drop docs \
+  --drop barcode/fonts \
   --inner matplotlib/mpl-data \
   --file "$SYSCONFIG=_sysconfigdata__wasi_wasm32-wasi.py" \
   --file "$MISSING_INFO=_missing_stdlib_info.py" \

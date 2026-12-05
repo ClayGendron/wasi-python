@@ -38,7 +38,7 @@ A *golden job* is a fixed program whose output the project compares with native 
 
 ## Pure-Python packages
 
-matplotlib brings fontTools 4.67.0, cycler, pyparsing and packaging. The zip also carries python-dateutil, tzdata and six. Besides these, the stdlib zip carries thirty pure-Python packages, plus pydantic with annotated-types and typing-inspection, jsonschema with referencing and jsonschema-specifications, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG with tinycss2 and cssselect2, imageio, plotly, pytz, rich with markdown-it-py, mdurl and Pygments, Faker, and folium with branca and xyzservices:
+matplotlib brings fontTools 4.67.0, cycler, pyparsing and packaging. The zip also carries python-dateutil, tzdata and six. Besides these, the stdlib zip carries thirty pure-Python packages, plus pydantic with annotated-types and typing-inspection, jsonschema with referencing and jsonschema-specifications, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG with tinycss2 and cssselect2, imageio, plotly, pytz, rich with markdown-it-py, mdurl and Pygments, Faker, folium with branca and xyzservices, segno with qrcode-artistic, python-barcode, icalendar, and holidays:
 
 | family | distribution and version | what it is for |
 |---|---|---|
@@ -58,6 +58,10 @@ matplotlib brings fontTools 4.67.0, cycler, pyparsing and packaging. The zip als
 | | pdfplumber 0.11.10, pdfminer.six 20260107 | text, words with their positions, and tables from PDF pages |
 | documents | python-docx 1.2.0 | read and write Word `.docx` |
 | | python-pptx 1.0.2 | read and write PowerPoint `.pptx`, charts included |
+| office | segno 1.6.6, qrcode-artistic 3.0.2 | QR and Micro QR codes as SVG, PNG, EPS, PDF and text; Wi-Fi, vCard and payment codes; Pillow images and codes over a picture. See [QR codes and barcodes](../how-to/qr-codes-and-barcodes.md) |
+| | python-barcode 0.16.1 | EAN, UPC, ISBN, Code 39, Code 128, GS1-128 and more, as SVG, or PNG without its text |
+| | icalendar 7.3.2 | read and write `.ics` calendars: events, to-dos, alarms, time zones |
+| | holidays 0.109 | public and market holidays of about 250 countries and markets, in their languages |
 | HTML and XML | beautifulsoup4 4.15.0, soupsieve 4.1.1 | parse messy HTML, CSS selectors |
 | | html5lib 1.1, webencodings 0.6.1 | a browser's HTML parsing; bs4's `html5lib` parser |
 | | defusedxml 0.7.1 | parse untrusted XML, refusing entity tricks |

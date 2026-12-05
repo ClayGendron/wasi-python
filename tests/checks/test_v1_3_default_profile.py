@@ -187,6 +187,40 @@ def test_web_maps_job_matches_native(guest) -> None:
 
 
 @pytest.mark.slow
+def test_qr_codes_job_matches_native(guest) -> None:
+    """segno makes QR and Micro QR codes at each error level, a structured-append sequence, its
+    payment, contact and Wi-Fi codes, and writes them as SVG, text, EPS and PNG; qrcode-artistic,
+    found through segno's plugin entry points in the zip, gives the Pillow image a logo is pasted
+    on and puts a code over each frame of an animated GIF, as natively."""
+    _job(guest, "qr_codes")
+
+
+@pytest.mark.slow
+def test_barcodes_job_matches_native(guest) -> None:
+    """python-barcode writes the SVG of every barcode it names, text included, draws a PNG without
+    its text through Pillow, turns an ISBN-10 into its EAN-13, carries GS1-128's function
+    character, and refuses bad data as natively."""
+    _job(guest, "barcodes")
+
+
+@pytest.mark.slow
+def test_calendars_job_matches_native(guest) -> None:
+    """icalendar writes a calendar with a zoned event, an all-day event, a weekly recurrence with
+    an exception and a to-do with an alarm, adds its time zone from tzdata, reads it back, writes
+    it as jCal, and reads a Windows TZID in its IANA zone, as natively."""
+    _job(guest, "calendars")
+
+
+@pytest.mark.slow
+def test_public_holidays_job_matches_native(guest) -> None:
+    """holidays lists the holidays of the United States, Bavaria in three languages, Ukraine in
+    two, Thailand, Saudi Arabia and China from their own calendars, and the New York Stock
+    Exchange; finds them by name and date; feeds pandas' business days; and writes them as
+    iCalendar, as natively."""
+    _job(guest, "public_holidays")
+
+
+@pytest.mark.slow
 def test_labelled_arrays_job_matches_native(guest) -> None:
     """xarray aligns two arrays on their labels, groups, rolls, resamples and interpolates through
     scipy, round-trips a DataFrame and netCDF3 bytes, and draws its HTML view from the package's
@@ -320,6 +354,70 @@ def test_rich_refreshes_without_a_thread(guest, which) -> None:
         "track": ["RuntimeError", True],
         "finished": True,
         "rendered": True,
+    }
+
+
+BARCODE_LACKS = """
+import importlib.resources, importlib.util, io, json
+import barcode
+from barcode.writer import ImageWriter
+from PIL import Image
+out = {"docs": importlib.util.find_spec("docs") is not None}
+out["fonts"] = importlib.resources.files("barcode").joinpath("fonts").is_dir()
+code = barcode.get("ean13", "5901234123457", writer=ImageWriter())
+try:
+    code.write(io.BytesIO())
+    out["text"] = None
+except ImportError as e:
+    out["text"] = [type(e).__name__, "_imagingft" in str(e)]
+png = io.BytesIO()
+code.write(png, options={"write_text": False})
+png.seek(0)
+image = Image.open(png)
+out["png"] = [image.format, image.mode, image.width > 0]
+print(json.dumps(out))
+"""
+
+
+@BINARY
+def test_barcode_names_what_the_set_lacks(guest, which) -> None:
+    """python-barcode's `ImageWriter` draws its text through Pillow's FreeType module, which the set
+    lacks, so a PNG with text raises ImportError naming it; with `write_text` off it writes a PNG
+    Pillow reads back. The zip holds neither the wheel's top-level docs folder, which would be a
+    package named `docs`, nor its font."""
+    r = guest(which, ["-c", BARCODE_LACKS])
+    assert r.exit_code == 0, r.describe()
+    assert json.loads(r.text) == {
+        "docs": False,
+        "fonts": False,
+        "text": ["ImportError", True],
+        "png": ["PNG", "RGB", True],
+    }
+
+
+HOLIDAYS_LANGUAGES = """
+import json
+from datetime import date
+import holidays
+day = date(2026, 1, 1)
+names = {lang: holidays.DE(years=2026, language=lang).get(day) for lang in ("en_US", "uk", "th")}
+names["default"] = holidays.DE(years=2026).get(day)
+print(json.dumps(names, ensure_ascii=False))
+"""
+
+
+@BINARY
+def test_holidays_reads_its_translations_from_the_zip(guest, which) -> None:
+    """holidays reads each language's catalogue from the zip, where its locale folder is not a
+    folder on disk: Germany's New Year's Day is named as natively in American English, Ukrainian
+    and Thai, and, with no language named, in the language the call's LANGUAGE gives."""
+    r = guest(which, ["-c", HOLIDAYS_LANGUAGES], env={"LANGUAGE": "uk"})
+    assert r.exit_code == 0, r.describe()
+    assert json.loads(r.text) == {
+        "en_US": "New Year's Day",
+        "uk": "Новий рік",
+        "th": "วันขึ้นปีใหม่",
+        "default": "Новий рік",
     }
 
 

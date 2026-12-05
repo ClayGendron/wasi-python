@@ -72,6 +72,7 @@ nav:
       - how-to/tools.md
       - how-to/matplotlib.md
       - how-to/excel-pdf-xml.md
+      - how-to/qr-codes-and-barcodes.md
       - how-to/embed-from-other-languages.md
       - how-to/verify-a-download.md
       - how-to/troubleshooting.md

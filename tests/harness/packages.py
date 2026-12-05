@@ -1525,9 +1525,11 @@ def rule_errors(
 # sum of every test-source smoke group's `measured` (1,346.8 G, those four's 163.7 G measured in
 # runs 43887736757 and 43912197491) plus 17 G, rounded up to 10 G. It rose by the same rule with
 # rpds-py's, referencing's, jsonschema-specifications' and jsonschema's smoke groups, to 1.43 T:
-# 1,404.0 G with their 57.2 G, measured on the set of run 47387619546.
+# 1,404.0 G with their 57.2 G, measured on the set of run 47387619546. It rose by the same rule
+# with segno's, qrcode-artistic's, python-barcode's and icalendar's smoke groups, to 1.58 T:
+# 1,562.9 G with those four's 158.9 G, measured in run 47405860286.
 SMOKE_GROUP_BOUND = 110 * 10**9
-SMOKE_TOTAL_BOUND = 143 * 10**10
+SMOKE_TOTAL_BOUND = 158 * 10**10
 
 
 def source_rule_errors(pkg: str, cfg: upstream.Config, members: set[str] | None) -> list[str]:

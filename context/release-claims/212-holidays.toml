@@ -1,0 +1,4 @@
+[[claim]]
+spec = "212"
+grows = ["tests/checks/test_v1_3_upstream_suites.py::*"]
+growth = "holidays 0.109 joins the zip, 1,115 members, so every release group's start reads a longer directory; not measured on a built set here: the pull request's own run and a release-shape run record the figures"
