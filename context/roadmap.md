@@ -95,6 +95,8 @@ Reserved: 213 (the suites of altair, fpdf2 and holidays judged from their releas
 - 0.1.5's security review's L1 and L2, now also for rpds-py's maps (209's Decision 12): count `random_get` while `make_package_snapshot()` prepares its default list on a built set, and see `test_rust_reads_entropy_through_the_wrap` fail in a scratch build without the shim (the 0.1.7 security review's L1).
 - The 0.1.6 structural review's L15, not built in 0.1.7: the judge's three copies of the runner's engine configuration in `tests/harness/guest.py` and `files.py`, held only by comments (one harness helper that builds the `Config` as the runner does).
 - 211's review, round 2, L8 and L9, answered in writing for 0.1.8: pin mpld3's and IPython's licence files so `LICENSES/altair.txt` quotes their holders rather than infers them, and fold `metaschemas_bsd_3_text` into `holder_text` in `scripts/assemble_artifacts.py` (no notice's bytes change).
+- 210's review, round 3, Low 12: step 52's progress line (`scripts/steps/52_rust.sh`) now names four packages and is cut at 80 columns before its kept, dropped and shimmed counts; put the counts before the names at the step's next change.
+- Noted in 210's review, round 3, outside that change: on a pull request the gather gives each `GROWTH` row the reason of the first news file that matches, so rows showed 209's reason after 209 was accepted; the gather should prefer a news file not yet accepted.
 - For upstream, not drafted in 0.1.7: wasmtime 51 answers EINTR for a zero-size `pread` at an offset out of range, an issue to draft under `upstream/` for the owner to send.
 
 ## 0.1.6: wasmtime 51, a security release
