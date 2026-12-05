@@ -27,10 +27,11 @@ spec = "211"
 new = [
   "tests/checks/test_v1_3_default_profile.py::test_vega_charts_job_matches_native",
   "tests/checks/test_v1_3_default_profile.py::test_pdf_documents_job_matches_native",
-  "tests/checks/test_v1_3_default_profile.py::test_altair_names_what_the_set_lacks",
-  "tests/checks/test_v1_3_default_profile.py::test_fpdf2_names_what_the_set_lacks",
-  "tests/checks/test_v1_3_default_profile.py::test_fpdf2_can_be_replaced",
+  "tests/checks/test_v1_3_default_profile.py::test_altair_names_what_the_set_lacks*",
+  "tests/checks/test_v1_3_default_profile.py::test_fpdf2_names_what_the_set_lacks*",
+  "tests/checks/test_v1_3_default_profile.py::test_fpdf2_can_be_replaced*",
   "tests/checks/test_v1_5_rebuild_from_pins.py::test_fpdf2s_source_in_the_zip_is_its_tree",
+  "tests/checks/test_v1_5_rebuild_from_pins.py::test_source_tree_matches_its_tarball[fpdf2]",
 ]
 grows = ["tests/checks/*"]
 growth = "altair 6.3.0 and fpdf2 2.9.0 join the zip, 144 members with fpdf2's 37 sources beside their bytecode, about 2.25 MB by a local packing under 3.15.2, so every start reads a longer directory (a plain start 0.3% more fuel on the local set), the MANIFEST and notices grow, and the source-tree checks read one more tree; not measured on a built set here: the pull request's own run records every figure"

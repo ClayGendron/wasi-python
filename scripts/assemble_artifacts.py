@@ -578,6 +578,7 @@ PURE_NOTICES = {
         ("altair/utils/server.py", 1, 5, ("adapted from the mpld3 package",)),
         ("altair/utils/mimebundle.py", 332, 337, ("Taken from IPython.display",)),
         ("altair/utils/html.py", 172, 174, ("ported over from altair_saver",)),
+        ("altair/utils/_dfi_types.py", 1, 4, ("Copied from", "data-apis.org/dataframe-protocol")),
     ),
 }
 # rich takes tables from wcwidth and code from PyFilesystem2, each MIT, whose licences its wheel
@@ -1304,21 +1305,51 @@ def metaschemas_bsd_3_text(d: Path) -> bytes:
 
 # altair ships Vega-Lite's JSON schema and generates its schema modules from it, under Vega-Lite's
 # BSD-3-Clause licence, pinned at the commit its tag v6.4.1 names. Two of its lines name code taken
-# from mpld3 and from IPython, both BSD-3-Clause, whose texts its wheel does not carry: SPDX's
-# text, from the same commit as the other texts, after a line naming the holders. A third names
-# altair_saver, the Altair developers' own project, under altair's licence.
+# from mpld3 and from IPython, both BSD-3-Clause, and a third the types it copies from the
+# dataframe interchange protocol's API, the Consortium for Python Data API Standards' work, under
+# MIT; its wheel carries none of their texts. Each is SPDX's text, from the same commit as the
+# other texts, after a line naming the holder, with SPDX's template copyright line naming that
+# holder in place of its placeholders. A fourth line names altair_saver, the Altair developers' own
+# project, under altair's licence.
 VEGA_LITE_LICENSE = "vega-lite-d4492fea-LICENSE"
-ALTAIR_TAKEN = (
-    "altair/utils/server.py is adapted from mpld3 (Copyright the mpld3 developers) and "
-    "altair/utils/mimebundle.py's _pngxy is taken from IPython (Copyright the IPython Development "
-    "Team), each under BSD-3-Clause:\n"
+BSD_3_TEMPLATE_LINE = b"Copyright (c) <year> <owner>."
+MIT_TEMPLATE_LINE = b"Copyright (c) <year> <copyright holders>"
+ALTAIR_MPLD3 = (
+    "altair/utils/server.py is adapted from mpld3, Copyright Jake Vanderplas, under BSD-3-Clause:\n"
+)
+MPLD3_COPYRIGHT_LINE = b"Copyright (c) Jake Vanderplas."
+ALTAIR_IPYTHON = (
+    "altair/utils/mimebundle.py's _pngxy is taken from IPython, Copyright The IPython Development "
+    "Team, under BSD-3-Clause:\n"
+)
+IPYTHON_COPYRIGHT_LINE = b"Copyright (c) The IPython Development Team."
+ALTAIR_DATAFRAME_API = (
+    "altair/utils/_dfi_types.py's types are copied, as its first lines say, from the dataframe "
+    "interchange protocol's API (data-apis.org/dataframe-protocol), the Consortium for Python Data "
+    "API Standards' dataframe-api, Copyright the Consortium for Python Data API Standards "
+    "contributors, under MIT:\n"
+)
+DATAFRAME_API_COPYRIGHT_LINE = (
+    b"Copyright (c) the Consortium for Python Data API Standards contributors"
 )
 # fpdf2's RC4 code names manojpandey/rc4 as MIT; its licence file was not read, so its notice is
-# SPDX's MIT text, which the line names.
+# SPDX's MIT text, which the line names, its copyright line naming the project the line names.
 FPDF2_ARC4 = (
     "fpdf/encryption.py's ARC4 class is based, as its docstring above says, on "
-    "github.com/manojpandey/rc4, which it names as MIT-licensed. The MIT licence's text:\n"
+    "github.com/manojpandey/rc4, which it names as MIT-licensed. That project's licence file was "
+    "not read, so the holder below is the project as the line names it. The MIT licence's text:\n"
 )
+ARC4_COPYRIGHT_LINE = b"Copyright (c) the authors of github.com/manojpandey/rc4"
+
+
+def holder_text(d: Path, name: str, template: bytes, holder: bytes) -> bytes:
+    """A pinned SPDX text with its one template copyright line naming the holder in its place."""
+    text = pinned_bytes(d, name)
+    if text.count(template) != 1:
+        raise SystemExit(f"downloads/{name} has no single template copyright line")
+    return text.replace(template, holder)
+
+
 # The standard library's own crates for wasm32-wasip1, read from rust-src's vendor folder (pinned
 # by rust-src's SHA-256). wasip1 ships no licence file: it is offered under MIT among others, and
 # its notice is SPDX's MIT text with the crate's repository named.
@@ -1587,9 +1618,10 @@ def holidays_parts(b: Path, root: Path) -> list[tuple[str, bytes]]:
 
 
 def altair_parts(d: Path) -> list[tuple[str, bytes]]:
-    """altair's notices beyond its licence: its lines naming the code it adapts, Vega-Lite's
-    licence for the schema it ships and generates its schema modules from, and the BSD-3-Clause
-    text of mpld3 and IPython, whose code two of those lines name."""
+    """altair's notices beyond its licence: its lines naming the code it adapts or copies,
+    Vega-Lite's licence for the schema it ships and generates its schema modules from, the
+    BSD-3-Clause text for mpld3 and for IPython, and the MIT text for the dataframe interchange
+    protocol's types, each naming its holder."""
     return [
         *pure_notice_parts(d, "altair"),
         (
@@ -1597,8 +1629,19 @@ def altair_parts(d: Path) -> list[tuple[str, bytes]]:
             pinned_bytes(d, VEGA_LITE_LICENSE),
         ),
         (
-            f"mpld3 and IPython, for the two lines above that name them (SPDX's {BSD_3_TEXT})",
-            ALTAIR_TAKEN.encode() + pinned_bytes(d, BSD_3_TEXT),
+            f"mpld3, for altair/utils/server.py (SPDX's {BSD_3_TEXT})",
+            ALTAIR_MPLD3.encode()
+            + holder_text(d, BSD_3_TEXT, BSD_3_TEMPLATE_LINE, MPLD3_COPYRIGHT_LINE),
+        ),
+        (
+            f"IPython, for altair/utils/mimebundle.py's _pngxy (SPDX's {BSD_3_TEXT})",
+            ALTAIR_IPYTHON.encode()
+            + holder_text(d, BSD_3_TEXT, BSD_3_TEMPLATE_LINE, IPYTHON_COPYRIGHT_LINE),
+        ),
+        (
+            f"dataframe-api, for altair/utils/_dfi_types.py (SPDX's {SPDX_MIT})",
+            ALTAIR_DATAFRAME_API.encode()
+            + holder_text(d, SPDX_MIT, MIT_TEMPLATE_LINE, DATAFRAME_API_COPYRIGHT_LINE),
         ),
     ]
 
@@ -1617,7 +1660,7 @@ def fpdf2_parts(b: Path, d: Path) -> list[tuple[str, bytes]]:
         ],
         (
             f"The MIT licence, for fpdf/encryption.py's ARC4 class ({SPDX_MIT})",
-            FPDF2_ARC4.encode() + pinned_bytes(d, SPDX_MIT),
+            FPDF2_ARC4.encode() + holder_text(d, SPDX_MIT, MIT_TEMPLATE_LINE, ARC4_COPYRIGHT_LINE),
         ),
         ("fpdf2 in this release: its source, and using a modified one", FPDF2_FACTS.encode()),
     ]

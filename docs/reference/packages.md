@@ -119,7 +119,7 @@ rich writes plain text when nothing is a terminal, as it does natively when pipe
 
 folium writes a map's HTML page, which loads Leaflet, jQuery and Bootstrap from their CDNs when a browser opens it, as it does natively. A `GeoJson` given a URL raises `ModuleNotFoundError` naming `requests`; give it a dict or a file instead.
 
-altair writes a chart's JSON and HTML. The HTML page loads Vega, Vega-Lite and vega-embed from their CDN when a browser opens it, as it does natively. Saving to PNG, SVG or PDF raises `ValueError`, and `to_html(inline=True)` raises `ImportError`; both name vl-convert-python. `Chart.show()` needs a browser, and `altair.datasets` needs the network. For a static image, draw it with matplotlib.
+altair writes a chart's JSON and HTML. The HTML page loads Vega, Vega-Lite and vega-embed from their CDN when a browser opens it, as it does natively. Saving to PNG, SVG or PDF raises `ValueError`, and `to_html(inline=True)` raises `ImportError`; both name vl-convert-python. `Chart.show()` needs IPython, or a browser with the browser renderer, and `altair.datasets` needs the network. altair reads `HOME` while it is imported; the runner always sets one, and an engine of your own must too. For a static image, draw it with matplotlib.
 
 fpdf2 writes PDFs in memory: `bytes(pdf.output())`. The fourteen core fonts need no file and cover Latin-1; for other text, add DejaVu Sans from `matplotlib.get_data_path()`. Text shaping raises `FPDFException` naming uharfbuzz, and AES encryption `OSError` naming cryptography; RC4 encryption works. An image given by URL fails, since the guest has no network and no `ssl`.
 
