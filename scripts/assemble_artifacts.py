@@ -171,6 +171,10 @@ PACKAGES = {
     # carried patch
     "icalendar": "7.3.2",
     "holidays": "0.109",
+    # altair's Vega-Lite charts, on jsonschema, its pure wheel; fpdf2's PDFs, under LGPL-3.0, from
+    # its sdist with its carried patch
+    "altair": "6.3.0",
+    "fpdf2": "2.9.0",
 }
 WHEELS = {
     "python-dateutil": "python_dateutil-2.9.0.post0-py2.py3-none-any.whl",
@@ -244,6 +248,8 @@ WHEELS = {
     "python-barcode": "python_barcode-0.16.1-py3-none-any.whl",
     # calendars
     "icalendar": "icalendar-7.3.2-py3-none-any.whl",
+    # Vega-Lite charts
+    "altair": "altair-6.3.0-py3-none-any.whl",
 }
 # The Unicode data terms of HarfBuzz's tables and of icalendar's CLDR table, pinned as a file.
 UNICODE_TERMS = "unicodetools-4fd8eca9-LICENSE"
@@ -568,6 +574,12 @@ PURE_NOTICES = {
         ("icalendar/timezone/windows_to_olson.py", 1, 20, ("Unicode Consortium", "c33a1f0a")),
         ("icalendar/timezone/zoneinfo.py", 131, 147, ("copied from rrule.replace", "/64915638/")),
     ),
+    "altair": (
+        ("altair/utils/server.py", 1, 5, ("adapted from the mpld3 package",)),
+        ("altair/utils/mimebundle.py", 332, 337, ("Taken from IPython.display",)),
+        ("altair/utils/html.py", 172, 174, ("ported over from altair_saver",)),
+        ("altair/utils/_dfi_types.py", 1, 4, ("Copied from", "data-apis.org/dataframe-protocol")),
+    ),
 }
 # rich takes tables from wcwidth and code from PyFilesystem2, each MIT, whose licences its wheel
 # does not carry: each is read from that project's pinned wheel, which is not packed.
@@ -600,6 +612,12 @@ FAKER_DATA = """Faker's third-party data, with the terms its files state:
 """
 # folium's notice: its licence, and the line of the plugin adapted from Leaflet.encoded.
 FOLIUM_TOP = "folium-0.20.0"
+# fpdf2's lines beyond its licence: its RC4 code's sources and its colour profile's terms.
+FPDF2_TOP = "fpdf2-2.9.0"
+FPDF2_NOTICES = (
+    ("fpdf/encryption.py", 49, 55, ("ARC4", "manojpandey/rc4 (MIT License)")),
+    ("fpdf/data/color_profiles/sRGB2014.icc.LICENSE", 1, 9, ("International Color",)),
+)
 FOLIUM_NOTICES = (("folium/plugins/encoded.py", 67, 67, ("Adapted from", "Leaflet.encoded")),)
 # holidays from its sdist's tree: its licence, the contributors it names, and the Thai lunisolar
 # calendar's line naming the PHP code it is based on, which states no terms.
@@ -729,6 +747,25 @@ packages=, or its code moves the path first.
 
 These facts concern GPL-3.0 section 6(d) and LGPL-3.0 section 4(d)(1); this notice makes no claim
 that they are met.
+"""  # noqa: E501
+
+
+FPDF2_FACTS = """\
+fpdf2 2.9.0 is in this release as Python source and as bytecode compiled from it: both are in
+python-stdlib.zip under fpdf/, the source beside each .pyc. The source is the pinned sdist,
+https://files.pythonhosted.org/packages/ec/be/440da8ede1cf7aaff73be5c5a6d0dc6f2938df6604ffbc313f9c6dc63f55/fpdf2-2.9.0.tar.gz,
+with one recorded change, made 2026-12-04, recipes/patches/fpdf2-2.9.0/0001-import-the-https-handler-only-where-python-has-ssl.patch,
+which defines fpdf/image_parsing.py's HTTPS handler only where Python has ssl, so fpdf2 imports
+without it; the release's recipe rebuilds the zip from them.
+
+fpdf2 is imported by name, never linked into python.wasm, and the default snapshot imports none
+of it. A program can use a modified fpdf2 of its own: it grants a folder holding it (import_path),
+and moves that folder ahead of the zip on sys.path before fpdf's first import. A starting image
+made with make_package_snapshot() imports fpdf2 while it is made; such an image leaves fpdf2 out
+with packages=, or its code moves the path first.
+
+These facts concern GPL-3.0 sections 4 and 6(d) and LGPL-3.0 section 4(d)(1); this notice makes no
+claim that they are met.
 """  # noqa: E501
 
 
@@ -1266,6 +1303,53 @@ def metaschemas_bsd_3_text(d: Path) -> bytes:
     return text.replace(METASCHEMAS_TEMPLATE_LINE, METASCHEMAS_COPYRIGHT_LINE)
 
 
+# altair ships Vega-Lite's JSON schema and generates its schema modules from it, under Vega-Lite's
+# BSD-3-Clause licence, pinned at the commit its tag v6.4.1 names. Two of its lines name code taken
+# from mpld3 and from IPython, both BSD-3-Clause, and a third the types it copies from the
+# dataframe interchange protocol's API, the Consortium for Python Data API Standards' work, under
+# MIT; its wheel carries none of their texts. Each is SPDX's text, from the same commit as the
+# other texts, after a line naming the holder, with SPDX's template copyright line naming that
+# holder in place of its placeholders. A fourth line names altair_saver, the Altair developers' own
+# project, under altair's licence.
+VEGA_LITE_LICENSE = "vega-lite-d4492fea-LICENSE"
+BSD_3_TEMPLATE_LINE = b"Copyright (c) <year> <owner>."
+MIT_TEMPLATE_LINE = b"Copyright (c) <year> <copyright holders>"
+ALTAIR_MPLD3 = (
+    "altair/utils/server.py is adapted from mpld3, Copyright Jake Vanderplas, under BSD-3-Clause:\n"
+)
+MPLD3_COPYRIGHT_LINE = b"Copyright (c) Jake Vanderplas."
+ALTAIR_IPYTHON = (
+    "altair/utils/mimebundle.py's _pngxy is taken from IPython, Copyright The IPython Development "
+    "Team, under BSD-3-Clause:\n"
+)
+IPYTHON_COPYRIGHT_LINE = b"Copyright (c) The IPython Development Team."
+ALTAIR_DATAFRAME_API = (
+    "altair/utils/_dfi_types.py's types are copied, as its first lines say, from the dataframe "
+    "interchange protocol's API (data-apis.org/dataframe-protocol), the Consortium for Python Data "
+    "API Standards' dataframe-api, Copyright the Consortium for Python Data API Standards "
+    "contributors, under MIT:\n"
+)
+DATAFRAME_API_COPYRIGHT_LINE = (
+    b"Copyright (c) the Consortium for Python Data API Standards contributors"
+)
+# fpdf2's RC4 code names manojpandey/rc4 as MIT; its licence file was not read, so its notice is
+# SPDX's MIT text, which the line names, its copyright line naming the project the line names.
+FPDF2_ARC4 = (
+    "fpdf/encryption.py's ARC4 class is based, as its docstring above says, on "
+    "github.com/manojpandey/rc4, which it names as MIT-licensed. That project's licence file was "
+    "not read, so the holder below is the project as the line names it. The MIT licence's text:\n"
+)
+ARC4_COPYRIGHT_LINE = b"Copyright (c) the authors of github.com/manojpandey/rc4"
+
+
+def holder_text(d: Path, name: str, template: bytes, holder: bytes) -> bytes:
+    """A pinned SPDX text with its one template copyright line naming the holder in its place."""
+    text = pinned_bytes(d, name)
+    if text.count(template) != 1:
+        raise SystemExit(f"downloads/{name} has no single template copyright line")
+    return text.replace(template, holder)
+
+
 # The standard library's own crates for wasm32-wasip1, read from rust-src's vendor folder (pinned
 # by rust-src's SHA-256). wasip1 ships no licence file: it is offered under MIT among others, and
 # its notice is SPDX's MIT text with the crate's repository named.
@@ -1533,6 +1617,55 @@ def holidays_parts(b: Path, root: Path) -> list[tuple[str, bytes]]:
     ]
 
 
+def altair_parts(d: Path) -> list[tuple[str, bytes]]:
+    """altair's notices beyond its licence: its lines naming the code it adapts or copies,
+    Vega-Lite's licence for the schema it ships and generates its schema modules from, the
+    BSD-3-Clause text for mpld3 and for IPython, and the MIT text for the dataframe interchange
+    protocol's types, each naming its holder."""
+    return [
+        *pure_notice_parts(d, "altair"),
+        (
+            f"Vega-Lite's licence, for altair/vegalite/v6/schema/ ({VEGA_LITE_LICENSE})",
+            pinned_bytes(d, VEGA_LITE_LICENSE),
+        ),
+        (
+            f"mpld3, for altair/utils/server.py (SPDX's {BSD_3_TEXT})",
+            ALTAIR_MPLD3.encode()
+            + holder_text(d, BSD_3_TEXT, BSD_3_TEMPLATE_LINE, MPLD3_COPYRIGHT_LINE),
+        ),
+        (
+            f"IPython, for altair/utils/mimebundle.py's _pngxy (SPDX's {BSD_3_TEXT})",
+            ALTAIR_IPYTHON.encode()
+            + holder_text(d, BSD_3_TEXT, BSD_3_TEMPLATE_LINE, IPYTHON_COPYRIGHT_LINE),
+        ),
+        (
+            f"dataframe-api, for altair/utils/_dfi_types.py (SPDX's {SPDX_MIT})",
+            ALTAIR_DATAFRAME_API.encode()
+            + holder_text(d, SPDX_MIT, MIT_TEMPLATE_LINE, DATAFRAME_API_COPYRIGHT_LINE),
+        ),
+    ]
+
+
+def fpdf2_parts(b: Path, d: Path) -> list[tuple[str, bytes]]:
+    """LICENSES/fpdf2.txt's parts, from its sdist's tree: its LGPL-3.0 licence, the GPL-3.0 text it
+    builds on, its RC4 code's lines with the MIT text they name, its colour profile's terms, and
+    the facts about its source, its recorded change and replacing it, last."""
+    tree = b / FPDF2_TOP
+    return [
+        ("fpdf2 LICENSE (LGPL-3.0)", (tree / "LICENSE").read_bytes()),
+        (f"GNU General Public License 3.0, the full text ({GPL_TEXT})", pinned_bytes(d, GPL_TEXT)),
+        *[
+            (f"fpdf2 {n}, lines {a}-{c}", lines_notice(tree / n, a, c, words))
+            for n, a, c, words in FPDF2_NOTICES
+        ],
+        (
+            f"The MIT licence, for fpdf/encryption.py's ARC4 class ({SPDX_MIT})",
+            FPDF2_ARC4.encode() + holder_text(d, SPDX_MIT, MIT_TEMPLATE_LINE, ARC4_COPYRIGHT_LINE),
+        ),
+        ("fpdf2 in this release: its source, and using a modified one", FPDF2_FACTS.encode()),
+    ]
+
+
 def xyzservices_parts(d: Path) -> list[tuple[str, bytes]]:
     """xyzservices' notice beyond its licence: its README's lines on leaflet-providers' data, and
     the BSD-2-Clause text they name."""
@@ -1705,6 +1838,8 @@ def main() -> None:
         "folium": folium_parts(b),
         "branca": branca_parts(b, d),
         "holidays": holidays_parts(b, root),
+        # fpdf2 from its sdist, under LGPL-3.0, its source in the zip
+        "fpdf2": fpdf2_parts(b, d),
         "xarray": [("xarray LICENSE", (b / XARRAY_TOP / "LICENSE").read_bytes())]
         + [
             (f"xarray licenses/{p.name}", p.read_bytes())
@@ -1747,6 +1882,7 @@ def main() -> None:
     licences["pygments"] += pygments_parts(d)
     licences["faker"] += faker_parts(d)
     licences["xyzservices"] += xyzservices_parts(d)
+    licences["altair"] += altair_parts(d)
     licences["jsonschema-specifications"].append(
         (
             f"the JSON Schema metaschemas (SPDX's {BSD_3_TEXT})",

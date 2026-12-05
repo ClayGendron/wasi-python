@@ -1,6 +1,6 @@
 # Work with Excel, PDF and XML files
 
-This guide covers the office formats the artifact set carries libraries for: `.xlsx` workbooks through pandas, openpyxl and xlsxwriter; PDFs through pypdf and reportlab; and XML and HTML through lxml. Each section gives the one thing that differs from native Python.
+This guide covers the office formats the artifact set carries libraries for: `.xlsx` workbooks through pandas, openpyxl and xlsxwriter; PDFs through pypdf, reportlab and fpdf2; and XML and HTML through lxml. Each section gives the one thing that differs from native Python.
 
 The sandbox's default matters here. With nothing writable, a library that writes through a temporary file fails; one that works in memory does not.
 
@@ -36,6 +36,18 @@ pdfmetrics.registerFont(TTFont("DejaVuSans", path))
 
 reportlab has no bitmap renderer here: `renderPM` raises `RenderPMError`. Draw a chart to PDF or SVG, or draw the bitmap with matplotlib. Its barcode and QR code modules are not in the zip.
 
+## Write PDFs with fpdf2
+
+**fpdf2** writes a PDF from a few calls, and from simple HTML with `write_html()`. Keep the document in memory with `bytes(pdf.output())`; nothing needs to be writable. The core fonts need no file and cover Latin-1. For Unicode text, add DejaVu Sans from matplotlib's data:
+
+```python
+pdf = FPDF()
+pdf.add_font("DejaVu", "", os.path.join(matplotlib.get_data_path(), "fonts", "ttf", "DejaVuSans.ttf"))
+pdf.set_creation_date(datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC))
+```
+
+fpdf2 stamps the current time into each document. Fix it with `set_creation_date()` for the same bytes on every run here. fpdf2 always compresses fonts and images, and another machine's Python may compress the same data to different bytes. So compare two PDFs by what a reader decodes, such as pypdf's text and streams, not by their bytes.
+
 ## Parse and transform XML
 
 lxml gives native lxml's answers for XPath, XSLT, XInclude, C14N, DTD, XML Schema, RELAX NG and Schematron validation, the HTML parser and `iterparse`. Files are read and written by path inside a grant. pandas' `read_xml` and `to_xml` use lxml by default, and `read_html` with no `flavor` does too.
@@ -66,4 +78,4 @@ For what else differs from native, see the [limitations page](../reference/limit
 
 ## In one line
 
-Read anything from a grant; write `.xlsx` in memory or give the call a writable `/tmp`; build PDFs in memory with reportlab; and give untrusted XSLT `DENY_ALL`.
+Read anything from a grant; write `.xlsx` in memory or give the call a writable `/tmp`; build PDFs in memory with reportlab or fpdf2; and give untrusted XSLT `DENY_ALL`.

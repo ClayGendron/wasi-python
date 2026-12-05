@@ -101,6 +101,13 @@
 # translations' catalogues through the package's loader when its locale folder is not on disk, so
 # a language named in the zip is found; its PKG-INFO is its METADATA, and its entry_points.txt
 # rides beside it.
+# altair: its pure wheel, without vega-themes.json, a table of chart themes no module reads; its
+# Vega-Lite schema rides along as data, which it reads through its package's loader at import.
+# fpdf2: from its sdist, staged as folium is, with its carried patch, which defines its HTTPS
+# handler only where Python has ssl, so it imports without one; its Python source rides beside its
+# bytecode (`--source`), as its licence, LGPL-3.0, asks; its sRGB colour profile rides along as
+# data, read through its package's loader; its PKG-INFO is its METADATA, and its entry_points.txt
+# rides beside it, as its wheel's does.
 # Last, make_stdlib_zip.py writes the folder table into the zip's archive comment: each top-level
 # folder's run of the directory, which a plain start reads only when a program first uses that
 # folder. The snapshot reads the whole directory at build time, as before.
@@ -145,10 +152,10 @@ TRIPLE=$(basename "$(dirname "$BUILD_PYTHON")")
 remove "$B/pyyaml-6.0.3" "$B/markupsafe-3.0.4" "$B/networkx-3.7" "$B/seaborn-0.13.2" \
   "$B/python_docx-1.2.0" "$B/python_pptx-1.0.2" "$B/pdfminer_six-20260107" "$B/xarray-2026.9.0" \
   "$B/cairosvg-2.9.1" "$B/plotly-7.1.0" "$B/folium-0.20.0" "$B/branca-0.8.2" "$B/holidays-0.109" \
-  "$B/pure-install"
+  "$B/fpdf2-2.9.0" "$B/pure-install"
 for sdist in pyyaml-6.0.3 markupsafe-3.0.4 networkx-3.7 seaborn-0.13.2 python_docx-1.2.0 \
   python_pptx-1.0.2 pdfminer_six-20260107 xarray-2026.9.0 cairosvg-2.9.1 \
-  plotly-7.1.0 folium-0.20.0 branca-0.8.2 holidays-0.109; do
+  plotly-7.1.0 folium-0.20.0 branca-0.8.2 holidays-0.109 fpdf2-2.9.0; do
   tar -xzf "$(pinned "$sdist.tar.gz")" -C "$B"
   [ -d "$B/$sdist" ] || die "the pinned tarball did not unpack to build/$sdist"
   patch_tree "$B/$sdist"
@@ -213,6 +220,7 @@ stage "$B/branca-0.8.2/branca" "$B/pure-install/branca" "" \
 mkdir -p "$B/pure-install/rpds"
 cp "$HERE/recipes/rpds_package_init.py" "$B/pure-install/rpds/__init__.py"
 cp -R "$B/holidays-0.109/holidays" "$B/pure-install/holidays"
+cp -R "$B/fpdf2-2.9.0/fpdf" "$B/pure-install/fpdf"
 mkdir -p "$OUT"
 host_from_source
 PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
@@ -268,6 +276,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --wheel "$(pinned referencing-0.37.0-py3-none-any.whl)" \
   --wheel "$(pinned jsonschema_specifications-2025.9.1-py3-none-any.whl)" \
   --wheel "$(pinned jsonschema-4.26.0-py3-none-any.whl)" \
+  --wheel "$(pinned altair-6.3.0-py3-none-any.whl)" \
   --wheel "$(pinned joblib-1.6.0-py3-none-any.whl)" \
   --wheel "$(pinned cloudpickle-3.1.2-py3-none-any.whl)" \
   --wheel "$(pinned threadpoolctl-3.7.0-py3-none-any.whl)" \
@@ -316,6 +325,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --metadata "$B/cairocffi-1.7.1/PKG-INFO=cairocffi" \
   --metadata "$B/cairosvg-2.9.1/PKG-INFO=cairosvg" \
   --source cairosvg \
+  --source fpdf \
   --metadata "$B/plotly-7.1.0/PKG-INFO=plotly,_plotly_utils" \
   --metadata "$B/folium-0.20.0/PKG-INFO=folium" \
   --metadata "$B/branca-0.8.2/PKG-INFO=branca" \
@@ -324,6 +334,8 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --metadata "$B/orjson-3.13.0/PKG-INFO=orjson" \
   --metadata "$B/pydantic_core-2.50.4/PKG-INFO=pydantic_core" \
   --metadata "$B/rpds_py-2026.9.1/PKG-INFO=rpds" \
+  --metadata "$B/fpdf2-2.9.0/PKG-INFO=fpdf" \
+  --entry-points "$B/fpdf2-2.9.0/PKG-INFO" "$B/fpdf2-2.9.0/fpdf2.egg-info/entry_points.txt" \
   --keep "matplotlib/backends=$BACKENDS" \
   --drop matplotlib/testing \
   --drop matplotlib/sphinxext \
@@ -359,6 +371,7 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --drop folium/templates \
   --drop docs \
   --drop barcode/fonts \
+  --drop altair/vegalite/v6/schema/vega-themes.json \
   --inner matplotlib/mpl-data \
   --file "$SYSCONFIG=_sysconfigdata__wasi_wasm32-wasi.py" \
   --file "$MISSING_INFO=_missing_stdlib_info.py" \

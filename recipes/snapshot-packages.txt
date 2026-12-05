@@ -61,6 +61,8 @@ rpds-py: rpds
 referencing: referencing referencing.jsonschema
 jsonschema-specifications: jsonschema_specifications
 jsonschema: jsonschema jsonschema.validators
+altair: altair
+fpdf2: fpdf
 more-itertools: more_itertools
 toolz: toolz
 tqdm: tqdm

@@ -245,6 +245,10 @@ LICENCE_COMPONENTS = (
     "python-barcode",
     "icalendar",
     "holidays",
+    # altair, with Vega-Lite's schema and the two snippets it adapts; fpdf2 under LGPL-3.0, with
+    # the GPL-3.0 text, its colour profile's and its RC4 code's terms, and its source's facts
+    "altair",
+    "fpdf2",
 )
 # SQLite's package line is named as its pin names it (sqlite-autoconf 3540100 is SQLite 3.54.1).
 PACKAGES = (
@@ -358,6 +362,8 @@ PACKAGES = (
     "python-barcode",
     "icalendar",
     "holidays",
+    "altair",
+    "fpdf2",
 )
 
 # What the snapshot pre-imports (recipes/reactor_main.c, PREIMPORT): the stdlib's bootstrap, no

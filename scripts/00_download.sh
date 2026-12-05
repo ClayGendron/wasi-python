@@ -393,6 +393,12 @@ get https://files.pythonhosted.org/packages/de/0c/ea2544850a7c135e15033a5c7a8e72
 get https://files.pythonhosted.org/packages/2c/58/ca301544e1fa93ed4f80d724bf5b194f6e4b945841c5bfd555878eea9fcb/referencing-0.37.0-py3-none-any.whl referencing-0.37.0-py3-none-any.whl
 get https://files.pythonhosted.org/packages/41/45/1a4ed80516f02155c51f51e8cedb3c1902296743db0bbc66608a0db2814f/jsonschema_specifications-2025.9.1-py3-none-any.whl jsonschema_specifications-2025.9.1-py3-none-any.whl
 get https://files.pythonhosted.org/packages/69/90/f63fb5873511e014207a475e2bb4e8b2e570d655b00ac19a9a0ca0a385ee/jsonschema-4.26.0-py3-none-any.whl jsonschema-4.26.0-py3-none-any.whl
+# altair, its pure wheel: Vega-Lite charts as JSON and HTML, on jsonschema; step 70 leaves out its
+# unread vega-themes.json
+get https://files.pythonhosted.org/packages/ca/b9/10a8bb13a0462e0bc4e02c0b7b8237dc24ab590f5bb4be94bec5e8f1d532/altair-6.3.0-py3-none-any.whl altair-6.3.0-py3-none-any.whl
+# fpdf2, from its sdist, which step 70 stages with its carried patch: PDFs from text, images, SVG
+# and simple HTML; under LGPL-3.0, so step 70 keeps its source beside its bytecode
+get https://files.pythonhosted.org/packages/ec/be/440da8ede1cf7aaff73be5c5a6d0dc6f2938df6604ffbc313f9c6dc63f55/fpdf2-2.9.0.tar.gz fpdf2-2.9.0.tar.gz
 get https://files.pythonhosted.org/packages/18/53/84099323c2ec4be98d935f63c033ac4151ee83836ca1050ede3b3aadf155/joblib-1.6.0-py3-none-any.whl joblib-1.6.0-py3-none-any.whl
 get https://files.pythonhosted.org/packages/88/39/799be3f2f0f38cc727ee3b4f1445fe6d5e4133064ec2e4115069418a5bb6/cloudpickle-3.1.2-py3-none-any.whl cloudpickle-3.1.2-py3-none-any.whl
 get https://files.pythonhosted.org/packages/43/3f/f88a53f60a472b46f4023f56d204dd7de33d34c5d2acbfa0d70a674e639e/threadpoolctl-3.7.0-py3-none-any.whl threadpoolctl-3.7.0-py3-none-any.whl
@@ -507,6 +513,9 @@ get https://raw.githubusercontent.com/pytest-dev/pytest/0d90a31d4a647fa7ba0d53a0
 # The notice of the project statsmodels' parallel_func is copied from, which carries no full notice
 # of its own (Decision 13): MNE-Python's licence at the last commit that touched it
 get https://raw.githubusercontent.com/mne-tools/mne-python/2c4a3b03968a29570f87c3d741d2adc53b35f1dc/LICENSE.txt mne-python-2c4a3b03-LICENSE.txt
+# The notice of Vega-Lite, whose JSON schema altair ships and generates its schema modules from,
+# which altair's wheel does not carry: its licence at the commit its tag v6.4.1 names
+get https://raw.githubusercontent.com/vega/vega-lite/d4492fea78c00294e1253776baba21bc280d062f/LICENSE vega-lite-d4492fea-LICENSE
 
 # The pure-Python packages' own tests: each sdist, or its release tag's archive where the
 # sdist carries none (named -tag.tar.gz), and pypdf's sample files at the commit its 6.21.4

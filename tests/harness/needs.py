@@ -194,6 +194,7 @@ SOURCE_COMPONENTS = (
     "pydantic-core",
     "rpds-py",
     "holidays",
+    "fpdf2",
 )
 
 # The test sources: every other pinned source the judge stages but never builds (the pure-Python

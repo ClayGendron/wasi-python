@@ -128,6 +128,16 @@ def test_pdf_reports_job_matches_native(guest) -> None:
 
 
 @pytest.mark.slow
+def test_pdf_documents_job_matches_native(guest) -> None:
+    """fpdf2 writes a letter in the core fonts with a link and shapes, whose bytes, uncompressed
+    and dated, equal the oracle's; a report from a subclass with a header and a page-numbered
+    footer, a table, simple HTML, a PNG, a JPEG, an SVG drawn as paths and Unicode text in DejaVu
+    Sans, compressed and not; and the letter under RC4, each as pypdf reads it back, every page,
+    object and decoded stream as natively."""
+    _job(guest, "pdf_documents", **MPL)
+
+
+@pytest.mark.slow
 def test_pdf_tables_job_matches_native(guest) -> None:
     """reportlab draws a two-page ruled table; pdfplumber reads each page's text, its words'
     boxes, its ruling lines and its tables, and opens a copy pypdf encrypted with RC4 by its
@@ -151,6 +161,20 @@ def test_plotly_figures_job_matches_native(guest) -> None:
     plotly.js inside and a page that loads it from the CDN, as native plotly does; `to_image`
     fails as natively without kaleido."""
     _job(guest, "plotly_figures")
+
+
+# altair names its datasets' cache folder from HOME while it is imported, as natively; the runner
+# gives every call a HOME, and the judge's driver gives none unless asked.
+ALTAIR_HOME = {"HOME": "/home"}
+
+
+@pytest.mark.slow
+def test_vega_charts_job_matches_native(guest) -> None:
+    """altair builds a bar chart with tooltips, a line chart whose interval selection filters a
+    second view, a faceted chart, aggregate, window and time-unit transforms, and a round trip
+    through `from_dict`, and writes each as Vega-Lite JSON and as an HTML page that loads Vega from
+    its CDN, as native altair does; a bad `bin` raises its validation error, as natively."""
+    _job(guest, "vega_charts", env=ALTAIR_HOME)
 
 
 @pytest.mark.slow
@@ -319,6 +343,115 @@ def test_folium_names_what_the_set_lacks(guest) -> None:
     r = guest("plain", ["-c", FOLIUM_LACKS])
     assert r.exit_code == 0, r.describe()
     assert json.loads(r.text) == {"requests": False, "url": ["ModuleNotFoundError", "requests"]}
+
+
+ALTAIR_LACKS = """
+import io, json, sys
+import altair as alt
+import pandas as pd
+chart = alt.Chart(pd.DataFrame({"a": [1, 2], "b": [3, 4]})).mark_bar().encode(x="a", y="b")
+out = {}
+for label, call in (
+    ("png", lambda: chart.save(io.BytesIO(), format="png")),
+    ("inline", lambda: chart.to_html(inline=True)),
+):
+    try:
+        call()
+        out[label] = None
+    except Exception as e:
+        out[label] = [type(e).__name__, "vl-convert-python" in str(e)]
+out["cdn"] = "https://cdn.jsdelivr.net/npm/vega-lite@" in chart.to_html()
+out["loaded"] = sorted(n for n in ("vl_convert", "anywidget", "vegafusion") if n in sys.modules)
+print(json.dumps(out))
+"""
+
+
+@BINARY
+def test_altair_names_what_the_set_lacks(guest, which) -> None:
+    """altair writes PNG, SVG and PDF, and HTML with Vega inside, only through vl-convert-python,
+    a compiled package the set lacks: a PNG save raises ValueError naming it and an inline page
+    ImportError, as natively without it. Its plain HTML page loads Vega-Lite from the CDN when a
+    browser opens it, and importing altair loads none of its optional packages."""
+    r = guest(which, ["-c", ALTAIR_LACKS], env=ALTAIR_HOME)
+    assert r.exit_code == 0, r.describe()
+    assert json.loads(r.text) == {
+        "png": ["ValueError", True],
+        "inline": ["ImportError", True],
+        "cdn": True,
+        "loaded": [],
+    }
+
+
+FPDF_LACKS = """
+import io, json
+import pypdf
+from fpdf import FPDF
+from fpdf.enums import EncryptionMethod
+out = {}
+try:
+    FPDF().set_text_shaping(True)
+    out["shaping"] = None
+except Exception as e:
+    out["shaping"] = [type(e).__name__, "uharfbuzz" in str(e)]
+try:
+    FPDF().set_encryption(owner_password="owner", encryption_method=EncryptionMethod.AES_128)
+    out["aes"] = None
+except Exception as e:
+    out["aes"] = [type(e).__name__, "cryptography" in str(e)]
+pdf = FPDF()
+pdf.set_encryption(owner_password="owner", user_password="user")
+pdf.add_page()
+pdf.set_font("helvetica", size=12)
+pdf.cell(text="sealed with RC4")
+reader = pypdf.PdfReader(io.BytesIO(bytes(pdf.output())))
+out["rc4"] = [reader.is_encrypted, reader.decrypt("user").name, reader.pages[0].extract_text()]
+print(json.dumps(out))
+"""
+
+
+@BINARY
+def test_fpdf2_names_what_the_set_lacks(guest, which) -> None:
+    """fpdf2 shapes text only through uharfbuzz and encrypts with AES only through cryptography,
+    neither of which the set carries: each raises naming the package. RC4 is fpdf2's own code, so
+    a document encrypted with it is written, and pypdf opens it with the user password."""
+    r = guest(which, ["-c", FPDF_LACKS])
+    assert r.exit_code == 0, r.describe()
+    assert json.loads(r.text) == {
+        "shaping": ["FPDFException", True],
+        "aes": ["OSError", True],
+        "rc4": [True, "USER_PASSWORD", "sealed with RC4"],
+    }
+
+
+FPDF_MINE = "WHICH = 'mine'\n"
+FPDF_REPLACE = """
+import sys
+sys.path.append("/mine")
+import fpdf.enums
+sys.path.remove("/mine")
+sys.path.insert(0, "/mine")
+for name in [n for n in sys.modules if n == "fpdf" or n.startswith("fpdf.")]:
+    del sys.modules[name]
+import fpdf
+print(fpdf.WHICH, fpdf.__file__)
+"""
+FPDF_ZIP = """
+import fpdf
+print(fpdf.__file__)
+"""
+
+
+@BINARY
+def test_fpdf2_can_be_replaced(guest, which) -> None:
+    """fpdf2 is LGPL-3.0, so a program may use a modified copy of it in the set's place: an fpdf
+    package in a folder the program puts ahead of the zip on sys.path is the one imported, even
+    after the zip's was. Without it, fpdf comes from the zip."""
+    r = guest(which, ["-c", FPDF_ZIP])
+    assert (r.exit_code, r.text) == (0, "/usr/local/lib/python315.zip/fpdf/__init__.pyc\n"), (
+        r.describe()
+    )
+    r = guest(which, ["-c", FPDF_REPLACE], files={"/mine/fpdf/__init__.py": FPDF_MINE})
+    assert (r.exit_code, r.text) == (0, "mine /mine/fpdf/__init__.py\n"), r.describe()
 
 
 RICH_THREADS = """

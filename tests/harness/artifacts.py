@@ -209,8 +209,32 @@ def exception_errors(binary: Path) -> list[str]:
 
 
 # The packages whose Python source the zip carries beside their bytecode, as their licence asks:
-# CairoSVG's LGPL-3.0. Every source there has its .pyc.
-SOURCE_PACKAGES = ("cairosvg/",)
+# CairoSVG's and fpdf2's LGPL-3.0. Every source there has its .pyc.
+SOURCE_PACKAGES = ("cairosvg/", "fpdf/")
+
+
+def tree_source_errors(z: Path, tree: Path, folder: str) -> list[str]:
+    """The zip's Python sources under `folder` against a source tree's: every `.py` under the
+    tree's `folder` is in the zip at the same name, byte for byte, and the zip holds no other."""
+    want = {
+        p.relative_to(tree).as_posix(): p.read_bytes()
+        for p in sorted((tree / folder).rglob("*.py"))
+        if "__pycache__" not in p.parts
+    }
+    with zipfile.ZipFile(z) as archive:
+        have = {
+            n: archive.read(n)
+            for n in archive.namelist()
+            if n.startswith(folder) and n.endswith(".py")
+        }
+    errors = [f"{n}: not in the zip" for n in sorted(want.keys() - have.keys())]
+    errors += [f"{n}: in the zip, not in the tree" for n in sorted(have.keys() - want.keys())]
+    errors += [
+        f"{n}: not the tree's bytes"
+        for n in sorted(want.keys() & have.keys())
+        if want[n] != have[n]
+    ]
+    return errors
 
 
 def stdlib_zip_errors(z: Path) -> list[str]:

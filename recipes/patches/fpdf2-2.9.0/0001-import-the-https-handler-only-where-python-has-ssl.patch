@@ -1,0 +1,128 @@
+diff --git a/fpdf/image_parsing.py b/fpdf/image_parsing.py
+index 13b4aa13..e4c7285f 100644
+--- a/fpdf/image_parsing.py
++++ b/fpdf/image_parsing.py
+@@ -27,12 +27,16 @@ from urllib.parse import urlsplit
+ from urllib.request import (
+     HTTPHandler,
+     HTTPRedirectHandler,
+-    HTTPSHandler,
+     ProxyHandler,
+     Request,
+     build_opener,
+ )
+ 
++try:
++    from urllib.request import HTTPSHandler
++except ImportError:  # a Python built without ssl has no HTTPS
++    HTTPSHandler = None  # type: ignore[assignment,misc]
++
+ from .enums import ResourceAccessPolicy
+ from .errors import FPDFException, FPDFResourceAccessError
+ from .image_datastructures import (
+@@ -236,12 +240,6 @@ class _PinnedRemoteHTTPConnection(http.client.HTTPConnection):
+         raise OSError("No pinned address available for remote resource")
+ 
+ 
+-class _PinnedRemoteHTTPSConnection(
+-    _PinnedRemoteHTTPConnection, http.client.HTTPSConnection
+-):
+-    pass
+-
+-
+ class _ResourceAccessPolicyHTTPHandler(HTTPHandler):
+     def __init__(
+         self,
+@@ -269,33 +267,40 @@ class _ResourceAccessPolicyHTTPHandler(HTTPHandler):
+         return self.do_open(pinned_connection, req)
+ 
+ 
+-class _ResourceAccessPolicyHTTPSHandler(HTTPSHandler):
+-    def __init__(
+-        self,
+-        resource_access_policy: ResourceAccessPolicy,
+-        pinned_addresses_by_url: dict[
+-            str, tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]
+-        ],
+-    ) -> None:
+-        super().__init__()
+-        self.resource_access_policy = resource_access_policy
+-        self.pinned_addresses_by_url = pinned_addresses_by_url
+-
+-    def https_open(self, req: Request) -> Any:
+-        pinned_addresses = self.pinned_addresses_by_url.pop(
+-            req.get_full_url(), None
+-        ) or _validate_remote_url_access(
+-            req.get_full_url(), self.resource_access_policy
+-        )
++if HTTPSHandler is not None:
+ 
+-        def pinned_connection(
+-            *args: Any, **kwargs: Any
+-        ) -> _PinnedRemoteHTTPSConnection:
+-            return _PinnedRemoteHTTPSConnection(
+-                *args, pinned_addresses=pinned_addresses, **kwargs
++    class _PinnedRemoteHTTPSConnection(
++        _PinnedRemoteHTTPConnection, http.client.HTTPSConnection
++    ):
++        pass
++
++    class _ResourceAccessPolicyHTTPSHandler(HTTPSHandler):
++        def __init__(
++            self,
++            resource_access_policy: ResourceAccessPolicy,
++            pinned_addresses_by_url: dict[
++                str, tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]
++            ],
++        ) -> None:
++            super().__init__()
++            self.resource_access_policy = resource_access_policy
++            self.pinned_addresses_by_url = pinned_addresses_by_url
++
++        def https_open(self, req: Request) -> Any:
++            pinned_addresses = self.pinned_addresses_by_url.pop(
++                req.get_full_url(), None
++            ) or _validate_remote_url_access(
++                req.get_full_url(), self.resource_access_policy
+             )
+ 
+-        return self.do_open(pinned_connection, req)
++            def pinned_connection(
++                *args: Any, **kwargs: Any
++            ) -> _PinnedRemoteHTTPSConnection:
++                return _PinnedRemoteHTTPSConnection(
++                    *args, pinned_addresses=pinned_addresses, **kwargs
++                )
++
++            return self.do_open(pinned_connection, req)
+ 
+ 
+ def _build_remote_resource_opener(
+@@ -304,7 +309,7 @@ def _build_remote_resource_opener(
+         str, tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]
+     ],
+ ) -> Any:
+-    return build_opener(
++    handlers = [
+         # Proxying would make the validated origin address ambiguous.
+         ProxyHandler({}),
+         _ResourceAccessPolicyRedirectHandler(
+@@ -313,10 +318,14 @@ def _build_remote_resource_opener(
+         _ResourceAccessPolicyHTTPHandler(
+             resource_access_policy, pinned_addresses_by_url
+         ),
+-        _ResourceAccessPolicyHTTPSHandler(
+-            resource_access_policy, pinned_addresses_by_url
+-        ),
+-    )
++    ]
++    if HTTPSHandler is not None:
++        handlers.append(
++            _ResourceAccessPolicyHTTPSHandler(
++                resource_access_policy, pinned_addresses_by_url
++            )
++        )
++    return build_opener(*handlers)
+ 
+ 
+ # fmt: off
