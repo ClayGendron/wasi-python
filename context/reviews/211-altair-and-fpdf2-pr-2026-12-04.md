@@ -67,14 +67,32 @@ The self-check must come from the template, with `Author:` filled in.
 - §7: nothing tripped. No added code or docs line names a specification or `context/` path (EXECUTED, grep; lint). The `spec 213` closers are judge data, as holidays' is.
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
-1. M1 —
-2. L1 —
-3. L2 —
-4. L3 —
-5. L4 —
-6. L5 —
-7. L6 —
-8. L7 —
+Author's answers, in `c615dba2` (`scripts/assemble_artifacts.py`, the oracle's `pyproject.toml`, two docs pages and four `context/` files); my confirmation after each, from round 2's reading below.
+1. M1 — asked by AskUserQuestion at about 00:10 UTC on 2026-12-05. fpdf2's two Stack Overflow lines: "References only (Recommended)", no notice. altair's `_dfi_types.py`: "Name it, MIT text (Recommended)": `PURE_NOTICES` quotes its lines 1-4, and `altair_parts` adds a line naming the dataframe-api and the Consortium for Python Data API Standards, with SPDX's pinned MIT text, its template line naming the Consortium's contributors. Recorded in `decisions.md` ("Asked overnight … 2026-12-05"), §4.12 and the Status line, and the specification's sweep paragraph. The sweep, run again with the review's words and more, found two further lines, which the orchestrator placed without asking: `fpdf/fpdf.py:7165` repeats `fpdf/__init__.py:57`, and `altair/vegalite/v6/api.py:514`, "copied from v4", is altair's own earlier code. **Confirmed**, the placement included (round 2, below).
+2. L1 — fixed: `holder_text` gives mpld3, IPython, the dataframe-api and ARC4 each its own text, with SPDX's template line replaced, and stops unless that line appears exactly once. The ARC4 notice says its holder was not read. **Confirmed**, with L8 left: the mpld3 and IPython notices do not say their holders were inferred.
+3. L2 — fixed: §4.12 names altair_saver's lines and the 2026-12-05 answers, and the Status line has 211's 2026-12-04 entry. **Confirmed.**
+4. L3 — fixed: forty-eight trees and 42 patches, the stack's branch and base. The run's id and figures wait for the run. **Confirmed.**
+5. L4 — fixed: a `*` on the three guest checks, and `test_source_tree_matches_its_tarball[fpdf2]` in `new`. **Confirmed.**
+6. L5 — fixed: the oracle's comment says the guest's fpdf2 is its sdist with a carried patch, which changes nothing where Python has `ssl`. **Confirmed.**
+7. L6 — fixed: `limitations.md` and `packages.md` say altair reads `HOME` while it is imported, which the runner sets and an engine of the embedder's own must set. **Confirmed.**
+8. L7 — fixed: `Chart.show()` needs IPython with the default renderer, or a browser with the browser renderer, in both pages and Decision 2. **Confirmed.**
+
+## Round 2
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01ThzDESWo7u8nC7qrVzAFZb; not the author
+- **Date:** 2026-12-05
+- **Reviewed:** `931104a0..c615dba2` on `scratch/211-on-212`, read whole, with the specification, the news file, the ledger file, `decisions.md`'s new entry and §4.12.
+- **Run:** none yet for this head; round 1's list under "The run" stands.
+- **Re-ran** (logs under `build/211/r2/`): `ruff check` and `ruff format --check` on `src tests scripts release` → clean. `tests/lint` → 14 passed. `tests/checks/test_rules.py -m "not slow" -n 2` → 151 passed, 5 blocked without a set. `tests/unit -n 2` → 3,750 passed, 15 failed, exactly `dev`'s root-only rows (14 in `test_build_progress`, `test_the_walk_judges_links`); the four unit files that import `assemble_artifacts` alone → 757 passed. All EXECUTED.
+- **The notices, EXECUTED.** The six pinned inputs (altair's wheel, fpdf2's sdist, Vega-Lite's licence, SPDX's BSD-3-Clause, MIT and GPL-3.0 texts) match this head's `SHA256SUMS`. fpdf2's sdist, unpacked and patched by `git apply` here, equals the builder's `build/fpdf2-2.9.0`. `altair_parts` and `fpdf2_parts`, called on these with `-I`, give eight and six parts. Every part, label and bytes, is in the author's `build/211/licences-round-1/`. No `<year>`, `<owner>` or `<copyright holders>` line is left in either notice; the two left in `fpdf2.txt` are the GPL's own "How to Apply" lines.
+- **The placement of the two further lines: sound; it need not go to the owner** (READ). `fpdf/fpdf.py:7165-7168` is byte for byte `fpdf/__init__.py:57-60`: the same Stack Overflow link, the same two quoted lines, the same one-line idiom. The owner answered "References only" for that link and idiom, and a second copy asks nothing new. §4.12's "its two links to Stack Overflow" stays true: there are two distinct links. `altair/vegalite/v6/api.py:513-516` is a `TODO` and "This was copied from v4." above `__getitem__`, which returns `_expr_core.GetItemExpression(self.name, field_name)`. That is altair's own `vegalite/v4` API, the same expression in altair 4's `Selection` (INFERRED, from the reviewer's knowledge; v4 is not in the wheel). It is under altair's licence, so it needs no notice.
+- **My own sweep, wider than the author's** (EXECUTED; the same packed files; adding `based on`, `derived from`, `inspired by`, `courtesy`, `copyright` and `github.com/…/blob` links). Every hit beyond the lines above and Decision 4's is a reference, not borrowed code: a link explaining a type-checker workaround (`display.py:159`, `schemapi.py:910`), "Similar to" polars' function above altair's own mapping (`datasets/_cache.py:78`), a link to narwhals' implementation enum in a docstring (`datasets/_reader.py:141`), "inspired by" polars' API (`api.py:1331`, `:3162`), and fpdf2's own lineage (`fpdf.py:1-9`, `template.py:7-9`, under fpdf2's LGPL).
+- **The holders** (READ, with what the reviewer knows marked). The dataframe-api line, "the Consortium for Python Data API Standards contributors", is what that project's licences name (INFERRED). mpld3's licence names "Jake Vanderplas" with 2013, and IPython's "IPython Development Team" from 2008, with individual holders before then, which `_pngxy` postdates (INFERRED, the reviewer's knowledge; neither file read here). So the shipped lines are very likely right. See L8.
+
+### Findings, round 2, most severe first
+9. **L8, Low: two notices state an inferred holder as read** (`scripts/assemble_artifacts.py:1317-1325`). "adapted from mpld3, Copyright Jake Vanderplas" and "taken from IPython, Copyright The IPython Development Team" read as copied from each project's licence. Neither licence was read (the specification's sweep paragraph says INFERRED). The ARC4 notice says its own holder was not read, so the three are not alike. Round 1's L1 asked for a pinned licence or for the notice to say so. Failure: a reader of `LICENSES/altair.txt` takes a guessed line for a quoted one. Fix, either: answer in writing that the holders agree with the reviewer's reading above, and leave pinning mpld3's and IPython's licences to a later change; or say in each line, as ARC4's does, that the project's licence file was not read. The second is a code change, which I read before signing again.
+10. **L9, Low: two copies of one function** (`scripts/assemble_artifacts.py:1294-1303`, `:1315`, `:1345-1350`). `metaschemas_bsd_3_text` is `holder_text(d, BSD_3_TEXT, …, METASCHEMAS_COPYRIGHT_LINE)`, and `METASCHEMAS_TEMPLATE_LINE` equals `BSD_3_TEMPLATE_LINE`. Fix: fold the first into the second in a later change, or now in L8's commit if there is one. A written answer is enough.
+
+No Medium stands. M1 is closed: the owner answered, the answers are recorded, the notice ships, and the two further lines are placed soundly.
 
 ## Verdict
-Does not land yet: M1 (three borrowed-code lines the sweep missed, not asked of the owner); it lands once the owner's answer is recorded and any notice it asks for is in, the Lows are fixed or answered, and the run on the rebased head is green with only `review` waiting.
+Lands, once the pull request's run on the rebased head shows everything round 1's "The run" lists, with `ci-status` red only for `review`, and L8 and L9 are answered in writing in the pull request (or fixed in one commit I read): round 1's Medium is closed by the owner's recorded answers and the `_dfi_types.py` notice, and its seven Lows are fixed in `c615dba2`.
