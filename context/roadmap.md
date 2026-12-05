@@ -89,7 +89,7 @@ Reserved: 213 (the suites of altair, fpdf2 and holidays judged from their releas
 
 **The release.** As 0.1.6's: a fresh agent's structural review and another's security review, the preparation pull request with `bump --to 0.1.7` and `date`, the release pull request from `dev` to `main`, and the owner moves `main` and tags `v0.1.7`.
 
-**Moved to 0.1.8** (the 0.1.7 reviews, 2026-12-04 and 2026-12-05; each for the owner to confirm or cut):
+**Moved to 0.1.8** (the 0.1.7 reviews, 2026-12-04 and 2026-12-05; the owner kept all four on 2026-12-05):
 
 - `_call.py`'s split (reserved above; the 0.1.7 structural review's M3).
 - 0.1.5's security review's L1 and L2, now also for rpds-py's maps (209's Decision 12): count `random_get` while `make_package_snapshot()` prepares its default list on a built set, and see `test_rust_reads_entropy_through_the_wrap` fail in a scratch build without the shim (the 0.1.7 security review's L1).
