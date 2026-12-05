@@ -2093,7 +2093,7 @@ closes_with = "docs/reference/limitations.md"
 
 [[gap]]
 check = "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pydantic-smoke-no-asyncio-loop]"
-match = "4 finding(s), digest 32cd43c7e6dc"
+match = "4 finding(s), digest 17aac56f23e1"
 reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README)"
 closes_with = "docs/reference/limitations.md"
 
