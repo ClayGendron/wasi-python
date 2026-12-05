@@ -1692,7 +1692,7 @@ LONG_FUNCTIONS = {
     # The two entry points and the session's opening each spell their public signature, their
     # full docstring and the one record their check reads, a line each.
     "runner.py:run": 183,
-    "runner.py:run_async": 196,
+    "runner.py:run_async": 195,
     "runner.py:Session.__init__": 189,
     # A session's opening: find the set, judge the folders, make the store and instantiate it,
     # in that order.

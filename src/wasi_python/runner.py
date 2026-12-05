@@ -239,19 +239,19 @@ def run(
             0 refuses every open, the stdlib's included. It protects your process only within
             the process's own soft descriptor limit. Default: `defaults().open_files`, 1,024.
             `None` means no limit.
-        on_output: Called with each `OutputChunk` of the guest's stdout and stderr while it
-            runs: under `run`, on the thread that made the call, in turn with your `host` and
-            providers, which wait while it runs; under `run_async`, on the event loop's thread.
-            Keep it short. At most `output_bytes` of each stream are delivered, every chunk
-            before the call returns. An `Exception` from it is warned as a `RuntimeWarning` and
-            ends delivery for the call, which goes on; any other `BaseException` stops the call
-            and is raised. It must be synchronous: an async one raises `TypeError`. An
-            `OutputFeed` iterates the chunks under `run_async`, beside the call's task; `run`
-            refuses one, and a feed serves one call.
+        on_output: Called with each `OutputChunk` of the guest's stdout and stderr while it runs:
+            under `run`, on the thread that made the call, in turn with your `host` and providers,
+            which wait while it runs; under `run_async`, on the event loop's thread. Keep it short.
+            At most `output_bytes` of each stream are delivered, every chunk before the call
+            returns. An `Exception` from it is warned as a `RuntimeWarning` and ends delivery for
+            the call, which goes on; any other `BaseException` stops the call and is raised. It must
+            be synchronous: an async one raises `TypeError`. An `OutputFeed` iterates the chunks
+            under `run_async`, beside the call's task, and serves one call; a call refused for its
+            arguments, or because its session is busy, does not use it. `run` refuses one.
         output_keep: What a stream past `output_bytes` keeps: "head" (the default) its first
             bytes, "tail" its last, after a first line `[N bytes cut]`, where N counts the bytes
-            past `output_bytes` and the line takes the place of the tail's first bytes. Anything
-            else raises `ValueError`.
+            past `output_bytes` and the line takes the place of the tail's first bytes. A value
+            that is not a string raises `TypeError`; another string raises `ValueError`.
         results: `True` returns a `-c` program's last expression as `Completed.value`, not
             printed, and what it passes to `display()` as `Completed.displays`; they share one
             more `output_bytes`. Excludes `host`.
@@ -439,19 +439,19 @@ async def run_async(
             0 refuses every open, the stdlib's included. It protects your process only within
             the process's own soft descriptor limit. Default: `defaults().open_files`, 1,024.
             `None` means no limit.
-        on_output: Called with each `OutputChunk` of the guest's stdout and stderr while it
-            runs: under `run`, on the thread that made the call, in turn with your `host` and
-            providers, which wait while it runs; under `run_async`, on the event loop's thread.
-            Keep it short. At most `output_bytes` of each stream are delivered, every chunk
-            before the call returns. An `Exception` from it is warned as a `RuntimeWarning` and
-            ends delivery for the call, which goes on; any other `BaseException` stops the call
-            and is raised. It must be synchronous: an async one raises `TypeError`. An
-            `OutputFeed` iterates the chunks under `run_async`, beside the call's task; `run`
-            refuses one, and a feed serves one call.
+        on_output: Called with each `OutputChunk` of the guest's stdout and stderr while it runs:
+            under `run`, on the thread that made the call, in turn with your `host` and providers,
+            which wait while it runs; under `run_async`, on the event loop's thread. Keep it short.
+            At most `output_bytes` of each stream are delivered, every chunk before the call
+            returns. An `Exception` from it is warned as a `RuntimeWarning` and ends delivery for
+            the call, which goes on; any other `BaseException` stops the call and is raised. It must
+            be synchronous: an async one raises `TypeError`. An `OutputFeed` iterates the chunks
+            under `run_async`, beside the call's task, and serves one call; a call refused for its
+            arguments, or because its session is busy, does not use it. `run` refuses one.
         output_keep: What a stream past `output_bytes` keeps: "head" (the default) its first
             bytes, "tail" its last, after a first line `[N bytes cut]`, where N counts the bytes
-            past `output_bytes` and the line takes the place of the tail's first bytes. Anything
-            else raises `ValueError`.
+            past `output_bytes` and the line takes the place of the tail's first bytes. A value
+            that is not a string raises `TypeError`; another string raises `ValueError`.
         results: `True` returns a `-c` program's last expression as `Completed.value`, not
             printed, and what it passes to `display()` as `Completed.displays`; they share one
             more `output_bytes`. Excludes `host`.
@@ -479,54 +479,53 @@ async def run_async(
         BaseException: One that is not an `Exception`, raised by your own host, provider, tool
             or gate, propagates.
     """
-    with _entry._serving(on_output):  # a feed serves one call
-        _platform._refuse_forked()
-        event = threading.Event()  # the call's cancel, set when the awaiting task is cancelled
-        given = _entry._Given(
-            argv=argv,
-            root=root,
-            grants=grants,
-            mounts=mounts,
-            import_path=import_path,
-            env=env,
-            stdin=stdin,
-            host=host,
-            snapshot=snapshot,
-            fuel=fuel,
-            deadline_s=deadline_s,
-            memory_bytes=memory_bytes,
-            output_bytes=output_bytes,
-            cancel=event,
-            max_file_calls=max_file_calls,
-            tools=tools,
-            gate=gate,
-            max_tool_calls=max_tool_calls,
-            max_tool_request_bytes=max_tool_request_bytes,
-            max_open_files=max_open_files,
-            on_output=on_output,
-            output_keep=output_keep,
-            results=results,
-            figures=figures,
-        )
-        checked = _entry._checked(given, _current_defaults(), asynchronous=True)
-        cache = _engines._cache_given(cache_dir)
-        _entry._check_executor(executor)
-        wt = _engines._wasmtime()
-        return await _entry._awaited(
-            checked.on_output,
-            event,
-            executor,
-            _current_defaults,
-            lambda late, loop: (
-                _run_checked_flushed,
-                wt,
-                replace(checked, on_output=late),
-                host,
-                cache,
-                artifacts,
-                loop,
-            ),
-        )
+    _platform._refuse_forked()
+    event = threading.Event()  # the call's cancel, set when the awaiting task is cancelled
+    given = _entry._Given(
+        argv=argv,
+        root=root,
+        grants=grants,
+        mounts=mounts,
+        import_path=import_path,
+        env=env,
+        stdin=stdin,
+        host=host,
+        snapshot=snapshot,
+        fuel=fuel,
+        deadline_s=deadline_s,
+        memory_bytes=memory_bytes,
+        output_bytes=output_bytes,
+        cancel=event,
+        max_file_calls=max_file_calls,
+        tools=tools,
+        gate=gate,
+        max_tool_calls=max_tool_calls,
+        max_tool_request_bytes=max_tool_request_bytes,
+        max_open_files=max_open_files,
+        on_output=on_output,
+        output_keep=output_keep,
+        results=results,
+        figures=figures,
+    )
+    checked = _entry._checked(given, _current_defaults(), asynchronous=True)
+    cache = _engines._cache_given(cache_dir)
+    _entry._check_executor(executor)
+    wt = _engines._wasmtime()
+    return await _entry._awaited(
+        checked.on_output,
+        event,
+        executor,
+        _current_defaults,
+        lambda late, loop: (
+            _run_checked_flushed,
+            wt,
+            replace(checked, on_output=late),
+            host,
+            cache,
+            artifacts,
+            loop,
+        ),
+    )
 
 
 def stats() -> dict[str, int]:
@@ -1054,35 +1053,32 @@ class Session:
             BaseException: One that is not an `Exception`, raised by your own host, provider,
                 tool or gate, propagates.
         """
-        with _entry._serving(on_output):  # a feed serves one turn
-            _platform._refuse_forked()
-            data, fuel, deadline, output = self._turn_args(
-                code, fuel, deadline_s, output_bytes, None
-            )
-            io = self._turn_io(stdin, on_output, output_keep, asynchronous=True)
-            _entry._check_executor(executor)
-            event = threading.Event()  # the turn's cancel, set when the awaiting task is cancelled
-            state = self._state
-            return await _entry._awaited(
-                io.on_output,
+        _platform._refuse_forked()
+        data, fuel, deadline, output = self._turn_args(code, fuel, deadline_s, output_bytes, None)
+        io = self._turn_io(stdin, on_output, output_keep, asynchronous=True)
+        _entry._check_executor(executor)
+        event = threading.Event()  # the turn's cancel, set when the awaiting task is cancelled
+        state = self._state
+        return await _entry._awaited(
+            io.on_output,
+            event,
+            executor,
+            _current_defaults,
+            lambda late, loop: (
+                _sessions._session_turn,
+                state,
+                data,
+                fuel,
+                deadline,
+                output,
                 event,
-                executor,
-                _current_defaults,
-                lambda late, loop: (
-                    _sessions._session_turn,
-                    state,
-                    data,
-                    fuel,
-                    deadline,
-                    output,
-                    event,
-                    loop,
-                    "turn",
-                    io._replace(on_output=late),
-                ),
-                claim=lambda: self._claim(here=False),
-                release=self._release_claim,
-            )
+                loop,
+                "turn",
+                io._replace(on_output=late),
+            ),
+            claim=lambda: self._claim(here=False),
+            release=self._release_claim,
+        )
 
     def close(self) -> None:
         """End the session, run its ending, and return once its store is closed.
