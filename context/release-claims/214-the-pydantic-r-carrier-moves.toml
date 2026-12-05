@@ -1,0 +1,6 @@
+[[claim]]
+spec = "214"
+changed = ["tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pydantic-r-no-asyncio-loop]"]
+[claim.judge]
+"tests/upstream/pydantic.toml" = "pydantic-r's no-asyncio-loop names test_config_title_cls in place of test_string_annotation, as run 47487470930 (job 145580185577) saw the failed loop's report move; the group's passes stay 8234"
+"tests/known_gaps.toml" = "pydantic-r-no-asyncio-loop 2, 77bd930229c2 to 2, 2ab77c7b8d49: run 47487470930's members over the new nodes"
