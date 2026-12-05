@@ -1,6 +1,6 @@
 # Work with Excel, PDF and XML files
 
-This guide covers the office formats the artifact set carries libraries for: `.xlsx` workbooks through pandas, openpyxl and xlsxwriter; PDFs through pypdf, reportlab and fpdf2; and XML and HTML through lxml. Each section gives the one thing that differs from native Python.
+This guide covers the office formats the artifact set carries libraries for: spreadsheets through pandas, openpyxl, xlsxwriter and python-calamine; PDFs through pypdf, reportlab and fpdf2; and XML and HTML through lxml. Each section gives the one thing that differs from native Python.
 
 The sandbox's default matters here. With nothing writable, a library that writes through a temporary file fails; one that works in memory does not.
 
@@ -19,7 +19,20 @@ Without that, `df.to_excel(…)` raises `xlsxwriter.exceptions.FileCreateError`,
 
 To use every writer, give the call a writable folder at `/tmp` (`Grant(folder, "/tmp", writable=True)`, or `root=True`), or point `tempfile.tempdir` at a writable grant inside the program.
 
-`.ods` (`engine="odf"`) and `.xlsb` files need odfpy and pyxlsb, which are not carried.
+### Read `.xlsb`, `.ods` and every other format with calamine
+
+python-calamine reads `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods`, from a path in a grant, an open file or bytes. Use it through pandas, or alone:
+
+```python
+pd.read_excel(path, engine="calamine")
+python_calamine.load_workbook(path).get_sheet_by_index(0).to_python()
+```
+
+It only reads. pandas' own `.ods` and `.xlsb` engines need odfpy and pyxlsb, which are not carried; pandas reads `.xlsb` through calamine when pyxlsb is missing.
+
+### Silence pandas' warning about its default engine
+
+With python-calamine installed, pandas 3.1.0 warns on every `read_excel` of an `.xlsx` that names no engine: a `Pandas4Warning` that its default will move from openpyxl to calamine. Nothing has moved yet. Pass `engine="openpyxl"` to keep today's reader, or `engine="calamine"` to take the new one; either silences it.
 
 ## Read and write PDFs
 
@@ -78,4 +91,4 @@ For what else differs from native, see the [limitations page](../reference/limit
 
 ## In one line
 
-Read anything from a grant; write `.xlsx` in memory or give the call a writable `/tmp`; build PDFs in memory with reportlab or fpdf2; and give untrusted XSLT `DENY_ALL`.
+Read anything from a grant, every spreadsheet format through calamine, naming the engine; write `.xlsx` in memory or give the call a writable `/tmp`; build PDFs in memory with reportlab or fpdf2; and give untrusted XSLT `DENY_ALL`.

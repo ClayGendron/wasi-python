@@ -133,6 +133,7 @@ PIN_FILES = {
     "holidays-0.109.tar.gz": b"holidays pin",
     "altair-6.3.0-py3-none-any.whl": b"altair pin",
     "fpdf2-2.9.0.tar.gz": b"fpdf2 pin",
+    "python_calamine-0.10.0.tar.gz": b"python-calamine pin",
     "wasi-sdk-24.0-arm64-macos.tar.gz": b"sdk",
     "wasmtime-v49.0.3-aarch64-macos.tar.xz": b"wasmtime",
 }
@@ -250,6 +251,7 @@ PACKAGES = {
     "holidays": "0.109",
     "altair": "6.3.0",
     "fpdf2": "2.9.0",
+    "python-calamine": "0.10.0",
 }
 TREE = {"recipes/a.c": sha(b"a"), "scripts/b.sh": sha(b"b")}
 

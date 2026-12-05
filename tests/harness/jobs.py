@@ -104,6 +104,8 @@ JOBS = (
     "calendars",
     # holidays' public and market holidays, in their languages
     "public_holidays",
+    # python-calamine's spreadsheet reader, compiled from Rust
+    "calamine_excel",
 )
 # Jobs whose native output may differ off the platform that recorded them:
 # native matplotlib's pixels may move by platform (its own tests allow it in 61 places), while the

@@ -63,6 +63,7 @@ PURE_SUITES = (
     "pydantic-core", "pydantic", "annotated-types", "typing-inspection",
     "rpds-py", "referencing", "jsonschema-specifications", "jsonschema",
     "segno", "qrcode-artistic", "python-barcode", "icalendar",
+    "python-calamine",
 )  # fmt: skip
 PACKAGE_SUITES = COMPILED_SUITES + PURE_SUITES
 GRANT = "/upstream"

@@ -2196,7 +2196,8 @@ def test_the_rust_steps_build_offline_and_run_their_gates() -> None:
 
 
 def test_the_rust_packages_have_their_rows() -> None:
-    """orjson, rust-std and pyo3 are in assemble_artifacts.py's PACKAGES and the harness's."""
+    """Each MANIFEST package the Rust library brings, python-calamine among them, is in
+    assemble_artifacts.py's PACKAGES and the harness's."""
     text = (paths.REPO / "scripts" / "assemble_artifacts.py").read_text()
     names = set(
         re.findall(
@@ -2208,8 +2209,9 @@ def test_the_rust_packages_have_their_rows() -> None:
 
 
 def test_modules_txt_lists_each_rust_module() -> None:
-    """recipes/rust/modules.txt lists orjson's, pydantic-core's, rpds-py's and the probe's builtin
-    modules, each with its init function, which step 52's gate then finds in the archive."""
+    """recipes/rust/modules.txt lists orjson's, pydantic-core's, rpds-py's, python-calamine's and
+    the probe's builtin modules, each with its init function, which step 52's gate then finds in
+    the archive."""
     text = (paths.REPO / "recipes" / "rust" / "modules.txt").read_text()
     errors = scan.rust_module_errors(text)
     assert not errors, scan.report(errors)
@@ -2221,6 +2223,15 @@ def test_rpds_py_carries_the_patches_the_owner_chose() -> None:
     top = "rpds_py-2026.9.1"
     folder = paths.REPO / "recipes" / "patches" / top
     errors = scan.chosen_patch_errors(top, (p.name for p in folder.glob("*.patch")))
+    assert not errors, scan.report(errors)
+
+
+def test_python_calamine_carries_the_patches_the_owner_chose() -> None:
+    """recipes/patches/python_calamine-0.10.0/ holds exactly the two patches the owner chose: the
+    library is also an rlib, so the umbrella links it, and it asks calamine 0.39.0, whose fixes for
+    malformed files 0.38.0 lacks."""
+    folder = paths.REPO / "recipes" / "patches" / "python_calamine-0.10.0"
+    errors = scan.calamine_patch_errors(p.name for p in folder.glob("*.patch"))
     assert not errors, scan.report(errors)
 
 

@@ -524,6 +524,7 @@ DISTRIBUTIONS = (
     "pyparsing",
     "pypdf",
     "python-barcode",
+    "python-calamine",
     "python-dateutil",
     "python-docx",
     "python-pptx",

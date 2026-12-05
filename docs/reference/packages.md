@@ -32,7 +32,7 @@ CPython 3.15.2, built for `wasm32-wasip1`. `python.wasm -V` prints the version, 
 | HTML and XML | beautifulsoup4 4.15.0, soupsieve 4.1.1 | parse messy HTML, CSS selectors |
 | pydantic-core | 2.50.4 | Built in, compiled from Rust: the core of pydantic 2.14.3, which the zip carries with annotated-types and typing-inspection; validation, serialization, JSON and JSON Schema, with native pydantic's results. A recursive model nests at most 49 levels. |
 
-A *golden job* is a fixed program whose output the project compares with native Python's at the same pins. numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, Pillow, lxml, regex, orjson, pydantic and jsonschema each have golden jobs, and each gives native's answers.
+A *golden job* is a fixed program whose output the project compares with native Python's at the same pins. numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, Pillow, lxml, regex, orjson, pydantic, jsonschema and python-calamine each have golden jobs, and each gives native's answers.
 
 `_rust_probe` is a builtin module too: the build's own checks use it to panic on purpose and to test Rust's entropy. It is not an API; do not import it.
 
@@ -164,4 +164,4 @@ The list is the runtime's. A package a grant adds through `import_path=` is not 
 
 ## In one line
 
-CPython 3.15.2 with numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, lxml, regex, orjson, pydantic-core and rpds-py compiled in, and thirty pure-Python packages plus pydantic, jsonschema, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG, imageio, plotly, altair and fpdf2 in the zip, each at one pinned version.
+CPython 3.15.2 with numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, lxml, regex, orjson, pydantic-core, rpds-py and python-calamine compiled in, and thirty pure-Python packages plus pydantic, jsonschema, seaborn, reportlab, python-docx, python-pptx, pdfplumber with pdfminer.six, xarray, drawsvg, CairoSVG, imageio, plotly, altair and fpdf2 in the zip, each at one pinned version.

@@ -4867,6 +4867,11 @@ def test_where_two_packages_locks_differ_the_umbrella_holds_the_higher() -> None
     ]
 
 
+# The umbrella's raised table as it stood before python-calamine's lock caught up with both
+# entries: the rule's umbrella path is tested through the parameter, whatever the shipped table is.
+RAISED_BEFORE = {"portable-atomic": "1.15.0", "syn": "2.0.119"}
+
+
 def test_the_umbrella_holds_no_version_above_the_packages_unless_named() -> None:
     higher = LOCK.replace('version = "1.0.1"', 'version = "1.0.2"')
     theirs = LOCK.replace('name = "rust_modules"', 'name = "orjson"')
@@ -4874,11 +4879,11 @@ def test_the_umbrella_holds_no_version_above_the_packages_unless_named() -> None
         "itoap: orjson's Cargo.lock names 1.0.1, recipes/rust/Cargo.lock 1.0.2"
     ]
     core = _cargo_lock(("syn", "2.0.82"), ("portable-atomic", "1.6.0"))
-    raised = _cargo_lock(*scan.UMBRELLA_RAISED.items())
-    assert scan.UMBRELLA_RAISED == {"portable-atomic": "1.15.0", "syn": "2.0.119"}
-    assert scan.package_version_errors(raised, {"pydantic-core": core}) == []
+    raised = _cargo_lock(*RAISED_BEFORE.items())
+    locks = {"pydantic-core": core}
+    assert scan.package_version_errors(raised, locks, umbrella=RAISED_BEFORE) == []
     other = _cargo_lock(("syn", "2.0.120"), ("portable-atomic", "1.6.0"))
-    assert scan.package_version_errors(other, {"pydantic-core": core}) == [
+    assert scan.package_version_errors(other, locks, umbrella=RAISED_BEFORE) == [
         "syn: recipes/rust/Cargo.lock holds 2.0.120, not 2.0.119, "
         "which it names above pydantic-core's 2.0.82",
         "portable-atomic: recipes/rust/Cargo.lock holds 1.6.0, not 1.15.0, "
@@ -4911,9 +4916,16 @@ def test_an_advisory_raises_a_crate_above_its_packages_lock() -> None:
     assert scan.raised_table_errors({"pydantic-core": _core_lock()}) == []
 
 
+def test_the_umbrella_raises_no_crate() -> None:
+    """Every crate the umbrella's own crates once raised is now named at that version by a
+    package's lock, so the table is empty and the lock holds nothing above the packages' but the
+    advisories."""
+    assert scan.UMBRELLA_RAISED == {}
+
+
 def test_a_raised_entry_a_packages_lock_caught_up_with_is_refused() -> None:
     caught_up = {"pydantic-core": _core_lock(url="2.5.9", syn="2.0.120")}
-    assert scan.raised_table_errors(caught_up) == [
+    assert scan.raised_table_errors(caught_up, umbrella=RAISED_BEFORE) == [
         "syn: pydantic-core's Cargo.lock names 2.0.120, so UMBRELLA_RAISED's 2.0.119 "
         "raises nothing; remove the entry",
         "url: pydantic-core's Cargo.lock names 2.5.9, so ADVISORY_RAISED's 2.5.9 "
@@ -4933,6 +4945,19 @@ def test_a_crate_raised_in_both_tables_is_refused() -> None:
     locks = {"pydantic-core": _core_lock()}
     both = scan.raised_table_errors(locks, umbrella={"url": "2.5.9"}, advisory={"url": "2.5.9"})
     assert both[0] == "url: named in both UMBRELLA_RAISED and ADVISORY_RAISED"
+
+
+def test_the_lock_check_reads_python_calamines_lock() -> None:
+    """python-calamine's own lock is one the lock check reads, and a lock that holds its crate
+    above that lock is refused, named."""
+    assert scan.RUST_PACKAGE_LOCKS == ("orjson", "pydantic-core", "rpds-py", "python-calamine")
+    theirs = _cargo_lock(("calamine", "0.38.0"), ("quick-xml", "0.42.0"))
+    ours = _cargo_lock(("calamine", "0.38.0"), ("quick-xml", "0.42.0"))
+    assert scan.package_version_errors(ours, {"python-calamine": theirs}) == []
+    planted = _cargo_lock(("calamine", "0.38.1"), ("quick-xml", "0.42.0"))
+    assert scan.package_version_errors(planted, {"python-calamine": theirs}) == [
+        "calamine: python-calamine's Cargo.lock names 0.38.0, recipes/rust/Cargo.lock 0.38.1"
+    ]
 
 
 def test_the_umbrella_holds_one_pyo3_whatever_the_packages_locks_name() -> None:
@@ -4960,6 +4985,14 @@ def test_the_rust_packages_are_in_both_package_tables() -> None:
     without = [n for n in names if n != "typing-inspection"]
     assert scan.rust_package_row_errors(without, names) == [
         "typing-inspection: not in scripts/assemble_artifacts.py's PACKAGES"
+    ]
+
+
+def test_python_calamine_is_a_rust_package_row() -> None:
+    names = [*scan.RUST_PACKAGE_ROWS, "zlib"]
+    without = [n for n in names if n != "python-calamine"]
+    assert scan.rust_package_row_errors(names, without) == [
+        "python-calamine: not in tests/harness/paths.py's PACKAGES"
     ]
 
 
@@ -4994,6 +5027,7 @@ MODULES_TXT = (
     "orjson.orjson PyInit_orjson\n"
     "pydantic_core._pydantic_core PyInit__pydantic_core\n"
     "rpds.rpds PyInit_rpds\n"
+    "python_calamine._python_calamine PyInit__python_calamine\n"
     "_rust_probe PyInit__rust_probe\n"
 )
 
@@ -5007,6 +5041,10 @@ def test_modules_txt_lists_each_rust_packages_module() -> None:
     wrong = MODULES_TXT.replace("PyInit__pydantic_core", "PyInit_pydantic_core")
     assert scan.rust_module_errors(wrong) == [
         "recipes/rust/modules.txt: no line pydantic_core._pydantic_core PyInit__pydantic_core"
+    ]
+    calamine = "python_calamine._python_calamine PyInit__python_calamine"
+    assert scan.rust_module_errors(MODULES_TXT.replace(calamine + "\n", "")) == [
+        f"recipes/rust/modules.txt: no line {calamine}"
     ]
 
 
@@ -5022,7 +5060,7 @@ def test_orjson_carries_exactly_its_three_patches() -> None:
 
 
 def test_the_lock_rule_reads_rpds_pys_lock_beside_the_others() -> None:
-    assert scan.RUST_PACKAGE_LOCKS == ("orjson", "pydantic-core", "rpds-py")
+    assert scan.RUST_PACKAGE_LOCKS == ("orjson", "pydantic-core", "rpds-py", "python-calamine")
     rpds = _cargo_lock(("rpds", "1.2.1"), ("archery", "1.2.3"), ("triomphe", "0.1.16"))
     locks = {"orjson": _cargo_lock(("libc", "0.2.190")), "rpds-py": rpds}
     ours = _cargo_lock(("libc", "0.2.190"), ("rpds", "1.2.1"), ("archery", "1.2.3"))
@@ -5119,4 +5157,24 @@ def test_each_pure_wheels_requirement_is_a_pin_it_admits() -> None:
     below_313 = REFERENCING_METADATA.replace("< '3.13'", ">= '3.13'")
     assert scan.requirement_errors("referencing", below_313, SET_PINS) == [
         "referencing: requires typing-extensions>=4.4.0, which the set does not pin"
+    ]
+
+
+def test_python_calamine_carries_exactly_its_two_patches() -> None:
+    names = [
+        "0001-the-library-is-also-an-rlib.patch",
+        "0002-calamine-0-39-for-rustsec-2026-0628.patch",
+    ]
+    assert scan.CALAMINE_PATCHES == tuple(names)
+    assert scan.CHOSEN_PATCHES["python_calamine-0.10.0"] == tuple(names)
+    assert scan.calamine_patch_errors(names) == []
+    assert scan.calamine_patch_errors(names[:1]) == [
+        "recipes/patches/python_calamine-0.10.0: no 0002-calamine-0-39-for-rustsec-2026-0628.patch"
+    ]
+    assert scan.calamine_patch_errors([]) == [
+        "recipes/patches/python_calamine-0.10.0: no 0001-the-library-is-also-an-rlib.patch",
+        "recipes/patches/python_calamine-0.10.0: no 0002-calamine-0-39-for-rustsec-2026-0628.patch",
+    ]
+    assert scan.calamine_patch_errors([*names, "0003-more.patch"]) == [
+        "recipes/patches/python_calamine-0.10.0: 0003-more.patch is not one the owner chose"
     ]

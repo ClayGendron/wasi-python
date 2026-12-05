@@ -603,3 +603,8 @@ closes_with = "spec 213"
 kind = "later"
 reason = "its suite, from its release tag's archive (its sdist holds no tests), joins the tiers once that archive is pinned by SHA-256; its golden job and guest checks run it until then"
 closes_with = "spec 213"
+
+[package.python-calamine]
+# its own suite from its test source, the sdist the Rust build compiles, groups in
+# tests/upstream/python-calamine.toml: the whole suite is its smoke group, in the normal tier
+kind = "suite"

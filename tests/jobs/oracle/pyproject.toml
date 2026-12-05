@@ -151,6 +151,9 @@ dependencies = [
     # (cryptography, uharfbuzz) stay out, as in the guest.
     "altair==6.3.0",
     "fpdf2==2.9.0",
+    # python-calamine at the guest's pin, its stock cp315 wheel: the guest compiles the same
+    # sdist's Rust, with one carried patch that changes its crate type and no code.
+    "python-calamine==0.10.0",
 ]
 
 [tool.uv.sources]

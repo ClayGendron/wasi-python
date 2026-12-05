@@ -348,8 +348,10 @@ systems = ["windows"]
 
 [shard.upstream-windows-pydantic]
 # pydantic-core's, pydantic's and rpds-py's smoke groups, so the Rust modules that unwind a panic
-# are judged on Windows as well as on Linux (their Linux shard is upstream-pure-smoke-b).
-groups = ["pydantic-core-smoke", "pydantic-smoke", "rpds-py-smoke"]
+# are judged on Windows as well as on Linux, and python-calamine's, the other compiled Rust
+# package's suite (their Linux shard is upstream-pure-smoke-b): 158.3 G without rpds-py's, whose
+# 14.7 G was measured on linux, so about 173.0 G together.
+groups = ["pydantic-core-smoke", "pydantic-smoke", "rpds-py-smoke", "python-calamine-smoke"]
 systems = ["windows"]
 
 # The compiled packages' own tests in the normal tier, nine Linux shards packed from the
@@ -717,8 +719,9 @@ systems = ["linux"]
 # and plotly's, 11.5 G, on darwin-arm64; then pydantic-core's, pydantic's, annotated-types' and
 # typing-inspection's, 62.4 G, 78.8 G, 11.4 G and 11.2 G measured on linux and windows, 630.1 G in
 # all; then rpds-py's, referencing's, jsonschema-specifications' and jsonschema's, 14.7 G, 15.9 G,
-# 10.3 G and 16.3 G measured on linux on the set of run 47387619546: 687.3 G
-groups = ["tomli-w-smoke", "charset-normalizer-smoke", "markupsafe-smoke", "more-itertools-smoke", "tzdata-smoke", "defusedxml-smoke", "interface-meta-smoke", "xlrd-smoke", "webencodings-smoke", "cycler-smoke", "cloudpickle-smoke", "python-docx-smoke", "python-pptx-smoke", "pdfplumber-smoke", "pdfminer-six-smoke", "xarray-smoke", "tinycss2-smoke", "cssselect2-smoke", "cairocffi-smoke", "cairosvg-smoke", "imageio-smoke", "plotly-smoke", "pydantic-core-smoke", "pydantic-smoke", "annotated-types-smoke", "typing-inspection-smoke", "rpds-py-smoke", "referencing-smoke", "jsonschema-specifications-smoke", "jsonschema-smoke"]
+# 10.3 G and 16.3 G measured on linux on the set of run 47387619546: 687.3 G; then
+# python-calamine's, 17.2 G on both in run 47387195316: 704.5 G
+groups = ["tomli-w-smoke", "charset-normalizer-smoke", "markupsafe-smoke", "more-itertools-smoke", "tzdata-smoke", "defusedxml-smoke", "interface-meta-smoke", "xlrd-smoke", "webencodings-smoke", "cycler-smoke", "cloudpickle-smoke", "python-docx-smoke", "python-pptx-smoke", "pdfplumber-smoke", "pdfminer-six-smoke", "xarray-smoke", "tinycss2-smoke", "cssselect2-smoke", "cairocffi-smoke", "cairosvg-smoke", "imageio-smoke", "plotly-smoke", "pydantic-core-smoke", "pydantic-smoke", "annotated-types-smoke", "typing-inspection-smoke", "rpds-py-smoke", "referencing-smoke", "jsonschema-specifications-smoke", "jsonschema-smoke", "python-calamine-smoke"]
 systems = ["linux"]
 
 [shard.upstream-pure-smoke-c]

@@ -249,6 +249,8 @@ LICENCE_COMPONENTS = (
     # the GPL-3.0 text, its colour profile's and its RC4 code's terms, and its source's facts
     "altair",
     "fpdf2",
+    # python-calamine with what its carried patch changes and each crate it links beyond the others'
+    "python-calamine",
 )
 # SQLite's package line is named as its pin names it (sqlite-autoconf 3540100 is SQLite 3.54.1).
 PACKAGES = (
@@ -364,6 +366,7 @@ PACKAGES = (
     "holidays",
     "altair",
     "fpdf2",
+    "python-calamine",
 )
 
 # What the snapshot pre-imports (recipes/reactor_main.c, PREIMPORT): the stdlib's bootstrap, no

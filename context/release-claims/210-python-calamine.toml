@@ -1,0 +1,7 @@
+[[claim]]
+spec = "210"
+grows = [
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[pydantic-core-r]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[pydantic-r]",
+]
+growth = "python-calamine joins the Rust umbrella beside pydantic-core, and memchr 2.7.4 to 2.8.3, indexmap 2.14.0 to 2.14.2, libc 0.2.190 to 0.2.191 and cfg-if 1.0.0 to 1.0.5 move to python-calamine's versions under pydantic-core's regex crates, serde_json and PyO3, so the two release groups that exercise pydantic-core run changed code in a larger module; the same tests are expected to pass, at a small change in fuel"
