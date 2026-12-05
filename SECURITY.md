@@ -35,6 +35,8 @@ wasmtime's advisories of 2026-10-19, fixed in wasmtime 49.0.4, do not reach the 
 
 The Rust crate `url`, which pydantic-core uses to parse URLs, is built into `python.wasm`, so its fix ships in the artifact set, not in the engine. GHSA-hrj5-67jp-wqp9 (moderate, fixed in url 2.5.9, carried from wasi-python 0.1.7): `Url::origin()` called itself once for each nested `blob:` prefix, so a long enough URL overflowed the stack. It did not reach wasi-python: pydantic-core parses URLs and never asks for an origin, and in the guest an overflow is a trap that ends the call. url 2.5.9 also makes a parse of many `..` segments linear.
 
+python-calamine, new in wasi-python 0.1.7, is built on the Rust crate calamine 0.39.0. RUSTSEC-2026-0628 (fixed in calamine 0.39.0): calamine's `.xls`, `.xlsb` and `.ods` readers could panic or allocate without bound on a crafted file. No release of wasi-python carried an affected calamine. In the guest a panic in python-calamine raises `PanicException`, and an allocation is bounded by the call's memory cap.
+
 ## Out of scope
 
 - What the [security model](https://claygendron.github.io/wasi-python/explanation/security-model/) lists as not protected, such as disk use in a granted folder, timing side channels, or a guest planting files in a root that is reused.

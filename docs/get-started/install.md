@@ -49,6 +49,8 @@ It then calls `wasi_python.artifacts()` for the files. The function returns an `
 warnings.filterwarnings("ignore", message="wasi_python: wasmtime-py", category=RuntimeWarning)
 ```
 
+Silence it only for an engine you chose. On Windows, a wasmtime-py older than 50.0.3 lets a guest read files outside its folders; see the [security model](../explanation/security-model.md).
+
 `artifacts()` finds the set in this order:
 
 1. the folder that `$WASI_PYTHON_ARTIFACTS` names;
