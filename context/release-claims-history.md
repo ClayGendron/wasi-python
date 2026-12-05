@@ -2,6 +2,119 @@
 
 `release/version.py date` moves each file of the ledger (`release-claims/NNN-<slug>.toml`, one per pull request) here, under the version it dates and under the file's name, in file-name order, before the release pull request, and removes the file; the ledger's folder keeps its README alone. The release pull request's gather and acceptance read the version's blocks, with any file written since, as their claims (`progress/README.md`, "The release tier" and "Acceptance from CI's record"). Until 0.1.0 the release acceptance moved them. Until 0.1.2 the ledger was `release-tier-claims.toml` and this file `release-tier-claims-history.md`, and they carried release-tier claims alone; the 0.1.2 block below names the ledger by its old name, as it was written. Until specification 177 the ledger was the single file `release-claims.toml`, whose blocks `date` moved as one fence; 0.1.2's section and those before it keep that shape.
 
+## 0.1.7
+
+Moved by `release/version.py date` on 2026-12-05, before the release pull request.
+
+`203-url-2-5-9.toml`:
+
+```toml
+[[claim]]
+spec = "203"
+grows = [
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[pydantic-core-r]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[pydantic-r]",
+]
+growth = "url 2.5.9 and form_urlencoded 1.2.3 replace 2.5.8 and 1.2.2 under pydantic-core's URL validators; 2.5.9's path parser is reworked so many `..` segments cost linear time, and a `^` in a path is now percent-encoded. Measured on pull request 132's own set (run 47350940394, linux x86_64, wasmtime 51.0.0) against the accepted figures: pydantic-core-r 153,547,340,671 fuel against 153,506,544,711 (+0.027%), pydantic-r 190,154,045,276 against 190,095,484,353 (+0.031%); the same passes, 3,014 and 8,234, and the same members in each expected class"
+```
+
+`209-jsonschema-referencing-and-rpds-py.toml`:
+
+```toml
+[[claim]]
+spec = "209"
+new = [
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[jsonschema-r]",
+]
+passes = ["tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[pydantic-r]"]
+fewer = "pydantic's conftest checks every JSON Schema it builds with jsonschema; it now checks them with the set's jsonschema 4.26.0 over referencing and rpds-py, in place of the test-only jsonschema 4.17.3 with pyrsistent, so a schema 4.26.0's metaschemas judge differently may move a count"
+grows = [
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[pydantic-r]",
+]
+growth = "pydantic's release group checks its schemas with jsonschema 4.26.0, which builds a registry of metaschemas over rpds' maps compiled from Rust, in place of the pure jsonschema 4.17.3; measured by a release-shape run of this pull request's head"
+
+[[claim]]
+spec = "209"
+# pydantic-r's no-asyncio-loop: the deprecated decorator's test_async still fails, and the failed
+# loop's report now lands on the next test, test_string_annotation (failed on the coroutine never
+# awaited, and errored on the loop's deallocator), where it landed on test_config_title. The report
+# lands on the test the collector next runs during after a failed loop, and adding packages to the
+# set moved it, as 212's run 47405860286 shows for pydantic-smoke's class with no jsonschema. The
+# class is now node-limited, naming the two tests with either outcome, so its list file goes. Seen
+# on linux by node id on the pull request's set: 8 failed, 1 error, 8,234 passed.
+changed = ["tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pydantic-r-no-asyncio-loop]"]
+[claim.judge]
+"tests/upstream/expected/pydantic-r/no-asyncio-loop.txt" = "removed: the class is node-limited and its nodes are its list, test_async and test_string_annotation, where test_config_title carried the report before; the report lands on the test the collector next runs during, and it moved when packages joined the set, on this branch and on 212's; the mechanism is not isolated (INFERRED)"
+```
+
+`210-python-calamine.toml`:
+
+```toml
+[[claim]]
+spec = "210"
+grows = [
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[pydantic-core-r]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[pydantic-r]",
+]
+growth = "python-calamine joins the Rust umbrella beside pydantic-core, and memchr 2.7.4 to 2.8.3, indexmap 2.14.0 to 2.14.2, libc 0.2.190 to 0.2.191 and cfg-if 1.0.0 to 1.0.5 move to python-calamine's versions under pydantic-core's regex crates, serde_json and PyO3, so the two release groups that exercise pydantic-core run changed code in a larger module; the same tests are expected to pass, at a small change in fuel"
+```
+
+`211-altair-and-fpdf2.toml`:
+
+```toml
+[[claim]]
+spec = "211"
+grows = ["tests/checks/test_v1_3_upstream_suites.py::*"]
+growth = "altair 6.3.0 and fpdf2 2.9.0 join the zip, 144 members, so every release group's start, which reads every distribution's entry points, reads a longer directory and two more distributions; not measured on a built set here: the pull request's own run and the release record the figures"
+```
+
+`212-barcode.toml`:
+
+```toml
+[[claim]]
+spec = "212"
+grows = ["tests/checks/test_v1_3_upstream_suites.py::*"]
+growth = "python-barcode 0.16.1 joins the zip, 22 members, so every release group's start reads a longer directory; not measured on a built set here: the pull request's own run and a release-shape run record the figures"
+```
+
+`212-holidays.toml`:
+
+```toml
+[[claim]]
+spec = "212"
+grows = ["tests/checks/test_v1_3_upstream_suites.py::*"]
+growth = "holidays 0.109 joins the zip, 1,115 members, so every release group's start reads a longer directory; not measured on a built set here: the pull request's own run and a release-shape run record the figures"
+```
+
+`212-icalendar.toml`:
+
+```toml
+[[claim]]
+spec = "212"
+new = [
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[icalendar-r]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-examples-beside-the-package]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-examples-beside-the-package-error]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-sdist-lacks-data]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-no-threads]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-dateutil-bundled-zones]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-module-named-by-its-stage]",
+  "tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[icalendar-r-docs-not-staged]",
+]
+grows = ["tests/checks/test_v1_3_upstream_suites.py::*"]
+growth = "icalendar 7.3.2 joins the zip, 87 members, so every release group's start reads a longer directory; not measured on a built set here: the pull request's own run and a release-shape run record the figures"
+```
+
+`212-segno.toml`:
+
+```toml
+[[claim]]
+spec = "212"
+new = ["tests/checks/test_v1_3_upstream_suites.py::test_upstream_suite[segno-r]"]
+grows = ["tests/checks/test_v1_3_upstream_suites.py::*"]
+growth = "segno 1.6.6 and qrcode-artistic 3.0.2 join the zip, 15 members, so every release group's start reads a longer directory; not measured on a built set here: the pull request's own run and a release-shape run record the figures"
+```
+
 ## 0.1.6
 
 Moved by `release/version.py date` on 2026-11-22, before the release pull request.
