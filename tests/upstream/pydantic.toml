@@ -127,18 +127,19 @@ reason = "pydantic-core's recursion guard stops at 49 levels on every wasm build
 closes_with = "docs/reference/limitations.md"
 
 # The deprecated decorator's async test fails on its event loop, and the failed loop's report lands
-# on the test the collector next runs during: test_string_annotation, on the sets this class was
-# written from, where it fails on the failed test's coroutine never awaited and errors on the
-# loop's deallocator. Which test carries it moves when packages join the set. The class names the
-# two tests, claims either outcome of each, and holds them to its causes, never a pass.
+# on the test the collector next runs during. On the sets this class was first written from, that
+# was test_string_annotation; since 0.1.7's packages joined the set it is test_config_title_cls,
+# which fails on an exception group of the loop's unraisable warnings. Which test carries it moves
+# when packages join the set. The class names the two tests, claims either outcome of each, and
+# holds them to its causes, never a pass.
 [[expected]]
 id = "no-asyncio-loop"
 group = "pydantic-r"
 outcomes = ["failed", "error"]
 nodes = [
     "tests/test_deprecated_validate_arguments.py::test_async",
-    "tests/test_deprecated_validate_arguments.py::test_string_annotation",
+    "tests/test_deprecated_validate_arguments.py::test_config_title_cls",
 ]
 match = "\\[Errno 58\\] Not supported|unraisable exception warnings|Exception ignored while calling deallocator|RuntimeWarning: coroutine '\\S+' was never awaited"
-reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README); the deprecated decorator's async test fails, and test_string_annotation carries the report, failing on the coroutine never awaited and erroring on the loop's deallocator; which test carries it moved when packages joined the set"
+reason = "an operation WASI does not support answers ENOTSUP: asyncio's event loop opens a socket pair for its self-pipe, and what a failed loop leaves behind is reported at the next test the collector runs during (README); the deprecated decorator's async test fails, and test_config_title_cls carries the report, failing on an exception group of the loop's unraisable warnings; which test carries it moves when packages join the set"
 closes_with = "docs/reference/limitations.md"
