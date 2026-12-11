@@ -1,6 +1,6 @@
 # 215: Remove orjson
 
-- **Status:** built 2026-12-11 on `spec/215-remove-orjson`, pre-build review landed in round 2 (`../reviews/215-remove-orjson-spec-2026-12-11.md`), awaiting pull request CI run and review. Asked for by the owner on 2026-12-11 (`../decisions.md`, "Remove orjson (2026-12-11)").
+- **Status:** built 2026-12-11 on `spec/215-remove-orjson` (PR #147), pre-build review landed in round 2 (`../reviews/215-remove-orjson-spec-2026-12-11.md`), CI run `48847852639` green across all 59 shards, PR review landed (`../reviews/215-remove-orjson-pr-2026-12-11.md`). Asked for by the owner on 2026-12-11 (`../decisions.md`, "Remove orjson (2026-12-11)").
 - **Date:** 2026-12-11
 - **Owner:** Clay Gendron
 - **Kind:** **build-class** (removes orjson 3.13.0 and its three carried patches from the Rust umbrella library, `python.wasm`, the snapshot, `python-stdlib.zip`, `MANIFEST`, the licence notices, `downloads/SHA256SUMS`, `scripts/00_download.sh` and `.github/workflows/release.yml`; removes 8 crate pins and moves `zmij` from 1.0.23 to 1.0.6), **a judge change** (retires five `orjson` goal checks, adds `test_orjson_is_absent` and updates two Rust panic checks to use `rpds`, updates `tests/upstream/packages.toml`, `tests/harness/` tables, `tests/jobs/oracle/`, and unit tests). Not structural: nothing under `src/` changes. Reviewed before it is built (constitution §5.6), by a fresh agent that did not write it.
@@ -92,4 +92,7 @@ Against the three remaining package locks (`pydantic-core`, `rpds-py`, patched `
 
 ## Landing notes
 
-(To be filled in after CI completes.)
+- **Build & verification (EXECUTED):** CI run `48832783761` built the artifact set cleanly on arm64 Linux (`wasi-python-set-v1-a18565655ba90cb0ac8dfe7f7d3a9ecc3fe2cd59f15b257355d92d4d2079a4a2`, wasm sha256 `a6a22c243881a33587a5c8a896be00aee7675c6dbb841825caa02621c96f4655`, set sha256 `c656ca0f82cdde98e8a7e597b11199d8417eb46f1915b3c7427371adfbb3dc61`): `python.wasm` `111,326,258 → 111,234,551` B, `python-snapshot.wasm` `118,672,182 → 118,592,564` B, `python-stdlib.zip` `78,559,022 → 78,545,909` B; step 52 logged `ok 52_rust: rust: panic=unwind, 1 kept, 1 dropped, 2 shimmed, 10561708 bytes; pydantic-core 2.50.4, rpds-py 2026.9.1, python-calamin [1m57s]`.
+- **CI run (EXECUTED):** Run `48847852639` on `06acdb0` (reusing the cached set from `48832783761`) passed `quick`, `build`, `verify` on Linux/macOS/Windows, all 59 judge shards across Linux, macOS, and Windows, and `gather` (`1308/2483 pass · 145 gap · 7 blocked · 0 fail`, `unit suite 8688/8810, 122 skipped`); every retired check and macOS layout fuel shift matched `context/changes/215-remove-orjson.md`.
+- **Reviews:** Pre-build spec review `../reviews/215-remove-orjson-spec-2026-12-11.md` (Lands, round 2); pull request review `../reviews/215-remove-orjson-pr-2026-12-11.md`.
+- **Follow-up:** Cut `0.1.8` in a separate release pull request so published binaries drop `orjson 3.13.0`.
