@@ -37,6 +37,8 @@ The Rust crate `url`, which pydantic-core uses to parse URLs, is built into `pyt
 
 python-calamine, new in wasi-python 0.1.7, is built on the Rust crate calamine 0.39.0. RUSTSEC-2026-0628 (fixed in calamine 0.39.0): calamine's `.xls`, `.xlsb` and `.ods` readers could panic or allocate without bound on a crafted file. No release of wasi-python carried an affected calamine. In the guest a panic in python-calamine raises `PanicException`, and an allocation is bounded by the call's memory cap.
 
+orjson 3.13.0, carried in wasi-python 0.1.5 through 0.1.7, is affected by five unpatched vulnerabilities disclosed on 2026-12-10 with no upstream fix: CVE-2026-111182 (weak-hash key-cache collisions in `orjson.loads()` allowing parsed JSON key substitution within a call or across turns of a session), CVE-2026-111186, CVE-2026-120505 and CVE-2026-120506 (heap buffer overflows in `orjson.dumps()`, including deeply nested arrays and NumPy `float64` arrays), and CVE-2026-111189 (use-after-free read in `orjson.loads()` on a released `memoryview`). WASI's linear memory keeps the memory corruption inside the guest, away from host memory, but CVE-2026-111182 and the overflows still affect guest execution and data integrity. orjson is removed after 0.1.7; use the standard library's `json` module or `pydantic_core` instead.
+
 ## Out of scope
 
 - What the [security model](https://claygendron.github.io/wasi-python/explanation/security-model/) lists as not protected, such as disk use in a granted folder, timing side channels, or a guest planting files in a root that is reused.

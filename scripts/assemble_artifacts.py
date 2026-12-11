@@ -143,10 +143,8 @@ PACKAGES = {
     "folium": "0.20.0",
     "branca": "0.8.2",
     "xyzservices": "2026.9.1",
-    # orjson, compiled from Rust into the one Rust library with Rust's standard library and the
-    # crates it links; PyO3, which pydantic-core and the build's own probe module, _rust_probe,
-    # link.
-    "orjson": "3.13.0",
+    # Rust's standard library and PyO3, compiled into the one Rust library for pydantic-core,
+    # rpds-py, python-calamine and the build's own probe module, _rust_probe.
     "rust-std": "1.100.0",
     "pyo3": "0.30.1",
     # pydantic: its Rust half, pydantic-core, compiled into the same library from its sdist; the
@@ -1200,25 +1198,18 @@ def cairosvg_parts(b: Path, d: Path) -> list[tuple[str, bytes]]:
 
 
 # The crates the Rust library links, each with its licence file in its pinned .crate, the MIT side
-# where a crate offers a choice (xxhash-rust is BSL-1.0, itoap and zmij MIT alone). Step 52
-# writes the build graph cargo resolves for wasm32-wasip1 (build/rust/linked-crates.txt); a crate
-# there and not here, or here and not there, stops the build, so no notice is missed or stale.
-ORJSON_CRATES = (
-    ("associative-cache", "3.0.1", "LICENSE-MIT"),
-    ("bytecount", "0.6.9", "LICENSE.MIT"),
-    ("itoap", "1.0.1", "LICENSE"),
-    ("jiff-core", "0.1.1", "LICENSE-MIT"),
+# where a crate offers a choice. Step 52 writes the build graph cargo resolves for wasm32-wasip1
+# (build/rust/linked-crates.txt); a crate there and not here, or here and not there, stops the
+# build, so no notice is missed or stale.
+PYO3_CRATES = (
     ("libc", "0.2.191", "LICENSE-MIT"),
     ("once_cell", "1.21.4", "LICENSE-MIT"),
+    ("pyo3", "0.30.1", "LICENSE-MIT"),
     ("pyo3-ffi", "0.30.1", "LICENSE-MIT"),
-    ("simdutf8", "0.1.5", "LICENSE-MIT"),
-    ("xxhash-rust", "0.8.19", "LICENSE"),
-    ("zmij", "1.0.23", "LICENSE-MIT"),
 )
-PYO3_CRATES = (("pyo3", "0.30.1", "LICENSE-MIT"),)
-# The crates pydantic-core links beyond orjson's, PyO3's and the standard library's, each with its
-# licence file in its pinned .crate: the MIT side where a crate offers a choice; Unicode-3.0 for
-# ICU4X's crates (icu_*, litemap, tinystr, writeable, yoke, zerofrom, zerovec); Zlib for foldhash.
+# The crates pydantic-core links beyond PyO3's and the standard library's, each with its licence
+# file in its pinned .crate: the MIT side where a crate offers a choice; Unicode-3.0 for ICU4X's
+# crates (icu_*, litemap, tinystr, writeable, yoke, zerofrom, zerovec); Zlib for foldhash.
 PYDANTIC_CORE_CRATES = (
     ("ahash", "0.8.12", "LICENSE-MIT"),
     ("aho-corasick", "1.1.3", "LICENSE-MIT"),
@@ -1280,6 +1271,7 @@ PYDANTIC_CORE_CRATES = (
     ("zerocopy", "0.8.25", "LICENSE-MIT"),
     ("zerofrom", "0.1.4", "LICENSE"),
     ("zerovec", "0.10.4", "LICENSE"),
+    ("zmij", "1.0.6", "LICENSE-MIT"),
 )
 # The crates rpds-py links beyond pydantic-core's, PyO3's and the standard library's, each with
 # its licence file in its pinned .crate: MIT for rpds and archery, the MIT side of triomphe's
@@ -1407,34 +1399,7 @@ STD_CRATES = (
     ("wasip1", "1.0.0", None),
 )
 SPDX_MIT = "spdx-31ba1a50-MIT.txt"
-ORJSON_SDIST = "orjson-3.13.0.tar.gz"
-ORJSON_URL = (
-    "https://files.pythonhosted.org/packages/f2/72/"
-    "380b97dc45bd162d23afe5194721ef678d9eac7cfaa549fe2873f7f0a518/" + ORJSON_SDIST
-)
-# orjson's carried patches, each with what it changes, for MPL-2.0's Source Code Form paragraph.
-ORJSON_PATCHES = (
-    (
-        "recipes/patches/orjson-3.13.0/0001-the-library-is-also-an-rlib.patch",
-        "declares the library an rlib as well as a cdylib and changes no code",
-    ),
-    (
-        "recipes/patches/orjson-3.13.0/0002-pyo3-0-30.patch",
-        "asks for PyO3 0.30 in place of 0.29 and changes no code",
-    ),
-    (
-        "recipes/patches/orjson-3.13.0/0003-no-global-allocator.patch",
-        "leaves out orjson's global allocator, so Rust's own serves the library",
-    ),
-)
 RUST_STD_WASIP1 = "rust-std-1.100.0-wasm32-wasip1.tar.xz"
-# yyjson, compiled into orjson: its folder has no licence file, and its MIT notice is the header
-# comment of yyjson.h.
-YYJSON_MIT = (
-    "YaoYuan",
-    "Permission is hereby granted, free of charge",
-    'THE SOFTWARE IS PROVIDED "AS IS"',
-)
 
 
 def crate_file(d: Path, name: str, version: str, member: str) -> bytes:
@@ -1452,23 +1417,6 @@ def linked_crates(b: Path) -> set[tuple[str, str]]:
     if not path.is_file():
         raise SystemExit("build/rust/linked-crates.txt is missing: run step 52")
     return {tuple(line.split()) for line in path.read_text().splitlines() if line.strip()}
-
-
-def orjson_source_part(d: Path) -> bytes:
-    """Where orjson's source is, the Source Code Form of section 3.2 of MPL-2.0: the sdist and
-    its carried patches."""
-    sha = hashlib.sha256(pinned_bytes(d, ORJSON_SDIST)).hexdigest()
-    patches = "".join(
-        f"  {path} (MANIFEST's recipe line), which {what}\n" for path, what in ORJSON_PATCHES
-    )
-    return (
-        "orjson is MPL-2.0 AND (Apache-2.0 OR MIT); the set takes MIT for the second part.\n"
-        "Its compiled code is in python.wasm and python-snapshot.wasm, built from the unmodified\n"
-        "sdist\n"
-        f"  {ORJSON_URL}\n"
-        f"  SHA-256 {sha} (MANIFEST's pin line for {ORJSON_SDIST})\n"
-        f"with {len(ORJSON_PATCHES)} carried patches, applied in order:\n" + patches
-    ).encode()
 
 
 def rust_parts(b: Path, d: Path) -> list[tuple[str, bytes]]:
@@ -1495,22 +1443,8 @@ def rust_parts(b: Path, d: Path) -> list[tuple[str, bytes]]:
     return parts
 
 
-def orjson_parts(b: Path, d: Path) -> list[tuple[str, bytes]]:
-    tree = b / "orjson-3.13.0"
-    parts = [
-        ("orjson, as this build compiles it", orjson_source_part(d)),
-        ("orjson LICENSE-MPL-2.0", (tree / "LICENSE-MPL-2.0").read_bytes()),
-        ("orjson LICENSE-MIT", (tree / "LICENSE-MIT").read_bytes()),
-        (
-            "yyjson include/yyjson/yyjson.h, its head comment",
-            head_notice(tree / "include" / "yyjson" / "yyjson.h", YYJSON_MIT),
-        ),
-    ]
-    return parts + [(f"{n} {v} {m}", crate_file(d, n, v, m)) for n, v, m in ORJSON_CRATES]
-
-
 def pydantic_core_parts(b: Path, d: Path) -> list[tuple[str, bytes]]:
-    """pydantic-core's own MIT licence, then each crate it links beyond orjson's and PyO3's."""
+    """pydantic-core's own MIT licence, then each crate it links beyond PyO3's and std's."""
     own = [("pydantic-core LICENSE", (b / "pydantic_core-2.50.4" / "LICENSE").read_bytes())]
     return own + [(f"{n} {v} {m}", crate_file(d, n, v, m)) for n, v, m in PYDANTIC_CORE_CRATES]
 
@@ -1550,14 +1484,7 @@ def calamine_parts(root: Path, b: Path, d: Path) -> list[tuple[str, bytes]]:
 
 def crate_notice_errors(b: Path) -> list[str]:
     """The notice tables against step 52's build graph: one name each way."""
-    tables = (
-        ORJSON_CRATES
-        + PYO3_CRATES
-        + PYDANTIC_CORE_CRATES
-        + RPDS_PY_CRATES
-        + CALAMINE_CRATES
-        + STD_CRATES
-    )
+    tables = PYO3_CRATES + PYDANTIC_CORE_CRATES + RPDS_PY_CRATES + CALAMINE_CRATES + STD_CRATES
     ours = {(n, v) for n, v, _ in tables}
     graph = linked_crates(b)
     out = [f"{n} {v} is linked and has no notice" for n, v in sorted(graph - ours)]
@@ -1933,7 +1860,6 @@ def main() -> None:
         ],
         "cairocffi": [("cairocffi LICENSE", (b / "cairocffi-1.7.1" / "LICENSE").read_bytes())],
         "cairosvg": cairosvg_parts(b, d),
-        "orjson": orjson_parts(b, d),
         "rust": rust_parts(b, d),
         "pyo3": [(f"{n} {v} {m}", crate_file(d, n, v, m)) for n, v, m in PYO3_CRATES],
         "pydantic-core": pydantic_core_parts(b, d),

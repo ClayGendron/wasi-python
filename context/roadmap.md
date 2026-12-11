@@ -89,13 +89,13 @@ Reserved: 213 (the suites of altair, fpdf2 and holidays judged from their releas
 
 **The release.** As 0.1.6's: a fresh agent's structural review and another's security review, the preparation pull request with `bump --to 0.1.7` and `date`, the release pull request from `dev` to `main`, and the owner moves `main` and tags `v0.1.7`.
 
-**Moved to 0.1.8** (the 0.1.7 reviews, 2026-12-04 and 2026-12-05; the owner kept all four on 2026-12-05):
+**Moved to 0.1.8** (the 0.1.7 reviews, 2026-12-04 and 2026-12-05; the owner kept all four on 2026-12-05; plus 215 on 2026-12-11):
 
+- **215, remove orjson** (`decisions.md`, "Remove orjson (2026-12-11)"): drops orjson 3.13.0 from `python.wasm`, the snapshot, the stdlib zip, `MANIFEST`, the licence notices, the pins and the oracle lock in response to the five unpatched December 2026 CVEs (`CVE-2026-111182`, `CVE-2026-111186`, `CVE-2026-111189`, `CVE-2026-120505`, `CVE-2026-120506`); retires reserved 192 below; build-class, reviewed before it is built.
 - `_call.py`'s split (reserved above; the 0.1.7 structural review's M3).
 - 0.1.5's security review's L1 and L2, now also for rpds-py's maps (209's Decision 12): count `random_get` while `make_package_snapshot()` prepares its default list on a built set, and see `test_rust_reads_entropy_through_the_wrap` fail in a scratch build without the shim (the 0.1.7 security review's L1).
 - The 0.1.6 structural review's L15, not built in 0.1.7: the judge's three copies of the runner's engine configuration in `tests/harness/guest.py` and `files.py`, held only by comments (one harness helper that builds the `Config` as the runner does).
 - 211's review, round 2, L8 and L9, answered in writing for 0.1.8: pin mpld3's and IPython's licence files so `LICENSES/altair.txt` quotes their holders rather than infers them, and fold `metaschemas_bsd_3_text` into `holder_text` in `scripts/assemble_artifacts.py` (no notice's bytes change).
-- 210's review, round 3, Low 12: step 52's progress line (`scripts/steps/52_rust.sh`) now names four packages and is cut at 80 columns before its kept, dropped and shimmed counts; put the counts before the names at the step's next change.
 - Noted in 210's review, round 3, outside that change: on a pull request the gather gives each `GROWTH` row the reason of the first news file that matches, so rows showed 209's reason after 209 was accepted; the gather should prefer a news file not yet accepted.
 - For upstream, not drafted in 0.1.7: wasmtime 51 answers EINTR for a zero-size `pread` at an offset out of range, an issue to draft under `upstream/` for the owner to send.
 
@@ -117,7 +117,7 @@ Decided by the owner on 2026-11-14 (`decisions.md`, "0.1.5's scope"), from a sco
 
 **The headline.** A Rust build pipeline: a pinned Rust toolchain from Rust's dist server and crates from crates.io, each by SHA-256; PyO3 modules linked into one umbrella static library and into `python.wasm` through the inittab; the entropy and clock calls Rust's standard library makes routed through the same wrappers as CPython's; a link-map gate. Panics unwind on the pinned stable compiler, so a panic raises `PanicException`, proved by both pydantic suites in the sandbox and a deliberate panic: 194 landed green on 2026-11-16, so 0.1.5 ships with panics unwinding (`decisions.md`, "pydantic's suites first"). orjson first, then pydantic-core with pydantic, annotated-types and typing-inspection, in every `python.wasm`. The crates' licence sweep goes to the owner before pydantic-core is built. Reviewed before it is built (the build recipe).
 
-Reserved: 192 (orjson's own suite in the guest, from 187's pull request review, finding 2: 187 builds orjson in but leaves its suite out, since a group must record its measured fuel and no run had measured it. The suite runs from orjson's sdist, which carries `test/` (its tests of `data/` skip themselves); its smoke group's fuel and expected classes are read by running it against a set 187 built, its release group follows from that fuel, and `tests/upstream/packages.toml` names orjson a suite again. A judge change, parallel-safe; it also reaches pydantic-core's PyO3 rows, since pydantic-core landed before it.)
+Retired (2026-12-11, by 215): 192 (orjson's own suite in the guest; retired when 215 removed orjson).
 
 **Packages,** in this order, cut from the bottom if the release slips: jsonschema with referencing and rpds-py, altair, pytz (its cost re-measured first), rich with markdown-it-py and mdurl, Faker, folium with branca, python-calamine, wordcloud. Each licence approved before it is built.
 

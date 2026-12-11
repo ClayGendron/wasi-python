@@ -90,8 +90,6 @@ JOBS = (
     "terminal_text",
     "fake_data",
     "web_maps",
-    # orjson, compiled from Rust
-    "orjson_json",
     # pydantic, its core compiled from Rust
     "pydantic_models",
     # jsonschema, over rpds-py's maps compiled from Rust

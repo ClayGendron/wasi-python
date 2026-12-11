@@ -190,7 +190,6 @@ SOURCE_COMPONENTS = (
     "plotly",
     "folium",
     "branca",
-    "orjson",
     "pydantic-core",
     "rpds-py",
     "holidays",

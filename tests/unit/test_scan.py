@@ -4950,7 +4950,7 @@ def test_a_crate_raised_in_both_tables_is_refused() -> None:
 def test_the_lock_check_reads_python_calamines_lock() -> None:
     """python-calamine's own lock is one the lock check reads, and a lock that holds its crate
     above that lock is refused, named."""
-    assert scan.RUST_PACKAGE_LOCKS == ("orjson", "pydantic-core", "rpds-py", "python-calamine")
+    assert scan.RUST_PACKAGE_LOCKS == ("pydantic-core", "rpds-py", "python-calamine")
     theirs = _cargo_lock(("calamine", "0.38.0"), ("quick-xml", "0.42.0"))
     ours = _cargo_lock(("calamine", "0.38.0"), ("quick-xml", "0.42.0"))
     assert scan.package_version_errors(ours, {"python-calamine": theirs}) == []
@@ -4961,11 +4961,11 @@ def test_the_lock_check_reads_python_calamines_lock() -> None:
 
 
 def test_the_umbrella_holds_one_pyo3_whatever_the_packages_locks_name() -> None:
-    orjson = _cargo_lock(("pyo3-ffi", "0.29.3"), ("pyo3-build-config", "0.29.3"))
+    rpds = _cargo_lock(("pyo3-ffi", "0.29.3"), ("pyo3-build-config", "0.29.3"))
     ours = _cargo_lock(("pyo3-ffi", scan.PYO3_VERSION), ("pyo3-build-config", scan.PYO3_VERSION))
-    assert scan.package_version_errors(ours, {"orjson": orjson}) == []
+    assert scan.package_version_errors(ours, {"rpds-py": rpds}) == []
     two = ours + _cargo_lock(("pyo3-ffi", "0.29.3")).split("\n\n", 1)[1]
-    assert scan.package_version_errors(two, {"orjson": orjson}) == [
+    assert scan.package_version_errors(two, {"rpds-py": rpds}) == [
         f"pyo3-ffi: recipes/rust/Cargo.lock holds 0.29.3, {scan.PYO3_VERSION}, "
         f"not PyO3 {scan.PYO3_VERSION} alone"
     ]
@@ -4975,12 +4975,12 @@ def test_the_rust_packages_are_in_both_package_tables() -> None:
     names = [*scan.RUST_PACKAGE_ROWS, "zlib"]
     assert scan.rust_package_row_errors(names, names) == []
     assert scan.rust_package_row_errors(names[1:], names) == [
-        "orjson: not in scripts/assemble_artifacts.py's PACKAGES"
+        "rust-std: not in scripts/assemble_artifacts.py's PACKAGES"
     ]
-    assert scan.rust_package_row_errors(names, ["orjson", "rust-std"]) == [
+    assert scan.rust_package_row_errors(names, ["rust-std", "pyo3"]) == [
         f"{name}: not in tests/harness/paths.py's PACKAGES"
         for name in scan.RUST_PACKAGE_ROWS
-        if name not in ("orjson", "rust-std")
+        if name not in ("rust-std", "pyo3")
     ]
     without = [n for n in names if n != "typing-inspection"]
     assert scan.rust_package_row_errors(without, names) == [
@@ -5024,7 +5024,6 @@ def test_the_pydantic_wheel_requires_exactly_the_pinned_core() -> None:
 
 
 MODULES_TXT = (
-    "orjson.orjson PyInit_orjson\n"
     "pydantic_core._pydantic_core PyInit__pydantic_core\n"
     "rpds.rpds PyInit_rpds\n"
     "python_calamine._python_calamine PyInit__python_calamine\n"
@@ -5048,21 +5047,10 @@ def test_modules_txt_lists_each_rust_packages_module() -> None:
     ]
 
 
-def test_orjson_carries_exactly_its_three_patches() -> None:
-    names = list(scan.ORJSON_PATCHES)
-    assert scan.orjson_patch_errors(names) == []
-    assert scan.orjson_patch_errors(names[:1]) == [
-        f"recipes/patches/orjson-3.13.0: no {n}" for n in names[1:]
-    ]
-    assert scan.orjson_patch_errors([*names, "0004-more.patch"]) == [
-        "recipes/patches/orjson-3.13.0: 0004-more.patch is not one the owner chose"
-    ]
-
-
 def test_the_lock_rule_reads_rpds_pys_lock_beside_the_others() -> None:
-    assert scan.RUST_PACKAGE_LOCKS == ("orjson", "pydantic-core", "rpds-py", "python-calamine")
+    assert scan.RUST_PACKAGE_LOCKS == ("pydantic-core", "rpds-py", "python-calamine")
     rpds = _cargo_lock(("rpds", "1.2.1"), ("archery", "1.2.3"), ("triomphe", "0.1.16"))
-    locks = {"orjson": _cargo_lock(("libc", "0.2.190")), "rpds-py": rpds}
+    locks = {"pydantic-core": _cargo_lock(("libc", "0.2.190")), "rpds-py": rpds}
     ours = _cargo_lock(("libc", "0.2.190"), ("rpds", "1.2.1"), ("archery", "1.2.3"))
     assert scan.package_version_errors(ours + rpds.split("\n\n", 1)[1], locks) == []
     planted = ours.replace('"1.2.1"', '"1.2.2"')
@@ -5099,8 +5087,6 @@ def test_rpds_py_carries_exactly_its_two_patches() -> None:
     assert scan.chosen_patch_errors(top, [*names, "0003-more.patch"]) == [
         "recipes/patches/rpds_py-2026.9.1: 0003-more.patch is not one the owner chose"
     ]
-    orjson = list(scan.CHOSEN_PATCHES["orjson-3.13.0"])
-    assert orjson == list(scan.ORJSON_PATCHES)
 
 
 JSONSCHEMA_METADATA = """Metadata-Version: 2.4

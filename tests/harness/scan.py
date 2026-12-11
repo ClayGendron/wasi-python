@@ -6496,7 +6496,7 @@ ADVISORY_RAISED = {"url": "2.5.9", "form_urlencoded": "1.2.3"}
 
 # The Rust packages whose own Cargo.lock the rule reads, each from its unpacked tree, each the name
 # of its source tree.
-RUST_PACKAGE_LOCKS = ("orjson", "pydantic-core", "rpds-py", "python-calamine")
+RUST_PACKAGE_LOCKS = ("pydantic-core", "rpds-py", "python-calamine")
 
 
 def package_version_errors(
@@ -6591,11 +6591,10 @@ def raised_table_errors(
 
 
 # The MANIFEST packages the Rust library brings, each in both package tables, or step 90's
-# snapshot rows and the licence notices have no package to name: orjson, Rust's standard library
-# and PyO3, then pydantic-core and the three pure wheels pydantic needs beside it, then rpds-py and
-# the three pure wheels of jsonschema that stand on it, then python-calamine.
+# snapshot rows and the licence notices have no package to name: Rust's standard library and PyO3,
+# then pydantic-core and the three pure wheels pydantic needs beside it, then rpds-py and the
+# three pure wheels of jsonschema that stand on it, then python-calamine.
 RUST_PACKAGE_ROWS = (
-    "orjson",
     "rust-std",
     "pyo3",
     "pydantic-core",
@@ -6642,7 +6641,6 @@ def pydantic_pair_errors(metadata: str, core_version: str) -> list[str]:
 # Each Rust package's builtin module, as recipes/rust/modules.txt lists it: the module's dotted
 # name, then its init function, which step 52's inits gate finds in the archive.
 RUST_MODULE_LINES = (
-    "orjson.orjson PyInit_orjson",
     "pydantic_core._pydantic_core PyInit__pydantic_core",
     "rpds.rpds PyInit_rpds",
     "python_calamine._python_calamine PyInit__python_calamine",
@@ -6660,20 +6658,10 @@ def rust_module_errors(modules_txt: str) -> list[str]:
     ]
 
 
-# The carried patches the owner chose for orjson 3.13.0: the rlib, kept on 2026-11-15, and PyO3
-# 0.30 and no global allocator, both chosen that day, before pydantic-core joined the library.
-ORJSON_PATCHES = (
-    "0001-the-library-is-also-an-rlib.patch",
-    "0002-pyo3-0-30.patch",
-    "0003-no-global-allocator.patch",
-)
-
-
 # The two carried patches the owner chose for python-calamine 0.10.0, both on 2026-12-04: its
-# library is also an rlib, as orjson's first patch makes its own, so the umbrella links it; and it
-# asks calamine 0.39.0, which fixes the panics and unbounded allocations a crafted .xls, .xlsb or
-# .ods file caused in 0.38.0, since no python-calamine release on PyPI asked for it yet. The second
-# goes at the next pin.
+# library is also an rlib, so the umbrella links it; and it asks calamine 0.39.0, which fixes the
+# panics and unbounded allocations a crafted .xls, .xlsb or .ods file caused in 0.38.0, since no
+# python-calamine release on PyPI asked for it yet. The second goes at the next pin.
 CALAMINE_PATCHES = (
     "0001-the-library-is-also-an-rlib.patch",
     "0002-calamine-0-39-for-rustsec-2026-0628.patch",
@@ -6681,10 +6669,9 @@ CALAMINE_PATCHES = (
 
 
 # The carried patches the owner chose for each Rust package's tree, by the tree's top folder.
-# rpds-py 2026.9.1's two, chosen on 2026-12-04: the rlib, as orjson's, and PyO3 0.30, since no
-# rpds-py release on PyPI asked for it yet; the second goes at the next pin.
+# rpds-py 2026.9.1's two, chosen on 2026-12-04: the rlib, and PyO3 0.30, since no rpds-py release
+# on PyPI asked for it yet; the second goes at the next pin.
 CHOSEN_PATCHES = {
-    "orjson-3.13.0": ORJSON_PATCHES,
     "rpds_py-2026.9.1": (
         "0001-the-library-is-also-an-rlib.patch",
         "0002-pyo3-0-30.patch",
@@ -6701,11 +6688,6 @@ def chosen_patch_errors(top: str, names: Iterable[str]) -> list[str]:
     return errors + [
         f"recipes/patches/{top}: {n} is not one the owner chose" for n in sorted(have - set(chosen))
     ]
-
-
-def orjson_patch_errors(names: Iterable[str]) -> list[str]:
-    """recipes/patches/orjson-3.13.0/ holds exactly ORJSON_PATCHES."""
-    return chosen_patch_errors("orjson-3.13.0", names)
 
 
 # The environment a pure wheel's requirement markers are read in: the guest's CPython on wasi.

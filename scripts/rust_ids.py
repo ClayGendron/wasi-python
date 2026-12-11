@@ -7,8 +7,8 @@ identity from it: the disambiguator in every mangled symbol, and the hashes that
 what the crate defines. For a crate built for the guest, cargo leaves the host's triple out of
 that hash, but it mixes in the hashes of the crate's dependencies, and a build script or a proc
 macro is compiled for the host, with the host's `rustc -vV` (its `host:` line among it) in its
-hash. orjson, the standard library and almost every crate between have a build script, so the
-same sources gave a library of other bytes on each build host.
+hash. The Rust modules, the standard library and almost every crate between have a build script,
+so the same sources gave a library of other bytes on each build host.
 
 Here each compile's `-C metadata` is replaced by a hash of what the compile is: its arguments
 with the build's root path made one word, cargo's own hashes and the output and search folders
