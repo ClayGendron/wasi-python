@@ -2,6 +2,23 @@
 
 One section per release of the `wasi-python` artifact set and wheel, newest first. Each section is also the release's notes on GitHub. From 0.1.2 a section opens with what the release gives you, then lists its changes under New, Faster, Security, Fixed, Upgrading and For contributors, each with a link to the page that explains it. Earlier sections are kept as they were published.
 
+## 0.1.8 — 2026-12-11
+
+0.1.8 removes orjson 3.13.0 from `python.wasm`, the snapshot and `python-stdlib.zip` in response to five unpatched vulnerabilities disclosed on 2026-12-10 (CVE-2026-111182, CVE-2026-111186, CVE-2026-111189, CVE-2026-120505 and CVE-2026-120506). The host runner and all other packages are unchanged. Act on one change: guest code can no longer `import orjson` and should use Python's standard library `json` module or `pydantic_core` instead.
+
+### Security
+
+- **orjson removed for five unpatched vulnerabilities.** Trail of Bits and OpenAI disclosed CVE-2026-111182, CVE-2026-111186, CVE-2026-111189, CVE-2026-120505 and CVE-2026-120506 in orjson 3.13.0 with no upstream fix, covering JSON key-cache poisoning across calls and serializer heap overflows. orjson is no longer built into the runtime. [Security model](https://claygendron.github.io/wasi-python/explanation/security-model/)
+
+### Upgrading
+
+- **Guest code can no longer `import orjson`.** Replace `orjson` imports with Python's standard library `json` module or `pydantic_core` (`from_json` and `to_json`), both built into the runtime. [Packages](https://claygendron.github.io/wasi-python/reference/packages/)
+
+### For contributors
+
+- **pydantic's slow suite names its event loop report's new carrier.** A failed event loop's warning lands on whichever test runs when the collector frees it, and the new packages moved it from one deprecated-decorator test to another, so the class names the new one. [Two tiers of tests](https://claygendron.github.io/wasi-python/contributing/release-process/#two-tiers-of-tests)
+- **orjson's three carried patches and eight exclusive crates are dropped.** Removed `recipes/patches/orjson-3.13.0/0001-the-library-is-also-an-rlib.patch`, `recipes/patches/orjson-3.13.0/0002-pyo3-0-30.patch` and `recipes/patches/orjson-3.13.0/0003-no-global-allocator.patch`, dropped eight crates, returned `zmij` to 1.0.6, and put step 52's counts before its package names. [Building from source](https://claygendron.github.io/wasi-python/contributing/building/)
+
 ## 0.1.7 — 2026-12-05
 
 0.1.7 moves pydantic's URL parser to url 2.5.9 for GHSA-hrj5-67jp-wqp9 and builds in jsonschema, python-calamine, altair, fpdf2, segno with qrcode-artistic, python-barcode, holidays and icalendar. python-calamine is built on calamine 0.39.0, which fixes RUSTSEC-2026-0628. A run that ends in an uncaught exception now says so, and a refused call keeps its `OutputFeed`. Act on these: a `^` in a URL's path is now percent-encoded, pandas warns on `read_excel` with no engine, the first call after upgrading compiles again, and a wasmtime-py outside 51 is named in a warning.
