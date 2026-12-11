@@ -2,6 +2,21 @@
 
 `release/version.py date` moves each file of the ledger (`release-claims/NNN-<slug>.toml`, one per pull request) here, under the version it dates and under the file's name, in file-name order, before the release pull request, and removes the file; the ledger's folder keeps its README alone. The release pull request's gather and acceptance read the version's blocks, with any file written since, as their claims (`progress/README.md`, "The release tier" and "Acceptance from CI's record"). Until 0.1.0 the release acceptance moved them. Until 0.1.2 the ledger was `release-tier-claims.toml` and this file `release-tier-claims-history.md`, and they carried release-tier claims alone; the 0.1.2 block below names the ledger by its old name, as it was written. Until specification 177 the ledger was the single file `release-claims.toml`, whose blocks `date` moved as one fence; 0.1.2's section and those before it keep that shape.
 
+## 0.1.8
+
+Moved by `release/version.py date` on 2026-12-11, before the release pull request.
+
+`214-the-pydantic-r-carrier-moves.toml`:
+
+```toml
+[[claim]]
+spec = "214"
+changed = ["tests/checks/test_v1_3_upstream_suites.py::test_upstream_class[pydantic-r-no-asyncio-loop]"]
+[claim.judge]
+"tests/upstream/pydantic.toml" = "pydantic-r's no-asyncio-loop names test_config_title_cls in place of test_string_annotation, as run 47487470930 (job 145580185577) saw the failed loop's report move; the group's passes stay 8234"
+"tests/known_gaps.toml" = "pydantic-r-no-asyncio-loop 2, 77bd930229c2 to 2, 2ab77c7b8d49: run 47487470930's members over the new nodes"
+```
+
 ## 0.1.7
 
 Moved by `release/version.py date` on 2026-12-05, before the release pull request.

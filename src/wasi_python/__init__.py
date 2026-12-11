@@ -62,7 +62,7 @@ from wasi_python.runner import (
     stats,
 )
 
-__version__ = "0.1.7"
+__version__ = "0.1.8"
 
 
 def defaults() -> Defaults:

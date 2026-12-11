@@ -69,13 +69,15 @@ wasmtime's other fixes since 50.0.0 are carried and do not reach the runner. GHS
 
 These fixes live in the engine, not in the artifact set. They are only as present as the installed wasmtime-py. When it is outside `wasmtime>=51,<52`, as after `pip install --no-deps` or with an old lock file, or its version cannot be read, the runner gives one `RuntimeWarning` per process and runs on; it does not stop. An embedder that drives the artifacts with its own wasmtime needs 51.0.0, or 50.0.3, 49.0.7, 48.0.10 or 36.0.22 on its line, to get them all.
 
-### A url fix and a calamine fix, in python.wasm
+### A url fix, a calamine fix and orjson removed, in python.wasm
 
 pydantic-core parses URLs with the Rust crate `url`, which is built into `python.wasm`. GHSA-hrj5-67jp-wqp9 (fixed in url 2.5.9) is a stack overflow in `Url::origin()` on a URL with many nested `blob:` prefixes. It did not reach wasi-python: pydantic-core parses URLs and never asks for an origin. Had it been reached, the overflow is a trap that ends the call. From 0.1.7, `python.wasm` carries url 2.5.9, which also parses a URL with many `..` segments in linear time.
 
 python-calamine, new in wasi-python 0.1.7, is built on the Rust crate calamine 0.39.0. RUSTSEC-2026-0628 (fixed in calamine 0.39.0): calamine's `.xls`, `.xlsb` and `.ods` readers could panic or allocate without bound on a crafted file. No release of wasi-python carried an affected calamine. In the guest a panic in python-calamine raises `PanicException`, and an allocation is bounded by the call's memory cap.
 
-These fixes live in the artifact set, not in the engine.
+orjson 3.13.0, carried in wasi-python 0.1.5 through 0.1.7, is affected by five unpatched vulnerabilities disclosed on 2026-12-10 with no upstream fix: CVE-2026-111182 (weak-hash key-cache collisions in `orjson.loads()` allowing parsed JSON key substitution within a call or across turns of a session), CVE-2026-111186, CVE-2026-120505 and CVE-2026-120506 (heap buffer overflows in `orjson.dumps()`, including deeply nested arrays and NumPy `float64` arrays), and CVE-2026-111189 (use-after-free read in `orjson.loads()` on a released `memoryview`). WASI's linear memory keeps the memory corruption inside the guest, away from host memory, but CVE-2026-111182 and the overflows still affect guest execution and data integrity. From 0.1.8, orjson is removed from `python.wasm`, the snapshot and `python-stdlib.zip`; use the standard library's `json` module or `pydantic_core` instead.
+
+These changes live in the artifact set, not in the engine.
 
 ### The engine refuses WebAssembly GC types
 

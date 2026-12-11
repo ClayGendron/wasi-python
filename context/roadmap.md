@@ -18,7 +18,7 @@ Noted (101's Decision 11 and the owner's choice 5): a release run is about 38 jo
 
 Reserved: 115, a closer for spec 108's two allowances (the eighteen private runner names the judge still patches, `SEAM_ALLOWED` in `tests/checks/test_rules.py`, each with the field or parameter its comment names; the six functions over 80 lines, `LONG_FUNCTIONS`): parallel-safe, `src/` and the tests that patch, one specification or two; the 0.1.0 structural review's M1 names it as that Medium's reserved specification; 178 built its first half, and 204 built the second's typed argument record in 0.1.7 (`_entry._Given`: `_checked` takes three parameters where it took 26, at 56 lines, which closes the 0.1.5 structural review's M2); the docstrings that say "as for `run`" stay, by the owner's "Keep full docstrings". What is left is the seam names and the long functions, with no release named, by the owner's "Keep 115, narrowed" (2026-12-04, `decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages").
 
-Reserved: `_call.py` splits (the 0.1.5 structural review's L10; the 0.1.7 structural review's M3): at 1,426 of 1,500 lines (95.07%) since 205, it passed the 95% this line was to come before by one line; its linker builders move into a module below it; **structural**, reviewed before it is built; in 0.1.8, before `_call.py` passes the ceiling or any change adds to it.
+Reserved: `_call.py` splits (the 0.1.5 structural review's L10; the 0.1.7 structural review's M3): at 1,426 of 1,500 lines (95.07%) since 205, it passed the 95% this line was to come before by one line; its linker builders move into a module below it; **structural**, reviewed before it is built; in 0.1.9 (0.1.8 is a security release with no `src/` change beyond `__version__`), before `_call.py` passes the ceiling or any change adds to it.
 
 Reserved: the engine warning given after the seam's import (the 0.1.7 structural review's L16): `_wasmtime_ffi.check` warns about a wasmtime-py outside its pin while `wasi_python._wasmtime_ffi` is being imported, so Python holds that module's import lock across the embedder's `warnings.showwarning`, and a hook that waits on another thread's first runner call deadlocks (the review's probe saw the other thread still blocked after 3 s). The seam keeps its verdict as an immutable constant at import, and `_engines._wasmtime()` warns after the import returns, once per process through a field on the process object; runner code, parallel-safe.
 
@@ -73,6 +73,23 @@ Reserved (the owner, 2026-10-31, with pandas 3.1.0): scikit-learn's next release
 
 Reserved: the snapshot's kept zip directory left out of the collector (212's pull request review, L7): `keep_directory` in `recipes/reactor_main.c` holds zipimport's dict of the stdlib zip past teardown, yet a bare call's teardown on the snapshot still grows by about 370 to 570 fuel an entry (212's landing notes, EXECUTED there: 1,239 entries cost +455,105 once collected and +703,265 when just made), so `TEARDOWN_FUEL["snapshot"]` in `tests/checks/test_v1_4_the_end_of_a_call.py` went from 36 M to 38 M and climbs with every package that adds members; the likely cause is that the cyclic collector still tracks the kept dict and its entries and walks them in teardown's collections. The build recipe stops the collector tracking them (untracked or frozen once kept), teardown's fuel is measured before and after, and the bound comes back down; build-class, reviewed before it is built, a judge change for the bound.
 
+## 0.1.8: remove orjson, a security release
+
+Decided by the owner on 2026-12-11 (`decisions.md`, "Remove orjson (2026-12-11)" and "0.1.8 is a security release"): cut 0.1.8 immediately with 215 alone so published binaries drop `orjson 3.13.0` (affected by five unpatched December 2026 CVEs: `CVE-2026-111182`, `CVE-2026-111186`, `CVE-2026-111189`, `CVE-2026-120505`, `CVE-2026-120506`).
+
+**Built.** 215, remove orjson: landed 2026-12-11 by pull request #147 (`07ba214`). Drops `orjson 3.13.0`, its three carried patches (carried patches 44 → 41), its eight exclusive crates, and its oracle pin; returns `zmij` from 1.0.23 to 1.0.6; retires reserved 192; puts step 52's counts before its package names (closing 210's round-3 Low 12). Zero `src/` changes beyond `__version__`.
+
+**The release.** As 0.1.7's: a fresh agent's structural review and another's security review, the preparation pull request with `bump --to 0.1.8` and `date`, the release pull request from `dev` to `main`, and the owner moves `main` and tags `v0.1.8`.
+
+**Moved to 0.1.9** (carried from 0.1.7's "Moved to 0.1.8" when 0.1.8 became a security release on 2026-12-11):
+
+- `_call.py`'s split (reserved above; the 0.1.7 structural review's M3; `_call.py` stays at 1,426 lines in 0.1.8).
+- 0.1.5's security review's L1 and L2, now also for rpds-py's maps (209's Decision 12): count `random_get` while `make_package_snapshot()` prepares its default list on a built set, and see `test_rust_reads_entropy_through_the_wrap` fail in a scratch build without the shim (the 0.1.7 security review's L1).
+- The 0.1.6 structural review's L15, not built in 0.1.7: the judge's three copies of the runner's engine configuration in `tests/harness/guest.py` and `files.py`, held only by comments (one harness helper that builds the `Config` as the runner does).
+- 211's review, round 2, L8 and L9: pin mpld3's and IPython's licence files so `LICENSES/altair.txt` quotes their holders rather than infers them, and fold `metaschemas_bsd_3_text` into `holder_text` in `scripts/assemble_artifacts.py` (no notice's bytes change).
+- Noted in 210's review, round 3, outside that change: on a pull request the gather gives each `GROWTH` row the reason of the first news file that matches, so rows showed 209's reason after 209 was accepted; the gather should prefer a news file not yet accepted.
+- For upstream, not drafted in 0.1.7: wasmtime 51 answers EINTR for a zero-size `pread` at an offset out of range, an issue to draft under `upstream/` for the owner to send.
+
 ## 0.1.7: the url fix, the runtime's carried items and office packages
 
 Decided by the owner on 2026-12-04 (`decisions.md`, "0.1.7: the url fix, the runtime's carried items and office packages"). Every specification is built by a pull request into `dev` under the nine steps of `AGENTS.md`, in this order, cut from the bottom of the packages if the release slips.
@@ -89,15 +106,7 @@ Reserved: 213 (the suites of altair, fpdf2 and holidays judged from their releas
 
 **The release.** As 0.1.6's: a fresh agent's structural review and another's security review, the preparation pull request with `bump --to 0.1.7` and `date`, the release pull request from `dev` to `main`, and the owner moves `main` and tags `v0.1.7`.
 
-**Moved to 0.1.8** (the 0.1.7 reviews, 2026-12-04 and 2026-12-05; the owner kept all four on 2026-12-05; plus 215 on 2026-12-11):
-
-- **215, remove orjson** (`decisions.md`, "Remove orjson (2026-12-11)"): drops orjson 3.13.0 from `python.wasm`, the snapshot, the stdlib zip, `MANIFEST`, the licence notices, the pins and the oracle lock in response to the five unpatched December 2026 CVEs (`CVE-2026-111182`, `CVE-2026-111186`, `CVE-2026-111189`, `CVE-2026-120505`, `CVE-2026-120506`); retires reserved 192 below; build-class, reviewed before it is built.
-- `_call.py`'s split (reserved above; the 0.1.7 structural review's M3).
-- 0.1.5's security review's L1 and L2, now also for rpds-py's maps (209's Decision 12): count `random_get` while `make_package_snapshot()` prepares its default list on a built set, and see `test_rust_reads_entropy_through_the_wrap` fail in a scratch build without the shim (the 0.1.7 security review's L1).
-- The 0.1.6 structural review's L15, not built in 0.1.7: the judge's three copies of the runner's engine configuration in `tests/harness/guest.py` and `files.py`, held only by comments (one harness helper that builds the `Config` as the runner does).
-- 211's review, round 2, L8 and L9, answered in writing for 0.1.8: pin mpld3's and IPython's licence files so `LICENSES/altair.txt` quotes their holders rather than infers them, and fold `metaschemas_bsd_3_text` into `holder_text` in `scripts/assemble_artifacts.py` (no notice's bytes change).
-- Noted in 210's review, round 3, outside that change: on a pull request the gather gives each `GROWTH` row the reason of the first news file that matches, so rows showed 209's reason after 209 was accepted; the gather should prefer a news file not yet accepted.
-- For upstream, not drafted in 0.1.7: wasmtime 51 answers EINTR for a zero-size `pread` at an offset out of range, an issue to draft under `upstream/` for the owner to send.
+**Moved to 0.1.8** (the 0.1.7 reviews, 2026-12-04 and 2026-12-05): moved on to 0.1.9 above when 0.1.8 became a security release for 215 (2026-12-11).
 
 ## 0.1.6: wasmtime 51, a security release
 
