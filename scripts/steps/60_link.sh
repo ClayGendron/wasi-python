@@ -13,7 +13,7 @@
 # checks of scripts/weak_duplicates.py: before it, no weak definition that two archives share unless
 # a review allowed it (recipes/weak-duplicates-allowed.txt), which wasm-ld would resolve without a
 # word; after it, the link map names scikit-learn's renamed random generators and none of the
-# originals. Step 52's Rust library (orjson and _rust_probe) joins the link as one archive; after
+# originals. Step 52's Rust library joins the link as one archive; after
 # the link, the map must show the math names from wasi-libc and the 128-bit helpers from
 # compiler-rt (scripts/rust_objects.py link-map), and the binary's imports must be exactly
 # recipes/guest-imports.txt (tests/harness/import_list.py).

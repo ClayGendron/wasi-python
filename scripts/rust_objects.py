@@ -12,7 +12,7 @@ which LTO never merges. Linked as it is, its weak `round`, `sqrt`, `fma` and the
 replace wasi-libc's for the whole interpreter without a word. So the new archive holds only the
 umbrella crate's object, the one LTO writes for all the Rust code, and each object found under a
 module crate's own build-script folder (`build/<crate>-<hash>/out/` or `build/<crate>/<hash>/out/`:
-the C a module compiles, orjson's yyjson). A member is matched to such an object by its bytes. Any
+the C a module compiles). A member is matched to such an object by its bytes. Any
 other member that is not `compiler_builtins`' stops the step, so nothing is dropped unnamed. The
 umbrella's object is kept as `<umbrella>.o`: cargo's name for it carries cargo's hash of the
 build, which mixes in the build host, and the archive must be the same bytes on every host. The

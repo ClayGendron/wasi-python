@@ -184,9 +184,6 @@ get https://sqlite.org/2026/sqlite-autoconf-3540100.tar.gz sqlite-autoconf-35401
 get https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz zstd-1.5.7.tar.gz
 # regex: its sdist, whose two C files are compiled and whose package goes in the zip
 get https://files.pythonhosted.org/packages/fc/f2/af1da9d3ceed77bfcdce40427d49ba0be94e4fe84245e3bfef68c10e75b6/regex-2026.9.29.tar.gz regex-2026.9.29.tar.gz
-# orjson: its sdist, whose Rust and vendored C (yyjson) step 52 compiles and whose package goes in
-# the zip
-get https://files.pythonhosted.org/packages/f2/72/380b97dc45bd162d23afe5194721ef678d9eac7cfaa549fe2873f7f0a518/orjson-3.13.0.tar.gz orjson-3.13.0.tar.gz
 # pydantic-core: its sdist, whose Rust step 52 compiles, whose package goes in the zip and whose
 # tests/ is its suite's test source
 get https://files.pythonhosted.org/packages/9c/0f/34f9ce4ba701dd0b815033ef94d99b56f66200e578ee6052aa3ac26f064e/pydantic_core-2.50.4.tar.gz pydantic_core-2.50.4.tar.gz
@@ -203,14 +200,12 @@ get https://static.crates.io/crates/aho-corasick/aho-corasick-1.1.3.crate aho-co
 get https://static.crates.io/crates/android_system_properties/android_system_properties-0.1.6.crate android_system_properties-0.1.6.crate
 get https://static.crates.io/crates/archery/archery-1.2.3.crate archery-1.2.3.crate
 get https://static.crates.io/crates/arrayvec/arrayvec-0.7.8.crate arrayvec-0.7.8.crate
-get https://static.crates.io/crates/associative-cache/associative-cache-3.0.1.crate associative-cache-3.0.1.crate
 get https://static.crates.io/crates/atoi_simd/atoi_simd-0.18.1.crate atoi_simd-0.18.1.crate
 get https://static.crates.io/crates/autocfg/autocfg-1.5.1.crate autocfg-1.5.1.crate
 get https://static.crates.io/crates/base64/base64-0.23.1.crate base64-0.23.1.crate
 get https://static.crates.io/crates/bitflags/bitflags-2.13.2.crate bitflags-2.13.2.crate
 get https://static.crates.io/crates/bitvec/bitvec-1.0.1.crate bitvec-1.0.1.crate
 get https://static.crates.io/crates/bumpalo/bumpalo-3.20.3.crate bumpalo-3.20.3.crate
-get https://static.crates.io/crates/bytecount/bytecount-0.6.9.crate bytecount-0.6.9.crate
 get https://static.crates.io/crates/byteorder/byteorder-1.5.0.crate byteorder-1.5.0.crate
 get https://static.crates.io/crates/calamine/calamine-0.39.0.crate calamine-0.39.0.crate
 get https://static.crates.io/crates/cc/cc-1.11.0.crate cc-1.11.0.crate
@@ -239,7 +234,6 @@ get https://static.crates.io/crates/futures-task/futures-task-0.3.34.crate futur
 get https://static.crates.io/crates/futures-util/futures-util-0.3.34.crate futures-util-0.3.34.crate
 get https://static.crates.io/crates/getrandom/getrandom-0.3.3.crate getrandom-0.3.3.crate
 get https://static.crates.io/crates/getrandom/getrandom-0.4.3.crate getrandom-0.4.3.crate
-get https://static.crates.io/crates/gimli/gimli-0.34.0.crate gimli-0.34.0.crate
 get https://static.crates.io/crates/hashbrown/hashbrown-0.17.1.crate hashbrown-0.17.1.crate
 get https://static.crates.io/crates/heck/heck-0.5.0.crate heck-0.5.0.crate
 get https://static.crates.io/crates/hex/hex-0.4.3.crate hex-0.4.3.crate
@@ -259,8 +253,6 @@ get https://static.crates.io/crates/idna/idna-1.1.0.crate idna-1.1.0.crate
 get https://static.crates.io/crates/idna_adapter/idna_adapter-1.2.0.crate idna_adapter-1.2.0.crate
 get https://static.crates.io/crates/indexmap/indexmap-2.14.2.crate indexmap-2.14.2.crate
 get https://static.crates.io/crates/itoa/itoa-1.0.11.crate itoa-1.0.11.crate
-get https://static.crates.io/crates/itoap/itoap-1.0.1.crate itoap-1.0.1.crate
-get https://static.crates.io/crates/jiff-core/jiff-core-0.1.1.crate jiff-core-0.1.1.crate
 get https://static.crates.io/crates/jiter/jiter-0.18.0.crate jiter-0.18.0.crate
 get https://static.crates.io/crates/js-sys/js-sys-0.3.107.crate js-sys-0.3.107.crate
 get https://static.crates.io/crates/lexical-parse-float/lexical-parse-float-1.0.6.crate lexical-parse-float-1.0.6.crate
@@ -273,7 +265,6 @@ get https://static.crates.io/crates/lru/lru-0.18.5.crate lru-0.18.5.crate
 get https://static.crates.io/crates/memchr/memchr-2.8.3.crate memchr-2.8.3.crate
 get https://static.crates.io/crates/multiversion_no_op/multiversion_no_op-1.0.0.crate multiversion_no_op-1.0.0.crate
 get https://static.crates.io/crates/nix/nix-0.31.3.crate nix-0.31.3.crate
-get https://static.crates.io/crates/no-panic/no-panic-0.1.37.crate no-panic-0.1.37.crate
 get https://static.crates.io/crates/num-bigint/num-bigint-0.4.6.crate num-bigint-0.4.6.crate
 get https://static.crates.io/crates/num-integer/num-integer-0.1.46.crate num-integer-0.1.46.crate
 get https://static.crates.io/crates/num-traits/num-traits-0.2.19.crate num-traits-0.2.19.crate
@@ -321,7 +312,6 @@ get https://static.crates.io/crates/tinystr/tinystr-0.7.6.crate tinystr-0.7.6.cr
 get https://static.crates.io/crates/triomphe/triomphe-0.1.16.crate triomphe-0.1.16.crate
 get https://static.crates.io/crates/typed-path/typed-path-0.13.0.crate typed-path-0.13.0.crate
 get https://static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate unicode-ident-1.0.27.crate
-get https://static.crates.io/crates/unwinding/unwinding-0.2.10.crate unwinding-0.2.10.crate
 get https://static.crates.io/crates/url/url-2.5.9.crate url-2.5.9.crate
 get https://static.crates.io/crates/utf16_iter/utf16_iter-1.0.5.crate utf16_iter-1.0.5.crate
 get https://static.crates.io/crates/utf8_iter/utf8_iter-1.0.4.crate utf8_iter-1.0.4.crate
@@ -344,7 +334,6 @@ get https://static.crates.io/crates/wit-bindgen-rt/wit-bindgen-rt-0.39.0.crate w
 get https://static.crates.io/crates/write16/write16-1.0.0.crate write16-1.0.0.crate
 get https://static.crates.io/crates/writeable/writeable-0.5.5.crate writeable-0.5.5.crate
 get https://static.crates.io/crates/wyz/wyz-0.5.1.crate wyz-0.5.1.crate
-get https://static.crates.io/crates/xxhash-rust/xxhash-rust-0.8.19.crate xxhash-rust-0.8.19.crate
 get https://static.crates.io/crates/yoke/yoke-0.7.4.crate yoke-0.7.4.crate
 get https://static.crates.io/crates/yoke-derive/yoke-derive-0.7.4.crate yoke-derive-0.7.4.crate
 get https://static.crates.io/crates/zerocopy/zerocopy-0.8.25.crate zerocopy-0.8.25.crate
@@ -355,7 +344,7 @@ get https://static.crates.io/crates/zerovec/zerovec-0.10.4.crate zerovec-0.10.4.
 get https://static.crates.io/crates/zerovec-derive/zerovec-derive-0.10.3.crate zerovec-derive-0.10.3.crate
 get https://static.crates.io/crates/zip/zip-9.2.2.crate zip-9.2.2.crate
 get https://static.crates.io/crates/zlib-rs/zlib-rs-0.6.8.crate zlib-rs-0.6.8.crate
-get https://static.crates.io/crates/zmij/zmij-1.0.23.crate zmij-1.0.23.crate
+get https://static.crates.io/crates/zmij/zmij-1.0.6.crate zmij-1.0.6.crate
 get https://static.crates.io/crates/zopfli/zopfli-0.8.4.crate zopfli-0.8.4.crate
 # matplotlib: the five C libraries at matplotlib 3.11.2's own wrap versions, which give
 # native pixel parity; qhull and SheenBidi saved under names that are their top folders (the

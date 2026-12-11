@@ -130,9 +130,7 @@ done
 [ -d "$B/sklearn-install/sklearn" ] || die "build/sklearn-install/sklearn is missing: run step 58"
 [ -d "$B/statsmodels-install/statsmodels" ] || die "build/statsmodels-install/statsmodels is missing: run step 59"
 [ -d "$B/cairocffi-1.7.1/cairocffi" ] || die "build/cairocffi-1.7.1 is missing: run step 56"
-# orjson's Python package, as its wheel lays it out: its compiled module is in the binary (step 52)
-[ -f "$B/orjson-3.13.0/pysrc/orjson/__init__.py" ] || die "build/orjson-3.13.0 is missing: run step 52"
-# pydantic-core's Python package, as its wheel lays it out: its compiled module is in the binary too
+# pydantic-core's Python package, as its wheel lays it out: its compiled module is in the binary (step 52)
 [ -f "$B/pydantic_core-2.50.4/python/pydantic_core/__init__.py" ] || die "build/pydantic_core-2.50.4 is missing: run step 52"
 # rpds-py's PKG-INFO, from the tree step 52 unpacked; its compiled module is in the binary too
 [ -f "$B/rpds_py-2026.9.1/PKG-INFO" ] || die "build/rpds_py-2026.9.1 is missing: run step 52"
@@ -240,7 +238,6 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --tree "$B/scipy-install" \
   --tree "$B/sklearn-install" \
   --tree "$B/statsmodels-install" \
-  --tree "$B/orjson-3.13.0/pysrc" \
   --tree "$B/pydantic_core-2.50.4/python" \
   --tree "$B/python_calamine-0.10.0/python" \
   --wheel "$(pinned python_dateutil-2.9.0.post0-py2.py3-none-any.whl)" \
@@ -334,7 +331,6 @@ PYTHONHASHSEED=0 "$HOSTPY" "$HERE/scripts/make_stdlib_zip.py" \
   --metadata "$B/branca-0.8.2/PKG-INFO=branca" \
   --metadata "$B/holidays-0.109/PKG-INFO=holidays" \
   --entry-points "$B/holidays-0.109/PKG-INFO" "$B/holidays-0.109/holidays.egg-info/entry_points.txt" \
-  --metadata "$B/orjson-3.13.0/PKG-INFO=orjson" \
   --metadata "$B/pydantic_core-2.50.4/PKG-INFO=pydantic_core" \
   --metadata "$B/rpds_py-2026.9.1/PKG-INFO=rpds" \
   --metadata "$B/fpdf2-2.9.0/PKG-INFO=fpdf" \

@@ -5,8 +5,8 @@
 //! - `panic(message)` panics inside a PyO3 function. PyO3 catches the unwind at its boundary and
 //!   raises `pyo3_runtime.PanicException`, so the run goes on. Built with panics that abort, it
 //!   ends the run instead.
-//! - `panic_in_c(message)` panics inside a plain C entry point, the way orjson's functions are
-//!   written. Nothing can catch an unwind there, so it ends the run under either strategy.
+//! - `panic_in_c(message)` panics inside a plain C entry point. Nothing can catch an unwind there,
+//!   so it ends the run under either strategy.
 //! - `hashed(keys)` returns the keys in the order a `std::collections::HashMap` holds them. Two
 //!   images prepared alike give the same order only if the map's random keys were drawn from the
 //!   entropy the preparation pins.

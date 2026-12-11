@@ -220,13 +220,11 @@ LICENCE_COMPONENTS = (
     "folium",
     "branca",
     "xyzservices",
-    # orjson with yyjson and its linked crates, MPL-2.0's source paragraph first; Rust's standard
-    # library with its own crates; PyO3, linked through the build's probe module
-    "orjson",
+    # Rust's standard library with its own crates; PyO3 with libc, once_cell and pyo3-ffi;
+    # pydantic-core with each crate it links beyond PyO3's and the standard library's; pydantic
+    # and the two packages beside it, each its wheel's licence
     "rust",
     "pyo3",
-    # pydantic-core with each crate it links beyond orjson's and PyO3's; pydantic and the two
-    # packages beside it, each its wheel's licence
     "pydantic-core",
     "annotated-types",
     "typing-inspection",
@@ -348,7 +346,6 @@ PACKAGES = (
     "folium",
     "branca",
     "xyzservices",
-    "orjson",
     "rust-std",
     "pyo3",
     "pydantic-core",
@@ -810,12 +807,9 @@ def manifest_recipe_errors(m: Manifest, tree: dict[str, str]) -> list[str]:
 # otherwise. zstd is BSD-3-Clause or GPLv2 at the user's choice, and its tarball lists COPYING
 # (GPLv2) before LICENSE (BSD-3-Clause). The set takes BSD-3-Clause and does not ship GPLv2's
 # text, which would suggest the set is under GPLv2.
-# orjson's sdist offers LICENSE-MPL-2.0 for its own code and the MIT side of LICENSE-APACHE or
-# LICENSE-MIT for the rest; Rust's standard library and PyO3 are MIT or Apache-2.0, and the set
-# takes MIT (constitution 4.12).
+# Rust's standard library and PyO3 are MIT or Apache-2.0, and the set takes MIT (constitution 4.12).
 TOP_LICENCE = {
     "zstd": "LICENSE",
-    "orjson": "LICENSE-MPL-2.0",
     "rust": "LICENSE-MIT",
     "pyo3": "LICENSE-MIT",
 }
@@ -857,7 +851,6 @@ MORE_LICENCE = {
     "libxslt": "Copyright",
     "qhull": "COPYING.txt",
     "libjpeg-turbo": "README.ijg",
-    "orjson": "LICENSE-MIT",
     "rust": "COPYRIGHT",
 }
 # A notice a component's file must hold that ships in another component's pinned archive, named
