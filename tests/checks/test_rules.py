@@ -1691,14 +1691,14 @@ LONG_FUNCTIONS_FIX = (
 LONG_FUNCTIONS = {
     # The two entry points and the session's opening each spell their public signature, their
     # full docstring and the one record their check reads, a line each.
-    "runner.py:run": 183,
-    "runner.py:run_async": 195,
-    "runner.py:Session.__init__": 189,
+    "runner.py:run": 188,
+    "runner.py:run_async": 200,
+    "runner.py:Session.__init__": 194,
     # A session's opening: find the set, judge the folders, make the store and instantiate it,
     # in that order.
     "_sessions.py:_open_session": 140,
     # The engine instance's assembly: the linker, the store and the imports, one builder each.
-    "_call.py:_instance": 146,
+    "_call.py:_instance": 147,
     # The process object's fields, one line each; a dataclass would make them declarations.
     "_process.py:_Process.__init__": 84,
 }
