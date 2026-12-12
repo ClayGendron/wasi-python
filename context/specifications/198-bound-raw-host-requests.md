@@ -1,6 +1,6 @@
 # 198: Bound raw host requests
 
-- **Status:** built on `spec/198-bound-raw-host-requests` from `dev` at `a85cac7f`.
+- **Status:** built on `spec/198-bound-raw-host-requests` from `dev` at `9822cde`.
 - **Date:** 2026-11-17
 - **Owner:** Clay Gendron
 - **Kind:** parallel-safe runner change and judge change. The door keeps its existing import, arguments, and return codes. No new platform branch, module-level mutable, test seam, or private wasmtime API.
@@ -34,7 +34,7 @@ The Python runner, its API reference, user documentation and checks. Existing to
 
 ## Landing notes
 
-- The [independent review](../reviews/198-bound-raw-host-requests-pr-2026-11-17.md) reads the [initial run](https://github.com/ClayGendron/wasi-python/actions/runs/44235027050) and the [feedback run](https://github.com/ClayGendron/wasi-python/actions/runs/44318019012) on PR #126. On `29981e7f`, all eleven Windows judges passed and the gather recorded zero goal failures.
+- The [independent review](../reviews/198-bound-raw-host-requests-pr-2026-12-12.md) reads [release run 48920244099](https://github.com/ClayGendron/wasi-python/actions/runs/48920244099) on PR #126 (`40c19b7`). All eleven Windows shards and all 32 Linux shards passed; gather job `150463676547` recorded 1,310 goal passes, zero failures and 4,831 unit passes.
 - Both new unit checks failed against the original door and defaults, then passed with the bound. The existing tool-door tests, public API checks, recorded function lengths and news-file checks passed (58 tests in all).
 - With the 0.1.5 wheel's artifacts on Linux, a 3-byte cap refused a 4-byte request, then delivered a 3-byte request in the same guest. This passed through `run`, `run_async`, `Session.run` and `Session.run_async`.
 
