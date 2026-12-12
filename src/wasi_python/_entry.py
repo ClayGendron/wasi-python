@@ -281,6 +281,7 @@ class _Given:
     tools: Iterable[Tool | Callable[..., Any]] | None
     gate: Callable[[ToolCall], Any] | None
     max_tool_calls: int | None
+    max_host_request_bytes: int | None
     max_tool_request_bytes: int | None
     max_open_files: int | None
     on_output: Callable[[OutputChunk], object] | None
@@ -334,6 +335,7 @@ def _checked(given: _Given, limits: Defaults, *, asynchronous: bool = False) -> 
         gate=tool_args.gate,
         tool_calls=tool_args.tool_calls,
         tool_request_bytes=tool_args.tool_request_bytes,
+        host_request_bytes=_raw_request_limit(given.host, given.max_host_request_bytes, limits),
         root=places.root,
         grants=places.grants,
         mounts=places.mounts,
@@ -344,6 +346,16 @@ def _checked(given: _Given, limits: Defaults, *, asynchronous: bool = False) -> 
         binary=binary,
         start=start,
         results=_results._check_results(given.results, given.figures, given.host, inputs.argv),
+    )
+
+
+def _raw_request_limit(host: Any, value: Any, limits: Defaults) -> int | None:
+    if host is None:
+        if value is not _UNSET:
+            raise TypeError("max_host_request_bytes= requires host=")
+        return None
+    return _limits._integer_limit(
+        "max_host_request_bytes", limits.host_request_bytes if value is _UNSET else value
     )
 
 
@@ -382,13 +394,13 @@ def _check_tools(
             )
         if max_tool_calls is not _UNSET:
             raise TypeError(
-                "max_tool_calls= without tools= limits nothing: the raw door has no limit; "
+                "max_tool_calls= without tools= limits nothing: the raw door has no frame count; "
                 "pass tools="
             )
         if max_tool_request_bytes is not _UNSET:
             raise TypeError(
-                "max_tool_request_bytes= without tools= limits nothing: the raw door has no "
-                "limit; pass tools="
+                "max_tool_request_bytes= without tools= limits nothing; pass tools= or use "
+                "max_host_request_bytes= with host="
             )
         return _ToolArgs(None, None, None, None)
     if host is not None:
