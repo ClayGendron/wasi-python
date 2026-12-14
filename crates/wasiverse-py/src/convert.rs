@@ -142,6 +142,18 @@ pub fn parse_mounts(obj: &Bound<'_, PyAny>) -> PyResult<Vec<MountSpec>> {
                     backend: MountBackend::Inline(mem.into_arc()),
                 });
             }
+            "zip" => {
+                let host_zip: String = req_str(d, "host_zip_path")?;
+                let bytes = std::fs::read(&host_zip)
+                    .map_err(|e| PyOSError::new_err(format!("{host_zip}: {e}")))?;
+                let zfs =
+                    ZipFs::from_bytes(bytes).map_err(|e| PyValueError::new_err(e.to_string()))?;
+                out.push(MountSpec {
+                    guest_path: guest,
+                    writable: false,
+                    backend: MountBackend::Inline(zfs.into_arc()),
+                });
+            }
             "zip_inner" => {
                 let host_zip: String = req_str(d, "host_zip_path")?;
                 let member: String = req_str(d, "inner_member")?;

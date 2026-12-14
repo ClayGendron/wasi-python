@@ -64,6 +64,10 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.13.5"
+          checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
+          enable-cache: false
       - name: Install Python dev tooling
         run: uv sync --group dev
       - name: Python lint and format checks
@@ -108,12 +112,13 @@ jobs:
           key: wasiverse-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             wasiverse-cargo-${{ runner.os }}-
-      - name: Clippy and workspace tests
+      - name: Clippy, packaging, and workspace tests
         shell: bash
         run: |
           set -euo pipefail
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
+          cargo package -p wasiverse-manifest --locked
       - name: Embedder single-engine integration check
         shell: bash
         run: |
@@ -177,13 +182,20 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.13.5"
+          checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
+          enable-cache: false
       - name: Build cp311-abi3 wheel and verify Python package
         shell: bash
         run: |
           set -euo pipefail
           uv sync --group dev
+          uv venv build/maturin-venv
+          uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
           cargo clippy -p wasiverse-py --all-targets -- -D warnings
-          uvx maturin build --release -m crates/wasiverse-py/Cargo.toml -o build/wheels
+          mkdir -p build/wheels
+          (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
           uv run --no-sync ruff check python/ tests_wasiverse/
           uv run --no-sync ruff format --check python/ tests_wasiverse/
@@ -202,7 +214,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Verify Node/Bun binding when present
+      - name: Verify Node/Bun binding
         shell: bash
         run: |
           set -euo pipefail
@@ -217,7 +229,15 @@ jobs:
             exit 1
           fi
           cargo build --manifest-path crates/wasiverse-node/Cargo.toml --release
+          cp crates/wasiverse-node/target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
+          mkdir -p build/bun
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+            "https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-linux-x64.zip" \
+            -o build/bun/bun-linux-x64.zip
+          printf '%s  build/bun/bun-linux-x64.zip\n' "ceb1bd3472a08bcdc8d954820243a329d80b8a0c02f57cbefd9111092d8d3ddd" | sha256sum -c -
+          unzip -q -o build/bun/bun-linux-x64.zip -d build/bun
           node --test crates/wasiverse-node/test/node_bun.test.mjs
+          ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/node_bun.test.mjs
 
   conformance:
     name: Cross-host conformance
@@ -232,7 +252,11 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
-      - name: Run cross-host conformance suite when present
+        with:
+          version: "0.13.5"
+          checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
+          enable-cache: false
+      - name: Build Python wheel, Node addon, install pinned Bun, and run cross-host conformance suite
         shell: bash
         run: |
           set -euo pipefail
@@ -241,6 +265,19 @@ jobs:
             exit 0
           fi
           uv sync --group dev
+          uv venv build/maturin-venv
+          uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
+          mkdir -p build/wheels build/bun
+          (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
+          uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
+          cargo build --manifest-path crates/wasiverse-node/Cargo.toml --release
+          cp crates/wasiverse-node/target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+            "https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-linux-x64.zip" \
+            -o build/bun/bun-linux-x64.zip
+          printf '%s  build/bun/bun-linux-x64.zip\n' "ceb1bd3472a08bcdc8d954820243a329d80b8a0c02f57cbefd9111092d8d3ddd" | sha256sum -c -
+          unzip -q -o build/bun/bun-linux-x64.zip -d build/bun
+          export PATH="$PWD/build/bun/bun-linux-x64:$PATH"
           uv run --no-sync ruff check conformance/
           uv run --no-sync ruff format --check conformance/
           uv run --no-sync python conformance/run_conformance.py

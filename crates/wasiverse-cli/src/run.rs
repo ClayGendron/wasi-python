@@ -9,7 +9,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use wasiverse_core::SandboxEngine;
-use wasiverse_core::artifacts::ArtifactStore;
+use wasiverse_core::artifacts::{ArtifactStore, VerifiedFile};
 use wasiverse_core::config::{
     Defaults, Entrypoint, HostGrant, OutputConfig, PoolConfig, RunConfig,
 };
@@ -17,8 +17,9 @@ use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_core::platform::default_artifacts_dir;
 use wasiverse_core::process::process;
 use wasiverse_core::step::{HostReply, HostRequest, RunOutput};
-use wasiverse_manifest::ExecModel;
+use wasiverse_manifest::{ExecModel, ProgramEntry};
 use wasiverse_wasi_p1::determinism::{ClockMode, DeterminismConfig, RandomMode};
+use wasiverse_wasi_p1::{MemFs, MountBackend, MountSpec, ZipFs};
 
 struct RunOpts {
     program: Option<String>,
@@ -421,7 +422,7 @@ fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &st
             return 1;
         }
     };
-    let pre = match engine.prepare_module(&module, false) {
+    let pre = match engine.prepare_module(&module, entry.has_host_door) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("error: preparing module failed: {e}");
@@ -438,7 +439,16 @@ fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &st
         }
     };
     let ep = select_entrypoint(entry.exec_model, &guest.role);
-    let mut cfg = build_run_config(opts, format!("/usr/local/bin/{}.wasm", entry.name), ep);
+    let argv0 = if entry.name == "python" {
+        "/usr/local/bin/python.wasm".to_string()
+    } else {
+        program_name.to_string()
+    };
+    let mut cfg = build_run_config(opts, argv0, ep);
+    if let Err(e) = attach_program_stdlib(&entry, &verified, &opts.grants, &mut cfg) {
+        eprintln!("error: mounting stdlib for '{}': {e}", entry.name);
+        return 1;
+    }
     cfg.mounts.extend(grant_mounts);
     match engine.run_sync(pre, cfg, default_host_reply) {
         Ok(out) => emit_run_output(opts, &entry.name, out),
@@ -447,6 +457,104 @@ fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &st
             1
         }
     }
+}
+
+fn grant_overlaps_mount(grants: &[HostGrant], mount: &str) -> bool {
+    let prefix = format!("{mount}/");
+    grants.iter().any(|g| {
+        if g.guest_path == "/" {
+            return false;
+        }
+        g.guest_path == mount
+            || g.guest_path.starts_with(&prefix)
+            || mount.starts_with(&format!("{}/", g.guest_path))
+    })
+}
+
+fn attach_program_stdlib(
+    entry: &ProgramEntry,
+    verified: &[VerifiedFile],
+    grants: &[HostGrant],
+    cfg: &mut RunConfig,
+) -> Result<(), String> {
+    let Some(stdlib) = verified.iter().find(|f| f.role == "stdlib") else {
+        return Ok(());
+    };
+    match entry.name.as_str() {
+        "python" => {
+            if let Some(bad) = grants.iter().find(|g| {
+                g.guest_path == "/usr/local/lib" || g.guest_path.starts_with("/usr/local/lib/")
+            }) {
+                return Err(format!(
+                    "guest path '{}' is reserved for the Python runtime (/usr/local/lib)",
+                    bad.guest_path
+                ));
+            }
+            let mut parts = entry.version.split('.');
+            let ver_tag = match (parts.next(), parts.next()) {
+                (Some(maj), Some(min)) => format!("{maj}{min}"),
+                _ => "315".to_string(),
+            };
+            let zip_name = format!("python{ver_tag}.zip");
+            let lib_fs = MemFs::new(false, 256 * 1024 * 1024);
+            lib_fs
+                .add_readonly_host_file(&zip_name, stdlib.path.clone())
+                .map_err(|e| e.to_string())?;
+            let has_tmp_overlap = grant_overlaps_mount(grants, "/tmp");
+            let guest_home = if has_tmp_overlap {
+                "/tmp"
+            } else {
+                let ro_home = MemFs::new(false, 0);
+                cfg.mounts.push(MountSpec {
+                    guest_path: "/tmp/.home-wasiverse".to_string(),
+                    writable: false,
+                    backend: MountBackend::Inline(ro_home.into_arc()),
+                });
+                "/tmp/.home-wasiverse"
+            };
+            cfg.mounts.push(MountSpec {
+                guest_path: "/usr/local/lib".to_string(),
+                writable: false,
+                backend: MountBackend::Inline(lib_fs.into_arc()),
+            });
+            if let Ok(mpl_fs) = ZipFs::from_inner_member(&stdlib.path, "matplotlib/mpl-data.zip") {
+                cfg.mounts.push(MountSpec {
+                    guest_path: format!("/usr/local/lib/{zip_name}/matplotlib/mpl-data"),
+                    writable: false,
+                    backend: MountBackend::Inline(mpl_fs.into_arc()),
+                });
+            }
+            cfg.env
+                .entry("HOME".to_string())
+                .or_insert_with(|| guest_home.to_string());
+            cfg.env
+                .entry("TMPDIR".to_string())
+                .or_insert_with(|| "/tmp".to_string());
+            cfg.env.entry("PYTHONTZPATH".to_string()).or_default();
+        }
+        "perl" => {
+            if !grant_overlaps_mount(grants, "/usr/local") {
+                let zip_bytes = std::fs::read(&stdlib.path).map_err(|e| e.to_string())?;
+                let perl_fs = ZipFs::from_bytes(zip_bytes).map_err(|e| e.message)?;
+                cfg.mounts.push(MountSpec {
+                    guest_path: "/usr/local".to_string(),
+                    writable: false,
+                    backend: MountBackend::Inline(perl_fs.into_arc()),
+                });
+            }
+            if !grant_overlaps_mount(grants, "/dev") {
+                let dev_fs = MemFs::new(false, 1024);
+                dev_fs.add_file_bytes("null", Vec::new());
+                cfg.mounts.push(MountSpec {
+                    guest_path: "/dev".to_string(),
+                    writable: false,
+                    backend: MountBackend::Inline(dev_fs.into_arc()),
+                });
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn select_entrypoint(exec_model: ExecModel, guest_role: &str) -> Entrypoint {

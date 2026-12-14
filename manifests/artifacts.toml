@@ -1,5 +1,5 @@
 schema_version = 1
-release_tag = "v0.1.0"
+release_tag = "wasiverse-v0.1.0"
 wasmtime_version = "51.0"
 base_url = "https://github.com/ClayGendron/wasi-python/releases/download"
 
@@ -35,7 +35,7 @@ role = "stdlib"
 local_path = "python/python-stdlib.zip"
 asset_name = "python-stdlib.zip"
 sha256 = "f194b4185e2d29deb1fcc7d079087f0f350a7bca9349c8ef29a8b89d964f4cdb"
-size_bytes = 77965180
+size_bytes = 78545909
 
 [[programs]]
 name = "js"
@@ -47,7 +47,7 @@ exec_model = "command"
 has_host_door = true
 supports_sessions = false
 supports_snapshots = false
-release_tag = "v0.1.0"
+release_tag = "wasiverse-v0.1.0"
 description = "JavaScript and TypeScript runtime built on QuickJS-ng 0.18.0, OXC 0.162 transpiler, SQLite 3.54.1, and curated Web/Node/Bun APIs."
 
 [[programs.files]]
@@ -76,7 +76,7 @@ exec_model = "reactor"
 has_host_door = true
 supports_sessions = false
 supports_snapshots = false
-release_tag = "v0.1.0"
+release_tag = "wasiverse-v0.1.0"
 description = "Perl 5.42.3 with core XS modules, Cpanel::JSON::XS, Text::CSV_XS, MIME::Base64, pure-Perl CPAN, and Host::Door bridge."
 
 [[programs.files]]
@@ -121,7 +121,7 @@ exec_model = "command"
 has_host_door = false
 supports_sessions = false
 supports_snapshots = false
-release_tag = "v0.1.0"
+release_tag = "wasiverse-v0.1.0"
 description = "JSON, YAML, TOML, XML, CSV, TSV, CBOR, and raw stream processor powered by jaq 3.2.0."
 
 [[programs.files]]
@@ -154,7 +154,7 @@ exec_model = "command"
 has_host_door = false
 supports_sessions = false
 supports_snapshots = false
-release_tag = "v0.1.0"
+release_tag = "wasiverse-v0.1.0"
 description = "POSIX AWK with UTF-8 and RFC-4180 CSV support built from onetrueawk 20261106."
 
 [[programs.files]]
@@ -183,7 +183,7 @@ exec_model = "command"
 has_host_door = false
 supports_sessions = false
 supports_snapshots = false
-release_tag = "v0.1.0"
+release_tag = "wasiverse-v0.1.0"
 description = "Pure-Rust 16-command multicall binary for POSIX text and file utilities."
 
 [[programs.files]]
@@ -212,7 +212,7 @@ exec_model = "command"
 has_host_door = false
 supports_sessions = false
 supports_snapshots = false
-release_tag = "v0.1.0"
+release_tag = "wasiverse-v0.1.0"
 description = "SQLite 3.54.1 CLI shell compiled with unix-none locking, FTS5, JSON1, RTree, and math functions."
 
 [[programs.files]]
@@ -241,7 +241,7 @@ exec_model = "command"
 has_host_door = false
 supports_sessions = false
 supports_snapshots = false
-release_tag = "v0.1.0"
+release_tag = "wasiverse-v0.1.0"
 description = "Single-threaded WASI ripgrep 16.0.0 for fast gitignore-aware text search."
 
 [[programs.files]]
@@ -274,7 +274,7 @@ exec_model = "command"
 has_host_door = false
 supports_sessions = false
 supports_snapshots = false
-release_tag = "v0.1.0"
+release_tag = "wasiverse-v0.1.0"
 description = "FreeBSD 14.2.0 sed with GNU optional-argument in-place editing and sandboxed command refusals."
 
 [[programs.files]]

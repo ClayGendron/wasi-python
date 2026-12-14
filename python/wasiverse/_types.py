@@ -268,7 +268,7 @@ class OutputFeed:
 class Display:
     """One rich value or `display()` output captured from a guest when `results=True`."""
 
-    __hash__ = None  # type: ignore[assignment]
+    __hash__ = None  # type: ignore[assignment]  # unhashable dataclass with Mapping field
 
     data: Mapping[str, str | bytes]
     truncated: tuple[str, ...] = ()

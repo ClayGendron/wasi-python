@@ -364,7 +364,8 @@ fn handle_fd_fdstat_get<T: WasiHostAccess>(
                 fd_flags,
             },
         ) => (
-            FileType::CharacterDevice,
+            // Captured memory/pipe stdio streams are non-TTY pipes (matching wasmtime-wasi).
+            FileType::Unknown,
             *fd_flags,
             *rights_base,
             *rights_inheriting,
@@ -554,7 +555,7 @@ async fn fetch_fd_stat<T: WasiHostAccess>(
         StatTarget::Stdio => Ok(Ok(FileStat {
             dev: 0,
             ino: 0,
-            file_type: FileType::CharacterDevice,
+            file_type: FileType::Unknown,
             nlink: 1,
             size: 0,
             atim_ns: 0,

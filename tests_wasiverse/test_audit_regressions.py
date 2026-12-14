@@ -1,0 +1,171 @@
+"""Regression checks for default disk caching, embedded catalog resolution, and >1 GiB memory."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+import wasiverse
+from wasiverse import _artifacts, _native
+from wasiverse._process import process
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+GUESTS_DIR = REPO_ROOT / "build" / "guests"
+
+
+def _minimal_wasm_with_initial_pages(pages: int) -> bytes:
+    """Encode a minimal valid WASI command module requesting `pages` initial 64 KiB memory pages."""
+
+    def uleb(n: int) -> bytes:
+        out = bytearray()
+        while True:
+            byte = n & 0x7F
+            n >>= 7
+            if n:
+                out.append(byte | 0x80)
+            else:
+                out.append(byte)
+                return bytes(out)
+
+    def section(sec_id: int, payload: bytes) -> bytes:
+        return bytes([sec_id]) + uleb(len(payload)) + payload
+
+    # Type section: () -> ()
+    type_sec = section(1, bytes([1, 0x60, 0x00, 0x00]))
+    # Function section: 1 function of type 0
+    func_sec = section(3, bytes([1, 0]))
+    # Memory section: 1 memory with min=pages (no max)
+    mem_sec = section(5, bytes([1, 0x00]) + uleb(pages))
+    # Export section: export "memory" (mem 0) and "_start" (func 0)
+    exp_mem = bytes([6]) + b"memory" + bytes([0x02, 0x00])
+    exp_start = bytes([6]) + b"_start" + bytes([0x00, 0x00])
+    export_sec = section(7, bytes([2]) + exp_mem + exp_start)
+    # Code section: 1 empty body (0 locals, end)
+    code_sec = section(10, bytes([1, 2, 0x00, 0x0B]))
+    return b"\x00asm\x01\x00\x00\x00" + type_sec + func_sec + mem_sec + export_sec + code_sec
+
+
+def test_default_disk_cache_enabled_when_env_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When WASIVERSE_CACHE and WASI_PYTHON_CACHE are unset, NativeEngine uses default_cache_dir."""
+    monkeypatch.delenv("WASIVERSE_CACHE", raising=False)
+    monkeypatch.delenv("WASI_PYTHON_CACHE", raising=False)
+    explicit_dir, disable_cache = _artifacts.resolve_cache_dir(None)
+    assert explicit_dir is None
+    assert disable_cache is False
+
+    eng = _native.NativeEngine(cache_dir=explicit_dir, disable_cache=disable_cache)
+    resolved = eng.cache_dir()
+    assert resolved is not None and len(resolved) > 0
+
+    disabled = _native.NativeEngine(cache_dir=None, disable_cache=True)
+    assert disabled.cache_dir() is None
+
+
+def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tamper(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Non-Python catalog programs resolve from embedded manifest, aliases, and pinned SHA-256."""
+    awk_src = GUESTS_DIR / "awk.wasm"
+    utils_src = GUESTS_DIR / "wasiverse-utils.wasm"
+    js_src = GUESTS_DIR / "js.wasm"
+    if not (awk_src.is_file() and utils_src.is_file() and js_src.is_file()):
+        pytest.skip("built guest binaries not present under build/guests/")
+
+    # Stage an ArtifactStore layout (<root>/wasiverse-v0.1.0/<local_path>) with zero repo fallback.
+    store_root = tmp_path / "store"
+    for rel, src in (
+        ("wasiverse-v0.1.0/awk/awk.wasm", awk_src),
+        ("wasiverse-v0.1.0/utils/wasiverse-utils.wasm", utils_src),
+        ("wasiverse-v0.1.0/js/js.wasm", js_src),
+    ):
+        dest = store_root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+
+    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store_root))
+    monkeypatch.setattr(_artifacts, "_REPO_ROOT", None)
+
+    assert _artifacts.canonical_program_name("python3") == "python"
+    assert _artifacts.canonical_program_name("node") == "js"
+    assert _artifacts.canonical_program_name("jaq") == "jq"
+    assert _artifacts.canonical_program_name("diff") == "utils"
+
+    # Run canonical name ("awk"), multicall alias ("base64" -> utils), and host-door ("node").
+    r_awk = wasiverse.run(["BEGIN { print 6 * 7 }"], program="awk")
+    assert r_awk.exit_code == 0 and r_awk.stdout == b"42\n"
+
+    r_b64 = wasiverse.run([], program="base64", stdin=b"hello")
+    assert r_b64.exit_code == 0 and r_b64.stdout.strip() == b"aGVsbG8="
+
+    r_node = wasiverse.run(["-e", "console.log(21 * 2)"], program="node")
+    assert r_node.exit_code == 0 and r_node.stdout.strip() == b"42"
+
+    # Tampering a staged guest binary must fail pinned SHA-256 verification cleanly.
+    tampered_awk = store_root / "wasiverse-v0.1.0/awk/awk.wasm"
+    data = bytearray(tampered_awk.read_bytes())
+    data[-1] ^= 0xFF
+    tampered_awk.write_bytes(bytes(data))
+    process()._pre_modules.clear()
+    with pytest.raises(wasiverse.ArtifactsMissing):
+        wasiverse.run(["BEGIN { print 1 }"], program="awk")
+
+
+def test_perl_program_mounts_stdlib_and_runs_from_catalog(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Running program='perl' uses perl-reactor.wasm and verifies + mounts perl-lib.zip."""
+    perl_rx = GUESTS_DIR / "perl-reactor.wasm"
+    perl_lib = GUESTS_DIR / "perl-lib.zip"
+    if not (perl_rx.is_file() and perl_lib.is_file()):
+        pytest.skip("built perl guest artifacts not present under build/guests/")
+
+    store_root = tmp_path / "perl-store"
+    for rel, src in (
+        ("wasiverse-v0.1.0/perl/perl-reactor.wasm", perl_rx),
+        ("wasiverse-v0.1.0/perl/perl-lib.zip", perl_lib),
+    ):
+        dest = store_root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+
+    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store_root))
+    monkeypatch.setattr(_artifacts, "_REPO_ROOT", None)
+
+    r = wasiverse.run(["-e", "use Cpanel::JSON::XS; print encode_json([6*7]);"], program="perl")
+    assert r.exit_code == 0 and not r.trapped and r.stdout == b"[42]"
+
+
+def test_run_wasm_above_one_gib_routes_to_on_demand_engine() -> None:
+    """Explicit memory_bytes between 1 GiB and 4 GiB (or None) bypasses the 1 GiB pooling cap."""
+    # 16385 pages = 1,073,807,360 bytes (just above the 1 GiB pooling ceiling of 16384 pages).
+    wasm_above_1gib = _minimal_wasm_with_initial_pages(16385)
+
+    r_2gib = wasiverse.run_wasm(wasm_above_1gib, memory_bytes=2 * 1024**3)
+    assert r_2gib.exit_code == 0 and r_2gib.trapped is None
+
+    r_uncapped = wasiverse.run_wasm(wasm_above_1gib, memory_bytes=None)
+    assert r_uncapped.exit_code == 0 and r_uncapped.trapped is None
+
+
+def test_python_artifact_dir_discovers_artifact_store_layout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """artifact_dir() and artifacts() discover <store>/<python_tag>/python layouts."""
+    store = tmp_path / "store"
+    py_dir = store / "v0.1.8" / "python"
+    py_dir.mkdir(parents=True)
+    (py_dir / "MANIFEST").write_text("python 3.15.2\n", encoding="utf-8")
+
+    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store))
+    monkeypatch.delenv("WASI_PYTHON_ARTIFACTS", raising=False)
+    monkeypatch.setattr(_artifacts, "_REPO_ROOT", None)
+    monkeypatch.setattr(_artifacts, "_CHECKOUT_ARTIFACT_DIR", None)
+    assert _artifacts.artifact_dir() == py_dir.resolve()
+    assert wasiverse.artifacts().manifest == (py_dir / "MANIFEST").resolve()
+
+    # Unset env vars must still fall back to default_artifacts_dir()/<python_tag>/python.
+    monkeypatch.delenv("WASIVERSE_ARTIFACTS", raising=False)
+    monkeypatch.setattr(_artifacts, "_default_store_dir", lambda: store.resolve())
+    assert _artifacts.artifact_dir() == py_dir.resolve()
+    assert wasiverse.artifacts().manifest == (py_dir / "MANIFEST").resolve()

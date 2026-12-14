@@ -11,7 +11,7 @@ use std::io::Read;
 use thiserror::Error;
 
 /// Raw TOML text of the built-in catalog manifest embedded at compile time.
-pub const EMBEDDED_MANIFEST_TOML: &str = include_str!("../../../manifests/artifacts.toml");
+pub const EMBEDDED_MANIFEST_TOML: &str = include_str!("../artifacts.toml");
 
 /// Errors returned while parsing or querying a catalog manifest.
 #[derive(Debug, Error)]
@@ -479,5 +479,46 @@ sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         let parsed = CatalogManifest::from_toml_str(custom).unwrap();
         let entry = parsed.resolve_program("ordered").unwrap();
         assert_eq!(entry.primary_guest_file().unwrap().role, "snapshot");
+    }
+
+    #[test]
+    fn workspace_manifest_matches_crate_embedded_manifest() {
+        let ws = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("manifests")
+            .join("artifacts.toml");
+        if ws.is_file() {
+            let ws_text =
+                std::fs::read_to_string(&ws).expect("read workspace manifests/artifacts.toml");
+            assert_eq!(
+                ws_text, EMBEDDED_MANIFEST_TOML,
+                "crates/wasiverse-manifest/artifacts.toml is out of sync with manifests/artifacts.toml"
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_manifest_release_tags_and_asset_urls_align() {
+        let m = CatalogManifest::embedded().expect("embedded manifest must parse");
+        assert_eq!(m.release_tag, "wasiverse-v0.1.0");
+        for prog in &m.programs {
+            let guest = prog.primary_guest_file().expect("primary guest file");
+            let url = m.asset_url(prog, guest, None);
+            if prog.name == "python" {
+                assert_eq!(prog.release_tag.as_deref(), Some("v0.1.8"));
+                assert!(
+                    url.contains("/releases/download/v0.1.8/"),
+                    "unexpected python asset URL: {url}"
+                );
+            } else {
+                assert_eq!(prog.release_tag.as_deref(), Some("wasiverse-v0.1.0"));
+                assert!(
+                    url.contains("/releases/download/wasiverse-v0.1.0/"),
+                    "unexpected {} asset URL: {url}",
+                    prog.name
+                );
+            }
+        }
     }
 }

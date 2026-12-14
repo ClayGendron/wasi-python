@@ -61,18 +61,49 @@ def resolve_cache_dir(cache_dir: str | os.PathLike[str] | None | bool) -> tuple[
     return None, False
 
 
+def _python_release_tag() -> str | None:
+    default_tag, index, _ = _catalog_index()
+    entry = index.get("python")
+    if entry is None:
+        return default_tag or None
+    return str(entry.get("release_tag") or default_tag) or None
+
+
+def _find_python_set_dir(base: Path | None, python_tag: str | None) -> Path | None:
+    if base is None:
+        return None
+    candidates: list[Path] = [base]
+    if python_tag:
+        candidates.append(base / python_tag / "python")
+    candidates.append(base / "python")
+    for cand in candidates:
+        if (cand / "MANIFEST").is_file():
+            return cand
+    return None
+
+
 def artifact_dir() -> Path:
     """Return the directory holding the Python runtime artifact set."""
+    python_tag = _python_release_tag()
     env = os.environ.get(_WASIVERSE_ARTIFACTS_ENV) or os.environ.get(_LEGACY_ARTIFACTS_ENV)
     if env:
-        return Path(env).resolve()
-    for d in (_CHECKOUT_ARTIFACT_DIR, _PACKAGE_ARTIFACT_DIR):
-        if d is not None and (d / "MANIFEST").is_file():
-            return d
+        base = Path(env).resolve()
+        return _find_python_set_dir(base, python_tag) or base
+    default_store = _default_store_dir()
+    for d in (default_store, _CHECKOUT_ARTIFACT_DIR, _PACKAGE_ARTIFACT_DIR):
+        found = _find_python_set_dir(d, python_tag)
+        if found is not None:
+            return found
     raise ArtifactsMissing(
         f"no runtime artifacts found: ${_WASIVERSE_ARTIFACTS_ENV} and ${_LEGACY_ARTIFACTS_ENV} "
-        f"are unset, and neither {_CHECKOUT_ARTIFACT_DIR} nor {_PACKAGE_ARTIFACT_DIR} has MANIFEST"
+        f"are unset, and none of {default_store}, {_CHECKOUT_ARTIFACT_DIR}, or "
+        f"{_PACKAGE_ARTIFACT_DIR} has MANIFEST"
     )
+
+
+def _default_store_dir() -> Path | None:
+    raw = process().load_native().native_default_artifacts_dir()
+    return Path(raw).resolve() if raw else None
 
 
 def best_effort_artifact_dirs() -> list[str]:
@@ -84,7 +115,8 @@ def best_effort_artifact_dirs() -> list[str]:
             p = str(Path(raw).resolve())
             if p not in out:
                 out.append(p)
-    for d in (_CHECKOUT_ARTIFACT_DIR, _PACKAGE_ARTIFACT_DIR):
+    default_store = _default_store_dir()
+    for d in (default_store, _CHECKOUT_ARTIFACT_DIR, _PACKAGE_ARTIFACT_DIR):
         if d is not None:
             p = str(d)
             if p not in out:
@@ -203,73 +235,168 @@ def _found_and_checked(snapshot: bool) -> tuple[Artifacts, _Checked]:
 class _ProgramSpec(NamedTuple):
     name: str
     wasm_path: Path
-    expected_sha256: str | None
+    expected_sha256: str
     entrypoint: str
     allow_host_door: bool
     guest_argv0: str
+    stdlib_path: Path | None
 
 
-def _catalog_programs() -> dict[str, dict[str, object]]:
-    if _REPO_ROOT is None:
-        return {}
-    manifest_path = _REPO_ROOT / "manifests" / "artifacts.toml"
-    if not manifest_path.is_file():
-        return {}
-    data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    guests = data.get("guests", {})
-    return guests if isinstance(guests, dict) else {}
+def _catalog_index() -> tuple[str, dict[str, dict[str, object]], list[str]]:
+    raw = tomllib.loads(process().load_native().native_catalog_manifest_toml())
+    default_tag = str(raw.get("release_tag", ""))
+    index: dict[str, dict[str, object]] = {}
+    canonical_names: list[str] = []
+    programs = raw.get("programs", [])
+    if isinstance(programs, list):
+        for item in programs:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            canonical_names.append(name)
+            index[name] = item
+            aliases = item.get("aliases", [])
+            if isinstance(aliases, list):
+                for alias in aliases:
+                    if isinstance(alias, str) and alias:
+                        index[alias] = item
+    return default_tag, index, sorted(canonical_names)
+
+
+def canonical_program_name(program: str) -> str:
+    """Resolve a catalog program name or alias to its canonical manifest name."""
+    _, index, canonical_names = _catalog_index()
+    entry = index.get(program)
+    if entry is None:
+        known = ", ".join(canonical_names)
+        raise ValueError(f"unknown program {program!r}; known programs: {known}")
+    return str(entry["name"])
+
+
+def _program_search_roots() -> list[Path]:
+    roots: list[Path] = []
+    env = os.environ.get(_WASIVERSE_ARTIFACTS_ENV)
+    if env:
+        roots.append(Path(env).resolve())
+    default_store = _default_store_dir()
+    if default_store is not None and default_store not in roots:
+        roots.append(default_store)
+    if _REPO_ROOT is not None:
+        for rel in (Path("build") / "guests", Path("build") / "artifacts"):
+            cand = _REPO_ROOT / rel
+            if cand not in roots:
+                roots.append(cand)
+    return roots
+
+
+def _locate_catalog_file(local_path: str, release_tag: str) -> Path | None:
+    rel = Path(local_path)
+    for root in _program_search_roots():
+        for cand in (root / release_tag / rel, root / rel, root / rel.name):
+            if cand.is_file():
+                return cand
+    return None
+
+
+def _ordered_guest_files(entry: dict[str, object]) -> list[dict[str, object]]:
+    files = entry.get("files", [])
+    if not isinstance(files, list):
+        return []
+    exec_model = str(entry.get("exec_model", "command"))
+    priority = (
+        ("snapshot", "reactor", "plain", "wasm")
+        if exec_model == "reactor"
+        else ("snapshot", "plain", "reactor", "wasm")
+    )
+    ordered: list[dict[str, object]] = []
+    for role in priority:
+        for item in files:
+            if isinstance(item, dict) and item.get("role") == role:
+                ordered.append(item)
+    return ordered
+
+
+def _resolve_verified_stdlib(entry: dict[str, object], release_tag: str) -> Path | None:
+    files = entry.get("files", [])
+    if not isinstance(files, list):
+        return None
+    stdlib_file = next(
+        (f for f in files if isinstance(f, dict) and f.get("role") == "stdlib"),
+        None,
+    )
+    if stdlib_file is None:
+        return None
+    local_path = str(stdlib_file["local_path"])
+    want_sha = str(stdlib_file["sha256"]).lower()
+    found = _locate_catalog_file(local_path, release_tag)
+    if found is None:
+        prog = str(entry["name"])
+        raise ArtifactsMissing(
+            f"program {prog!r} stdlib ({Path(local_path).name}) not found; install it with "
+            f"`wasiverse download --programs {prog}` or set ${_WASIVERSE_ARTIFACTS_ENV}"
+        )
+    try:
+        got_sha = _digest(found)
+    except OSError as exc:
+        raise ArtifactsMissing(f"{found} cannot be read ({exc})") from None
+    if got_sha != want_sha:
+        raise ArtifactsMissing(
+            f"{found} failed SHA-256 verification "
+            f"(got {got_sha[:16]}..., expected {want_sha[:16]}...)"
+        )
+    return found
 
 
 def _resolve_non_python_program(program: str) -> _ProgramSpec:
-    """Resolve a non-Python program from `$WASIVERSE_ARTIFACTS` or checkout `build/guests/`."""
-    catalog = _catalog_programs()
-    entry = catalog.get(program)
-    if entry is None and program not in (
-        "awk",
-        "sed",
-        "utils",
-        "sqlite3",
-        "rg",
-        "jq",
-        "perl",
-        "js",
-    ):
-        known = ", ".join(sorted({"python", *catalog.keys()}))
+    """Resolve a non-Python catalog program or alias via the embedded manifest and verify pins."""
+    default_tag, index, canonical_names = _catalog_index()
+    entry = index.get(program)
+    if entry is None:
+        known = ", ".join(canonical_names)
         raise ValueError(f"unknown program {program!r}; known programs: {known}")
-    candidates: list[Path] = []
-    env = os.environ.get(_WASIVERSE_ARTIFACTS_ENV)
-    if env:
-        base = Path(env).resolve()
-        candidates.extend([base / f"{program}.wasm", base / program / f"{program}.wasm"])
-    if _REPO_ROOT is not None:
-        candidates.extend(
-            [
-                _REPO_ROOT / "build" / "guests" / program / f"{program}.wasm",
-                _REPO_ROOT / "build" / "guests" / f"{program}.wasm",
-                _REPO_ROOT / "build" / "artifacts" / f"{program}.wasm",
-            ]
+    canonical = str(entry["name"])
+    release_tag = str(entry.get("release_tag") or default_tag)
+    guest_files = _ordered_guest_files(entry)
+    chosen_file: dict[str, object] | None = None
+    wasm_path: Path | None = None
+    for candidate in guest_files:
+        path = _locate_catalog_file(str(candidate["local_path"]), release_tag)
+        if path is not None:
+            chosen_file = candidate
+            wasm_path = path
+            break
+    if chosen_file is None or wasm_path is None:
+        want_name = (
+            Path(str(guest_files[0]["local_path"])).name if guest_files else f"{canonical}.wasm"
         )
-    wasm_path = next((p for p in candidates if p.is_file()), None)
-    if wasm_path is None:
         raise ArtifactsMissing(
-            f"program {program!r} binary ({program}.wasm) not found; install it with "
-            f"`wasiverse download {program}` or set ${_WASIVERSE_ARTIFACTS_ENV}"
+            f"program {canonical!r} binary ({want_name}) not found; install it with "
+            f"`wasiverse download --programs {canonical}` or set ${_WASIVERSE_ARTIFACTS_ENV}"
         )
-    allow_door = program in ("perl", "js")
-    entrypoint = "command"
-    expected_sha: str | None = None
-    if isinstance(entry, dict):
-        raw_door = entry.get("host_door")
-        if isinstance(raw_door, bool):
-            allow_door = raw_door
-        raw_ep = entry.get("entrypoint")
-        if isinstance(raw_ep, str) and raw_ep in ("command", "reactor"):
-            entrypoint = raw_ep
+    expected_sha = str(chosen_file["sha256"]).lower()
+    try:
+        got_sha = _digest(wasm_path)
+    except OSError as exc:
+        raise ArtifactsMissing(f"{wasm_path} cannot be read ({exc})") from None
+    if got_sha != expected_sha:
+        raise ArtifactsMissing(
+            f"{wasm_path} failed SHA-256 verification "
+            f"(got {got_sha[:16]}..., expected {expected_sha[:16]}...)"
+        )
+    exec_model = str(entry.get("exec_model", "command"))
+    role = str(chosen_file.get("role", "plain"))
+    entrypoint = (
+        "reactor" if exec_model == "reactor" and role in ("snapshot", "reactor") else "command"
+    )
+    stdlib_path = _resolve_verified_stdlib(entry, release_tag)
     return _ProgramSpec(
-        name=program,
+        name=canonical,
         wasm_path=wasm_path,
         expected_sha256=expected_sha,
         entrypoint=entrypoint,
-        allow_host_door=allow_door,
-        guest_argv0=f"/usr/local/bin/{program}.wasm",
+        allow_host_door=bool(entry.get("has_host_door", False)),
+        guest_argv0=program,
+        stdlib_path=stdlib_path,
     )

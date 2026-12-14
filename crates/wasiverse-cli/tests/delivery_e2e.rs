@@ -773,3 +773,346 @@ fn unattested_manifest_rejects_default_cache_aliases_and_missing_sidecar_fails_v
     assert_eq!(rep["ok"], false);
     assert!(rep["cache"]["missing_sidecar"].as_u64().unwrap() >= 1);
 }
+
+#[test]
+fn run_catalog_program_allows_host_door_and_returns_no_host() {
+    // Module importing canonical wasiverse_host::call and calling it once; writes "nohost\n"
+    // if call() returns DOOR_NO_HOST (-1), else exits 9.
+    let wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+      (import "wasiverse_host" "call" (func $door_call (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 64) "nohost\n")
+      (func (export "host_alloc") (param $n i32) (result i32)
+        (i32.const 256)
+      )
+      (func (export "_start")
+        (local $rc i32)
+        (local.set $rc (call $door_call (i32.const 64) (i32.const 2) (i32.const 128) (i32.const 132)))
+        (if (i32.ne (local.get $rc) (i32.const -1))
+          (then (call $proc_exit (i32.const 9)))
+        )
+        (i32.store (i32.const 0) (i32.const 64))
+        (i32.store (i32.const 4) (i32.const 7))
+        (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 16)))
+      )
+    )
+    "#;
+    let wasm = wat::parse_str(wat).expect("valid door WAT");
+    let sha = wasiverse_manifest::sha256_hex(&wasm);
+    let tmp = TempDir::new().unwrap();
+    let store_dir = tmp.path().join("store");
+    let guest_dir = store_dir.join("wasiverse-v0.1.0-test").join("doorprog");
+    std::fs::create_dir_all(&guest_dir).unwrap();
+    std::fs::write(guest_dir.join("doorprog.wasm"), &wasm).unwrap();
+
+    let manifest_path = tmp.path().join("manifest.toml");
+    let manifest = format!(
+        r#"
+schema_version = 1
+release_tag = "wasiverse-v0.1.0-test"
+wasmtime_version = "51.0"
+base_url = "https://example.invalid"
+
+[[programs]]
+name = "doorprog"
+aliases = ["dp"]
+tier = 1
+version = "0.1.0"
+licence = "Apache-2.0"
+exec_model = "command"
+has_host_door = true
+supports_sessions = false
+supports_snapshots = false
+release_tag = "wasiverse-v0.1.0-test"
+description = "door-capable catalog test guest"
+
+[[programs.files]]
+role = "plain"
+local_path = "doorprog/doorprog.wasm"
+asset_name = "doorprog.wasm"
+sha256 = "{sha}"
+size_bytes = {len}
+"#,
+        len = wasm.len()
+    );
+    std::fs::write(&manifest_path, manifest).unwrap();
+
+    let cache_dir = tmp.path().join("cache");
+    let out = Command::new(cli_bin())
+        .args([
+            "run",
+            "--program",
+            "dp",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--dir",
+            store_dir.to_str().unwrap(),
+            "--cache-dir",
+            cache_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "has_host_door catalog program must run cleanly via CLI: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"nohost\n");
+}
+
+#[test]
+fn cli_stdlib_mounts_enforce_readonly_defaults_and_avoid_grant_collisions() {
+    // Guest enumerates preopens 3..15, attempts to open "probe.txt" for write under each preopen,
+    // and prints one line "<preopen_path>:<open_errno>\n" per preopen.
+    let wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "fd_prestat_get" (func $prestat_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_prestat_dir_name" (func $prestat_name (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 512) "probe.txt")
+      (data (i32.const 528) ":OK\n")
+      (data (i32.const 536) ":RO\n")
+      (func (export "_start")
+        (local $fd i32)
+        (local $namelen i32)
+        (local $open_rc i32)
+        (local $out_fd i32)
+        (local.set $fd (i32.const 3))
+        (block $done
+          (loop $next
+            (br_if $done (i32.ge_u (local.get $fd) (i32.const 16)))
+            (br_if $done (i32.ne (call $prestat_get (local.get $fd) (i32.const 64)) (i32.const 0)))
+            (local.set $namelen (i32.load (i32.const 68)))
+            (drop (call $prestat_name (local.get $fd) (i32.const 128) (local.get $namelen)))
+            ;; write preopen path
+            (i32.store (i32.const 0) (i32.const 128))
+            (i32.store (i32.const 4) (local.get $namelen))
+            (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 16)))
+            ;; try creating probe.txt with O_CREAT (1) and FD_WRITE right (64)
+            (local.set $open_rc
+              (call $path_open
+                (local.get $fd)
+                (i32.const 0)
+                (i32.const 512)
+                (i32.const 9)
+                (i32.const 1)
+                (i64.const 64)
+                (i64.const 64)
+                (i32.const 0)
+                (i32.const 32)))
+            (if (i32.eq (local.get $open_rc) (i32.const 0))
+              (then
+                (local.set $out_fd (i32.load (i32.const 32)))
+                (drop (call $fd_close (local.get $out_fd)))
+                (i32.store (i32.const 0) (i32.const 528))
+                (i32.store (i32.const 4) (i32.const 4))
+                (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 16)))
+              )
+              (else
+                (i32.store (i32.const 0) (i32.const 536))
+                (i32.store (i32.const 4) (i32.const 4))
+                (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 16)))
+              )
+            )
+            (local.set $fd (i32.add (local.get $fd) (i32.const 1)))
+            (br $next)
+          )
+        )
+      )
+    )
+    "#;
+    let wasm = wat::parse_str(wat).expect("valid preopen probe WAT");
+    let wasm_sha = wasiverse_manifest::sha256_hex(&wasm);
+    // Minimal valid empty ZIP archive (End of Central Directory record, 22 bytes).
+    let empty_zip: [u8; 22] = [
+        0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let zip_sha = wasiverse_manifest::sha256_hex(&empty_zip);
+
+    let tmp = TempDir::new().unwrap();
+    let store_dir = tmp.path().join("store");
+    let py_dir = store_dir.join("v-test").join("python");
+    let pl_dir = store_dir.join("v-test").join("perl");
+    std::fs::create_dir_all(&py_dir).unwrap();
+    std::fs::create_dir_all(&pl_dir).unwrap();
+    std::fs::write(py_dir.join("python.wasm"), &wasm).unwrap();
+    std::fs::write(py_dir.join("python-stdlib.zip"), empty_zip).unwrap();
+    std::fs::write(pl_dir.join("perl.wasm"), &wasm).unwrap();
+    std::fs::write(pl_dir.join("perl-lib.zip"), empty_zip).unwrap();
+
+    let manifest_path = tmp.path().join("manifest.toml");
+    let manifest = format!(
+        r#"
+schema_version = 1
+release_tag = "v-test"
+wasmtime_version = "51.0"
+base_url = "https://example.invalid"
+
+[[programs]]
+name = "python"
+tier = 1
+version = "3.15.2"
+licence = "PSF-2.0"
+exec_model = "command"
+has_host_door = false
+description = "python stdlib mount safety test"
+
+[[programs.files]]
+role = "plain"
+local_path = "python/python.wasm"
+asset_name = "python.wasm"
+sha256 = "{wasm_sha}"
+size_bytes = {wasm_len}
+
+[[programs.files]]
+role = "stdlib"
+local_path = "python/python-stdlib.zip"
+asset_name = "python-stdlib.zip"
+sha256 = "{zip_sha}"
+size_bytes = 22
+
+[[programs]]
+name = "perl"
+tier = 2
+version = "5.42.3"
+licence = "Apache-2.0"
+exec_model = "command"
+has_host_door = false
+description = "perl stdlib mount override test"
+
+[[programs.files]]
+role = "plain"
+local_path = "perl/perl.wasm"
+asset_name = "perl.wasm"
+sha256 = "{wasm_sha}"
+size_bytes = {wasm_len}
+
+[[programs.files]]
+role = "stdlib"
+local_path = "perl/perl-lib.zip"
+asset_name = "perl-lib.zip"
+sha256 = "{zip_sha}"
+size_bytes = 22
+"#,
+        wasm_len = wasm.len()
+    );
+    std::fs::write(&manifest_path, manifest).unwrap();
+    let cache_dir = tmp.path().join("cache");
+    let grant_host = tmp.path().join("hostgrant");
+    std::fs::create_dir_all(&grant_host).unwrap();
+
+    // 1) python with ZERO grants must have ZERO writable preopens and NO /tmp mount.
+    let r_ro = Command::new(cli_bin())
+        .args([
+            "run",
+            "--program",
+            "python",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--dir",
+            store_dir.to_str().unwrap(),
+            "--cache-dir",
+            cache_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r_ro.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&r_ro.stderr)
+    );
+    let out_ro = String::from_utf8_lossy(&r_ro.stdout);
+    assert!(
+        !out_ro.contains(":OK"),
+        "zero-grant python run had writable preopen:\n{out_ro}"
+    );
+    assert!(
+        !out_ro.lines().any(|l| l.starts_with("/tmp:")),
+        "zero-grant python run must not mount /tmp:\n{out_ro}"
+    );
+
+    // 2) python with --grant-rw <host>:/tmp must succeed without Exist collision and allow writing /tmp.
+    let tmp_grant = format!("{}:/tmp", grant_host.display());
+    let r_tmp = Command::new(cli_bin())
+        .args([
+            "run",
+            "--program",
+            "python",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--dir",
+            store_dir.to_str().unwrap(),
+            "--cache-dir",
+            cache_dir.to_str().unwrap(),
+            "--grant-rw",
+            &tmp_grant,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r_tmp.status.success(),
+        "grant-rw /tmp failed: stderr={}",
+        String::from_utf8_lossy(&r_tmp.stderr)
+    );
+    let out_tmp = String::from_utf8_lossy(&r_tmp.stdout);
+    assert!(out_tmp.contains("/tmp:OK"), "expected /tmp:OK:\n{out_tmp}");
+    assert!(grant_host.join("probe.txt").is_file());
+
+    // 3) python with --grant <host>:/usr/local/lib must be cleanly refused (reserved runtime path).
+    let lib_grant = format!("{}:/usr/local/lib", grant_host.display());
+    let r_lib = Command::new(cli_bin())
+        .args([
+            "run",
+            "--program",
+            "python",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--dir",
+            store_dir.to_str().unwrap(),
+            "--cache-dir",
+            cache_dir.to_str().unwrap(),
+            "--grant",
+            &lib_grant,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(r_lib.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&r_lib.stderr).contains("/usr/local/lib"),
+        "expected /usr/local/lib refusal: {}",
+        String::from_utf8_lossy(&r_lib.stderr)
+    );
+
+    // 4) perl with --grant <host>:/dev and --grant <host>:/usr/local must succeed without Exist collision.
+    let dev_grant = format!("{}:/dev", grant_host.display());
+    let usr_grant = format!("{}:/usr/local", grant_host.display());
+    let r_perl = Command::new(cli_bin())
+        .args([
+            "run",
+            "--program",
+            "perl",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--dir",
+            store_dir.to_str().unwrap(),
+            "--cache-dir",
+            cache_dir.to_str().unwrap(),
+            "--grant",
+            &dev_grant,
+            "--grant",
+            &usr_grant,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        r_perl.status.success(),
+        "perl override grants failed: stderr={}",
+        String::from_utf8_lossy(&r_perl.stderr)
+    );
+}

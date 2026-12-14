@@ -595,6 +595,7 @@ def _prepare_filesystem_layout(
     python_version_tag: str | None,
     memory_bytes: int | None,
     fixed_home: str | None = None,
+    perl_stdlib_zip: Path | None = None,
 ) -> tuple[
     list[tuple[str, str, bool]],
     list[dict[str, Any]],
@@ -631,6 +632,26 @@ def _prepare_filesystem_layout(
                 "optional": True,
             }
         )
+    if perl_stdlib_zip is not None:
+        occupied = {g.guest for g in grants} | {m.guest for m in mounts}
+        if "/usr/local" not in occupied:
+            inline_mounts.append(
+                {
+                    "kind": "zip",
+                    "guest": "/usr/local",
+                    "host_zip_path": str(perl_stdlib_zip),
+                }
+            )
+        if "/dev" not in occupied:
+            inline_mounts.append(
+                {
+                    "kind": "mem",
+                    "guest": "/dev",
+                    "writable": False,
+                    "max_bytes": 1024,
+                    "files": [("null", b"")],
+                }
+            )
     staging_limit = (
         MAX_MEMORY_BYTES if memory_bytes is None else min(memory_bytes, MAX_MEMORY_BYTES)
     )
@@ -914,6 +935,7 @@ class _RunTarget:
     image_sha: str | None
     artifact_dirs: list[str]
     inject_python_env: bool = True
+    perl_stdlib_zip: Path | None = None
 
 
 def _resolve_python_target(
@@ -991,9 +1013,13 @@ def _resolve_run_target(
     cache_path, disable_cache = _artifacts.resolve_cache_dir(cache_dir)
     canon_nans = determinism.canonicalize_nans if determinism is not None else False
     engine = process().run_engine(
-        cache_dir=cache_path, disable_cache=disable_cache, canonicalize_nans=canon_nans
+        cache_dir=cache_path,
+        disable_cache=disable_cache,
+        canonicalize_nans=canon_nans,
+        memory_bytes=memory_bytes,
     )
-    if program == "python":
+    canonical = _artifacts.canonical_program_name(program)
+    if canonical == "python":
         return _resolve_python_target(
             engine=engine,
             argv=argv,
@@ -1013,6 +1039,10 @@ def _resolve_run_target(
         expected_sha256=spec.expected_sha256,
         allow_host_door=spec.allow_host_door,
     )
+    raw_dirs = [str(spec.wasm_path.parent)]
+    if spec.stdlib_path is not None:
+        raw_dirs.append(str(spec.stdlib_path.parent))
+    art_dirs = list(dict.fromkeys([*raw_dirs, *_artifacts.best_effort_artifact_dirs()]))
     return _RunTarget(
         engine=engine,
         pre=pre,
@@ -1022,8 +1052,9 @@ def _resolve_run_target(
         ver_tag=None,
         native_snap=None,
         image_sha=None,
-        artifact_dirs=[str(spec.wasm_path.parent)],
+        artifact_dirs=art_dirs,
         inject_python_env=False,
+        perl_stdlib_zip=spec.stdlib_path if spec.name == "perl" else None,
     )
 
 
@@ -1089,9 +1120,12 @@ def _validate_and_prepare_run(
     program = p["program"]
     if not isinstance(program, str) or not program:
         raise TypeError("program must be a non-empty str")
+    is_python = program in ("python", "python3")
     checked_root = _check_root(p["root"])
-    checked_grants = _check_grants(p["grants"])
-    checked_mounts = _check_mounts(p["mounts"], checked_grants, checked_root)
+    checked_grants = _check_grants(p["grants"], reserve_stdlib=is_python)
+    checked_mounts = _check_mounts(
+        p["mounts"], checked_grants, checked_root, reserve_stdlib=is_python
+    )
     checked_import_path = _check_import_path(p["import_path"], checked_grants, checked_mounts)
     checked_env = _check_env(p["env"])
     checked_stdin = _check_stdin(p["stdin"])
@@ -1125,6 +1159,7 @@ def _validate_and_prepare_run(
         python_version_tag=target.ver_tag,
         memory_bytes=cl.memory_bytes,
         fixed_home=fixed_home,
+        perl_stdlib_zip=target.perl_stdlib_zip,
     )
     return _start_prepared_run(
         target=target,

@@ -2396,3 +2396,39 @@ fn fuel_remaining_hook_records_fuel_before_host_yield() {
         }
     }
 }
+
+#[test]
+fn stdio_fds_report_unknown_filetype_not_tty() {
+    let wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "fd_fdstat_get" (func $fd_fdstat_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_filestat_get" (func $fd_filestat_get (param i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        ;; Pre-fill buffers with 0xff to ensure zero bytes are actually written.
+        (memory.fill (i32.const 0) (i32.const 255) (i32.const 512))
+        (i32.store (i32.const 400) (call $fd_fdstat_get (i32.const 0) (i32.const 0)))
+        (i32.store (i32.const 404) (call $fd_fdstat_get (i32.const 1) (i32.const 32)))
+        (i32.store (i32.const 408) (call $fd_fdstat_get (i32.const 2) (i32.const 64)))
+        (i32.store (i32.const 412) (call $fd_filestat_get (i32.const 0) (i32.const 128)))
+        (i32.store (i32.const 416) (call $fd_filestat_get (i32.const 1) (i32.const 200)))
+        (i32.store (i32.const 420) (call $fd_filestat_get (i32.const 2) (i32.const 272)))
+      )
+    )
+    "#;
+    let (res, _wasi, mem) =
+        run_wat_with_host(wat, WasiConfig::default(), |_| panic!("no host calls"));
+    res.expect("_start should succeed");
+    for rc_off in [400usize, 404, 408, 412, 416, 420] {
+        let rc = i32::from_le_bytes(mem[rc_off..rc_off + 4].try_into().unwrap());
+        assert_eq!(rc, 0, "syscall at {rc_off} must return Success");
+    }
+    // fd_fdstat_get filetype byte at offset 0 for fds 0, 1, 2 -> FileType::Unknown (0)
+    assert_eq!(mem[0], 0);
+    assert_eq!(mem[32], 0);
+    assert_eq!(mem[64], 0);
+    // fd_filestat_get filetype byte at offset +16 for fds 0, 1, 2 -> FileType::Unknown (0)
+    assert_eq!(mem[128 + 16], 0);
+    assert_eq!(mem[200 + 16], 0);
+    assert_eq!(mem[272 + 16], 0);
+}

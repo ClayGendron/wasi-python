@@ -65,14 +65,15 @@ impl NativeEngine {
         pool.total_core_instances = max_instances.max(1);
         pool.max_memory_size = max_memory_bytes;
         pool.canonicalize_nans = canonicalize_nans;
+        let default_cache = CacheConfig::default();
         let cache = CacheConfig {
             dir: if disable_cache {
                 None
             } else {
-                cache_dir.map(PathBuf::from)
+                cache_dir.map(PathBuf::from).or(default_cache.dir)
             },
             allow_system_cache: !disable_cache,
-            ..CacheConfig::default()
+            ..default_cache
         };
         let engine = SandboxEngine::new(pool, cache).map_err(core_err_to_py)?;
         Ok(Self {

@@ -74,6 +74,18 @@ fn native_set_warning_callback(callback: Option<Py<PyAny>>) {
     }
 }
 
+/// Return the compiled-in catalog manifest TOML embedded in `wasiverse-manifest`.
+#[pyfunction]
+fn native_catalog_manifest_toml() -> &'static str {
+    wasiverse_manifest::EMBEDDED_MANIFEST_TOML
+}
+
+/// Return the host-platform default persistent artifacts directory, if computable.
+#[pyfunction]
+fn native_default_artifacts_dir() -> Option<String> {
+    wasiverse_core::platform::default_artifacts_dir().map(|p| p.to_string_lossy().into_owned())
+}
+
 /// Reset process-wide observability counters (for test isolation only).
 #[pyfunction]
 fn native_reset_stats_for_test() {
@@ -106,6 +118,8 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_stats, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_tool_threads_delta, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_warning_callback, m)?)?;
+    m.add_function(wrap_pyfunction!(native_catalog_manifest_toml, m)?)?;
+    m.add_function(wrap_pyfunction!(native_default_artifacts_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_reset_stats_for_test, m)?)?;
     Ok(())
 }

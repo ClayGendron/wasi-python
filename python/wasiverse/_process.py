@@ -120,8 +120,15 @@ class _Process:
         cache_dir: str | None,
         disable_cache: bool,
         canonicalize_nans: bool = False,
+        memory_bytes: int | None = DEFAULT_MEMORY_BYTES,
     ) -> _native.NativeEngine:
-        """Return a pooled `NativeEngine` for one-shot calls matching the cache/NaN key."""
+        """Return a pooled `NativeEngine` for <= 1 GiB runs, or on-demand above 1 GiB / uncapped."""
+        if memory_bytes is None or memory_bytes > DEFAULT_MEMORY_BYTES:
+            return self.session_engine(
+                cache_dir=cache_dir,
+                disable_cache=disable_cache,
+                canonicalize_nans=canonicalize_nans,
+            )
         native = self.load_native()
         key = (cache_dir, disable_cache, canonicalize_nans)
         with self.lock:

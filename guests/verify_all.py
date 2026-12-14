@@ -310,6 +310,10 @@ def verify_sqlite3() -> dict[str, Any]:
         )
         assert r3.exit_code != 0 and not r3.trapped
 
+    # Captured stdio is non-TTY: no interactive prompt even without -batch
+    r_nb = wasiverse.run_wasm(wasm, argv=["sqlite3", ":memory:", "SELECT 6 * 7;"])
+    assert r_nb.exit_code == 0 and r_nb.stdout == b"42\n", (r_nb.exit_code, r_nb.stdout)
+
     slice_passed = oracles.verify_sqlite3_sql_and_refusals(wasm)
     fuel = _assert_replay(wasm, ["sqlite3", "-batch", ":memory:", "SELECT hex(randomblob(8));"])
     return _artifact_record(
@@ -354,6 +358,10 @@ def verify_rg() -> dict[str, Any]:
 
 def verify_jq() -> dict[str, Any]:
     wasm = (OUT_DIR / "jq.wasm").read_bytes()
+    # Captured stdio is non-TTY: clean output with zero ANSI codes even without NO_COLOR
+    r_plain = wasiverse.run_wasm(wasm, argv=["jq", "-c", ".a + 1"], stdin=b'{"a":41}\n')
+    assert r_plain.exit_code == 0 and r_plain.stdout == b"42\n" and b"\x1b[" not in r_plain.stdout
+
     env = {"NO_COLOR": "1"}
     r_yaml = wasiverse.run_wasm(
         wasm, argv=["jq", "--from", "yaml", "-c", ".a.b"], stdin=b"a:\n  b: 42\n", env=env

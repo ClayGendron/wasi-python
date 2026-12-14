@@ -1,0 +1,27 @@
+{
+  "name": "@wasiverse/native-linux-x86_64",
+  "version": "0.1.0",
+  "description": "Prebuilt native wasiverse addon for Linux x86_64 (glibc)",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ClayGendron/wasi-python.git",
+    "directory": "crates/wasiverse-node/npm/linux-x86_64"
+  },
+  "main": "wasiverse.node",
+  "files": [
+    "wasiverse.node"
+  ],
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

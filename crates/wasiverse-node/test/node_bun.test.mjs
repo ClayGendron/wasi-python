@@ -74,6 +74,26 @@ testCase("cjs_esm_and_dts_export_parity", async () => {
   }
   const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../package.json"), "utf8"));
   assert.deepEqual(pkg.dependencies || {}, {}, "package.json must have zero runtime dependencies");
+  const expectedRepoUrl = "https://github.com/ClayGendron/wasi-python.git";
+  assert.equal(pkg.repository?.type, "git");
+  assert.equal(pkg.repository?.url, expectedRepoUrl);
+  assert.ok(!pkg.files.includes("wasiverse.node"), "root package must not bundle a single-platform .node binary");
+  const npmRoot = path.resolve(__dirname, "../npm");
+  const platDirs = fs.readdirSync(npmRoot).sort();
+  const discovered = {};
+  for (const plat of platDirs) {
+    const platPkg = JSON.parse(fs.readFileSync(path.join(npmRoot, plat, "package.json"), "utf8"));
+    assert.equal(platPkg.name, `@wasiverse/native-${plat}`);
+    assert.equal(platPkg.version, pkg.version);
+    assert.equal(platPkg.repository?.type, "git");
+    assert.equal(platPkg.repository?.url, expectedRepoUrl);
+    assert.equal(platPkg.main, "wasiverse.node");
+    assert.deepEqual(platPkg.files, ["wasiverse.node"]);
+    assert.ok(Array.isArray(platPkg.os) && platPkg.os.length === 1);
+    assert.ok(Array.isArray(platPkg.cpu) && platPkg.cpu.length === 1);
+    discovered[platPkg.name] = platPkg.version;
+  }
+  assert.deepEqual(pkg.optionalDependencies, discovered);
 });
 
 testCase("twelve_concurrent_suspended_calls_complete_without_libuv_deadlock", async () => {
@@ -444,15 +464,16 @@ testCase("typed_error_codes_step_machine_dispose_and_engine_close", async () => 
 
   // StepMachine exposes [Symbol.dispose] and normalizes concurrent stepAsync to ERR_WASIVERSE_CONCURRENT_STEP.
   const spinWasm = loadWasm("spin_infinite");
-  const { machine } = engine.startWasm(spinWasm, { fuelSlice: 1_000_000 });
+  const { machine } = engine.startWasm(spinWasm, { fuelSlice: 500_000_000 });
   assert.ok(machine instanceof StepMachine);
   if (typeof Symbol.dispose === "symbol") {
     assert.equal(typeof machine[Symbol.dispose], "function");
   }
   const p1 = machine.stepAsync(null);
+  const p2 = machine.stepAsync(null);
   let concurrentErr = null;
   try {
-    await machine.stepAsync(null);
+    await p2;
   } catch (err) {
     concurrentErr = err;
   }
