@@ -8,6 +8,10 @@ members = [
     "crates/wasiverse-cli",
     "examples/embedder_check",
 ]
+exclude = [
+    "crates/wasiverse-node",
+    "guests/*",
+]
 
 [workspace.package]
 version = "0.1.0"

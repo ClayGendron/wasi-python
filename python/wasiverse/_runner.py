@@ -907,6 +907,7 @@ class _RunTarget:
     native_snap: Any
     image_sha: str | None
     artifact_dirs: list[str]
+    inject_python_env: bool = True
 
 
 def _resolve_python_target(
@@ -1016,6 +1017,7 @@ def _resolve_run_target(
         native_snap=None,
         image_sha=None,
         artifact_dirs=[str(spec.wasm_path.parent)],
+        inject_python_env=False,
     )
 
 
@@ -1150,10 +1152,15 @@ def _build_run_config(
     limits: _CheckedLimits,
     determinism: DeterminismConfig | None,
 ) -> dict[str, Any]:
+    env_map = (
+        {**BASE_ENV, "HOME": guest_home, **checked_env}
+        if target.inject_python_env
+        else dict(checked_env)
+    )
     return {
         "entrypoint": target.entrypoint,
         "args": target.guest_args,
-        "env": {**BASE_ENV, "HOME": guest_home, **checked_env},
+        "env": env_map,
         "stdin": checked_stdin,
         "mounts": inline_mounts,
         "memory_bytes": limits.memory_bytes,
@@ -1390,107 +1397,4 @@ async def run_async(
     return await _run_async_impl(params, exec_arg)
 
 
-def _run_wasm_impl(p: Mapping[str, Any]) -> Completed:
-    wasm = p["wasm"]
-    wasm_bytes = (
-        bytes(wasm)
-        if isinstance(wasm, (bytes, bytearray, memoryview))
-        else Path(os.fspath(wasm)).read_bytes()
-    )
-    checked_argv = _check_argv(p["argv"])
-    checked_root = _check_root(p["root"])
-    checked_grants = _check_grants(p["grants"])
-    checked_mounts = _check_mounts(p["mounts"], checked_grants, checked_root)
-    checked_env = _check_env(p["env"])
-    checked_stdin = _check_stdin(p["stdin"])
-    host = _check_sync_host(p["host"])
-    checked_on_output = _check_on_output(p["on_output"], asynchronous=False)
-    checked_keep = _check_output_keep(p["output_keep"])
-    cl = _check_limits(p, defaults())
-    det: DeterminismConfig | None = p["determinism"]
-    canon_nans = det.canonicalize_nans if det is not None else False
-    engine = process().run_engine(cache_dir=None, disable_cache=False, canonicalize_nans=canon_nans)
-    try:
-        pre = engine.prepare_arbitrary_wasm(wasm_bytes, host is not None)
-    except BaseException as exc:
-        raise translate_native_error(exc) from None
-    fs_layout = _prepare_filesystem_layout(
-        root=checked_root,
-        grants=checked_grants,
-        mounts=checked_mounts,
-        python_stdlib_zip=None,
-        python_version_tag=None,
-        memory_bytes=cl.memory_bytes,
-    )
-    target = _RunTarget(
-        engine=engine,
-        pre=pre,
-        guest_args=list(checked_argv) or ["guest.wasm"],
-        entrypoint=p["entrypoint"],
-        stdlib_zip=None,
-        ver_tag=None,
-        native_snap=None,
-        image_sha=None,
-        artifact_dirs=_artifacts.best_effort_artifact_dirs(),
-    )
-    ctx = _start_prepared_run(
-        target=target,
-        fs_layout=fs_layout,
-        checked_env=checked_env,
-        checked_stdin=checked_stdin,
-        checked_on_output=checked_on_output,
-        checked_keep=checked_keep,
-        host=host,
-        tools=None,
-        gate=None,
-        results_mode=None,
-        limits=cl,
-        determinism=det,
-        cancel=p["cancel"],
-        loop=None,
-    )
-    machine = ctx["machine"]
-    try:
-        done = _drive_step_machine_sync(
-            machine,
-            dispatcher=ctx["dispatcher"],
-            router=ctx["router"],
-            relay=ctx["relay"],
-            cancel=ctx["cancel"],
-        )
-        return _build_completed(
-            done["output"], dispatcher=ctx["dispatcher"], router=ctx["router"], image_sha256=None
-        )
-    finally:
-        machine.close()
-        ctx["router"].close()
-        if ctx["private_root"] is not None:
-            ctx["private_root"].cleanup()
-
-
-def run_wasm(
-    wasm: bytes | bytearray | memoryview | str | os.PathLike[str],
-    argv: Iterable[str] = (),
-    *,
-    entrypoint: str = "command",
-    root: str | os.PathLike[str] | bool | None = False,
-    grants: Iterable[Grant] = (),
-    mounts: Iterable[Mount | HandleMount] = (),
-    env: Mapping[str, str] | None = None,
-    stdin: bytes | bytearray | memoryview | None = None,
-    host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-    fuel: int | None = None,
-    deadline_s: float | None = _UNSET,
-    memory_bytes: int | None = _UNSET,
-    output_bytes: int | None = _UNSET,
-    cancel: threading.Event | None = None,
-    max_file_calls: int | None = _UNSET,
-    max_host_request_bytes: int | None = _UNSET,
-    max_open_files: int | None = _UNSET,
-    on_output: Callable[[OutputChunk], object] | None = None,
-    output_keep: Literal["head", "tail"] = "head",
-    determinism: DeterminismConfig | None = None,
-) -> Completed:
-    """Compile and run an arbitrary untrusted `.wasm` module through the process-private in-memory
-    LRU cache (never persisted to disk `.cwasm`), enforcing strict two-channel import validation."""
-    return _run_wasm_impl(locals())
+from wasiverse._wasm_run import run_wasm as run_wasm  # noqa: E402,F401

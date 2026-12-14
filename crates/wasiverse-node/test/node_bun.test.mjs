@@ -1,0 +1,496 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+import apiDefault, {
+  Engine,
+  StepMachine,
+  Session,
+  Mount,
+  HandleMount,
+  ERROR_CODES,
+  runWasm,
+  runWasmAsync,
+  openSession,
+  stats,
+  setWarningHandler,
+  resetStatsForTest,
+} from "../index.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "../../..");
+const CONFORMANCE_FIXTURES_DIR = path.join(REPO_ROOT, "conformance", "fixtures");
+const NODE_FIXTURES_DIR = path.join(__dirname, "fixtures");
+const DTS_PATH = path.resolve(__dirname, "../index.d.ts");
+const CJS_PATH = path.resolve(__dirname, "../index.cjs");
+
+const tmpWasmDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-test-"));
+
+function compileFixtures() {
+  for (const dir of [CONFORMANCE_FIXTURES_DIR, NODE_FIXTURES_DIR]) {
+    execFileSync(
+      "cargo",
+      [
+        "run",
+        "--quiet",
+        "-p",
+        "wasiverse-core",
+        "--example",
+        "conformance_driver",
+        "--",
+        "--compile-dir",
+        dir,
+        "--wasm-dir",
+        tmpWasmDir,
+      ],
+      { cwd: REPO_ROOT, stdio: "inherit", env: { ...process.env, CARGO_BUILD_JOBS: "2" } }
+    );
+  }
+}
+
+function loadWasm(name) {
+  return fs.readFileSync(path.join(tmpWasmDir, `${name}.wasm`));
+}
+
+const tests = [];
+function testCase(name, fn) {
+  tests.push({ name, fn });
+}
+
+testCase("cjs_esm_and_dts_export_parity", async () => {
+  const require = createRequire(import.meta.url);
+  const cjsApi = require(CJS_PATH);
+  const runtimeKeys = Object.keys(cjsApi).sort();
+  assert.deepEqual(Object.keys(apiDefault).sort(), runtimeKeys);
+
+  const dtsText = fs.readFileSync(DTS_PATH, "utf8");
+  for (const key of runtimeKeys) {
+    const declRe = new RegExp(`export\\s+declare\\s+(?:class|function|const)\\s+${key}\\b`);
+    assert.ok(declRe.test(dtsText), `index.d.ts missing export declaration for '${key}'`);
+  }
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../package.json"), "utf8"));
+  assert.deepEqual(pkg.dependencies || {}, {}, "package.json must have zero runtime dependencies");
+});
+
+testCase("twelve_concurrent_suspended_calls_complete_without_libuv_deadlock", async () => {
+  const doorWasm = loadWasm("host_door");
+  const engine = new Engine({ totalCoreInstances: 16, disableCache: true });
+  const total = 12;
+  let arrived = 0;
+  let releaseBarrier;
+  const barrier = new Promise((resolve) => {
+    releaseBarrier = resolve;
+  });
+
+  const promises = [];
+  for (let i = 0; i < total; i += 1) {
+    promises.push(
+      engine.runWasmAsync(doorWasm, {
+        hostDoorEnabled: true,
+        host: async (frame) => {
+          arrived += 1;
+          if (arrived === total) releaseBarrier();
+          await barrier;
+          return Buffer.concat([Buffer.from(`ok-${i}:`), frame]);
+        },
+      })
+    );
+  }
+
+  const results = await Promise.all(promises);
+  assert.equal(arrived, total);
+  for (let i = 0; i < total; i += 1) {
+    assert.equal(results[i].exitCode, 0);
+    assert.equal(results[i].trapped, null);
+    assert.equal(results[i].stdout.toString("utf8"), `ok-${i}:ping`);
+    assert.ok(typeof results[i].fuelUsed === "number" && results[i].fuelUsed > 0);
+  }
+  engine.close();
+});
+
+testCase("clean_child_process_exit_with_zero_lingering_handles", async () => {
+  const fuelWasmPath = path.join(tmpWasmDir, "fuel_loop.wasm");
+  const script = `
+    import fs from "node:fs";
+    import { runWasmAsync, setWarningHandler } from ${JSON.stringify(
+      path.resolve(__dirname, "../index.mjs")
+    )};
+    setWarningHandler(() => {});
+    const wasm = fs.readFileSync(${JSON.stringify(fuelWasmPath)});
+    const r = await runWasmAsync(wasm, {});
+    if (r.exitCode !== 0) process.exit(9);
+  `;
+  const proc = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: REPO_ROOT,
+    timeout: 15000,
+    encoding: "utf8",
+  });
+  assert.equal(proc.status, 0, `child failed: stdout=${proc.stdout} stderr=${proc.stderr}`);
+  assert.equal(proc.signal, null, "child must exit naturally without timeout kill");
+});
+
+testCase("single_slot_pool_recovers_after_trap_fuel_exhaustion_and_abort_cancel", async () => {
+  const engine = new Engine({ totalCoreInstances: 1, disableCache: true });
+  const trapWasm = loadWasm("trap_unreachable");
+  const fuelWasm = loadWasm("fuel_loop");
+  const spinWasm = loadWasm("spin_infinite");
+
+  const rTrap = await engine.runWasmAsync(trapWasm, {});
+  assert.equal(rTrap.exitCode, null);
+  assert.ok(rTrap.trapped && rTrap.trapped.length > 0);
+
+  const rFuel = await engine.runWasmAsync(fuelWasm, { fuelLimit: 200n });
+  assert.equal(rFuel.exitCode, null);
+  assert.equal(rFuel.trapped, "out of fuel");
+
+  const ac = new AbortController();
+  ac.abort();
+  const rPreAborted = await engine.runWasmAsync(spinWasm, { signal: ac.signal });
+  assert.equal(rPreAborted.exitCode, null);
+  assert.equal(rPreAborted.trapped, "cancelled");
+  assert.equal(rPreAborted.fuelUsed, null, "cancelled run must report null fuelUsed");
+
+  const ac2 = new AbortController();
+  const doorWasm = loadWasm("host_door");
+  const rMidAbort = await engine.runWasmAsync(doorWasm, {
+    hostDoorEnabled: true,
+    signal: ac2.signal,
+    host: async (frame) => {
+      ac2.abort();
+      return frame;
+    },
+  });
+  assert.equal(rMidAbort.exitCode, null);
+  assert.equal(rMidAbort.trapped, "cancelled");
+  assert.equal(rMidAbort.fuelUsed, null);
+
+  const rHealthy = await engine.runWasmAsync(fuelWasm, {});
+  assert.equal(rHealthy.exitCode, 0);
+  assert.equal(rHealthy.trapped, null);
+  assert.equal(rHealthy.stdout.readUInt32LE(0), 19900);
+  engine.close();
+});
+
+testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_containment", async () => {
+  const fsWasm = loadWasm("fs_roundtrip");
+  const writeWasm = loadWasm("write_and_trap");
+  const roFiles = new Map([["/hello.txt", Buffer.from("from-js-mount")]]);
+  const roMount = new Mount({
+    writable: false,
+    stat: async (p) => {
+      if (p === "/" || p === "") return { fileType: "directory", size: 0 };
+      const buf = roFiles.get(p);
+      if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      return { fileType: "file", size: buf.length };
+    },
+    list: async () => [{ name: "hello.txt", fileType: "file" }],
+    read: async (p) => {
+      const buf = roFiles.get(p);
+      if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      return buf;
+    },
+  });
+
+  const okRes = await runWasmAsync(fsWasm, { mounts: { "/": roMount } });
+  assert.equal(okRes.exitCode, 0);
+  assert.equal(okRes.stdout.toString("utf8"), "from-js-mount|ROFS");
+  assert.ok(okRes.fileRecord.refused.length >= 1);
+  assert.equal(typeof okRes.fileRecord.refused[0].mount, "string");
+  assert.equal(typeof okRes.fileRecord.refused[0].method, "string");
+  assert.ok(Array.isArray(okRes.fileRecord.refused[0].paths));
+
+  // Writable mount: sequential WriteTarget::At writes must concatenate ("AAABBB").
+  const rwStore = new Map([["/out.txt", Buffer.from("ORIGINAL")]]);
+  const makeRwMount = (maxStagedBytes) =>
+    new Mount({
+      writable: true,
+      maxStagedBytes,
+      stat: async (p) => {
+        if (p === "/") return { fileType: "directory", size: 0 };
+        const buf = rwStore.get(p);
+        if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        return { fileType: "file", size: buf.length };
+      },
+      list: async () => Array.from(rwStore.keys()).map((k) => ({ name: k.slice(1), fileType: "file" })),
+      read: async (p) => {
+        const buf = rwStore.get(p);
+        if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        return buf;
+      },
+      write: async (p, data) => {
+        rwStore.set(p, Buffer.from(data));
+      },
+    });
+
+  // Trap before close (argc=2) MUST NOT commit dirty writes (commit=false rollback).
+  const trappedWrite = await runWasmAsync(writeWasm, {
+    args: ["prog", "trap"],
+    mounts: { "/": makeRwMount(1024) },
+  });
+  assert.equal(trappedWrite.exitCode, null);
+  assert.equal(rwStore.get("/out.txt").toString("utf8"), "ORIGINAL");
+
+  // Normal close (argc=1) commits sequential "AAA" + "BBB" -> "AAABBB".
+  const cleanWrite = await runWasmAsync(writeWasm, {
+    args: ["prog"],
+    mounts: { "/": makeRwMount(1024) },
+  });
+  assert.equal(cleanWrite.exitCode, 0);
+  assert.equal(rwStore.get("/out.txt").toString("utf8"), "AAABBB");
+
+  // Seeking beyond maxStagedBytes (argc=3 -> offset 4096 > 1024) returns WASI EFBIG (22).
+  const bigWrite = await runWasmAsync(writeWasm, {
+    args: ["prog", "a", "big"],
+    mounts: { "/": makeRwMount(1024) },
+  });
+  assert.equal(bigWrite.exitCode, 0);
+  assert.equal(bigWrite.stdout.readInt32LE(0), 22, "expected WASI Errno::Fbig (22)");
+
+  // EBADF maps to valid Rust Errno::Badf (no ERR_WASIVERSE_PROTOCOL serde crash).
+  const ebadfMount = new Mount({
+    writable: false,
+    stat: () => {
+      throw Object.assign(new Error("bad fd"), { code: "EBADF" });
+    },
+    list: () => [],
+    read: () => Buffer.alloc(0),
+  });
+  const ebadfRes = await runWasmAsync(fsWasm, { mounts: { "/": ebadfMount } });
+  assert.equal(ebadfRes.exitCode, 0);
+
+  // Thrown JS error or non-object (`throw null`) records a FileFault without crashing native code.
+  const brokenMount = new Mount({
+    writable: false,
+    stat: () => {
+      throw null;
+    },
+    list: () => [],
+    read: () => Buffer.alloc(0),
+  });
+  const faultRes = await runWasmAsync(fsWasm, { mounts: { "/": brokenMount } });
+  assert.equal(faultRes.exitCode, 0);
+  assert.ok(faultRes.fileRecord.faults.length >= 1, "expected recorded FileFault for throw null");
+
+  // Invalid mount spec must reject with ERR_WASIVERSE_INVALID_GRANT rather than silently dropping.
+  assert.throws(
+    () => runWasm(fsWasm, { mounts: { "/": { bogus: true } } }),
+    (err) => err instanceof Error && err.code === ERROR_CODES.INVALID_GRANT
+  );
+
+  // HandleMount dispatches raw 18-op requests directly too.
+  let handleOps = 0;
+  const handleMount = new HandleMount({
+    writable: false,
+    handle: () => {
+      handleOps += 1;
+      throw Object.assign(new Error("not found"), { code: "ENOENT" });
+    },
+  });
+  const handleRes = await runWasmAsync(fsWasm, { mounts: { "/": handleMount } });
+  assert.equal(handleRes.exitCode, 0);
+  assert.ok(handleOps >= 1);
+});
+
+testCase("host_door_sync_async_thrown_error_and_explicit_null_limit_override", async () => {
+  const doorWasm = loadWasm("host_door");
+  const bigDoorWasm = loadWasm("big_door");
+
+  const syncRes = runWasm(doorWasm, {
+    hostDoorEnabled: true,
+    host: (frame) => Buffer.concat([Buffer.from("sync:"), frame]),
+  });
+  assert.equal(syncRes.exitCode, 0);
+  assert.equal(syncRes.stdout.toString("utf8"), "sync:ping");
+
+  const throwRes = await runWasmAsync(doorWasm, {
+    hostDoorEnabled: true,
+    host: async () => {
+      throw new Error("host boom");
+    },
+  });
+  assert.equal(throwRes.exitCode, 0);
+  assert.equal(throwRes.stdout.toString("utf8"), "HOST_FAULT");
+
+  // Default 1 MiB cap refuses a 1.5 MiB Host Door frame with -2 (DOOR_HOST_FAULT).
+  const capped = await runWasmAsync(bigDoorWasm, {
+    hostDoorEnabled: true,
+    host: () => Buffer.from("ok"),
+  });
+  assert.equal(capped.exitCode, 0);
+  assert.equal(capped.stdout.readInt32LE(0), -2);
+
+  // Explicit `maxHostRequestBytes: null` lifts the cap so the 1.5 MiB frame succeeds (rc === 0).
+  let seenBytes = 0;
+  const uncapped = await runWasmAsync(bigDoorWasm, {
+    hostDoorEnabled: true,
+    maxHostRequestBytes: null,
+    host: (frame) => {
+      seenBytes = frame.length;
+      return Buffer.from("ok");
+    },
+  });
+  assert.equal(uncapped.exitCode, 0);
+  assert.equal(uncapped.stdout.readInt32LE(0), 0);
+  assert.equal(seenBytes, 1500000);
+});
+
+testCase("deterministic_replay_produces_identical_bytes_and_fuel", async () => {
+  const detWasm = loadWasm("determinism");
+  const detOpts = {
+    determinism: {
+      seedHex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      virtualClock: true,
+      realtimeStartNs: 1767225600000000000n,
+      monotonicStartNs: 1000000,
+      tickPerCallNs: 5000,
+    },
+  };
+  const a = await runWasmAsync(detWasm, detOpts);
+  const b = await runWasmAsync(detWasm, detOpts);
+  assert.equal(a.exitCode, 0);
+  assert.equal(a.stdout.length, 32);
+  assert.deepEqual(a.stdout, b.stdout);
+  assert.equal(a.fuelUsed, b.fuelUsed);
+  assert.ok(typeof JSON.stringify(a) === "string");
+});
+
+testCase("session_stateful_turns_streaming_checkpoint_and_error_abort", async () => {
+  const sessWasm = loadWasm("session_reactor");
+  const sess = openSession(sessWasm, {
+    hostDoorEnabled: true,
+    host: async (frame) => Buffer.concat([Buffer.from("reply:"), frame]),
+  });
+  assert.ok(sess instanceof Session);
+  assert.equal(sess.phase, "open");
+
+  const streamed = [];
+  const t1 = sess.run("i", {
+    onStdout: (chunk) => streamed.push(chunk.toString("utf8")),
+  });
+  assert.equal(t1.exitCode, 0);
+  assert.equal(t1.stdout.toString("utf8"), "n=1\n");
+  assert.equal(streamed.join(""), "n=1\n");
+  assert.equal(t1.endedSession, false);
+  assert.equal(sess.phase, "open");
+
+  const asyncStreamed = [];
+  const t2 = await sess.runAsync("i", {
+    onStdout: async (chunk) => {
+      asyncStreamed.push(chunk.toString("utf8"));
+    },
+  });
+  assert.equal(t2.stdout.toString("utf8"), "n=2\n");
+  assert.equal(asyncStreamed.join(""), "n=2\n");
+
+  const tDoor = await sess.runAsync("d-hello");
+  assert.equal(tDoor.stdout.toString("utf8"), "reply:d-hello");
+
+  const snapBytes = sess.checkpoint();
+  assert.ok(Buffer.isBuffer(snapBytes) && snapBytes.length >= 65536);
+
+  const tQuit = await sess.runAsync("q");
+  assert.equal(tQuit.stdout.toString("utf8"), "bye\n");
+  assert.equal(tQuit.exitCode, 7);
+  assert.equal(tQuit.endedSession, true);
+  assert.equal(sess.phase, "ended");
+
+  assert.throws(
+    () => sess.run("i"),
+    (err) => err instanceof Error && err.code === ERROR_CODES.SESSION_ENDED
+  );
+  sess.close();
+
+  // Turn error (missing host_alloc) must cleanly transition Session to "ended" and release sessionsOpen.
+  const openBefore = stats().sessionsOpen;
+  const brokenSess = openSession(loadWasm("broken_reactor"), {
+    hostDoorEnabled: true,
+    host: () => Buffer.from("reply"),
+  });
+  assert.equal(stats().sessionsOpen, openBefore + 1);
+  let turnErr = null;
+  try {
+    await brokenSess.runAsync("trigger");
+  } catch (err) {
+    turnErr = err;
+  }
+  assert.ok(turnErr instanceof Error && turnErr.code === ERROR_CODES.RUNTIME);
+  assert.equal(brokenSess.phase, "ended");
+  assert.ok(brokenSess.endedReason && brokenSess.endedReason.length > 0);
+  assert.equal(stats().sessionsOpen, openBefore);
+  brokenSess.close();
+});
+
+testCase("typed_error_codes_step_machine_dispose_and_engine_close", async () => {
+  const badImportWasm = loadWasm("bad_import");
+  assert.throws(
+    () => runWasm(badImportWasm, {}),
+    (err) => err instanceof Error && err.code === ERROR_CODES.DISALLOWED_IMPORT
+  );
+
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-cache-"));
+  const engine = new Engine({ cacheDir });
+  const fuelWasm = loadWasm("fuel_loop");
+  assert.throws(
+    () =>
+      engine.runWasm(fuelWasm, {
+        grants: [{ hostPath: cacheDir, guestPath: "/work", writable: true }],
+      }),
+    (err) => err instanceof Error && err.code === ERROR_CODES.INVALID_GRANT
+  );
+
+  // StepMachine exposes [Symbol.dispose] and normalizes concurrent stepAsync to ERR_WASIVERSE_CONCURRENT_STEP.
+  const spinWasm = loadWasm("spin_infinite");
+  const { machine } = engine.startWasm(spinWasm, { fuelSlice: 1_000_000 });
+  assert.ok(machine instanceof StepMachine);
+  if (typeof Symbol.dispose === "symbol") {
+    assert.equal(typeof machine[Symbol.dispose], "function");
+  }
+  const p1 = machine.stepAsync(null);
+  let concurrentErr = null;
+  try {
+    await machine.stepAsync(null);
+  } catch (err) {
+    concurrentErr = err;
+  }
+  machine.cancel();
+  await p1.catch(() => {});
+  machine.close();
+  assert.ok(concurrentErr instanceof Error);
+  assert.equal(concurrentErr.code, ERROR_CODES.CONCURRENT_STEP);
+
+  // Engine.close() releases the underlying NativeEngine so subsequent runs reject cleanly.
+  engine.close();
+  assert.throws(
+    () => engine.runWasm(fuelWasm, {}),
+    (err) => err instanceof Error && err.code === ERROR_CODES.RUNTIME
+  );
+
+  resetStatsForTest();
+  const s = stats();
+  assert.equal(typeof s.compiled, "number");
+  setWarningHandler(null);
+  fs.rmSync(cacheDir, { recursive: true, force: true });
+});
+
+async function main() {
+  compileFixtures();
+  let passed = 0;
+  try {
+    for (const tc of tests) {
+      await tc.fn();
+      passed += 1;
+      console.log(`PASS ${tc.name}`);
+    }
+    console.log(
+      `ALL ${passed}/${tests.length} Node/Bun tests passed on ${process.versions.bun ? "bun" : "node"} ${process.versions.bun || process.versions.node}`
+    );
+  } finally {
+    fs.rmSync(tmpWasmDir, { recursive: true, force: true });
+  }
+}
+
+await main();

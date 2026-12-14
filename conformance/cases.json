@@ -1,0 +1,143 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "echo_stdin_args_env",
+      "fixture": "echo_stdin_args.wat",
+      "args": ["prog", "alpha", "beta"],
+      "env": { "FOO": "1", "BAR": "2" },
+      "stdin_b64": "aGVsbG8gd2FzaXZlcnNlCg==",
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "YT0zLGU9MjpoZWxsbyB3YXNpdmVyc2UK",
+        "stderr_b64": ""
+      }
+    },
+    {
+      "id": "fuel_loop_normal",
+      "fixture": "fuel_loop.wat",
+      "args": ["fuel_loop"],
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "vE0AAA==",
+        "stderr_b64": ""
+      }
+    },
+    {
+      "id": "fuel_loop_exhausted",
+      "fixture": "fuel_loop.wat",
+      "args": ["fuel_loop"],
+      "fuel_limit": 400,
+      "expected": {
+        "exit_code": null,
+        "trapped": "out of fuel",
+        "stdout_b64": "",
+        "stderr_b64": ""
+      }
+    },
+    {
+      "id": "determinism_seeded_virtual_clock",
+      "fixture": "determinism.wat",
+      "args": ["det"],
+      "determinism": {
+        "seed_hex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "virtual_clock": true,
+        "realtime_start_ns": 1767225600000000000,
+        "monotonic_start_ns": 1000000,
+        "tick_per_call_ns": 5000
+      },
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stderr_b64": ""
+      }
+    },
+    {
+      "id": "fs_roundtrip_and_rofs",
+      "fixture": "fs_roundtrip.wat",
+      "args": ["fs"],
+      "mounts": [
+        {
+          "guest_path": "/",
+          "writable": false,
+          "files": {
+            "hello.txt": "ZGF0YS1mcm9tLW1vdW50"
+          }
+        }
+      ],
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "ZGF0YS1mcm9tLW1vdW50fFJPRlM=",
+        "stderr_b64": ""
+      }
+    },
+    {
+      "id": "host_door_echo",
+      "fixture": "host_door.wat",
+      "args": ["door"],
+      "host_door": {
+        "enabled": true,
+        "mode": "prefix_pong"
+      },
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "cG9uZzpwaW5n",
+        "stderr_b64": ""
+      }
+    },
+    {
+      "id": "host_door_fault",
+      "fixture": "host_door.wat",
+      "args": ["door"],
+      "host_door": {
+        "enabled": true,
+        "mode": "fault"
+      },
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "SE9TVF9GQVVMVA==",
+        "stderr_b64": ""
+      }
+    },
+    {
+      "id": "exit_code_42",
+      "fixture": "exit_code.wat",
+      "args": ["exit"],
+      "expected": {
+        "exit_code": 42,
+        "trapped": null,
+        "stdout_b64": "",
+        "stderr_b64": ""
+      }
+    },
+    {
+      "id": "trap_unreachable",
+      "fixture": "trap_unreachable.wat",
+      "args": ["trap"],
+      "expected": {
+        "exit_code": null,
+        "trapped_non_null": true,
+        "stdout_b64": "",
+        "stderr_b64": ""
+      }
+    },
+    {
+      "id": "cancelled_interrupt_null_fuel",
+      "fixture": "spin_infinite.wat",
+      "args": ["spin"],
+      "pre_cancel": true,
+      "expected": {
+        "exit_code": null,
+        "trapped": "cancelled",
+        "stdout_b64": "",
+        "stderr_b64": "",
+        "fuel_used": null
+      }
+    }
+  ]
+}

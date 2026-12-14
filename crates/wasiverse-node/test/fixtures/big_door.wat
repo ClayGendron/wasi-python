@@ -1,0 +1,22 @@
+(module
+  (import "wasiverse_host" "call"
+    (func $host_call (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write"
+    (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 32)
+  (global $heap (mut i32) (i32.const 1600000))
+  (func (export "host_alloc") (param $len i32) (result i32)
+    (local $ptr i32)
+    (local.set $ptr (global.get $heap))
+    (global.set $heap (i32.add (local.get $ptr) (local.get $len)))
+    (local.get $ptr)
+  )
+  (func (export "_start")
+    (local $rc i32)
+    (local.set $rc (call $host_call (i32.const 65536) (i32.const 1500000) (i32.const 16) (i32.const 20)))
+    (i32.store (i32.const 32) (local.get $rc))
+    (i32.store (i32.const 0) (i32.const 32))
+    (i32.store (i32.const 4) (i32.const 4))
+    (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 24)))
+  )
+)

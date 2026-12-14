@@ -1,0 +1,43 @@
+(module
+  (import "wasiverse_host" "call"
+    (func $host_call (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write"
+    (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (global $heap (mut i32) (i32.const 1024))
+  (data (i32.const 64) "ping")
+  (data (i32.const 80) "NO_HOST")
+  (data (i32.const 96) "HOST_FAULT")
+  (func (export "host_alloc") (param $len i32) (result i32)
+    (local $ptr i32)
+    (local.set $ptr (global.get $heap))
+    (global.set $heap (i32.add (local.get $ptr) (local.get $len)))
+    (local.get $ptr)
+  )
+  (func (export "_start")
+    (local $rc i32)
+    ;; Call host_call(req_ptr=64, req_len=4, out_ptr_slot=16, out_len_slot=20)
+    (local.set $rc (call $host_call (i32.const 64) (i32.const 4) (i32.const 16) (i32.const 20)))
+    (if (i32.eq (local.get $rc) (i32.const 0))
+      (then
+        (i32.store (i32.const 0) (i32.load (i32.const 16)))
+        (i32.store (i32.const 4) (i32.load (i32.const 20)))
+        (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 24)))
+      )
+      (else
+        (if (i32.eq (local.get $rc) (i32.const -1))
+          (then
+            (i32.store (i32.const 0) (i32.const 80))
+            (i32.store (i32.const 4) (i32.const 7))
+            (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 24)))
+          )
+          (else
+            (i32.store (i32.const 0) (i32.const 96))
+            (i32.store (i32.const 4) (i32.const 10))
+            (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 24)))
+          )
+        )
+      )
+    )
+  )
+)
