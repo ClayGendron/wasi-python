@@ -94,7 +94,7 @@ fn contains_archive_citation(line: &str) -> Option<&'static str> {
 }
 
 fn sanitize_line_for_embedder_scan(rel: &Path, line: &str) -> String {
-    let rel_str = rel.to_string_lossy();
+    let rel_str = rel.to_string_lossy().replace('\\', "/");
     let mut cleaned = line.to_string();
     if rel_str.starts_with("guests/sqlite3/") || rel_str.starts_with("guests/js/") {
         // Upstream SQLite's compile-time Unix file-backend macro and struct names contain a
