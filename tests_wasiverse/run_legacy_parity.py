@@ -286,17 +286,96 @@ def install_guest_driver_shim() -> None:
 
 UPSTREAM_RELEASE_FILES: tuple[str, ...] = (
     "tests/checks/test_v1_3_upstream_suites.py",
+    "tests/checks/test_v1_3_data_stack.py",
     "tests/checks/test_v1_3_default_profile.py",
     "tests/checks/test_v1_3_drawing.py",
     "tests/checks/test_v1_3_lxml.py",
+    "tests/checks/test_v1_3_matplotlib.py",
     "tests/checks/test_v1_3_regex.py",
     "tests/checks/test_v1_3_rust.py",
     "tests/checks/test_v1_3_scipy.py",
+    "tests/checks/test_v1_3_the_zips_directory.py",
 )
 
 
-def run_pytest_on_wasiverse(pytest_args: list[str]) -> int:
+def list_upstream_shards() -> list[str]:
+    """Return every Linux/release upstream group shard plus v1.3 file shards from release_shards."""
+    import tomllib
+
+    shards_path = TESTS_DIR / "release_shards.toml"
+    doc = tomllib.loads(shards_path.read_text(encoding="utf-8"))
+    shards: dict[str, dict[str, Any]] = doc["shard"]
+    selected: list[str] = []
+    for name, cfg in shards.items():
+        systems = set(cfg.get("systems") or ())
+        if "groups" in cfg and (systems & {"linux", "release"}):
+            selected.append(name)
+        elif "linux" in systems and any("test_v1_3_" in f for f in (cfg.get("files") or ())):
+            selected.append(name)
+    return selected
+
+
+_ALLOWED_CI_SKIPS: frozenset[tuple[str, str, str]] = frozenset(
+    {
+        (
+            "tests.checks.test_v1_3_data_stack",
+            "test_goldens_reproduce_under_the_pinned_oracle",
+            "needs: oracle",
+        ),
+    }
+)
+
+
+def _check_junit_xml_fail_closed(xml_path: Path) -> int | None:
+    """Parse JUnit XML counts and return exit code 1 if any disallowed skip/fail or 0 pass ran."""
+    import xml.etree.ElementTree as ET
+
+    if not xml_path.is_file():
+        print(f"FAIL-CLOSED: missing JUnit XML report at {xml_path}", file=sys.stderr)
+        return 1
+    root = ET.fromstring(xml_path.read_text(encoding="utf-8"))
+    suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+    total = sum(int(s.attrib.get("tests", "0")) for s in suites)
+    failures = sum(int(s.attrib.get("failures", "0")) for s in suites)
+    errors = sum(int(s.attrib.get("errors", "0")) for s in suites)
+    xfailed = 0
+    allowed_skips = 0
+    disallowed_skips: list[tuple[str, str, str]] = []
+    for tc in root.iter("testcase"):
+        sk = tc.find("skipped")
+        if sk is None:
+            continue
+        skip_type = sk.attrib.get("type", "")
+        msg = (sk.attrib.get("message") or (sk.text or "")).strip()
+        if skip_type == "pytest.xfail":
+            # Verified against tests/known_gaps.toml by the legacy judge plugin; an unapproved
+            # xfail or wrong failure reason already turns into a failure in pytest.
+            xfailed += 1
+            continue
+        cls = tc.attrib.get("classname", "")
+        name = tc.attrib.get("name", "")
+        if (cls, name, msg) in _ALLOWED_CI_SKIPS:
+            allowed_skips += 1
+            continue
+        disallowed_skips.append((cls, name, msg))
+    passed = total - failures - errors - xfailed - allowed_skips - len(disallowed_skips)
+    if disallowed_skips or failures > 0 or errors > 0 or passed <= 0:
+        for cls, name, msg in disallowed_skips[:10]:
+            print(f"FAIL-CLOSED SKIPPED: {cls}::{name}: {msg}", file=sys.stderr)
+        print(
+            f"FAIL-CLOSED: total={total} passed={passed} xfailed={xfailed} "
+            f"allowed_skips={allowed_skips} disallowed_skips={len(disallowed_skips)} "
+            f"failures={failures} errors={errors}",
+            file=sys.stderr,
+        )
+        return 1
+    return None
+
+
+def run_pytest_on_wasiverse(pytest_args: list[str], *, fail_on_skip: bool = False) -> int:
     """Install both shims and execute pytest on the requested legacy test nodes."""
+    import tempfile
+
     import pytest
     import wasiverse
     from wasiverse._process import process
@@ -320,40 +399,93 @@ def run_pytest_on_wasiverse(pytest_args: list[str]) -> int:
     install_guest_driver_shim()
     # Disable the legacy scoreboard/ratchet plugin so running a targeted parity slice does not
     # touch progress ledgers or fail on missing full-run ratchet state.
-    full_args = ["-o", "addopts=", "-p", "no:faulthandler", "--no-header", *pytest_args]
-    return int(pytest.main(full_args))
+    check_xml = fail_on_skip and "--collect-only" not in pytest_args
+    if not check_xml:
+        full_args = ["-o", "addopts=", "-p", "no:faulthandler", "--no-header", *pytest_args]
+        return int(pytest.main(full_args))
+    with tempfile.TemporaryDirectory(prefix="wasiverse-junit-") as td:
+        junit_path = Path(td) / "results.xml"
+        full_args = [
+            "-o",
+            "addopts=",
+            "-p",
+            "no:faulthandler",
+            "--no-header",
+            f"--junitxml={junit_path}",
+            *pytest_args,
+        ]
+        rc = int(pytest.main(full_args))
+        gate_rc = _check_junit_xml_fail_closed(junit_path)
+        if gate_rc is not None:
+            return gate_rc if rc == 0 else rc
+        return rc
 
 
 def main(argv: list[str] | None = None) -> int:
+    import json
+
     raw = list(sys.argv[1:] if argv is None else argv)
     if any(tok in ("-h", "--help") for tok in raw):
-        print("Usage: run_legacy_parity.py [--fast | --upstream] [pytest_args...]")
+        print(
+            "Usage: run_legacy_parity.py [--fast | --upstream | --upstream-shard NAME | "
+            "--list-upstream-shards] [--fail-on-skip] [pytest_args...]"
+        )
+        return 0
+    if "--list-upstream-shards" in raw:
+        print(json.dumps(list_upstream_shards()))
         return 0
     fast = False
     upstream = False
+    upstream_shard: str | None = None
+    fail_on_skip = False
     rest: list[str] = []
-    for tok in raw:
+    idx = 0
+    while idx < len(raw):
+        tok = raw[idx]
         if tok == "--fast":
             fast = True
         elif tok == "--upstream":
             upstream = True
+        elif tok == "--fail-on-skip":
+            fail_on_skip = True
+        elif tok == "--upstream-shard":
+            idx += 1
+            if idx >= len(raw):
+                print("error: --upstream-shard requires a shard name", file=sys.stderr)
+                return 2
+            upstream_shard = raw[idx]
+        elif tok.startswith("--upstream-shard="):
+            upstream_shard = tok.split("=", 1)[1]
         else:
             rest.append(tok)
-    if fast and upstream:
-        print("error: pass only one of --fast or --upstream", file=sys.stderr)
+        idx += 1
+    modes = int(fast) + int(upstream) + int(upstream_shard is not None)
+    if modes > 1:
+        print(
+            "error: pass only one of --fast, --upstream, or --upstream-shard",
+            file=sys.stderr,
+        )
         return 2
     targets: list[str] = []
     if fast:
         targets.extend(FAST_LEGACY_NODES)
+    elif upstream_shard is not None:
+        fail_on_skip = True
+        targets.append(f"--shard={upstream_shard}")
+        targets.extend(UPSTREAM_RELEASE_FILES)
     elif upstream:
+        fail_on_skip = True
         if "--tier" not in rest:
             targets.extend(["--tier", "release"])
         targets.extend(UPSTREAM_RELEASE_FILES)
     targets.extend(rest)
     if not targets:
-        print("error: pass --fast, --upstream, or explicit pytest targets", file=sys.stderr)
+        print(
+            "error: pass --fast, --upstream, --upstream-shard NAME, or explicit pytest targets",
+            file=sys.stderr,
+        )
         return 2
-    return run_pytest_on_wasiverse(targets)
+    return run_pytest_on_wasiverse(targets, fail_on_skip=fail_on_skip)
 
 
 if __name__ == "__main__":

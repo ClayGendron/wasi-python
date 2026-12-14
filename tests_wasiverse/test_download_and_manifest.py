@@ -143,17 +143,18 @@ def test_generate_wasiverse_manifest_pins_all_guests_and_six_cwasm_platforms(
     snap_cwasm = [f for f in py_files if f["role"] == "cwasm" and f.get("guest_role") == "snapshot"]
     assert {f["platform"] for f in snap_cwasm} == set(gen.REQUIRED_CWASM_PLATFORMS)
 
-    # Missing even one platform fails --require-all-programs loudly.
+    # Missing even one platform fails loudly both for full releases and sec-guest subsets.
     (cwasm_dir / "awk-windows-aarch64-portable.cwasm.zst").unlink()
-    with pytest.raises(ValueError, match="windows-aarch64"):
-        gen.generate_manifest(
-            template_path=REPO_ROOT / "manifests" / "artifacts.toml",
-            guests_dir=guests_dir,
-            cwasm_dir=cwasm_dir,
-            release_tag="wasiverse-v0.1.0",
-            repo_root=REPO_ROOT,
-            require_all_programs=True,
-        )
+    for req_all in (True, False):
+        with pytest.raises(ValueError, match="windows-aarch64"):
+            gen.generate_manifest(
+                template_path=REPO_ROOT / "manifests" / "artifacts.toml",
+                guests_dir=guests_dir,
+                cwasm_dir=cwasm_dir,
+                release_tag="wasiverse-v0.1.0",
+                repo_root=REPO_ROOT,
+                require_all_programs=req_all,
+            )
 
 
 def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
@@ -419,7 +420,11 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
     assert "build_layered.sh --verify-parity" in wf
     assert "set_key.py verify" in wf
     assert "cargo package" in wf
-    assert "tests/upstream/fetch.py" in wf
+    assert 'tests/upstream/fetch.py --shard "$SHARD"' in wf
+    assert '--upstream-shard "$SHARD"' in wf
+    assert "--list-upstream-shards" in wf
+    assert "max-parallel: 18" in wf
+    assert "sec-runner publish refused" in wf
     assert 'WASI_PYTHON_ARTIFACTS="$PY_SET_DIR"' in wf
     assert '[ "$local_sha" != "$staged_sha" ]' in wf
     assert '[ "$remote_sha" = "$staged_sha" ]' in wf
@@ -451,6 +456,7 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         "publish-github-release-stage1:",
         "build-runners:",
         "verify-w3-live-download-and-upstream:",
+        "verify-upstream-python-shards:",
         "stage2-attest-and-verify:",
         "publish-github-release-stage2:",
         "publish-pypi:",
@@ -496,3 +502,58 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         )
         assert plat_pkg["name"] == pkg_name
         assert plat_pkg["version"] == opt_deps[pkg_name] == root_pkg["version"]
+
+
+def test_upstream_shard_list_and_fail_closed_junit_gate(tmp_path: Path) -> None:
+    """Upstream release runner exposes all 95 shards and fails closed on blocked skips."""
+    script = REPO_ROOT / "tests_wasiverse" / "run_legacy_parity.py"
+    spec = importlib.util.spec_from_file_location("run_legacy_parity", script)
+    assert spec is not None and spec.loader is not None
+    parity = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(parity)
+
+    shards = parity.list_upstream_shards()
+    assert len(shards) == 95
+    assert "upstream-release-001" in shards
+    assert "own-guest-a" in shards and "own-guest-d" in shards
+
+    # Blocked source-tree skip must fail closed.
+    blocked_xml = tmp_path / "blocked.xml"
+    blocked_xml.write_text(
+        '<testsuites><testsuite tests="2" failures="0" errors="0" skipped="1">'
+        '<testcase classname="a" name="ok"/>'
+        '<testcase classname="tests.checks.test_v1_3_upstream_suites" '
+        'name="test_upstream_suite[numpy-slow-linalg]">'
+        '<skipped type="pytest.skip" message="needs: source tree numpy"/>'
+        "</testcase></testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    assert parity._check_junit_xml_fail_closed(blocked_xml) == 1
+
+    # Zero passing tests must fail closed even when only xfails or oracle skips ran.
+    zero_pass_xml = tmp_path / "zero_pass.xml"
+    zero_pass_xml.write_text(
+        '<testsuites><testsuite tests="1" failures="0" errors="0" skipped="1">'
+        '<testcase classname="tests.checks.test_v1_3_data_stack" '
+        'name="test_goldens_reproduce_under_the_pinned_oracle">'
+        '<skipped type="pytest.skip" message="needs: oracle"/>'
+        "</testcase></testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    assert parity._check_junit_xml_fail_closed(zero_pass_xml) == 1
+
+    # Passing shard with plugin-verified pytest.xfail and CI-only oracle skip passes.
+    ok_xml = tmp_path / "ok.xml"
+    ok_xml.write_text(
+        '<testsuites><testsuite tests="3" failures="0" errors="0" skipped="2">'
+        '<testcase classname="tests.checks.test_v1_3_data_stack" name="test_pass"/>'
+        '<testcase classname="tests.checks.test_v1_3_upstream_suites" name="test_gap">'
+        '<skipped type="pytest.xfail" message="known gap"/>'
+        "</testcase>"
+        '<testcase classname="tests.checks.test_v1_3_data_stack" '
+        'name="test_goldens_reproduce_under_the_pinned_oracle">'
+        '<skipped type="pytest.skip" message="needs: oracle"/>'
+        "</testcase></testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    assert parity._check_junit_xml_fail_closed(ok_xml) is None

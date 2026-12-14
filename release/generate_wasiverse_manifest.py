@@ -326,7 +326,7 @@ def generate_manifest(
             name,
             guests_dir=guests_dir,
             cwasm_dir=cwasm_dir,
-            require_all_platforms=require_all_programs,
+            require_all_platforms=cwasm_dir is not None,
         )
         patches = _collect_patch_entries(name, repo_root)
         if patches:

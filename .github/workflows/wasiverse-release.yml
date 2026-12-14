@@ -49,6 +49,7 @@ jobs:
       build_runners: ${{ steps.plan.outputs.build_runners }}
       release_version: ${{ steps.plan.outputs.release_version }}
       release_tag: ${{ steps.plan.outputs.release_tag }}
+      upstream_shards: ${{ steps.plan.outputs.upstream_shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -147,6 +148,11 @@ jobs:
               BUILD_PYTHON="true"
               ;;
           esac
+          if [ "$BUILD_PYTHON" = "true" ] && [ "$BUILD_RUNNERS" = "true" ]; then
+            UPSTREAM_SHARDS="$(python3 -I tests_wasiverse/run_legacy_parity.py --list-upstream-shards)"
+          else
+            UPSTREAM_SHARDS='["none"]'
+          fi
           {
             echo "lane=$LANE"
             echo "target_guest=$TARGET_GUEST"
@@ -156,6 +162,7 @@ jobs:
             echo "build_runners=$BUILD_RUNNERS"
             echo "release_version=$VERSION"
             echo "release_tag=$RELEASE_TAG"
+            echo "upstream_shards=$UPSTREAM_SHARDS"
           } >> "$GITHUB_OUTPUT"
 
   # =========================================================================
@@ -708,6 +715,32 @@ jobs:
           cp incoming/stage1-manifest/artifacts.toml manifests/artifacts.toml
           cp incoming/stage1-manifest/artifacts.toml crates/wasiverse-manifest/artifacts.toml
           touch -d "@${SOURCE_DATE_EPOCH}" manifests/artifacts.toml crates/wasiverse-manifest/artifacts.toml 2>/dev/null || true
+      - name: Verify embedded artifacts.toml carries pinned .cwasm entries when Stage 1 is skipped
+        if: needs.stage1-manifest-and-attest.result != 'success' && vars.ENABLE_WASIVERSE_PUBLISH == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import sys, tomllib
+          from pathlib import Path
+          want_plats = {
+              "linux-x86_64",
+              "linux-aarch64",
+              "macos-x86_64",
+              "macos-aarch64",
+              "windows-x86_64",
+              "windows-aarch64",
+          }
+          doc = tomllib.loads(Path("manifests/artifacts.toml").read_text(encoding="utf-8"))
+          for prog in doc.get("programs") or []:
+              plats = {f.get("platform") for f in (prog.get("files") or []) if f.get("role") == "cwasm"}
+              missing = sorted(want_plats - plats)
+              if missing:
+                  sys.exit(
+                      f"ERROR: sec-runner publish refused — manifests/artifacts.toml program "
+                      f"'{prog.get('name')}' lacks pinned .cwasm platforms: {', '.join(missing)}"
+                  )
+          PY
       - name: Build CLI, Python cp311-abi3 wheel, Node addon, and .crate tarballs
         shell: bash
         env:
@@ -880,15 +913,81 @@ jobs:
           print("W3 Python pre-publish download gate PASS (compiled == 0 && loaded == 1)")
           PY
 
-            # Stage pinned upstream test trees & kit, then run all 7 release-tier Python suite files on wasiverse
-            uv run --no-sync python tests/upstream/fetch.py
+            # Run fast legacy parity checks with fail-closed zero-skip enforcement
             PY_SET_DIR="${PY_STORE}/${RELEASE_TAG}/python"
             [ -f "${PY_SET_DIR}/MANIFEST" ] || { echo "ERROR: missing downloaded Python set at ${PY_SET_DIR}" >&2; exit 1; }
             WASIVERSE_ARTIFACTS="$PY_STORE" WASI_PYTHON_ARTIFACTS="$PY_SET_DIR" WASIVERSE_CACHE="$PY_CACHE" \
-              uv run --no-sync python tests_wasiverse/run_legacy_parity.py --upstream
+              uv run --no-sync python tests_wasiverse/run_legacy_parity.py --fast --fail-on-skip
           else
             uv run --no-sync pytest tests_wasiverse/test_download_and_manifest.py -q
           fi
+
+  verify-upstream-python-shards:
+    name: Stage 2 - Upstream Python suite shard (${{ matrix.shard }})
+    needs: [plan-lane, stage1-manifest-and-attest, build-runners]
+    if: always() && needs.plan-lane.result == 'success' && needs.plan-lane.outputs.build_python_guest == 'true' && needs.plan-lane.outputs.build_runners == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 18
+      matrix:
+        shard: ${{ fromJSON(needs.plan-lane.outputs.upstream_shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.13.5"
+          checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: runners-linux-x86_64
+          path: incoming/runners
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-stage1-assets
+          path: incoming/stage1
+          digest-mismatch: error
+      - name: Stage shard source trees and run fail-closed upstream Python checks on wasiverse
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+          RELEASE_TAG: ${{ needs.plan-lane.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [ "$SHARD" != "none" ] || { echo "ERROR: unexpected sentinel shard 'none'" >&2; exit 1; }
+          (cd incoming/runners && sha256sum -c RUNNER_SHA256SUMS)
+          uv sync --group dev
+          uv pip install --force-reinstall --no-deps incoming/runners/wasiverse-*.whl
+
+          PY_STORE="$(mktemp -d)"
+          PY_CACHE="$(mktemp -d)"
+          chmod 700 "$PY_CACHE"
+          SERVE_ROOT="$(mktemp -d)"
+          mkdir -p "${SERVE_ROOT}/${RELEASE_TAG}"
+          cp incoming/stage1/* "${SERVE_ROOT}/${RELEASE_TAG}/"
+          python3 -I -m http.server 18942 --bind 127.0.0.1 --directory "$SERVE_ROOT" >/dev/null 2>&1 &
+          HTTP_PID="$!"
+          trap 'kill "$HTTP_PID" 2>/dev/null || true' EXIT
+          sleep 1
+
+          WASIVERSE_ARTIFACTS="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" \
+            uv run --no-sync python -c 'import wasiverse; wasiverse.download("python", base_url="http://127.0.0.1:18942")'
+          PY_SET_DIR="${PY_STORE}/${RELEASE_TAG}/python"
+          [ -f "${PY_SET_DIR}/MANIFEST" ] || { echo "ERROR: missing Python set at ${PY_SET_DIR}" >&2; exit 1; }
+
+          # Fetch and verify the exact upstream source trees and pytest kit required by this shard.
+          uv run --no-sync python tests/upstream/fetch.py --shard "$SHARD"
+
+          # Execute this shard directly on wasiverse; fails closed on any skipped or blocked test.
+          WASIVERSE_ARTIFACTS="$PY_STORE" WASI_PYTHON_ARTIFACTS="$PY_SET_DIR" WASIVERSE_CACHE="$PY_CACHE" \
+            uv run --no-sync python tests_wasiverse/run_legacy_parity.py --upstream-shard "$SHARD"
 
   experimental-android:
     name: Experimental Android cross-compile (non-publishing)
@@ -930,7 +1029,7 @@ jobs:
 
   stage2-attest-and-verify:
     name: Stage 2 - Assemble final SHA256SUMS, attest host/crate assets, and verify provenance
-    needs: [plan-lane, stage1-manifest-and-attest, build-runners, verify-w3-live-download-and-upstream]
+    needs: [plan-lane, stage1-manifest-and-attest, build-runners, verify-w3-live-download-and-upstream, verify-upstream-python-shards]
     if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan-lane.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
@@ -950,12 +1049,13 @@ jobs:
           STAGE1_RES: ${{ needs.stage1-manifest-and-attest.result }}
           RUNNERS_RES: ${{ needs.build-runners.result }}
           W3_RES: ${{ needs.verify-w3-live-download-and-upstream.result }}
+          UPSTREAM_RES: ${{ needs.verify-upstream-python-shards.result }}
         run: |
           set -euo pipefail
           case "$LANE" in
             full)
-              [ "$STAGE1_RES" = "success" ] && [ "$RUNNERS_RES" = "success" ] && [ "$W3_RES" = "success" ] \
-                || { echo "ERROR: full lane requires Stage 1, build-runners, and W3 verification" >&2; exit 1; }
+              [ "$STAGE1_RES" = "success" ] && [ "$RUNNERS_RES" = "success" ] && [ "$W3_RES" = "success" ] && [ "$UPSTREAM_RES" = "success" ] \
+                || { echo "ERROR: full lane requires Stage 1, build-runners, W3 verification, and all 95 upstream Python shards" >&2; exit 1; }
               ;;
             class_a_runner)
               [ "$RUNNERS_RES" = "success" ] && [ "$W3_RES" = "success" ] \
