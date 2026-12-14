@@ -1,0 +1,493 @@
+#![forbid(unsafe_code)]
+//! `wasiverse run` subcommand executing staged catalog programs or arbitrary `.wasm` modules.
+
+use crate::args::{
+    load_manifest, next_val, resolve_cache_config, resolve_store_dir, validate_cpu_profile,
+};
+use serde_json::json;
+use std::io::{IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use wasiverse_core::SandboxEngine;
+use wasiverse_core::artifacts::ArtifactStore;
+use wasiverse_core::config::{
+    Defaults, Entrypoint, HostGrant, OutputConfig, PoolConfig, RunConfig,
+};
+use wasiverse_core::grants::GrantJudgeContext;
+use wasiverse_core::platform::default_artifacts_dir;
+use wasiverse_core::process::process;
+use wasiverse_core::step::{HostReply, HostRequest, RunOutput};
+use wasiverse_manifest::ExecModel;
+use wasiverse_wasi_p1::determinism::{ClockMode, DeterminismConfig, RandomMode};
+
+struct RunOpts {
+    program: Option<String>,
+    wasm: Option<PathBuf>,
+    manifest: Option<PathBuf>,
+    dir: Option<PathBuf>,
+    cache_dir: Option<PathBuf>,
+    system_cache: bool,
+    cpu_profile: String,
+    memory_bytes: Option<usize>,
+    deadline: Option<Duration>,
+    fuel_limit: Option<u64>,
+    output_bytes: Option<usize>,
+    max_file_calls: Option<u64>,
+    max_open_files: Option<usize>,
+    grants: Vec<HostGrant>,
+    seed: Option<[u8; 32]>,
+    virtual_clock: bool,
+    json: bool,
+    help: bool,
+    guest_args: Vec<String>,
+}
+
+fn default_run_opts() -> RunOpts {
+    let d = Defaults::default();
+    RunOpts {
+        program: None,
+        wasm: None,
+        manifest: None,
+        dir: None,
+        cache_dir: None,
+        system_cache: false,
+        cpu_profile: "portable".to_string(),
+        memory_bytes: d.memory_bytes,
+        deadline: d.deadline_s.map(Duration::from_secs_f64),
+        fuel_limit: d.fuel_limit,
+        output_bytes: d.output_bytes,
+        max_file_calls: d.max_file_calls,
+        max_open_files: d.max_open_files,
+        grants: Vec::new(),
+        seed: None,
+        virtual_clock: false,
+        json: false,
+        help: false,
+        guest_args: Vec::new(),
+    }
+}
+
+fn parse_grant_spec(spec: &str, writable: bool) -> Result<HostGrant, String> {
+    let Some((host, guest)) = spec.rsplit_once(':') else {
+        return Err(format!(
+            "invalid grant '{spec}' (expected '<host_dir>:<guest_path>')"
+        ));
+    };
+    if host.is_empty() || !guest.starts_with('/') {
+        return Err(format!(
+            "invalid grant '{spec}' (host path must be non-empty and guest path must start with '/')"
+        ));
+    }
+    Ok(HostGrant {
+        host_path: PathBuf::from(host),
+        guest_path: guest.to_string(),
+        writable,
+    })
+}
+
+fn parse_hex_seed(hex: &str) -> Result<[u8; 32], String> {
+    if hex.len() != 64 {
+        return Err("--seed must be exactly 64 hexadecimal characters (32 bytes)".to_string());
+    }
+    let mut out = [0u8; 32];
+    let bytes = hex.as_bytes();
+    for i in 0..32 {
+        let hi = hex_nibble(bytes[i * 2])?;
+        let lo = hex_nibble(bytes[i * 2 + 1])?;
+        out[i] = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+fn hex_nibble(b: u8) -> Result<u8, String> {
+    match b {
+        b'0'..=b'9' => Ok(b - b'0'),
+        b'a'..=b'f' => Ok(b - b'a' + 10),
+        b'A'..=b'F' => Ok(b - b'A' + 10),
+        _ => Err("--seed contains non-hexadecimal character".to_string()),
+    }
+}
+
+fn apply_limit_flag(
+    flag: &str,
+    args: &[String],
+    idx: &mut usize,
+    opts: &mut RunOpts,
+) -> Result<bool, String> {
+    match flag {
+        "--memory-mib" => {
+            let mib: usize = next_val(args, idx, "--memory-mib")?
+                .parse()
+                .map_err(|_| "--memory-mib must be a positive integer")?;
+            let bytes = mib
+                .checked_mul(1024 * 1024)
+                .ok_or_else(|| "--memory-mib overflow".to_string())?;
+            if bytes == 0 || bytes > 4usize << 30 {
+                return Err("--memory-mib must be between 1 and 4096".to_string());
+            }
+            opts.memory_bytes = Some(bytes);
+        }
+        "--deadline-s" => {
+            let secs: f64 = next_val(args, idx, "--deadline-s")?
+                .parse()
+                .map_err(|_| "--deadline-s must be a positive number")?;
+            if !secs.is_finite() || secs <= 0.0 {
+                return Err("--deadline-s must be finite and positive".to_string());
+            }
+            opts.deadline = Some(Duration::from_secs_f64(secs));
+        }
+        "--fuel" => {
+            let fuel: u64 = next_val(args, idx, "--fuel")?
+                .parse()
+                .map_err(|_| "--fuel must be a non-negative integer")?;
+            opts.fuel_limit = Some(fuel);
+        }
+        "--output-bytes" => {
+            let n: usize = next_val(args, idx, "--output-bytes")?
+                .parse()
+                .map_err(|_| "--output-bytes must be a non-negative integer")?;
+            opts.output_bytes = Some(n);
+        }
+        "--max-file-calls" => {
+            let n: u64 = next_val(args, idx, "--max-file-calls")?
+                .parse()
+                .map_err(|_| "--max-file-calls must be a non-negative integer")?;
+            opts.max_file_calls = Some(n);
+        }
+        "--max-open-files" => {
+            let n: usize = next_val(args, idx, "--max-open-files")?
+                .parse()
+                .map_err(|_| "--max-open-files must be a positive integer")?;
+            if n == 0 {
+                return Err("--max-open-files must be positive".to_string());
+            }
+            opts.max_open_files = Some(n);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn parse_run_args(args: &[String]) -> Result<RunOpts, String> {
+    let mut opts = default_run_opts();
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if arg == "--" {
+            opts.guest_args.extend_from_slice(&args[idx + 1..]);
+            break;
+        }
+        if apply_limit_flag(arg, args, &mut idx, &mut opts)? {
+            idx += 1;
+            continue;
+        }
+        match arg {
+            "-h" | "--help" => opts.help = true,
+            "--system-cache" => opts.system_cache = true,
+            "--virtual-clock" => opts.virtual_clock = true,
+            "--json" => opts.json = true,
+            "--program" => opts.program = Some(next_val(args, &mut idx, "--program")?),
+            "--wasm" => opts.wasm = Some(PathBuf::from(next_val(args, &mut idx, "--wasm")?)),
+            "--manifest" => {
+                opts.manifest = Some(PathBuf::from(next_val(args, &mut idx, "--manifest")?))
+            }
+            "--dir" => opts.dir = Some(PathBuf::from(next_val(args, &mut idx, "--dir")?)),
+            "--cache-dir" => {
+                opts.cache_dir = Some(PathBuf::from(next_val(args, &mut idx, "--cache-dir")?))
+            }
+            "--cpu-profile" => {
+                opts.cpu_profile =
+                    validate_cpu_profile(&next_val(args, &mut idx, "--cpu-profile")?)?
+            }
+            "--grant" => {
+                let g = parse_grant_spec(&next_val(args, &mut idx, "--grant")?, false)?;
+                opts.grants.push(g);
+            }
+            "--grant-rw" => {
+                let g = parse_grant_spec(&next_val(args, &mut idx, "--grant-rw")?, true)?;
+                opts.grants.push(g);
+            }
+            "--seed" => opts.seed = Some(parse_hex_seed(&next_val(args, &mut idx, "--seed")?)?),
+            other => {
+                return Err(format!(
+                    "unknown option '{other}' for run (use `--` before guest args)"
+                ));
+            }
+        }
+        idx += 1;
+    }
+    Ok(opts)
+}
+
+pub fn cmd_run(args: &[String]) -> u8 {
+    let opts = match parse_run_args(args) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+    if opts.help {
+        eprintln!(
+            "Usage: wasiverse run (--program <name> | --wasm <path>) [--dir <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--memory-mib <N>] [--deadline-s <F>] [--fuel <N>] [--output-bytes <N>] [--max-file-calls <N>] [--max-open-files <N>] [--grant <host:guest>] [--grant-rw <host:guest>] [--seed <hex64>] [--virtual-clock] [--json] [-- <guest-args...>]"
+        );
+        return 0;
+    }
+    if opts.program.is_some() == opts.wasm.is_some() {
+        eprintln!("error: specify exactly one of --program <name> or --wasm <path>");
+        return 2;
+    }
+    let cache_cfg = match resolve_cache_config(opts.cache_dir.as_deref(), opts.system_cache) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let mut pool_cfg = PoolConfig::on_demand();
+    pool_cfg.cpu_profile = opts.cpu_profile.clone();
+    pool_cfg.canonicalize_nans = opts.seed.is_some() || opts.virtual_clock;
+    let engine = match SandboxEngine::new(pool_cfg, cache_cfg) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("error: engine init failed: {e}");
+            return 1;
+        }
+    };
+    if let Some(wasm_path) = opts.wasm.as_deref() {
+        run_arbitrary_wasm(&engine, &opts, wasm_path)
+    } else {
+        run_catalog_program(&engine, &opts, opts.program.as_deref().unwrap())
+    }
+}
+
+fn build_run_config(opts: &RunOpts, argv0: String, entrypoint: Entrypoint) -> RunConfig {
+    let mut cfg = RunConfig {
+        entrypoint,
+        args: std::iter::once(argv0)
+            .chain(opts.guest_args.iter().cloned())
+            .collect(),
+        memory_bytes: opts.memory_bytes,
+        deadline: opts.deadline,
+        fuel_limit: opts.fuel_limit,
+        output: OutputConfig {
+            limit_bytes: opts.output_bytes,
+            ..OutputConfig::default()
+        },
+        max_file_calls: opts.max_file_calls,
+        max_open_files: opts.max_open_files,
+        host_door_enabled: false,
+        ..RunConfig::default()
+    };
+    if opts.seed.is_some() || opts.virtual_clock {
+        let mut det = DeterminismConfig::default();
+        if let Some(seed) = opts.seed {
+            det.random = RandomMode::Seeded(seed);
+        }
+        if opts.virtual_clock {
+            det.clocks = ClockMode::Virtual {
+                realtime_start_ns: 1_767_225_600_000_000_000,
+                monotonic_start_ns: 0,
+                tick_per_call_ns: 1_000,
+                advance_on_poll_sleep: true,
+            };
+        }
+        det.sort_readdir = true;
+        det.normalize_filestat = true;
+        cfg.determinism = det;
+    }
+    if !std::io::stdin().is_terminal() {
+        let mut buf = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut buf);
+        cfg.stdin = buf;
+    }
+    cfg
+}
+
+fn default_host_reply(seq: u64, req: HostRequest) -> HostReply {
+    match req {
+        HostRequest::OutputFlush { .. } => HostReply::OutputFlushed {
+            seq,
+            broken_pipe: false,
+        },
+        HostRequest::ToolCall { .. } | HostRequest::ToolCallOversize { .. } => {
+            HostReply::ToolCall {
+                seq,
+                response: None,
+            }
+        }
+        HostRequest::Sleep { .. } => HostReply::Slept { seq },
+        HostRequest::ClockTimeGet { .. } => HostReply::ClockTime {
+            seq,
+            result: Err(wasiverse_wasi_p1::Errno::NoSys),
+        },
+        HostRequest::RandomGet { .. } => HostReply::RandomBytes {
+            seq,
+            result: Err(wasiverse_wasi_p1::Errno::NoSys),
+        },
+        HostRequest::Fs(_) => HostReply::Fs {
+            seq,
+            result: Err(wasiverse_wasi_p1::FsError::errno(
+                wasiverse_wasi_p1::Errno::NoSys,
+            )),
+        },
+    }
+}
+
+fn run_arbitrary_wasm(engine: &SandboxEngine, opts: &RunOpts, wasm_path: &Path) -> u8 {
+    let wasm_bytes = match std::fs::read(wasm_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("error: cannot read '{}': {e}", wasm_path.display());
+            return 1;
+        }
+    };
+    let pre = match engine.prepare_arbitrary_wasm(&wasm_bytes, false) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let mut judge_ctx = GrantJudgeContext::default();
+    if let Some(d) = opts.dir.as_deref() {
+        judge_ctx.artifacts_dirs.push(d.to_path_buf());
+    } else if let Some(d) = default_artifacts_dir() {
+        judge_ctx.artifacts_dirs.push(d);
+    }
+    let (grant_mounts, _grant_guard) = match engine.prepare_host_grants(&opts.grants, &judge_ctx) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let mut cfg = build_run_config(opts, wasm_path.display().to_string(), Entrypoint::Command);
+    cfg.mounts.extend(grant_mounts);
+    match engine.run_sync(pre, cfg, default_host_reply) {
+        Ok(out) => emit_run_output(opts, &wasm_path.display().to_string(), out),
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &str) -> u8 {
+    let (manifest, _) = match load_manifest(opts.manifest.as_deref()) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let Some(entry) = manifest.resolve_program(program_name).cloned() else {
+        eprintln!("error: unknown catalog program '{program_name}'");
+        return 2;
+    };
+    let store_dir = match resolve_store_dir(opts.dir.as_deref()) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let store = ArtifactStore::new(store_dir.clone(), manifest);
+    let verified = match store.verify_program_readonly(&entry.name) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!(
+                "error: program '{}' is not staged ({e}); install it first with:\n    wasiverse download --programs {}",
+                entry.name, entry.name
+            );
+            return 3;
+        }
+    };
+    let Some(guest) = entry.primary_guest_file().and_then(|p| {
+        verified
+            .iter()
+            .find(|f| f.role == p.role && f.sha256 == p.sha256)
+    }) else {
+        eprintln!(
+            "error: program '{}' has no guest binary; run `wasiverse download --programs {}`",
+            entry.name, entry.name
+        );
+        return 3;
+    };
+    let (module, _) = match engine.load_or_compile_wasm_file(&guest.path, Some(&guest.sha256)) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: loading '{}' failed: {e}", guest.path.display());
+            return 1;
+        }
+    };
+    let pre = match engine.prepare_module(&module, false) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: preparing module failed: {e}");
+            return 1;
+        }
+    };
+    let mut judge_ctx = GrantJudgeContext::default();
+    judge_ctx.artifacts_dirs.push(store_dir);
+    let (grant_mounts, _grant_guard) = match engine.prepare_host_grants(&opts.grants, &judge_ctx) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let ep = select_entrypoint(entry.exec_model, &guest.role);
+    let mut cfg = build_run_config(opts, format!("/usr/local/bin/{}.wasm", entry.name), ep);
+    cfg.mounts.extend(grant_mounts);
+    match engine.run_sync(pre, cfg, default_host_reply) {
+        Ok(out) => emit_run_output(opts, &entry.name, out),
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+fn select_entrypoint(exec_model: ExecModel, guest_role: &str) -> Entrypoint {
+    if exec_model == ExecModel::Reactor && matches!(guest_role, "snapshot" | "reactor") {
+        Entrypoint::ReactorRun
+    } else {
+        Entrypoint::Command
+    }
+}
+
+fn emit_run_output(opts: &RunOpts, label: &str, out: RunOutput) -> u8 {
+    let exit_code = out.termination.exit_code();
+    let trapped = out.termination.trapped_string();
+    let cli_exit = exit_code.unwrap_or(125);
+    if opts.json {
+        let st = process().stats.snapshot();
+        let payload = json!({
+            "program": label,
+            "exit_code": exit_code,
+            "trapped": trapped,
+            "stdout": String::from_utf8_lossy(&out.stdout),
+            "stderr": String::from_utf8_lossy(&out.stderr),
+            "fuel_used": out.fuel_used,
+            "peak_memory_bytes": out.peak_memory_bytes,
+            "stats": {
+                "compiled": st.compiled,
+                "loaded": st.loaded,
+                "written": st.written,
+                "snapshots_made": st.snapshots_made,
+                "snapshots_restored": st.snapshots_restored,
+                "sessions_open": st.sessions_open,
+                "tool_threads_running": st.tool_threads_running,
+            }
+        });
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+    } else {
+        let _ = std::io::stdout().write_all(&out.stdout);
+        let _ = std::io::stderr().write_all(&out.stderr);
+        if let Some(reason) = trapped {
+            eprintln!("wasiverse: guest trapped ({reason})");
+        }
+    }
+    cli_exit
+}

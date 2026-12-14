@@ -1,0 +1,289 @@
+"""Zero-clock unit and CLI integration tests for ``release/ci_classifier.py``."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CLASSIFIER_PATH = REPO_ROOT / "release" / "ci_classifier.py"
+
+
+def _load_classifier() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("ci_classifier", CLASSIFIER_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+CLF = _load_classifier()
+
+
+def _expected(**overrides: bool) -> dict[str, bool]:
+    base = {key: False for key in CLF.TRACK_KEYS}
+    base.update(overrides)
+    return base
+
+
+def _all_true() -> dict[str, bool]:
+    return {key: True for key in CLF.TRACK_KEYS}
+
+
+@pytest.mark.parametrize(
+    ("label", "paths", "expected"),
+    [
+        ("empty_diff", [], _expected()),
+        ("readme_only", ["README.md"], _expected()),
+        (
+            "docs_and_metadata_only",
+            [
+                "docs/usage.md",
+                "/".join(("context", "decisions.md")),
+                ".gitignore",
+                "LICENSE",
+                "LICENSE-APACHE",
+                "CHANGELOG.md",
+            ],
+            _expected(),
+        ),
+        (
+            "core_crate_fanout",
+            ["crates/wasiverse-core/src/step.rs"],
+            _expected(
+                rust_core=True,
+                cli=True,
+                python_binding=True,
+                node_binding=True,
+                conformance=True,
+            ),
+        ),
+        (
+            "wasi_p1_crate_fanout",
+            ["crates/wasiverse-wasi-p1/src/fs.rs"],
+            _expected(
+                rust_core=True,
+                cli=True,
+                python_binding=True,
+                node_binding=True,
+                conformance=True,
+            ),
+        ),
+        (
+            "manifest_crate_fanout",
+            ["crates/wasiverse-manifest/src/lib.rs"],
+            _expected(
+                rust_core=True,
+                cli=True,
+                python_binding=True,
+                node_binding=True,
+                conformance=True,
+            ),
+        ),
+        (
+            "workspace_cargo_toml_fanout",
+            ["Cargo.toml"],
+            _expected(
+                rust_core=True,
+                cli=True,
+                python_binding=True,
+                node_binding=True,
+                conformance=True,
+            ),
+        ),
+        (
+            "cargo_lock_and_artifacts_manifest_fanout",
+            ["Cargo.lock", "manifests/artifacts.toml"],
+            _expected(
+                rust_core=True,
+                cli=True,
+                python_binding=True,
+                node_binding=True,
+                conformance=True,
+            ),
+        ),
+        (
+            "embedder_example_fanout",
+            ["examples/embedder_check/src/main.rs"],
+            _expected(
+                rust_core=True,
+                cli=True,
+                python_binding=True,
+                node_binding=True,
+                conformance=True,
+            ),
+        ),
+        (
+            "cli_only",
+            ["crates/wasiverse-cli/src/run.rs"],
+            _expected(cli=True),
+        ),
+        (
+            "python_binding_rust",
+            ["crates/wasiverse-py/src/lib.rs"],
+            _expected(python_binding=True, conformance=True),
+        ),
+        (
+            "python_binding_package",
+            ["python/wasiverse/_api.py"],
+            _expected(python_binding=True, conformance=True),
+        ),
+        (
+            "python_binding_tests",
+            ["tests_wasiverse/test_parity.py"],
+            _expected(python_binding=True, conformance=True),
+        ),
+        (
+            "node_binding",
+            ["crates/wasiverse-node/src/lib.rs"],
+            _expected(node_binding=True, conformance=True),
+        ),
+        (
+            "conformance_only",
+            ["conformance/cases.json"],
+            _expected(conformance=True),
+        ),
+        (
+            "guests_only",
+            ["guests/awk/build.sh"],
+            _expected(guests=True),
+        ),
+        (
+            "combined_cli_and_guests",
+            ["./crates/wasiverse-cli/src/args.rs", "guests/sed/build.sh"],
+            _expected(cli=True, guests=True),
+        ),
+        (
+            "workflow_edit_fail_closed",
+            [".github/workflows/wasiverse-ci.yml"],
+            _all_true(),
+        ),
+        (
+            "local_action_edit_fail_closed",
+            [".github/actions/verify-artifact/action.yml"],
+            _all_true(),
+        ),
+        (
+            "classifier_self_edit_fail_closed",
+            ["release/ci_classifier.py"],
+            _all_true(),
+        ),
+        (
+            "unrecognized_path_fail_closed",
+            ["unclassified/new_tool.py"],
+            _all_true(),
+        ),
+        (
+            "docs_plus_unrecognized_fail_closed",
+            ["README.md", "pyproject.toml"],
+            _all_true(),
+        ),
+    ],
+)
+def test_classify_paths_matrix(label: str, paths: list[str], expected: dict[str, bool]) -> None:
+    assert CLF.classify_paths(paths) == expected, label
+
+
+def test_parse_name_status_renames_classify_both_sides() -> None:
+    lines = [
+        "R100\tcrates/wasiverse-cli/src/old.rs\tdocs/archived.md",
+        "C090\tdocs/guide.md\tcrates/wasiverse-node/index.mjs",
+    ]
+    parsed = CLF.parse_name_status_lines(lines)
+    assert parsed == [
+        "crates/wasiverse-cli/src/old.rs",
+        "docs/archived.md",
+        "docs/guide.md",
+        "crates/wasiverse-node/index.mjs",
+    ]
+    assert CLF.classify_paths(parsed) == _expected(cli=True, node_binding=True, conformance=True)
+
+
+def test_cli_files_stdin_and_github_output(tmp_path: Path) -> None:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(CLASSIFIER_PATH),
+            "--files",
+            "crates/wasiverse-cli/src/main.rs",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(proc.stdout) == _expected(cli=True)
+
+    gh_out = tmp_path / "github_output.txt"
+    stdin_payload = "R100\tguests/jq/build.sh\tdocs/jq.md\n"
+    proc2 = subprocess.run(
+        [
+            sys.executable,
+            str(CLASSIFIER_PATH),
+            "--stdin",
+            "--github-output",
+            str(gh_out),
+        ],
+        input=stdin_payload,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc2.stdout == ""
+    lines = dict(line.split("=", 1) for line in gh_out.read_text(encoding="utf-8").splitlines())
+    assert lines["guests"] == "true"
+    assert lines["full"] == "false"
+    assert lines["rust_core"] == "false"
+
+
+def test_cli_git_base_head_rename_detection(tmp_path: Path) -> None:
+    def _git(*args: str) -> None:
+        subprocess.run(
+            ["git", *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+            env={
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+                "PATH": "/usr/bin:/bin",
+            },
+        )
+
+    _git("init", "-q")
+    src = tmp_path / "crates" / "wasiverse-cli" / "src" / "helper.rs"
+    src.parent.mkdir(parents=True)
+    src.write_text("pub fn helper() {}\n", encoding="utf-8")
+    _git("add", ".")
+    _git("commit", "-q", "-m", "initial")
+
+    dst = tmp_path / "docs" / "moved.md"
+    dst.parent.mkdir(parents=True)
+    _git("mv", "crates/wasiverse-cli/src/helper.rs", "docs/moved.md")
+    _git("commit", "-q", "-m", "move out of cli")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(CLASSIFIER_PATH),
+            "--base",
+            "HEAD~1",
+            "--head",
+            "HEAD",
+            "--json",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(proc.stdout) == _expected(cli=True)

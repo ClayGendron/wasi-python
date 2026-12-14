@@ -1,0 +1,300 @@
+name: Wasiverse CI
+
+on:
+  pull_request:
+    branches:
+      - dev
+      - main
+      - wasiverse-build
+  push:
+    branches:
+      - dev
+      - wasiverse-build
+  workflow_dispatch:
+
+concurrency:
+  group: wasiverse-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  classify:
+    name: Classify changed paths
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      rust_core: ${{ steps.clf.outputs.rust_core }}
+      cli: ${{ steps.clf.outputs.cli }}
+      python_binding: ${{ steps.clf.outputs.python_binding }}
+      node_binding: ${{ steps.clf.outputs.node_binding }}
+      conformance: ${{ steps.clf.outputs.conformance }}
+      guests: ${{ steps.clf.outputs.guests }}
+      full: ${{ steps.clf.outputs.full }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify paths
+        id: clf
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+            HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+            python3 -I release/ci_classifier.py --base "$BASE_SHA" --head "$HEAD_SHA" --github-output "$GITHUB_OUTPUT" --json
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            python3 -I release/ci_classifier.py --base "${{ github.event.before }}" --head "${{ github.sha }}" --github-output "$GITHUB_OUTPUT" --json
+          else
+            python3 -I release/ci_classifier.py --files ".github/workflows/wasiverse-ci.yml" --github-output "$GITHUB_OUTPUT" --json
+          fi
+
+  lint-and-hygiene:
+    name: Lint, formatting, and hygiene
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - name: Install Python dev tooling
+        run: uv sync --group dev
+      - name: Python lint and format checks
+        run: |
+          set -euo pipefail
+          uv run ruff check release/ci_classifier.py python/ tests_wasiverse/
+          uv run ruff format --check release/ci_classifier.py python/ tests_wasiverse/
+          uv run pytest tests/lint -q
+          uv run pytest tests_wasiverse/test_ci_classifier.py -q
+      - name: Rust formatting and repository hygiene
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo test -p wasiverse-core --test repo_hygiene
+
+  rust-core:
+    name: Rust workspace (${{ matrix.os }})
+    needs: classify
+    if: needs.classify.outputs.rust_core == 'true' || needs.classify.outputs.full == 'true'
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Restore Cargo cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: wasiverse-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            wasiverse-cargo-${{ runner.os }}-
+      - name: Clippy and workspace tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+      - name: Embedder single-engine integration check
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path examples/embedder_check/Cargo.toml
+      - name: Verify zero forbidden runtime crates in dependency trees
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pkg in wasiverse-core wasiverse-wasi-p1; do
+            tree="$(cargo tree -p "$pkg" --edges no-dev)"
+            if printf '%s\n' "$tree" | grep -E '\b(tokio|wasmtime-wasi|pyo3|napi)\b'; then
+              echo "ERROR: forbidden runtime crate in $pkg" >&2
+              exit 1
+            fi
+          done
+      - name: Save Cargo cache
+        if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: wasiverse-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+  cli:
+    name: CLI delivery and cache verification
+    needs: classify
+    if: needs.classify.outputs.cli == 'true' || needs.classify.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Test wasiverse-cli and check dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy -p wasiverse-cli --all-targets -- -D warnings
+          cargo test -p wasiverse-cli
+          tree="$(cargo tree -p wasiverse-cli --edges no-dev)"
+          if printf '%s\n' "$tree" | grep -E '\b(tokio|wasmtime-wasi|pyo3|napi|clap)\b'; then
+            echo "ERROR: forbidden crate in wasiverse-cli" >&2
+            exit 1
+          fi
+
+  python-binding:
+    name: Python binding and parity suite
+    needs: classify
+    if: needs.classify.outputs.python_binding == 'true' || needs.classify.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - name: Build cp311-abi3 wheel and verify Python package
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv sync --group dev
+          cargo clippy -p wasiverse-py --all-targets -- -D warnings
+          uvx maturin build --release -m crates/wasiverse-py/Cargo.toml -o build/wheels
+          uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
+          uv run --no-sync ruff check python/ tests_wasiverse/
+          uv run --no-sync ruff format --check python/ tests_wasiverse/
+          uv run --no-sync mypy --strict python/wasiverse
+          uv run --no-sync pytest tests_wasiverse/ -q
+
+  node-binding:
+    name: Node and Bun binding
+    needs: classify
+    if: needs.classify.outputs.node_binding == 'true' || needs.classify.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify Node/Bun binding when present
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f crates/wasiverse-node/Cargo.toml ]; then
+            echo "crates/wasiverse-node not yet landed; skipping until added"
+            exit 0
+          fi
+          cargo clippy --manifest-path crates/wasiverse-node/Cargo.toml --all-targets -- -D warnings
+          tree="$(cargo tree --manifest-path crates/wasiverse-node/Cargo.toml --edges no-dev)"
+          if printf '%s\n' "$tree" | grep -E '\b(tokio|wasmtime-wasi|pyo3)\b'; then
+            echo "ERROR: forbidden crate in wasiverse-node" >&2
+            exit 1
+          fi
+          cargo build --manifest-path crates/wasiverse-node/Cargo.toml --release
+          node --test crates/wasiverse-node/test/node_bun.test.mjs
+
+  conformance:
+    name: Cross-host conformance
+    needs: classify
+    if: needs.classify.outputs.conformance == 'true' || needs.classify.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - name: Run cross-host conformance suite when present
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f conformance/run_conformance.py ]; then
+            echo "conformance suite not yet landed; skipping until added"
+            exit 0
+          fi
+          uv sync --group dev
+          uv run --no-sync ruff check conformance/
+          uv run --no-sync ruff format --check conformance/
+          uv run --no-sync python conformance/run_conformance.py
+
+  guests:
+    name: Guest build and license verification
+    needs: classify
+    if: needs.classify.outputs.guests == 'true' || needs.classify.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify 28-step Python layer script and guest metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n guests/python/build_layered.sh
+          count="$(guests/python/build_layered.sh --list-steps | wc -l)"
+          [ "$count" -eq 28 ] || { echo "expected 28 layered steps, got $count" >&2; exit 1; }
+          guests/python/build_layered.sh --dry-run > /dev/null
+          if [ -f guests/check_licenses.py ]; then
+            python3 -I guests/check_licenses.py
+          fi
+          if [ -f guests/verify_patches.py ]; then
+            python3 -I guests/verify_patches.py
+          fi
+
+  ci-summary:
+    name: Wasiverse CI summary
+    if: always()
+    needs:
+      - classify
+      - lint-and-hygiene
+      - rust-core
+      - cli
+      - python-binding
+      - node-binding
+      - conformance
+      - guests
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Check job results
+        shell: bash
+        env:
+          RESULTS: ${{ toJson(needs.*.result) }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, sys
+          results = json.loads(os.environ["RESULTS"])
+          bad = [r for r in results if r not in ("success", "skipped")]
+          if bad:
+              sys.exit(f"CI failed with non-passing job states: {bad}")
+          print("All required wasiverse CI tracks passed.")
+          PY

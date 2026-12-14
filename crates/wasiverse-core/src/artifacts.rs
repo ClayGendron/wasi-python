@@ -149,17 +149,12 @@ impl ArtifactStore {
                 cache.engine_compat_hash()
             )));
         }
-        let guest_entry = program
-            .file_by_role("snapshot")
-            .or_else(|| program.file_by_role("plain"))
-            .or_else(|| program.file_by_role("reactor"))
-            .or_else(|| program.file_by_role("wasm"))
-            .ok_or_else(|| {
-                CoreError::Artifact(format!(
-                    "program '{}' has no guest wasm digest in manifest",
-                    program.name
-                ))
-            })?;
+        let guest_entry = program.primary_guest_file().ok_or_else(|| {
+            CoreError::Artifact(format!(
+                "program '{}' has no guest wasm digest in manifest",
+                program.name
+            ))
+        })?;
         let verified = VerifiedCompiledBytes::from_pinned_download(
             cwasm_bytes,
             &cwasm_entry.sha256,
@@ -185,12 +180,7 @@ impl ArtifactStore {
             .manifest
             .resolve_program(program_name)
             .ok_or_else(|| CoreError::Artifact(format!("unknown program '{program_name}'")))?;
-        let guest_sha = program
-            .file_by_role("snapshot")
-            .or_else(|| program.file_by_role("plain"))
-            .or_else(|| program.file_by_role("reactor"))
-            .or_else(|| program.file_by_role("wasm"))
-            .map(|f| f.sha256.as_str());
+        let guest_sha = program.primary_guest_file().map(|f| f.sha256.as_str());
         let needs_cwasm = match (cache, guest_sha) {
             (Some(cache_ref), Some(sha)) => {
                 program

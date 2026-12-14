@@ -74,6 +74,9 @@ pub struct ArtifactFile {
     /// Optional serialized empty-module engine compatibility tag (16 lowercase hex chars).
     #[serde(default)]
     pub engine_compat_hash: Option<String>,
+    /// Optional guest binary role this `.cwasm` corresponds to (`snapshot`, `plain`, `reactor`).
+    #[serde(default)]
+    pub guest_role: Option<String>,
 }
 
 /// One program entry in the catalog manifest.
@@ -105,12 +108,53 @@ impl ProgramEntry {
         self.files.iter().find(|f| f.role == role)
     }
 
+    /// Look up the primary guest `.wasm` entry for this program.
+    ///
+    /// Reactor programs prefer `snapshot`, then `reactor`, then `plain`, then `wasm`.
+    /// Command programs prefer `snapshot`, then `plain`, then `reactor`, then `wasm`.
+    pub fn primary_guest_file(&self) -> Option<&ArtifactFile> {
+        match self.exec_model {
+            ExecModel::Reactor => self
+                .file_by_role("snapshot")
+                .or_else(|| self.file_by_role("reactor"))
+                .or_else(|| self.file_by_role("plain"))
+                .or_else(|| self.file_by_role("wasm")),
+            ExecModel::Command => self
+                .file_by_role("snapshot")
+                .or_else(|| self.file_by_role("plain"))
+                .or_else(|| self.file_by_role("reactor"))
+                .or_else(|| self.file_by_role("wasm")),
+        }
+    }
+
     /// Look up a precompiled `.cwasm` file entry for a host platform key and CPU profile.
     pub fn precompiled_for(&self, platform: &str, cpu_profile: &str) -> Option<&ArtifactFile> {
+        let primary_role = self.primary_guest_file().map(|f| f.role.as_str());
+        self.precompiled_for_role(platform, cpu_profile, primary_role)
+    }
+
+    /// Look up a precompiled `.cwasm` file entry matching `(platform, cpu_profile)` and optional `guest_role`.
+    pub fn precompiled_for_role(
+        &self,
+        platform: &str,
+        cpu_profile: &str,
+        guest_role: Option<&str>,
+    ) -> Option<&ArtifactFile> {
+        if let Some(role) = guest_role
+            && let Some(exact) = self.files.iter().find(|f| {
+                f.role == "cwasm"
+                    && f.platform.as_deref() == Some(platform)
+                    && f.cpu_profile.as_deref() == Some(cpu_profile)
+                    && f.guest_role.as_deref() == Some(role)
+            })
+        {
+            return Some(exact);
+        }
         self.files.iter().find(|f| {
             f.role == "cwasm"
                 && f.platform.as_deref() == Some(platform)
                 && f.cpu_profile.as_deref() == Some(cpu_profile)
+                && f.guest_role.is_none()
         })
     }
 
@@ -377,5 +421,49 @@ base_url = "https://example.invalid"
     #[test]
     fn host_platform_is_known_on_supported_targets() {
         assert_ne!(current_host_platform(), "unknown");
+    }
+
+    #[test]
+    fn primary_guest_file_prefers_reactor_and_snapshot_over_toml_order() {
+        let m = CatalogManifest::embedded().expect("embedded manifest must parse");
+        let perl = m.resolve_program("perl").expect("perl entry");
+        assert_eq!(perl.exec_model, ExecModel::Reactor);
+        assert_eq!(perl.primary_guest_file().unwrap().role, "reactor");
+
+        let python = m.resolve_program("python").expect("python entry");
+        assert_eq!(python.primary_guest_file().unwrap().role, "snapshot");
+
+        let custom = r#"
+schema_version = 1
+release_tag = "v0.1.0"
+wasmtime_version = "51.0"
+base_url = "https://example.invalid"
+
+[[programs]]
+name = "ordered"
+version = "1.0"
+tier = 1
+exec_model = "command"
+description = "plain before snapshot"
+licence = "MIT"
+upstream = "ordered 1.0"
+
+[[programs.files]]
+role = "plain"
+asset_name = "ordered-plain.wasm"
+local_path = "ordered-plain.wasm"
+size_bytes = 10
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+[[programs.files]]
+role = "snapshot"
+asset_name = "ordered-snap.wasm"
+local_path = "ordered-snap.wasm"
+size_bytes = 10
+sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+"#;
+        let parsed = CatalogManifest::from_toml_str(custom).unwrap();
+        let entry = parsed.resolve_program("ordered").unwrap();
+        assert_eq!(entry.primary_guest_file().unwrap().role, "snapshot");
     }
 }

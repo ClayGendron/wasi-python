@@ -69,6 +69,20 @@ pub fn default_cache_dir() -> Option<PathBuf> {
     }
 }
 
+/// Return the default system-wide shared cache directory (`/usr/local/share/wasiverse/cache` on
+/// Unix, `%ProgramData%\wasiverse\cache` on Windows).
+pub fn default_system_cache_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
+        PathBuf::from(base).join("wasiverse").join("cache")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/usr/local/share/wasiverse/cache")
+    }
+}
+
 /// Return EVERY cache directory computable by any process running as this user (including
 /// `$WASIVERSE_CACHE`, `$XDG_CACHE_HOME`, `$HOME` defaults, and passwd-database homes).
 pub fn all_computable_cache_dirs(explicit_cache: Option<&Path>) -> Vec<PathBuf> {

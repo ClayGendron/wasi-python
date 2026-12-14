@@ -231,9 +231,9 @@ impl Drop for SnapshotDirGuard {
     }
 }
 
-/// Determine whether a writable grant (`grant`, possibly with a missing root tail) overlaps a
+/// Determine whether a host path (`grant`, possibly with a missing tail) overlaps a
 /// protected directory (`protected`, possibly with a missing tail).
-fn paths_overlap(grant: &WalkedPath, protected: &WalkedPath) -> bool {
+pub fn paths_overlap(grant: &WalkedPath, protected: &WalkedPath) -> bool {
     let Some(&grant_leaf) = grant.chain.first() else {
         return false;
     };

@@ -362,6 +362,30 @@ impl SandboxEngine {
             ))
         }
     }
+
+    /// Compute the 16-hex-char engine compatibility hash for `pool_config` and `target_triple`.
+    pub fn engine_compat_hash_for_target(
+        pool_config: &PoolConfig,
+        target_triple: &str,
+    ) -> Result<String, CoreError> {
+        #[cfg(feature = "cranelift")]
+        {
+            let cfg = build_wasmtime_config(pool_config, Some(target_triple))?;
+            let engine = Engine::new(&cfg).map_err(|e| {
+                CoreError::EngineConfig(format!(
+                    "Wasmtime Engine::new for target '{target_triple}' failed: {e:#}"
+                ))
+            })?;
+            cache::engine_compat_hash(&engine)
+        }
+        #[cfg(not(feature = "cranelift"))]
+        {
+            let _ = (pool_config, target_triple);
+            Err(CoreError::EngineConfig(
+                "cranelift feature is disabled; precompilation is unavailable".to_string(),
+            ))
+        }
+    }
 }
 
 /// Return the canonical Wasmtime target triple for the compiled host architecture/OS.
