@@ -790,15 +790,32 @@ fn precompile_for_target_supports_portable_host_and_cross_arch() {
     store
         .ingest_verified_cwasm("test", "portable", host_cwasm, sandbox.module_cache())
         .unwrap();
+    // Hash-only cache load takes no `.wasm` bytes (compilation is impossible) and avoids racing
+    // against process-wide `compiled` increments from parallel tests in the same test binary.
     let before = wasiverse_core::process::process().stats.snapshot();
-    let loaded = sandbox
+    let loaded_mod = sandbox
         .module_cache()
         .try_load_cached(sandbox.engine(), &wasm_sha)
-        .unwrap();
-    assert!(loaded.is_some());
+        .unwrap()
+        .expect("ingested portable .cwasm must load from cache by sha256 alone");
     let after = wasiverse_core::process::process().stats.snapshot();
-    assert_eq!(after.compiled, before.compiled);
     assert!(after.loaded > before.loaded);
+    let pre = sandbox.prepare_module(&loaded_mod, false).unwrap();
+    let mut machine = sandbox
+        .start_step_machine(pre, RunConfig::default())
+        .unwrap();
+    let out = loop {
+        match machine.step(None).unwrap() {
+            Step::Done(done) => break done,
+            Step::Yielded { .. } => {}
+            Step::NeedsHost { seq, .. } => {
+                if let Step::Done(done) = machine.step(Some(HostReply::Slept { seq })).unwrap() {
+                    break done;
+                }
+            }
+        }
+    };
+    assert_eq!(out.termination.exit_code(), Some(0));
 }
 
 #[test]
