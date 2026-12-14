@@ -1600,7 +1600,6 @@ fn sleep_bounded_enforces_deadline_even_when_poll_oneoff_is_last_instruction() {
         .prepare_arbitrary_wasm(&wat::parse_str(sleep_wat).unwrap(), false)
         .unwrap();
     let deadline = Duration::from_millis(80);
-    let deadline_at = Some(std::time::Instant::now() + deadline);
     let mut machine = sandbox
         .start_step_machine(
             pre,
@@ -1611,6 +1610,7 @@ fn sleep_bounded_enforces_deadline_even_when_poll_oneoff_is_last_instruction() {
             },
         )
         .unwrap();
+    let deadline_at = Some(std::time::Instant::now() + deadline + Duration::from_millis(2));
     let cancel = machine.cancel_handle();
     let mut reply: Option<HostReply> = None;
     let out = loop {

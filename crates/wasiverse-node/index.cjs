@@ -2,6 +2,7 @@
 
 const path = require("node:path");
 const fs = require("node:fs");
+const { performance } = require("node:perf_hooks");
 
 const DEFAULT_MAX_STAGED_BYTES = 64 * 1024 * 1024;
 
@@ -575,34 +576,35 @@ function prepareRunPayload(options) {
 function sleepSyncBounded(durationNs, deadlineAt, cancelHandle) {
   const durMs = Math.ceil(Number(durationNs || 0) / 1e6);
   if (durMs <= 0 || (cancelHandle && cancelHandle.isCancelled)) return;
-  let target = Date.now() + durMs;
+  let target = performance.now() + durMs;
   if (deadlineAt !== null && deadlineAt < target) target = deadlineAt;
   while (!(cancelHandle && cancelHandle.isCancelled)) {
-    const rem = target - Date.now();
+    const rem = target - performance.now();
     if (rem <= 0) break;
-    Atomics.wait(SLEEP_SAB, 0, 0, Math.min(rem, 20));
+    Atomics.wait(SLEEP_SAB, 0, 0, Math.min(Math.ceil(rem), 20));
   }
 }
 
-function sleepAsyncBounded(durationNs, deadlineAt, signal) {
+async function sleepAsyncBounded(durationNs, deadlineAt, signal) {
   const durMs = Math.ceil(Number(durationNs || 0) / 1e6);
-  if (durMs <= 0 || (signal && signal.aborted)) return Promise.resolve();
-  let waitMs = durMs;
-  if (deadlineAt !== null) {
-    waitMs = Math.min(waitMs, Math.max(0, deadlineAt - Date.now()));
+  if (durMs <= 0 || (signal && signal.aborted)) return;
+  let target = performance.now() + durMs;
+  if (deadlineAt !== null && deadlineAt < target) target = deadlineAt;
+  while (!(signal && signal.aborted)) {
+    const rem = target - performance.now();
+    if (rem <= 0) return;
+    await new Promise((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        if (signal) signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, Math.ceil(rem));
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    });
   }
-  if (waitMs <= 0) return Promise.resolve();
-  return new Promise((resolve) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      if (signal) signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, waitMs);
-    if (signal) signal.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 function raceWithAbortAndDeadline(promise, signal, deadlineAt) {
@@ -619,7 +621,7 @@ function raceWithAbortAndDeadline(promise, signal, deadlineAt) {
     );
   }
   if (deadlineAt !== null) {
-    const rem = Math.max(0, deadlineAt - Date.now());
+    const rem = Math.max(0, Math.ceil(deadlineAt - performance.now()));
     racers.push(
       new Promise((resolve) => {
         timer = setTimeout(() => resolve({ interrupted: true }), rem);
@@ -816,9 +818,9 @@ if (typeof Symbol.dispose === "symbol") {
 function resolveDeadlineAt(opts) {
   if (opts.deadlineMs === null) return null;
   if (typeof opts.deadlineMs === "number" && Number.isFinite(opts.deadlineMs) && opts.deadlineMs > 0) {
-    return Date.now() + opts.deadlineMs;
+    return performance.now() + opts.deadlineMs + 2;
   }
-  return Date.now() + 30000;
+  return performance.now() + 30000 + 2;
 }
 
 function driveSyncMachine(machine, opts, mountTable) {

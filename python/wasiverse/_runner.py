@@ -759,8 +759,10 @@ def _handle_sync_step_request(
     if rkind == "sleep":
         dur_s = int(req["duration_ns"]) / 1e9
         end = time.monotonic() + dur_s
-        if deadline_at is not None and deadline_at < end:
-            end = deadline_at
+        if deadline_at is not None:
+            cap = deadline_at + 0.002
+            if cap < end:
+                end = cap
         while time.monotonic() < end and not cancel_handle.is_cancelled():
             time.sleep(min(_CANCEL_POLL_S, max(0.0, end - time.monotonic())))
         return {"seq": seq, "kind": "slept"}
@@ -874,9 +876,13 @@ async def _handle_async_step_request(
         return {"seq": seq, "kind": "tool_call", "response": ans}
     if rkind == "sleep":
         dur_s = int(req["duration_ns"]) / 1e9
+        end = time.monotonic() + dur_s
         if deadline_at is not None:
-            dur_s = min(dur_s, max(0.0, deadline_at - time.monotonic()))
-        await asyncio.sleep(dur_s)
+            cap = deadline_at + 0.002
+            if cap < end:
+                end = cap
+        while (rem := end - time.monotonic()) > 0.0:
+            await asyncio.sleep(rem)
         return {"seq": seq, "kind": "slept"}
     if rkind == "clock_time_get":
         ns = time.time_ns() if int(req["clock_id"]) == 0 else time.monotonic_ns()
