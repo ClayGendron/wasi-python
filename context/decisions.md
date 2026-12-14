@@ -773,3 +773,13 @@ Asked by AskUserQuestion on 2026-12-13, after the owner's "Can you validate the 
 - **The spike evidence**: "It's gone, re-run what gates decisions". The folders the 2026-12-11 validation report cites no longer exist. A specification that rests on one of its numbers re-runs it and commits the evidence; a number not re-run is a claim of that report.
 - **Trust in a compiled module**: the owner first answered "I don't think we need to check? If a dev wants to bring their own program they should be able to. I need to understand the attack vector." After the explanation (a developer's own `.wasm` is always sandboxed and needs no check; a downloaded compiled module is native code wasmtime runs unchecked): "Check at download, guarded cache (Recommended)".
 - **What the agent does next**: "Revise the plan and write the parity list (Recommended)", committed and pushed to the session's branch, with no pull request.
+
+## Adoption of the wasiverse plan and W0 amendments (2026-12-13)
+
+Asked by AskUserQuestion on 2026-12-13 when the owner instructed building the full implementation on `wasiverse-build`, kept separate from `dev` and `main`.
+
+- **Plan adoption, constitution amendments and licences**: "Adopt the 2026-12-13 plan, apply the W0 constitution/AGENTS amendments, and approve the permissive guest and crate licences (MIT, Apache-2.0, BSD-2/3, ISC, Zlib, Unlicense, Public Domain, Unicode-3.0, CDLA-Permissive-2.0, Lucent/onetrueawk, Artistic-1.0-Perl)". `constitution.md` (§3, §4.3, §4.6, §4.12, §4.13) and `AGENTS.md` (Rust tooling and structural rules) are amended on `wasiverse-build`; §1, §2 and §4.5 remain unchanged until parity and rename (W6).
+- **Default fuel limit**: "Keep `fuel_limit=None` (opt-in) by default while always reporting `fuel_used`, relying on the 60s deadline and 1 GiB memory defaults for safety (preserves wasi-python parity)". Every call runs on the metered module and reports `fuel_used`; an explicit fuel limit stays opt-in.
+- **Branch workflow**: "Write focused specs, run fresh sub-agent reviews per milestone, commit milestone-by-milestone, and push incrementally to `origin/wasiverse-build`". Work stays off `dev` and `main`.
+- **Python artifact and Android scope**: "Run the fuel benchmark and W2 Python parity against pinned v0.1.8 `python.wasm`, upgrade the 28-step Python build scripts, compile and test all other guests (`awk`, `sed`, `utils`, `sqlite3`, `rg`, `jq`, `perl`, `js`/`node`/`bun`) locally, write the multi-platform CI/precompile workflows, and test Android cross-compile if time permits".
+

@@ -10,10 +10,19 @@ __pycache__/
 
 # Artifacts never live in git: they are release assets, and the wheel picks them up at build time.
 *.wasm
+*.wasm.zst
 *.cwasm
+*.cwasm.zst
 *.zip
 *.tar.xz
 *.tar.gz
+*.node
+*.so
+*.dylib
+*.dll
+*.pyd
+target/
+node_modules/
 src/wasi_python/artifacts/
 dist/
 .idea/
