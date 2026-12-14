@@ -1,0 +1,2398 @@
+#![forbid(unsafe_code)]
+//! Integration tests executing inline WAT modules against all 46 WASI preview1 syscalls.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::io::Write;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use wasiverse_wasi_p1::types::{clockid, eventtype, fdflags, oflags, rights, whence};
+use wasiverse_wasi_p1::{
+    ALL_WASI_P1_FUNCTIONS, ClockMode, DeterminismConfig, Errno, FsError, FsReply, FsRequest,
+    HandleFs, MAX_IOVECS, MemFs, MountBackend, MountSpec, OutputKeep, OutputStream,
+    PREAD_CHUNK_BYTES, PathFsAdapter, RandomMode, SimplePathFs, WasiConfig, WasiExit,
+    WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState, ZipFs, register_wasi_p1,
+};
+use wasmtime::{Config, Engine, Linker, Module, Store};
+use zip::CompressionMethod;
+use zip::write::SimpleFileOptions;
+
+#[cfg(feature = "os-fs")]
+use wasiverse_wasi_p1::HostDirFs;
+
+struct PendingSlot {
+    request: Option<WasiHostRequest>,
+    reply: Option<WasiHostReply>,
+}
+
+struct YieldFuture {
+    slot: Arc<Mutex<PendingSlot>>,
+    req: Option<WasiHostRequest>,
+}
+
+impl Future for YieldFuture {
+    type Output = WasiHostReply;
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        if let Some(req) = this.req.take() {
+            this.slot.lock().unwrap().request = Some(req);
+            return Poll::Pending;
+        }
+        if let Some(reply) = this.slot.lock().unwrap().reply.take() {
+            return Poll::Ready(reply);
+        }
+        Poll::Pending
+    }
+}
+
+struct TestStoreData {
+    wasi: WasiState,
+    slot: Arc<Mutex<PendingSlot>>,
+}
+
+impl WasiHostAccess for TestStoreData {
+    fn wasi(&self) -> &WasiState {
+        &self.wasi
+    }
+
+    fn wasi_mut(&mut self) -> &mut WasiState {
+        &mut self.wasi
+    }
+
+    fn yield_host(
+        &self,
+        req: WasiHostRequest,
+    ) -> Pin<Box<dyn Future<Output = WasiHostReply> + Send>> {
+        Box::pin(YieldFuture {
+            slot: Arc::clone(&self.slot),
+            req: Some(req),
+        })
+    }
+}
+
+fn test_engine() -> Engine {
+    Engine::default()
+}
+
+fn run_wat_with_host<F>(
+    wat_src: &str,
+    config: WasiConfig,
+    mut host_handler: F,
+) -> (Result<(), wasmtime::Error>, WasiState, Vec<u8>)
+where
+    F: FnMut(WasiHostRequest) -> WasiHostReply,
+{
+    let engine = test_engine();
+    let wasm = wat::parse_str(wat_src).expect("valid WAT");
+    let module = Module::new(&engine, &wasm).expect("valid module");
+    let mut linker: Linker<TestStoreData> = Linker::new(&engine);
+    register_wasi_p1(&mut linker).expect("register all 46 WASI functions");
+
+    let slot = Arc::new(Mutex::new(PendingSlot {
+        request: None,
+        reply: None,
+    }));
+    let wasi = WasiState::new(config).expect("valid WasiConfig");
+    let mut store = Store::new(
+        &engine,
+        TestStoreData {
+            wasi,
+            slot: Arc::clone(&slot),
+        },
+    );
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+
+    let instance = {
+        let mut fut = Box::pin(linker.instantiate_async(&mut store, &module));
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(Ok(inst)) => inst,
+            Poll::Ready(Err(e)) => panic!("instantiate failed: {e}"),
+            Poll::Pending => panic!("instantiate unexpectedly yielded"),
+        }
+    };
+
+    let start = instance
+        .get_typed_func::<(), ()>(&mut store, "_start")
+        .expect("_start export");
+
+    let run_result = {
+        let mut fut = Box::pin(start.call_async(&mut store, ()));
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(res) => break res,
+                Poll::Pending => {
+                    let req = slot
+                        .lock()
+                        .unwrap()
+                        .request
+                        .take()
+                        .expect("suspended fiber must leave a WasiHostRequest");
+                    let reply = host_handler(req);
+                    slot.lock().unwrap().reply = Some(reply);
+                }
+            }
+        }
+    };
+
+    let mem_snapshot = instance
+        .get_memory(&mut store, "memory")
+        .map(|m| m.data(&store).to_vec())
+        .unwrap_or_default();
+
+    let data = store.into_data();
+    (run_result, data.wasi, mem_snapshot)
+}
+
+fn run_wat(wat_src: &str, config: WasiConfig) -> (Result<(), wasmtime::Error>, WasiState, Vec<u8>) {
+    run_wat_with_host(wat_src, config, |req| {
+        panic!("unexpected host yield: {req:?}")
+    })
+}
+
+fn read_u32_le(mem: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes(mem[off..off + 4].try_into().unwrap())
+}
+
+fn read_u64_le(mem: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes(mem[off..off + 8].try_into().unwrap())
+}
+
+// ---------------------------------------------------------------------------
+// 1. All 46 WASI preview1 functions registered with exact signatures
+// ---------------------------------------------------------------------------
+
+#[test]
+fn all_46_wasi_p1_functions_registered_and_callable() {
+    let mut unique = std::collections::BTreeSet::new();
+    for name in ALL_WASI_P1_FUNCTIONS {
+        assert!(unique.insert(name), "duplicate function name {name}");
+    }
+    assert_eq!(unique.len(), 46);
+
+    let wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "args_get" (func $args_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "args_sizes_get" (func $args_sizes_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "clock_res_get" (func $clock_res_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "clock_time_get" (func $clock_time_get (param i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "environ_get" (func $environ_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "environ_sizes_get" (func $environ_sizes_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_advise" (func $fd_advise (param i32 i64 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_allocate" (func $fd_allocate (param i32 i64 i64) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_datasync" (func $fd_datasync (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_fdstat_get" (func $fd_fdstat_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_fdstat_set_flags" (func $fd_fdstat_set_flags (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_fdstat_set_rights" (func $fd_fdstat_set_rights (param i32 i64 i64) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_filestat_get" (func $fd_filestat_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_filestat_set_size" (func $fd_filestat_set_size (param i32 i64) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_filestat_set_times" (func $fd_filestat_set_times (param i32 i64 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_pread" (func $fd_pread (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_prestat_dir_name" (func $fd_prestat_dir_name (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_prestat_get" (func $fd_prestat_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_pwrite" (func $fd_pwrite (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_readdir" (func $fd_readdir (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_renumber" (func $fd_renumber (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_seek" (func $fd_seek (param i32 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_sync" (func $fd_sync (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_tell" (func $fd_tell (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_create_directory" (func $path_create_directory (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_filestat_get" (func $path_filestat_get (param i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_filestat_set_times" (func $path_filestat_set_times (param i32 i32 i32 i32 i64 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_link" (func $path_link (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_readlink" (func $path_readlink (param i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_remove_directory" (func $path_remove_directory (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_rename" (func $path_rename (param i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_symlink" (func $path_symlink (param i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_unlink_file" (func $path_unlink_file (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll_oneoff (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+      (import "wasi_snapshot_preview1" "proc_raise" (func $proc_raise (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "random_get" (func $random_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "sched_yield" (func $sched_yield (result i32)))
+      (import "wasi_snapshot_preview1" "sock_accept" (func $sock_accept (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "sock_recv" (func $sock_recv (param i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "sock_send" (func $sock_send (param i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "sock_shutdown" (func $sock_shutdown (param i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (i32.store (i32.const 0) (call $sched_yield))
+        (i32.store (i32.const 4) (call $proc_raise (i32.const 9)))
+        (i32.store (i32.const 8) (call $sock_accept (i32.const 0) (i32.const 0) (i32.const 64)))
+        (i32.store (i32.const 12) (call $sock_accept (i32.const 99) (i32.const 0) (i32.const 64)))
+        (i32.store (i32.const 16) (call $sock_recv (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 64) (i32.const 68)))
+        (i32.store (i32.const 20) (call $sock_send (i32.const 99) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 64)))
+        (i32.store (i32.const 24) (call $sock_shutdown (i32.const 0) (i32.const 1)))
+      )
+    )
+    "#;
+
+    let (res, _state, mem) = run_wat(wat, WasiConfig::default());
+    res.expect("_start succeeds");
+    assert_eq!(read_u32_le(&mem, 0), Errno::Success.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 4), Errno::NotSup.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 8), Errno::NotSup.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 12), Errno::Badf.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 16), Errno::NotSup.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 20), Errno::Badf.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 24), Errno::NotSup.as_u16() as u32);
+}
+
+// ---------------------------------------------------------------------------
+// 2. args and sorted environ
+// ---------------------------------------------------------------------------
+
+#[test]
+fn args_and_sorted_environ_roundtrip() {
+    let mut env = BTreeMap::new();
+    env.insert("Z_KEY".to_string(), "last".to_string());
+    env.insert("A_KEY".to_string(), "first".to_string());
+    env.insert("M_KEY".to_string(), "mid".to_string());
+
+    let cfg = WasiConfig {
+        args: vec!["prog".into(), "alpha".into(), "beta".into()],
+        env,
+        ..WasiConfig::default()
+    };
+
+    let wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "args_sizes_get" (func $args_sizes_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "args_get" (func $args_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "environ_sizes_get" (func $environ_sizes_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "environ_get" (func $environ_get (param i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (drop (call $args_sizes_get (i32.const 0) (i32.const 4)))
+        (drop (call $args_get (i32.const 64) (i32.const 128)))
+        (drop (call $environ_sizes_get (i32.const 8) (i32.const 12)))
+        (drop (call $environ_get (i32.const 256) (i32.const 320)))
+      )
+    )
+    "#;
+
+    let (res, _state, mem) = run_wat(wat, cfg);
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 0), 3);
+    let argv_buf_size = read_u32_le(&mem, 4) as usize;
+    assert_eq!(&mem[128..128 + argv_buf_size], b"prog\0alpha\0beta\0");
+    assert_eq!(read_u32_le(&mem, 8), 3);
+    let env_buf_size = read_u32_le(&mem, 12) as usize;
+    assert_eq!(
+        &mem[320..320 + env_buf_size],
+        b"A_KEY=first\0M_KEY=mid\0Z_KEY=last\0"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 3. Clocks and random (Virtual, Seeded, YieldToHost)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn clocks_and_random_virtual_seeded_and_yield_to_host() {
+    let seed = [0x42u8; 32];
+    let det_cfg = WasiConfig {
+        determinism: DeterminismConfig {
+            random: RandomMode::Seeded(seed),
+            clocks: ClockMode::Virtual {
+                realtime_start_ns: 1_000_000,
+                monotonic_start_ns: 500,
+                tick_per_call_ns: 100,
+                advance_on_poll_sleep: true,
+            },
+            sort_readdir: true,
+            normalize_filestat: true,
+        },
+        ..WasiConfig::default()
+    };
+
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "clock_res_get" (func $clock_res_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "clock_time_get" (func $clock_time_get (param i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "random_get" (func $random_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll_oneoff (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (i32.store (i32.const 0) (call $clock_res_get (i32.const {real}) (i32.const 16)))
+        (i32.store (i32.const 4) (call $clock_res_get (i32.const 99) (i32.const 16)))
+        (drop (call $clock_time_get (i32.const {real}) (i64.const 0) (i32.const 24)))
+        (drop (call $clock_time_get (i32.const {mono}) (i64.const 0) (i32.const 32)))
+        ;; Sleep 5000ns relative via poll_oneoff (sub at 128, out at 256, nevents at 320)
+        (i64.store (i32.const 128) (i64.const 77))
+        (i32.store8 (i32.const 136) (i32.const {ev_clock}))
+        (i32.store (i32.const 144) (i32.const {mono}))
+        (i64.store (i32.const 152) (i64.const 5000))
+        (i64.store (i32.const 160) (i64.const 0))
+        (i32.store16 (i32.const 168) (i32.const 0))
+        (drop (call $poll_oneoff (i32.const 128) (i32.const 256) (i32.const 1) (i32.const 320)))
+        ;; Read monotonic after virtual sleep (500 + 100 + 5000 = 5600)
+        (drop (call $clock_time_get (i32.const {mono}) (i64.const 0) (i32.const 40)))
+        ;; Random 16 bytes at 64
+        (drop (call $random_get (i32.const 64) (i32.const 16)))
+      )
+    )
+    "#,
+        real = clockid::REALTIME,
+        mono = clockid::MONOTONIC,
+        ev_clock = eventtype::CLOCK,
+    );
+
+    let (res1, _, mem1) = run_wat(&wat, det_cfg.clone());
+    res1.unwrap();
+    let (res2, _, mem2) = run_wat(&wat, det_cfg);
+    res2.unwrap();
+
+    assert_eq!(read_u32_le(&mem1, 0), 0);
+    assert_eq!(read_u32_le(&mem1, 4), Errno::Inval.as_u16() as u32);
+    assert_eq!(read_u64_le(&mem1, 24), 1_000_000);
+    assert_eq!(read_u64_le(&mem1, 32), 500);
+    assert_eq!(read_u64_le(&mem1, 40), 5_600);
+    assert_eq!(read_u32_le(&mem1, 320), 1);
+    assert_eq!(read_u64_le(&mem1, 256), 77);
+    assert_eq!(&mem1[64..80], &mem2[64..80]);
+    assert_ne!(&mem1[64..80], &[0u8; 16]);
+
+    // YieldToHost clocks, sleep, and random.
+    let yield_cfg = WasiConfig {
+        determinism: DeterminismConfig {
+            random: RandomMode::YieldToHost,
+            clocks: ClockMode::YieldToHost,
+            sort_readdir: false,
+            normalize_filestat: false,
+        },
+        ..WasiConfig::default()
+    };
+    let mut seen_clock = 0usize;
+    let mut seen_sleep = 0usize;
+    let mut seen_rand = 0usize;
+    let (res3, _, mem3) = run_wat_with_host(&wat, yield_cfg, |req| match req {
+        WasiHostRequest::ClockTimeGet { clock_id, .. } => {
+            seen_clock += 1;
+            if clock_id == clockid::REALTIME {
+                WasiHostReply::ClockTime(Ok(9_999))
+            } else {
+                WasiHostReply::ClockTime(Ok(1_234 + seen_clock as u64))
+            }
+        }
+        WasiHostRequest::Sleep { duration_ns } => {
+            seen_sleep += 1;
+            assert_eq!(duration_ns, 5000);
+            WasiHostReply::Slept
+        }
+        WasiHostRequest::RandomGet { len } => {
+            seen_rand += 1;
+            WasiHostReply::RandomBytes(Ok(vec![0xAB; len]))
+        }
+        other => panic!("unexpected yield {other:?}"),
+    });
+    res3.unwrap();
+    assert_eq!(seen_clock, 3);
+    assert_eq!(seen_sleep, 1);
+    assert_eq!(seen_rand, 1);
+    assert_eq!(read_u64_le(&mem3, 24), 9_999);
+    assert_eq!(&mem3[64..80], &[0xAB; 16]);
+}
+
+// ---------------------------------------------------------------------------
+// 4. MemFs + readonly host file + staging budget + POSIX semantics
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mem_fs_full_operations_and_readonly_host_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host_file = tmp.path().join("readonly_blob.bin");
+    std::fs::write(&host_file, b"0123456789ABCDEF").unwrap();
+
+    let mem_fs = MemFs::new(true, 64);
+    mem_fs.add_dir("sub");
+    mem_fs.add_file_bytes("sub/seed.txt", b"hello".to_vec());
+    mem_fs
+        .add_readonly_host_file("blob.bin", host_file)
+        .expect("mount host file");
+
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/work".to_string(),
+            writable: true,
+            backend: MountBackend::Inline(mem_fs.into_arc()),
+        }],
+        ..WasiConfig::default()
+    };
+
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_pread" (func $fd_pread (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_pwrite" (func $fd_pwrite (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_seek" (func $fd_seek (param i32 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_tell" (func $fd_tell (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_symlink" (func $path_symlink (param i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_readlink" (func $path_readlink (param i32 i32 i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "blob.bin")
+      (data (i32.const 1040) "new.txt")
+      (data (i32.const 1056) "ABCDE")
+      (data (i32.const 1072) "XYZ")
+      (data (i32.const 1088) "sym.txt")
+      (func (export "_start")
+        (local $fd i32)
+        ;; Open blob.bin read-only and pread 6 bytes at offset 10 -> "ABCDEF" at 2048
+        (i32.store (i32.const 0)
+          (call $path_open (i32.const 3) (i32.const 1) (i32.const 1024) (i32.const 8)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (local.set $fd (i32.load (i32.const 100)))
+        (i32.store (i32.const 200) (i32.const 2048))
+        (i32.store (i32.const 204) (i32.const 6))
+        (i32.store (i32.const 4)
+          (call $fd_pread (local.get $fd) (i32.const 200) (i32.const 1) (i64.const 10) (i32.const 104)))
+        (drop (call $fd_close (local.get $fd)))
+
+        ;; Attempt to open blob.bin for write -> EROFS
+        (i32.store (i32.const 8)
+          (call $path_open (i32.const 3) (i32.const 1) (i32.const 1024) (i32.const 8)
+            (i32.const 0) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 100)))
+
+        ;; O_CREAT | O_EXCL on new.txt -> succeeds first, EEXIST second
+        (i32.store (i32.const 12)
+          (call $path_open (i32.const 3) (i32.const 1) (i32.const 1040) (i32.const 7)
+            (i32.const {creat_excl}) (i64.const {r_rw}) (i64.const 0) (i32.const {f_append}) (i32.const 100)))
+        (local.set $fd (i32.load (i32.const 100)))
+        (i32.store (i32.const 16)
+          (call $path_open (i32.const 3) (i32.const 1) (i32.const 1040) (i32.const 7)
+            (i32.const {creat_excl}) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 108)))
+
+        ;; Write "ABCDE" via O_APPEND, seek to 0, write "XYZ" -> must append to tail ("ABCDEXYZ")
+        (i32.store (i32.const 200) (i32.const 1056))
+        (i32.store (i32.const 204) (i32.const 5))
+        (drop (call $fd_write (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 112)))
+        (drop (call $fd_seek (local.get $fd) (i64.const 0) (i32.const {w_set}) (i32.const 120)))
+        (i32.store (i32.const 200) (i32.const 1072))
+        (i32.store (i32.const 204) (i32.const 3))
+        (drop (call $fd_write (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 112)))
+
+        ;; pwrite "1" at offset 1 -> still at offset 1 (does not move offset)
+        (i32.store8 (i32.const 1100) (i32.const 49))
+        (i32.store (i32.const 200) (i32.const 1100))
+        (i32.store (i32.const 204) (i32.const 1))
+        ;; Clear append check via fd_tell after seek(0, END)
+        (drop (call $fd_seek (local.get $fd) (i64.const 0) (i32.const {w_end}) (i32.const 128)))
+        (drop (call $fd_tell (local.get $fd) (i32.const 136)))
+
+        ;; Read whole file back into 2100
+        (drop (call $fd_seek (local.get $fd) (i64.const 0) (i32.const {w_set}) (i32.const 120)))
+        (i32.store (i32.const 200) (i32.const 2100))
+        (i32.store (i32.const 204) (i32.const 32))
+        (drop (call $fd_read (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 144)))
+
+        ;; Attempt write of 80 bytes -> exceeds max_staged_bytes (64) -> EFBIG
+        (i32.store (i32.const 200) (i32.const 2200))
+        (i32.store (i32.const 204) (i32.const 80))
+        (i32.store (i32.const 20)
+          (call $fd_write (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 148)))
+        (drop (call $fd_close (local.get $fd)))
+
+        ;; O_TRUNC on new.txt -> size becomes 0
+        (drop (call $path_open (i32.const 3) (i32.const 1) (i32.const 1040) (i32.const 7)
+          (i32.const {o_trunc}) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (local.set $fd (i32.load (i32.const 100)))
+        (drop (call $fd_seek (local.get $fd) (i64.const 0) (i32.const {w_end}) (i32.const 152)))
+        (drop (call $fd_close (local.get $fd)))
+
+        ;; Symlink & readlink
+        (i32.store (i32.const 24)
+          (call $path_symlink (i32.const 1040) (i32.const 7) (i32.const 3) (i32.const 1088) (i32.const 7)))
+        (i32.store (i32.const 28)
+          (call $path_readlink (i32.const 3) (i32.const 1088) (i32.const 7) (i32.const 2300) (i32.const 32) (i32.const 160)))
+      )
+    )
+    "#,
+        r_ro = rights::FILE_RO,
+        r_rw = rights::FILE_RW,
+        creat_excl = oflags::CREAT | oflags::EXCL,
+        f_append = fdflags::APPEND,
+        w_set = whence::SET,
+        w_end = whence::END,
+        o_trunc = oflags::TRUNC,
+    );
+
+    let (res, state, mem) = run_wat(&wat, cfg);
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    assert_eq!(read_u32_le(&mem, 4), 0);
+    assert_eq!(read_u32_le(&mem, 104), 6);
+    assert_eq!(&mem[2048..2054], b"ABCDEF");
+    assert_eq!(read_u32_le(&mem, 8), Errno::Rofs.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 12), 0);
+    assert_eq!(read_u32_le(&mem, 16), Errno::Exist.as_u16() as u32);
+    assert_eq!(read_u64_le(&mem, 128), 8);
+    assert_eq!(read_u64_le(&mem, 136), 8);
+    assert_eq!(read_u32_le(&mem, 144), 8);
+    assert_eq!(&mem[2100..2108], b"ABCDEXYZ");
+    assert_eq!(read_u32_le(&mem, 20), Errno::Fbig.as_u16() as u32);
+    assert_eq!(read_u64_le(&mem, 152), 0);
+    assert_eq!(read_u32_le(&mem, 24), 0);
+    assert_eq!(read_u32_le(&mem, 28), 0);
+    assert_eq!(read_u32_le(&mem, 160), 7);
+    assert_eq!(&mem[2300..2307], b"new.txt");
+    assert_eq!(state.open_guest_fds(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// 5. ZipFs: inner member loading, reads, and hostile zip rejections
+// ---------------------------------------------------------------------------
+
+fn build_zip_bytes(entries: &[(&str, &[u8], CompressionMethod)]) -> Vec<u8> {
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        for &(name, content, method) in entries {
+            let opts = SimpleFileOptions::default().compression_method(method);
+            writer.start_file(name, opts).unwrap();
+            writer.write_all(content).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    cursor.into_inner()
+}
+
+#[test]
+fn zip_fs_reads_inner_member_and_rejects_malicious_archives() {
+    let inner_zip = build_zip_bytes(&[
+        ("pkg/mod.py", b"x = 42\n", CompressionMethod::Deflated),
+        ("pkg/raw.txt", b"stored-data", CompressionMethod::Stored),
+    ]);
+    let outer_zip = build_zip_bytes(&[("lib/stdlib.zip", &inner_zip, CompressionMethod::Stored)]);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let outer_path = tmp.path().join("bundle.zip");
+    std::fs::write(&outer_path, &outer_zip).unwrap();
+
+    let zfs = ZipFs::from_inner_member(&outer_path, "lib/stdlib.zip").expect("load inner zip");
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/lib".to_string(),
+            writable: false,
+            backend: MountBackend::Inline(zfs.into_arc()),
+        }],
+        ..WasiConfig::default()
+    };
+
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "pkg/mod.py")
+      (data (i32.const 1040) "pkg/raw.txt")
+      (func (export "_start")
+        (local $fd i32)
+        ;; Read deflated pkg/mod.py into 2048
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 10)
+          (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (local.set $fd (i32.load (i32.const 100)))
+        (i32.store (i32.const 200) (i32.const 2048))
+        (i32.store (i32.const 204) (i32.const 64))
+        (drop (call $fd_read (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 104)))
+        (drop (call $fd_close (local.get $fd)))
+
+        ;; Read stored pkg/raw.txt into 2128
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1040) (i32.const 11)
+          (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (local.set $fd (i32.load (i32.const 100)))
+        (i32.store (i32.const 200) (i32.const 2128))
+        (i32.store (i32.const 204) (i32.const 64))
+        (drop (call $fd_read (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 108)))
+        (drop (call $fd_close (local.get $fd)))
+
+        ;; Attempt create on read-only zip mount -> EROFS
+        (i32.store (i32.const 0)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 10)
+            (i32.const {creat}) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 100)))
+      )
+    )
+    "#,
+        r_ro = rights::FILE_RO,
+        r_rw = rights::FILE_RW,
+        creat = oflags::CREAT,
+    );
+
+    let (res, state, mem) = run_wat(&wat, cfg);
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 104), 7);
+    assert_eq!(&mem[2048..2055], b"x = 42\n");
+    assert_eq!(read_u32_le(&mem, 108), 11);
+    assert_eq!(&mem[2128..2139], b"stored-data");
+    assert_eq!(read_u32_le(&mem, 0), Errno::Rofs.as_u16() as u32);
+    assert_eq!(state.file_record().refused_total, 1);
+
+    // Reject path traversal, leading slash, backslash, colon, and case-folded duplicates.
+    let bad_traversal = build_zip_bytes(&[("../evil.txt", b"x", CompressionMethod::Stored)]);
+    assert!(ZipFs::from_bytes(bad_traversal).is_err());
+
+    let bad_abs = build_zip_bytes(&[("/abs.txt", b"x", CompressionMethod::Stored)]);
+    assert!(ZipFs::from_bytes(bad_abs).is_err());
+
+    let bad_backslash = build_zip_bytes(&[("a\\b.txt", b"x", CompressionMethod::Stored)]);
+    assert!(ZipFs::from_bytes(bad_backslash).is_err());
+
+    let bad_colon = build_zip_bytes(&[("C:evil.txt", b"x", CompressionMethod::Stored)]);
+    assert!(ZipFs::from_bytes(bad_colon).is_err());
+
+    let bad_case_file = build_zip_bytes(&[
+        ("Foo.py", b"1", CompressionMethod::Stored),
+        ("foo.py", b"2", CompressionMethod::Stored),
+    ]);
+    assert!(ZipFs::from_bytes(bad_case_file).is_err());
+
+    let bad_case_dir = build_zip_bytes(&[
+        ("Pkg/a.py", b"1", CompressionMethod::Stored),
+        ("pkg/b.py", b"2", CompressionMethod::Stored),
+    ]);
+    assert!(ZipFs::from_bytes(bad_case_dir).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// 6. PathFsAdapter over a SimplePathFs
+// ---------------------------------------------------------------------------
+
+struct MapSimpleFs {
+    files: Mutex<BTreeMap<String, Vec<u8>>>,
+}
+
+impl SimplePathFs for MapSimpleFs {
+    fn stat(&self, path: &str) -> Result<wasiverse_wasi_p1::FileStat, FsError> {
+        if path.is_empty() {
+            return Ok(wasiverse_wasi_p1::FileStat::directory(1, 0));
+        }
+        let guard = self.files.lock().unwrap();
+        let data = guard.get(path).ok_or(Errno::NoEnt)?;
+        Ok(wasiverse_wasi_p1::FileStat::regular(
+            2,
+            data.len() as u64,
+            0,
+        ))
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<(String, wasiverse_wasi_p1::FileType)>, FsError> {
+        if !path.is_empty() {
+            return Err(FsError::errno(Errno::NotDir));
+        }
+        let guard = self.files.lock().unwrap();
+        Ok(guard
+            .keys()
+            .map(|k| (k.clone(), wasiverse_wasi_p1::FileType::RegularFile))
+            .collect())
+    }
+
+    fn read(&self, path: &str) -> Result<Vec<u8>, FsError> {
+        let guard = self.files.lock().unwrap();
+        guard
+            .get(path)
+            .cloned()
+            .ok_or_else(|| FsError::errno(Errno::NoEnt))
+    }
+
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), FsError> {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), data.to_vec());
+        Ok(())
+    }
+}
+
+#[test]
+fn path_fs_adapter_commits_on_close() {
+    let provider = Arc::new(MapSimpleFs {
+        files: Mutex::new(BTreeMap::from([("hello.txt".to_string(), b"hi".to_vec())])),
+    });
+    struct ArcSimple(Arc<MapSimpleFs>);
+    impl SimplePathFs for ArcSimple {
+        fn stat(&self, path: &str) -> Result<wasiverse_wasi_p1::FileStat, FsError> {
+            self.0.stat(path)
+        }
+        fn list(&self, path: &str) -> Result<Vec<(String, wasiverse_wasi_p1::FileType)>, FsError> {
+            self.0.list(path)
+        }
+        fn read(&self, path: &str) -> Result<Vec<u8>, FsError> {
+            self.0.read(path)
+        }
+        fn write(&self, path: &str, data: &[u8]) -> Result<(), FsError> {
+            self.0.write(path, data)
+        }
+    }
+
+    let adapter = PathFsAdapter::new(ArcSimple(Arc::clone(&provider)), true, 1024).into_arc();
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/data".into(),
+            writable: true,
+            backend: MountBackend::Inline(adapter),
+        }],
+        ..WasiConfig::default()
+    };
+
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "out.txt")
+      (data (i32.const 1040) "committed!")
+      (func (export "_start")
+        (local $fd i32)
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 7)
+          (i32.const {creat}) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (local.set $fd (i32.load (i32.const 100)))
+        (i32.store (i32.const 200) (i32.const 1040))
+        (i32.store (i32.const 204) (i32.const 10))
+        (drop (call $fd_write (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 104)))
+        (drop (call $fd_close (local.get $fd)))
+      )
+    )
+    "#,
+        creat = oflags::CREAT,
+        r_rw = rights::FILE_RW,
+    );
+
+    let (res, _, _) = run_wat(&wat, cfg);
+    res.unwrap();
+    assert_eq!(
+        provider.files.lock().unwrap().get("out.txt").unwrap(),
+        b"committed!"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 7. HostDirFs (feature = "os-fs") including Unix FIFO ENXIO refusal
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "os-fs")]
+#[test]
+fn host_dir_fs_and_unix_fifo_enxio() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("seed.txt"), b"from-disk").unwrap();
+
+    #[cfg(unix)]
+    {
+        let fifo_path = tmp.path().join("trap.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .expect("mkfifo command");
+        assert!(status.success(), "mkfifo must succeed");
+        std::os::unix::fs::symlink("trap.fifo", tmp.path().join("link_to_fifo")).unwrap();
+    }
+
+    let host_fs = HostDirFs::open_ambient(tmp.path(), true)
+        .expect("open host dir")
+        .into_arc();
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/host".into(),
+            writable: true,
+            backend: MountBackend::Inline(host_fs),
+        }],
+        ..WasiConfig::default()
+    };
+
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "seed.txt")
+      (data (i32.const 1040) "created.txt")
+      (data (i32.const 1056) "hello-host")
+      (data (i32.const 1072) "trap.fifo")
+      (data (i32.const 1088) "link_to_fifo")
+      (func (export "_start")
+        (local $fd i32)
+        ;; Read seed.txt
+        (drop (call $path_open (i32.const 3) (i32.const 1) (i32.const 1024) (i32.const 8)
+          (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (local.set $fd (i32.load (i32.const 100)))
+        (i32.store (i32.const 200) (i32.const 2048))
+        (i32.store (i32.const 204) (i32.const 32))
+        (drop (call $fd_read (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 104)))
+        (drop (call $fd_close (local.get $fd)))
+
+        ;; Create and write created.txt
+        (drop (call $path_open (i32.const 3) (i32.const 1) (i32.const 1040) (i32.const 11)
+          (i32.const {creat_excl}) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (local.set $fd (i32.load (i32.const 100)))
+        (i32.store (i32.const 200) (i32.const 1056))
+        (i32.store (i32.const 204) (i32.const 10))
+        (drop (call $fd_write (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 108)))
+        (drop (call $fd_close (local.get $fd)))
+
+        ;; Open trap.fifo for read and write -> both ENXIO without blocking!
+        (i32.store (i32.const 0)
+          (call $path_open (i32.const 3) (i32.const 1) (i32.const 1072) (i32.const 9)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (i32.store (i32.const 4)
+          (call $path_open (i32.const 3) (i32.const 1) (i32.const 1072) (i32.const 9)
+            (i32.const 0) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (i32.store (i32.const 8)
+          (call $path_open (i32.const 3) (i32.const 1) (i32.const 1088) (i32.const 12)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 100)))
+      )
+    )
+    "#,
+        r_ro = rights::FILE_RO,
+        r_rw = rights::FILE_RW,
+        creat_excl = oflags::CREAT | oflags::EXCL,
+    );
+
+    let (res, _, mem) = run_wat(&wat, cfg);
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 104), 9);
+    assert_eq!(&mem[2048..2057], b"from-disk");
+    assert_eq!(
+        std::fs::read(tmp.path().join("created.txt")).unwrap(),
+        b"hello-host"
+    );
+    #[cfg(unix)]
+    {
+        assert_eq!(read_u32_le(&mem, 0), Errno::Nxio.as_u16() as u32);
+        assert_eq!(read_u32_le(&mem, 4), Errno::Nxio.as_u16() as u32);
+        assert_eq!(read_u32_le(&mem, 8), Errno::Nxio.as_u16() as u32);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. MountBackend::Host yielding FsRequest across fiber suspend/resume
+// ---------------------------------------------------------------------------
+
+#[test]
+fn host_mount_yields_fs_requests_across_fiber_suspend_resume() {
+    let backend = MemFs::new(true, 1024 * 1024);
+    let mut yielded_methods = Vec::new();
+
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/remote".into(),
+            writable: true,
+            backend: MountBackend::Host { mount_id: 7 },
+        }],
+        ..WasiConfig::default()
+    };
+
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_pread" (func $fd_pread (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "a.txt")
+      (data (i32.const 1040) "b.txt")
+      (data (i32.const 1056) "fiber-ok")
+      (func (export "_start")
+        (local $fd i32)
+        ;; Open a.txt, write, pread, close
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 5)
+          (i32.const {creat}) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (local.set $fd (i32.load (i32.const 100)))
+        (i32.store (i32.const 200) (i32.const 1056))
+        (i32.store (i32.const 204) (i32.const 8))
+        (drop (call $fd_write (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 104)))
+        (i32.store (i32.const 200) (i32.const 2048))
+        (i32.store (i32.const 204) (i32.const 8))
+        (drop (call $fd_pread (local.get $fd) (i32.const 200) (i32.const 1) (i64.const 0) (i32.const 108)))
+        (drop (call $fd_close (local.get $fd)))
+        ;; Leave b.txt open to verify open_handles_in_fd_order
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1040) (i32.const 5)
+          (i32.const {creat}) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 112)))
+      )
+    )
+    "#,
+        creat = oflags::CREAT,
+        r_rw = rights::FILE_RW,
+    );
+
+    let (res, mut state, mem) = run_wat_with_host(&wat, cfg, |req| match req {
+        WasiHostRequest::Fs(fs_req) => {
+            yielded_methods.push(fs_req.method_name());
+            let reply = match fs_req {
+                FsRequest::Open {
+                    mount_id,
+                    path,
+                    folder_only,
+                    follow_symlinks,
+                    open_flags,
+                    access,
+                    fd_flags,
+                } => {
+                    assert_eq!(mount_id, 7);
+                    backend
+                        .open(
+                            &path,
+                            folder_only,
+                            follow_symlinks,
+                            open_flags,
+                            access,
+                            fd_flags,
+                        )
+                        .map(FsReply::Opened)
+                }
+                FsRequest::Write {
+                    mount_id,
+                    handle,
+                    target,
+                    data,
+                } => {
+                    assert_eq!(mount_id, 7);
+                    backend.write(handle, target, &data).map(FsReply::Written)
+                }
+                FsRequest::ReadAt {
+                    mount_id,
+                    handle,
+                    offset,
+                    max_bytes,
+                } => {
+                    assert_eq!(mount_id, 7);
+                    backend
+                        .read_at(handle, offset, max_bytes)
+                        .map(FsReply::Bytes)
+                }
+                FsRequest::Close {
+                    mount_id,
+                    handle,
+                    commit,
+                } => {
+                    assert_eq!(mount_id, 7);
+                    backend.close(handle, commit).map(|()| FsReply::Unit)
+                }
+                other => panic!("unexpected fs req {other:?}"),
+            };
+            WasiHostReply::Fs(reply)
+        }
+        other => panic!("unexpected req {other:?}"),
+    });
+
+    res.unwrap();
+    assert_eq!(
+        yielded_methods,
+        vec!["open", "write", "read_at", "close", "open"]
+    );
+    assert_eq!(read_u32_le(&mem, 108), 8);
+    assert_eq!(&mem[2048..2056], b"fiber-ok");
+
+    let open = state.open_handles_in_fd_order();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].mount_id, 7);
+    assert!(!open[0].is_inline);
+    state.remove_fd_after_host_close(open[0].fd);
+    assert_eq!(state.open_guest_fds(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// 9. fd_renumber (redirecting stdout to a file and closing target first)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fd_renumber_stdio_and_files() {
+    let mem_fs = MemFs::new(true, 4096);
+    mem_fs.add_file_bytes("first.txt", b"FIRST".to_vec());
+    let fs_arc = mem_fs.into_arc();
+
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/work".into(),
+            writable: true,
+            backend: MountBackend::Inline(Arc::clone(&fs_arc)),
+        }],
+        ..WasiConfig::default()
+    };
+
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_renumber" (func $fd_renumber (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "captured.txt")
+      (data (i32.const 1040) "redirected!")
+      (data (i32.const 1056) "first.txt")
+      (func (export "_start")
+        (local $fd_a i32)
+        (local $fd_b i32)
+        ;; Open captured.txt and renumber it onto stdout (fd 1)
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 12)
+          (i32.const {creat}) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (local.set $fd_a (i32.load (i32.const 100)))
+        (i32.store (i32.const 0) (call $fd_renumber (local.get $fd_a) (i32.const 1)))
+        ;; Old fd must now be EBADF
+        (i32.store (i32.const 4) (call $fd_close (local.get $fd_a)))
+        ;; Writing to fd 1 now writes into captured.txt instead of stdout buffer
+        (i32.store (i32.const 200) (i32.const 1040))
+        (i32.store (i32.const 204) (i32.const 11))
+        (drop (call $fd_write (i32.const 1) (i32.const 200) (i32.const 1) (i32.const 104)))
+        (drop (call $fd_close (i32.const 1)))
+
+        ;; Open first.txt twice and renumber second onto first (closes target first)
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1056) (i32.const 9)
+          (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (local.set $fd_a (i32.load (i32.const 100)))
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1056) (i32.const 9)
+          (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 108)))
+        (local.set $fd_b (i32.load (i32.const 108)))
+        (drop (call $fd_renumber (local.get $fd_b) (local.get $fd_a)))
+        (i32.store (i32.const 200) (i32.const 2048))
+        (i32.store (i32.const 204) (i32.const 16))
+        (drop (call $fd_read (local.get $fd_a) (i32.const 200) (i32.const 1) (i32.const 112)))
+        (drop (call $fd_close (local.get $fd_a)))
+      )
+    )
+    "#,
+        creat = oflags::CREAT,
+        r_rw = rights::FILE_RW,
+        r_ro = rights::FILE_RO,
+    );
+
+    let (res, state, mem) = run_wat(&wat, cfg);
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    assert_eq!(read_u32_le(&mem, 4), Errno::Badf.as_u16() as u32);
+    assert!(state.stdout_bytes().is_empty());
+    assert_eq!(read_u32_le(&mem, 112), 5);
+    assert_eq!(&mem[2048..2053], b"FIRST");
+
+    let opened = fs_arc
+        .open(
+            "captured.txt",
+            false,
+            false,
+            Default::default(),
+            wasiverse_wasi_p1::AccessMode::ReadOnly,
+            Default::default(),
+        )
+        .unwrap();
+    let content = fs_arc.read_at(opened.handle, 0, 64).unwrap();
+    assert_eq!(content, b"redirected!");
+    fs_arc.close(opened.handle, false).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// 10. fd_readdir pagination across tiny buffers preserving bufused == buf_len
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fd_readdir_pagination_across_small_buffers() {
+    let mem_fs = MemFs::new(true, 65536);
+    for i in 0..20 {
+        mem_fs.add_file_bytes(&format!("file_{i:02}.txt"), vec![b'x']);
+    }
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/dir".into(),
+            writable: false,
+            backend: MountBackend::Inline(mem_fs.into_arc()),
+        }],
+        determinism: DeterminismConfig {
+            sort_readdir: true,
+            ..DeterminismConfig::default()
+        },
+        ..WasiConfig::default()
+    };
+
+    // Call fd_readdir repeatedly with a 40-byte buffer (fits only 1 entry + partial next entry!)
+    // and collect all complete entry names into stdout separated by '\n'.
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_readdir" (func $fd_readdir (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) ".")
+      (data (i32.const 1032) "\n")
+      (func (export "_start")
+        (local $dfd i32)
+        (local $cookie i64)
+        (local $used i32)
+        (local $pos i32)
+        (local $namlen i32)
+        (local $pages i32)
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 1)
+          (i32.const {o_dir}) (i64.const {r_dir}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (local.set $dfd (i32.load (i32.const 100)))
+        (local.set $cookie (i64.const 0))
+        (block $done
+          (loop $next_page
+            (local.set $pages (i32.add (local.get $pages) (i32.const 1)))
+            (drop (call $fd_readdir (local.get $dfd) (i32.const 2048) (i32.const 40) (local.get $cookie) (i32.const 104)))
+            (local.set $used (i32.load (i32.const 104)))
+            (local.set $pos (i32.const 0))
+            (block $parse_done
+              (loop $parse
+                ;; Need at least 24-byte dirent header
+                (br_if $parse_done (i32.gt_u (i32.add (local.get $pos) (i32.const 24)) (local.get $used)))
+                (local.set $namlen (i32.load (i32.add (i32.const 2048) (i32.add (local.get $pos) (i32.const 16)))))
+                ;; Need complete name bytes
+                (br_if $parse_done
+                  (i32.gt_u (i32.add (i32.add (local.get $pos) (i32.const 24)) (local.get $namlen)) (local.get $used)))
+                ;; Advance cookie to d_next
+                (local.set $cookie (i64.load (i32.add (i32.const 2048) (local.get $pos))))
+                ;; Write name + '\n' to stdout
+                (i32.store (i32.const 200) (i32.add (i32.const 2048) (i32.add (local.get $pos) (i32.const 24))))
+                (i32.store (i32.const 204) (local.get $namlen))
+                (i32.store (i32.const 208) (i32.const 1032))
+                (i32.store (i32.const 212) (i32.const 1))
+                (drop (call $fd_write (i32.const 1) (i32.const 200) (i32.const 2) (i32.const 108)))
+                (local.set $pos (i32.add (local.get $pos) (i32.add (i32.const 24) (local.get $namlen))))
+                (br $parse)
+              )
+            )
+            ;; wasi-libc EOF rule: stop iff used < buf_len
+            (br_if $done (i32.lt_u (local.get $used) (i32.const 40)))
+            (br $next_page)
+          )
+        )
+        (i32.store (i32.const 0) (local.get $pages))
+        (drop (call $fd_close (local.get $dfd)))
+      )
+    )
+    "#,
+        o_dir = oflags::DIRECTORY,
+        r_dir = rights::DIR_RO,
+    );
+
+    let (res, state, mem) = run_wat(&wat, cfg);
+    res.unwrap();
+    let pages = read_u32_le(&mem, 0);
+    assert!(pages >= 20, "expected many paginated calls, got {pages}");
+    let out = String::from_utf8(state.stdout_bytes()).unwrap();
+    let names: Vec<&str> = out.lines().collect();
+    let mut expected = vec![".".to_string(), "..".to_string()];
+    for i in 0..20 {
+        expected.push(format!("file_{i:02}.txt"));
+    }
+    assert_eq!(names, expected);
+}
+
+// ---------------------------------------------------------------------------
+// 11. Hostile guest bounds, nested mounts, rename guards, limits, traps
+// ---------------------------------------------------------------------------
+
+#[test]
+fn hostile_guest_paths_rename_guards_and_poll_limit() {
+    let root_fs = MemFs::new(true, 1024 * 1024);
+    root_fs.add_file_bytes("file.txt", b"x".to_vec());
+    root_fs.add_dir("secret");
+    // Build a deep directory chain so renaming "deep" to a long name pushes a descendant past 4096B.
+    let mut deep_path = "deep".to_string();
+    for i in 0..19 {
+        deep_path.push('/');
+        deep_path.push_str(&format!("{i:02}"));
+        deep_path.push_str(&"d".repeat(200));
+    }
+    root_fs.add_file_bytes(&format!("{deep_path}/leaf.txt"), b"ok".to_vec());
+
+    let secret_fs = MemFs::new(true, 1024);
+    let other_fs = MemFs::new(true, 1024);
+
+    let cfg = WasiConfig {
+        mounts: vec![
+            MountSpec {
+                guest_path: "/".into(),
+                writable: true,
+                backend: MountBackend::Inline(root_fs.into_arc()),
+            },
+            MountSpec {
+                guest_path: "/other".into(),
+                writable: true,
+                backend: MountBackend::Inline(other_fs.into_arc()),
+            },
+            MountSpec {
+                guest_path: "/secret".into(),
+                writable: true,
+                backend: MountBackend::Inline(secret_fs.into_arc()),
+            },
+        ],
+        ..WasiConfig::default()
+    };
+
+    // Preopens sorted by guest_path: fd 3 = "/", fd 4 = "/other", fd 5 = "/secret".
+    let long_seg = "a".repeat(256);
+    let long_rename_dst = "r".repeat(250);
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_symlink" (func $path_symlink (param i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_rename" (func $path_rename (param i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll_oneoff (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 2)
+      (data (i32.const 1024) "../escape")
+      (data (i32.const 1040) "secret/key")
+      (data (i32.const 1056) "bad\00nul")
+      (data (i32.const 1072) "bad\\slash")
+      (data (i32.const 1088) "C:colon")
+      (data (i32.const 1104) "file.txt")
+      (data (i32.const 1120) "sym")
+      (data (i32.const 1136) "sym/")
+      (data (i32.const 1152) "dst")
+      (data (i32.const 1168) "deep")
+      (data (i32.const 1200) "{long_seg}")
+      (data (i32.const 1600) "{long_rename_dst}")
+      (func (export "_start")
+        ;; 0: .. escape -> EPERM
+        (i32.store (i32.const 0)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 9)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 512)))
+        ;; 4: nested mount crossing -> EPERM
+        (i32.store (i32.const 4)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 1040) (i32.const 10)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 512)))
+        ;; 8, 12, 16: \0, \, : -> EINVAL
+        (i32.store (i32.const 8)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 1056) (i32.const 7)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 512)))
+        (i32.store (i32.const 12)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 1072) (i32.const 9)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 512)))
+        (i32.store (i32.const 16)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 1088) (i32.const 7)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 512)))
+        ;; 20: >255 byte segment -> ENAMETOOLONG
+        (i32.store (i32.const 20)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 1200) (i32.const 256)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 512)))
+        ;; 24: cross-mount rename (fd 3 -> fd 4) -> EXDEV
+        (i32.store (i32.const 24)
+          (call $path_rename (i32.const 3) (i32.const 1104) (i32.const 8)
+            (i32.const 4) (i32.const 1152) (i32.const 3)))
+        ;; 28: trailing-slash symlink rename -> ENOTDIR
+        (drop (call $path_symlink (i32.const 1168) (i32.const 4) (i32.const 3) (i32.const 1120) (i32.const 3)))
+        (i32.store (i32.const 28)
+          (call $path_rename (i32.const 3) (i32.const 1136) (i32.const 4)
+            (i32.const 3) (i32.const 1152) (i32.const 3)))
+        ;; 32: pre-rename descendant path > 4096 -> ENAMETOOLONG
+        (i32.store (i32.const 32)
+          (call $path_rename (i32.const 3) (i32.const 1168) (i32.const 4)
+            (i32.const 3) (i32.const 1600) (i32.const 250)))
+        ;; 36: poll_oneoff > 4096 subscriptions -> ENOMEM
+        (i32.store (i32.const 36)
+          (call $poll_oneoff (i32.const 2048) (i32.const 4096) (i32.const 4097) (i32.const 516)))
+        ;; 40: out-of-bounds memory pointer -> EFAULT
+        (i32.store (i32.const 40)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 999999) (i32.const 8)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 512)))
+      )
+    )
+    "#,
+        r_ro = rights::FILE_RO,
+    );
+
+    let (res, _, mem) = run_wat(&wat, cfg);
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 0), Errno::Perm.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 4), Errno::Perm.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 8), Errno::Inval.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 12), Errno::Inval.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 16), Errno::Inval.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 20), Errno::NameTooLong.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 24), Errno::Xdev.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 28), Errno::NotDir.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 32), Errno::NameTooLong.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 36), Errno::NoMem.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 40), Errno::Fault.as_u16() as u32);
+}
+
+#[test]
+fn emfile_checked_before_provider_and_max_file_calls_and_proc_exit_and_abi() {
+    // 1. EMFILE checked BEFORE contacting provider
+    let mut host_opens = 0usize;
+    let mem_fs = MemFs::new(true, 1024);
+    mem_fs.add_file_bytes("a.txt", b"1".to_vec());
+
+    let emfile_cfg = WasiConfig {
+        max_open_files: Some(1),
+        mounts: vec![MountSpec {
+            guest_path: "/m".into(),
+            writable: false,
+            backend: MountBackend::Host { mount_id: 1 },
+        }],
+        ..WasiConfig::default()
+    };
+
+    let emfile_wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "a.txt")
+      (func (export "_start")
+        (i32.store (i32.const 0)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 5)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (i32.store (i32.const 4)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 5)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 104)))
+      )
+    )
+    "#,
+        r_ro = rights::FILE_RO,
+    );
+
+    let (res, _, mem) = run_wat_with_host(&emfile_wat, emfile_cfg, |req| match req {
+        WasiHostRequest::Fs(FsRequest::Open {
+            path,
+            folder_only,
+            follow_symlinks,
+            open_flags,
+            access,
+            fd_flags,
+            ..
+        }) => {
+            host_opens += 1;
+            WasiHostReply::Fs(
+                mem_fs
+                    .open(
+                        &path,
+                        folder_only,
+                        follow_symlinks,
+                        open_flags,
+                        access,
+                        fd_flags,
+                    )
+                    .map(FsReply::Opened),
+            )
+        }
+        other => panic!("unexpected {other:?}"),
+    });
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    assert_eq!(read_u32_le(&mem, 4), Errno::Mfile.as_u16() as u32);
+    assert_eq!(host_opens, 1, "provider must NOT be called after EMFILE");
+
+    // 2. max_file_calls -> WasiExit::OutOfFileCalls
+    let mem_fs2 = MemFs::new(false, 1024);
+    mem_fs2.add_file_bytes("a.txt", b"1".to_vec());
+    let calls_cfg = WasiConfig {
+        max_file_calls: Some(1),
+        mounts: vec![MountSpec {
+            guest_path: "/m".into(),
+            writable: false,
+            backend: MountBackend::Inline(mem_fs2.into_arc()),
+        }],
+        ..WasiConfig::default()
+    };
+    let (res, _, _) = run_wat(&emfile_wat, calls_cfg);
+    let err = res.expect_err("must trap with OutOfFileCalls");
+    assert!(matches!(
+        err.downcast_ref::<WasiExit>(),
+        Some(WasiExit::OutOfFileCalls)
+    ));
+
+    // 3. proc_exit(255) -> ProcExit(255) and proc_exit(258) -> ProcExit(2)
+    let exit_255_wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (call $proc_exit (i32.const 255))
+      )
+    )
+    "#;
+    let (res, _, _) = run_wat(exit_255_wat, WasiConfig::default());
+    let err = res.expect_err("proc_exit traps cleanly");
+    assert!(matches!(
+        err.downcast_ref::<WasiExit>(),
+        Some(WasiExit::ProcExit(255))
+    ));
+
+    let exit_258_wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (call $proc_exit (i32.const 258))
+      )
+    )
+    "#;
+    let (res, _, _) = run_wat(exit_258_wat, WasiConfig::default());
+    let err = res.expect_err("proc_exit traps cleanly");
+    assert!(matches!(
+        err.downcast_ref::<WasiExit>(),
+        Some(WasiExit::ProcExit(2))
+    ));
+
+    // 4. Misaligned pointer -> WasiExit::AbiViolation
+    let misalign_wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "args_sizes_get" (func $args_sizes_get (param i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (drop (call $args_sizes_get (i32.const 1) (i32.const 4)))
+      )
+    )
+    "#;
+    let (res, _, _) = run_wat(misalign_wat, WasiConfig::default());
+    let err = res.expect_err("misaligned pointer traps with AbiViolation");
+    assert!(matches!(
+        err.downcast_ref::<WasiExit>(),
+        Some(WasiExit::AbiViolation(_))
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// 12. Streaming output, broken pipe, head/tail limits, and poll_oneoff fd readiness
+// ---------------------------------------------------------------------------
+
+#[test]
+fn streaming_output_and_poll_fd_readiness() {
+    let cfg = WasiConfig {
+        stdin: b"in-bytes".to_vec(),
+        stdout_limit: Some(5),
+        stderr_limit: Some(5),
+        output_keep: OutputKeep::Tail,
+        stream_output: true,
+        ..WasiConfig::default()
+    };
+
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll_oneoff (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "abcdefgh")
+      (func (export "_start")
+        ;; Poll stdin for read readiness
+        (i64.store (i32.const 128) (i64.const 11))
+        (i32.store8 (i32.const 136) (i32.const {ev_read}))
+        (i32.store (i32.const 144) (i32.const 0))
+        (drop (call $poll_oneoff (i32.const 128) (i32.const 256) (i32.const 1) (i32.const 320)))
+
+        ;; Write 8 bytes to stdout (streamed, tail retains "defgh")
+        (i32.store (i32.const 200) (i32.const 1024))
+        (i32.store (i32.const 204) (i32.const 8))
+        (i32.store (i32.const 0) (call $fd_write (i32.const 1) (i32.const 200) (i32.const 1) (i32.const 100)))
+
+        ;; Write 8 bytes to stderr -> host replies broken_pipe=true -> EPIPE
+        (i32.store (i32.const 4) (call $fd_write (i32.const 2) (i32.const 200) (i32.const 1) (i32.const 104)))
+      )
+    )
+    "#,
+        ev_read = eventtype::FD_READ,
+    );
+
+    let mut streamed = Vec::new();
+    let (res, mut state, mem) = run_wat_with_host(&wat, cfg, |req| match req {
+        WasiHostRequest::OutputFlush { stream, bytes } => {
+            streamed.push((stream, bytes));
+            WasiHostReply::OutputFlushed {
+                broken_pipe: stream == OutputStream::Stderr,
+            }
+        }
+        other => panic!("unexpected {other:?}"),
+    });
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 320), 1);
+    assert_eq!(read_u64_le(&mem, 256), 11);
+    assert_eq!(read_u64_le(&mem, 272), 8); // 8 bytes ready on stdin
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    assert_eq!(read_u32_le(&mem, 4), Errno::Pipe.as_u16() as u32);
+    assert_eq!(state.stdout_bytes(), b"defgh");
+    assert!(state.stdout_truncated());
+    assert_eq!(streamed.len(), 2);
+
+    // Reset turn I/O clears buffers cleanly.
+    state.reset_turn_io(
+        b"next".to_vec(),
+        Some(16),
+        Some(16),
+        OutputKeep::Head,
+        false,
+    );
+    assert!(state.stdout_bytes().is_empty());
+    assert!(!state.stdout_truncated());
+}
+
+// ---------------------------------------------------------------------------
+// 13. Prestat, fdstat rights/flags, pwrite, allocate, set_size, set_times, link, mkdir/rmdir/unlink
+// ---------------------------------------------------------------------------
+
+#[test]
+fn remaining_fd_and_path_syscalls_and_normalized_filestat() {
+    let mem_fs = MemFs::new(true, 65536);
+    mem_fs.add_file_bytes("base.txt", b"0123456789".to_vec());
+
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/work".into(),
+            writable: true,
+            backend: MountBackend::Inline(mem_fs.into_arc()),
+        }],
+        determinism: DeterminismConfig {
+            normalize_filestat: true,
+            ..DeterminismConfig::default()
+        },
+        ..WasiConfig::default()
+    };
+
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "fd_prestat_get" (func $fd_prestat_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_prestat_dir_name" (func $fd_prestat_dir_name (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_fdstat_get" (func $fd_fdstat_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_fdstat_set_flags" (func $fd_fdstat_set_flags (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_fdstat_set_rights" (func $fd_fdstat_set_rights (param i32 i64 i64) (result i32)))
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_pwrite" (func $fd_pwrite (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_filestat_get" (func $fd_filestat_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_filestat_set_size" (func $fd_filestat_set_size (param i32 i64) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_filestat_set_times" (func $fd_filestat_set_times (param i32 i64 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_allocate" (func $fd_allocate (param i32 i64 i64) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_advise" (func $fd_advise (param i32 i64 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_sync" (func $fd_sync (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_datasync" (func $fd_datasync (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_create_directory" (func $path_create_directory (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_remove_directory" (func $path_remove_directory (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_link" (func $path_link (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_unlink_file" (func $path_unlink_file (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_filestat_get" (func $path_filestat_get (param i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_filestat_set_times" (func $path_filestat_set_times (param i32 i32 i32 i32 i64 i64 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "base.txt")
+      (data (i32.const 1040) "hard.txt")
+      (data (i32.const 1056) "mydir")
+      (data (i32.const 1072) "ZZ")
+      (func (export "_start")
+        (local $fd i32)
+        ;; Prestat for fd 3 ("/work") and EBADF for fd 4
+        (i32.store (i32.const 0) (call $fd_prestat_get (i32.const 3) (i32.const 256)))
+        (i32.store (i32.const 4) (call $fd_prestat_dir_name (i32.const 3) (i32.const 272) (i32.const 5)))
+        (i32.store (i32.const 8) (call $fd_prestat_get (i32.const 4) (i32.const 256)))
+
+        ;; Open base.txt RW
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 8)
+          (i32.const 0) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (local.set $fd (i32.load (i32.const 100)))
+
+        ;; pwrite "ZZ" at offset 2 without moving offset (stays 0)
+        (i32.store (i32.const 200) (i32.const 1072))
+        (i32.store (i32.const 204) (i32.const 2))
+        (drop (call $fd_pwrite (local.get $fd) (i32.const 200) (i32.const 1) (i64.const 2) (i32.const 104)))
+
+        ;; fd_allocate to 14 bytes, then fd_filestat_set_size to 12 bytes
+        (drop (call $fd_allocate (local.get $fd) (i64.const 10) (i64.const 4)))
+        (drop (call $fd_filestat_set_size (local.get $fd) (i64.const 12)))
+        (drop (call $fd_advise (local.get $fd) (i64.const 0) (i64.const 12) (i32.const 0)))
+        (drop (call $fd_sync (local.get $fd)))
+        (drop (call $fd_datasync (local.get $fd)))
+        (drop (call $fd_filestat_set_times (local.get $fd) (i64.const 100) (i64.const 200) (i32.const 5)))
+
+        ;; Read from offset 0 (still 0 after pwrite) into 2048
+        (i32.store (i32.const 200) (i32.const 2048))
+        (i32.store (i32.const 204) (i32.const 12))
+        (drop (call $fd_read (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 108)))
+
+        ;; Normalized filestat into 512 (dev=0, nlink=1, size=12, timestamps=0)
+        (drop (call $fd_filestat_get (local.get $fd) (i32.const 512)))
+
+        ;; Narrow rights to FD_READ only, then attempt to expand -> ENOTCAPABLE
+        (i32.store (i32.const 12)
+          (call $fd_fdstat_set_rights (local.get $fd) (i64.const {r_read}) (i64.const 0)))
+        (i32.store (i32.const 16)
+          (call $fd_fdstat_set_rights (local.get $fd) (i64.const {r_rw}) (i64.const 0)))
+        (drop (call $fd_fdstat_get (local.get $fd) (i32.const 600)))
+        (drop (call $fd_fdstat_set_flags (local.get $fd) (i32.const 0)))
+        (drop (call $fd_close (local.get $fd)))
+
+        ;; Hard link base.txt -> hard.txt, set times by path, stat, unlink hard.txt
+        (i32.store (i32.const 20)
+          (call $path_link (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 8)
+            (i32.const 3) (i32.const 1040) (i32.const 8)))
+        (i32.store (i32.const 24)
+          (call $path_filestat_set_times (i32.const 3) (i32.const 0) (i32.const 1040) (i32.const 8)
+            (i64.const 0) (i64.const 0) (i32.const 10)))
+        (i32.store (i32.const 28)
+          (call $path_filestat_get (i32.const 3) (i32.const 0) (i32.const 1040) (i32.const 8) (i32.const 640)))
+        (i32.store (i32.const 32)
+          (call $path_unlink_file (i32.const 3) (i32.const 1040) (i32.const 8)))
+
+        ;; mkdir + rmdir
+        (i32.store (i32.const 36)
+          (call $path_create_directory (i32.const 3) (i32.const 1056) (i32.const 5)))
+        (i32.store (i32.const 40)
+          (call $path_remove_directory (i32.const 3) (i32.const 1056) (i32.const 5)))
+      )
+    )
+    "#,
+        r_rw = rights::FILE_RW,
+        r_read = rights::FD_READ,
+    );
+
+    let (res, _, mem) = run_wat(&wat, cfg);
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    assert_eq!(read_u32_le(&mem, 4), 0);
+    assert_eq!(read_u32_le(&mem, 260), 5);
+    assert_eq!(&mem[272..277], b"/work");
+    assert_eq!(read_u32_le(&mem, 8), Errno::Badf.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 108), 12);
+    assert_eq!(&mem[2048..2060], b"01ZZ456789\0\0");
+    // Normalized filestat checks
+    assert_eq!(read_u64_le(&mem, 512), 0); // dev normalized to 0
+    assert_eq!(read_u64_le(&mem, 512 + 32), 12); // size == 12
+    assert_eq!(read_u64_le(&mem, 512 + 48), 0); // mtim normalized to 0
+    // Rights narrowing succeeded; expanding failed with ENOTCAPABLE
+    assert_eq!(read_u32_le(&mem, 12), 0);
+    assert_eq!(read_u32_le(&mem, 16), Errno::NotCapable.as_u16() as u32);
+    assert_eq!(read_u64_le(&mem, 608), rights::FD_READ);
+    // Hard link, times, stat, unlink, mkdir, rmdir
+    assert_eq!(read_u32_le(&mem, 20), 0);
+    assert_eq!(read_u32_le(&mem, 24), 0);
+    assert_eq!(read_u32_le(&mem, 28), 0);
+    assert_eq!(read_u64_le(&mem, 640 + 32), 12);
+    assert_eq!(read_u32_le(&mem, 32), 0);
+    assert_eq!(read_u32_le(&mem, 36), 0);
+    assert_eq!(read_u32_le(&mem, 40), 0);
+}
+
+#[cfg(feature = "os-fs")]
+#[test]
+fn host_dir_fs_mutations_symlinks_and_readdir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host_fs = HostDirFs::open_ambient(tmp.path(), true).unwrap();
+    host_fs.mkdir("dir_a").unwrap();
+    let opened = host_fs
+        .open(
+            "dir_a/alpha.txt",
+            false,
+            true,
+            wasiverse_wasi_p1::OpenFlags {
+                create: true,
+                exclusive: true,
+                ..Default::default()
+            },
+            wasiverse_wasi_p1::AccessMode::ReadWrite,
+            wasiverse_wasi_p1::FdFlags {
+                append: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    host_fs
+        .write(
+            opened.handle,
+            wasiverse_wasi_p1::WriteTarget::Append,
+            b"one",
+        )
+        .unwrap();
+    host_fs
+        .write(opened.handle, wasiverse_wasi_p1::WriteTarget::At(0), b"two")
+        .unwrap();
+    assert_eq!(host_fs.read_at(opened.handle, 0, 16).unwrap(), b"onetwo");
+    host_fs.set_size(opened.handle, 3).unwrap();
+    assert_eq!(host_fs.stat_handle(opened.handle).unwrap().size, 3);
+    host_fs.sync(opened.handle, true).unwrap();
+    host_fs.close(opened.handle, true).unwrap();
+
+    host_fs.rename("dir_a/alpha.txt", "dir_a/beta.txt").unwrap();
+    host_fs
+        .link("dir_a/beta.txt", "dir_a/gamma.txt", true)
+        .unwrap();
+    host_fs.symlink("beta.txt", "dir_a/sym.txt").unwrap();
+    assert_eq!(host_fs.readlink("dir_a/sym.txt").unwrap(), "beta.txt");
+
+    let dir_h = host_fs
+        .open(
+            "dir_a",
+            true,
+            true,
+            wasiverse_wasi_p1::OpenFlags {
+                directory: true,
+                ..Default::default()
+            },
+            wasiverse_wasi_p1::AccessMode::ReadOnly,
+            Default::default(),
+        )
+        .unwrap();
+    let page1 = host_fs.readdir_page(dir_h.handle, None, 2).unwrap();
+    assert_eq!(page1.entries.len(), 2);
+    assert_eq!(page1.entries[0].name, "beta.txt");
+    assert_eq!(page1.entries[1].name, "gamma.txt");
+    let page2 = host_fs
+        .readdir_page(dir_h.handle, page1.next_cursor.as_deref(), 2)
+        .unwrap();
+    assert_eq!(page2.entries.len(), 1);
+    assert_eq!(page2.entries[0].name, "sym.txt");
+    assert!(page2.next_cursor.is_none());
+    host_fs.close(dir_h.handle, false).unwrap();
+
+    host_fs.unlink("dir_a/sym.txt").unwrap();
+    host_fs.unlink("dir_a/gamma.txt").unwrap();
+    host_fs.unlink("dir_a/beta.txt").unwrap();
+    host_fs.rmdir("dir_a").unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// 14. Overlapping iovecs cap, MAX_IOVECS rejection, and chunked random_get
+// ---------------------------------------------------------------------------
+
+#[test]
+fn overlapping_iovecs_capped_invalid_fd_rejected_and_excess_iovecs_refused() {
+    let mem_fs = MemFs::new(true, 1024 * 1024);
+    let ro_fs = MemFs::new(false, 1024);
+    ro_fs.add_file_bytes("ro.txt", b"readonly".to_vec());
+
+    let cfg = WasiConfig {
+        stdout_limit: Some(128 * 1024),
+        mounts: vec![
+            MountSpec {
+                guest_path: "/rw".into(),
+                writable: true,
+                backend: MountBackend::Inline(mem_fs.into_arc()),
+            },
+            MountSpec {
+                guest_path: "/ro".into(),
+                writable: false,
+                backend: MountBackend::Inline(ro_fs.into_arc()),
+            },
+        ],
+        ..WasiConfig::default()
+    };
+
+    // 3 pages = 192 KiB. Page 0 holds results and 1,024 overlapping iovecs at offset 8192
+    // pointing to the 64 KiB buffer on page 1 (offset 65536, len 65536 -> 64 MiB logical total).
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_pwrite" (func $fd_pwrite (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_filestat_get" (func $fd_filestat_get (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 3)
+      (data (i32.const 1024) "big.bin")
+      (data (i32.const 1040) "ro.txt")
+      (func (export "_start")
+        (local $i i32)
+        (local $rw_fd i32)
+        (local $ro_fd i32)
+
+        ;; Fill page 1 (65536..131072) with 'A' (65)
+        (memory.fill (i32.const 65536) (i32.const 65) (i32.const 65536))
+
+        ;; Build 1,024 overlapping iovecs at offset 8192, each (65536, 65536)
+        (local.set $i (i32.const 0))
+        (block $done
+          (loop $fill
+            (br_if $done (i32.ge_u (local.get $i) (i32.const {max_iovs})))
+            (i32.store (i32.add (i32.const 8192) (i32.mul (local.get $i) (i32.const 8))) (i32.const 65536))
+            (i32.store (i32.add (i32.const 8196) (i32.mul (local.get $i) (i32.const 8))) (i32.const 65536))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $fill)
+          )
+        )
+
+        ;; Sentinel in nwritten slot for invalid fd test
+        (i32.store (i32.const 100) (i32.const 0x12345678))
+        ;; 1. Invalid fd with 1,024 overlapping 64 KiB iovecs -> EBADF before copying
+        (i32.store (i32.const 0)
+          (call $fd_write (i32.const 999) (i32.const 8192) (i32.const {max_iovs}) (i32.const 100)))
+
+        ;; 2. Excess iovs_len (MAX_IOVECS + 1 = 1025) -> EINVAL on write and read
+        (i32.store (i32.const 4)
+          (call $fd_write (i32.const 1) (i32.const 8192) (i32.const {too_many_iovs}) (i32.const 104)))
+        (i32.store (i32.const 8)
+          (call $fd_read (i32.const 0) (i32.const 8192) (i32.const {too_many_iovs}) (i32.const 108)))
+
+        ;; 3. Valid stdout with 1,024 overlapping 64 KiB iovecs -> capped to PREAD_CHUNK_BYTES
+        (i32.store (i32.const 12)
+          (call $fd_write (i32.const 1) (i32.const 8192) (i32.const {max_iovs}) (i32.const 112)))
+
+        ;; 4. Valid writable file on /rw (fd 4, sorted after /ro at fd 3) -> capped write & pwrite
+        (drop (call $path_open (i32.const 4) (i32.const 0) (i32.const 1024) (i32.const 7)
+          (i32.const {creat}) (i64.const {r_rw}) (i64.const 0) (i32.const 0) (i32.const 116)))
+        (local.set $rw_fd (i32.load (i32.const 116)))
+        (i32.store (i32.const 16)
+          (call $fd_write (local.get $rw_fd) (i32.const 8192) (i32.const {max_iovs}) (i32.const 120)))
+        (i32.store (i32.const 20)
+          (call $fd_pwrite (local.get $rw_fd) (i32.const 8192) (i32.const {max_iovs}) (i64.const 0) (i32.const 124)))
+        (drop (call $fd_filestat_get (local.get $rw_fd) (i32.const 256)))
+        (drop (call $fd_close (local.get $rw_fd)))
+
+        ;; 5. Read-only mount file on /ro (fd 3) -> EROFS before copying
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1040) (i32.const 6)
+          (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 128)))
+        (local.set $ro_fd (i32.load (i32.const 128)))
+        (i32.store (i32.const 24)
+          (call $fd_write (local.get $ro_fd) (i32.const 8192) (i32.const {max_iovs}) (i32.const 132)))
+        (drop (call $fd_close (local.get $ro_fd)))
+      )
+    )
+    "#,
+        max_iovs = MAX_IOVECS,
+        too_many_iovs = MAX_IOVECS + 1,
+        creat = oflags::CREAT,
+        r_rw = rights::FILE_RW,
+        r_ro = rights::FILE_RO,
+    );
+
+    let (res, state, mem) = run_wat(&wat, cfg);
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 0), Errno::Badf.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 100), 0x1234_5678);
+    assert_eq!(read_u32_le(&mem, 4), Errno::Inval.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 8), Errno::Inval.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 12), 0);
+    let stdout_nwritten = read_u32_le(&mem, 112) as usize;
+    assert_eq!(stdout_nwritten, PREAD_CHUNK_BYTES);
+    assert_eq!(state.stdout_total_bytes(), PREAD_CHUNK_BYTES as u64);
+    assert_eq!(read_u32_le(&mem, 16), 0);
+    assert_eq!(read_u32_le(&mem, 120) as usize, PREAD_CHUNK_BYTES);
+    assert_eq!(read_u32_le(&mem, 20), 0);
+    assert_eq!(read_u32_le(&mem, 124) as usize, PREAD_CHUNK_BYTES);
+    assert_eq!(read_u64_le(&mem, 256 + 32), PREAD_CHUNK_BYTES as u64);
+    assert_eq!(read_u32_le(&mem, 24), Errno::Rofs.as_u16() as u32);
+}
+
+#[test]
+fn random_get_chunks_large_requests_within_chunk_cap() {
+    let total_req = PREAD_CHUNK_BYTES + 12_345;
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "random_get" (func $random_get (param i32 i32) (result i32)))
+      (memory (export "memory") 3)
+      (func (export "_start")
+        (i32.store (i32.const 0) (call $random_get (i32.const 4096) (i32.const {total_req})))
+      )
+    )
+    "#
+    );
+
+    // YieldToHost requests fixed chunks <= PREAD_CHUNK_BYTES rather than one giant allocation.
+    let yield_cfg = WasiConfig {
+        determinism: DeterminismConfig {
+            random: RandomMode::YieldToHost,
+            ..DeterminismConfig::default()
+        },
+        ..WasiConfig::default()
+    };
+    let mut chunk_sizes = Vec::new();
+    let (res, _, mem) = run_wat_with_host(&wat, yield_cfg, |req| match req {
+        WasiHostRequest::RandomGet { len } => {
+            assert!(len <= PREAD_CHUNK_BYTES);
+            let fill = (chunk_sizes.len() as u8) + 1;
+            chunk_sizes.push(len);
+            WasiHostReply::RandomBytes(Ok(vec![fill; len]))
+        }
+        other => panic!("unexpected {other:?}"),
+    });
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    assert_eq!(chunk_sizes, vec![PREAD_CHUNK_BYTES, 12_345]);
+    assert!(mem[4096..4096 + PREAD_CHUNK_BYTES].iter().all(|&b| b == 1));
+    assert!(
+        mem[4096 + PREAD_CHUNK_BYTES..4096 + total_req]
+            .iter()
+            .all(|&b| b == 2)
+    );
+
+    // Seeded mode produces identical deterministic bytes across two independent runs.
+    let seeded_cfg = WasiConfig {
+        determinism: DeterminismConfig::deterministic([0x5au8; 32]),
+        ..WasiConfig::default()
+    };
+    let (r1, _, m1) = run_wat(&wat, seeded_cfg.clone());
+    let (r2, _, m2) = run_wat(&wat, seeded_cfg);
+    r1.unwrap();
+    r2.unwrap();
+    assert_eq!(m1[4096..4096 + total_req], m2[4096..4096 + total_req]);
+    assert!(m1[4096..4096 + total_req].iter().any(|&b| b != 0));
+}
+
+// ---------------------------------------------------------------------------
+// 15. HostDirFs symlink escape rejection (os-fs + unix)
+// ---------------------------------------------------------------------------
+
+#[cfg(all(feature = "os-fs", unix))]
+#[test]
+fn host_dir_fs_rejects_symlink_pointing_outside_granted_root() {
+    use std::os::unix::fs::symlink;
+
+    let parent = tempfile::tempdir().unwrap();
+    let outside_dir = parent.path().join("outside");
+    let granted_dir = parent.path().join("granted");
+    std::fs::create_dir(&outside_dir).unwrap();
+    std::fs::create_dir(&granted_dir).unwrap();
+    let secret_path = outside_dir.join("secret.txt");
+    std::fs::write(&secret_path, b"host-secret").unwrap();
+
+    // Plant absolute, relative, and directory escape symlinks inside the granted root.
+    symlink(&secret_path, granted_dir.join("abs_escape.txt")).unwrap();
+    symlink("../outside/secret.txt", granted_dir.join("rel_escape.txt")).unwrap();
+    symlink(&outside_dir, granted_dir.join("dir_escape")).unwrap();
+
+    let host_fs = HostDirFs::open_ambient(&granted_dir, true).unwrap();
+    for path in ["abs_escape.txt", "rel_escape.txt", "dir_escape/secret.txt"] {
+        assert!(
+            host_fs
+                .open(
+                    path,
+                    false,
+                    true,
+                    wasiverse_wasi_p1::OpenFlags::default(),
+                    wasiverse_wasi_p1::AccessMode::ReadOnly,
+                    wasiverse_wasi_p1::FdFlags::default(),
+                )
+                .is_err(),
+            "HostDirFs::open must reject escaping symlink {path}"
+        );
+        assert!(
+            host_fs.stat_path(path, true).is_err(),
+            "HostDirFs::stat_path must reject escaping symlink {path}"
+        );
+    }
+
+    // Verify guest path_open with SYMLINK_FOLLOW rejects all three escape paths.
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/grant".into(),
+            writable: true,
+            backend: MountBackend::Inline(host_fs.into_arc()),
+        }],
+        ..WasiConfig::default()
+    };
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "abs_escape.txt")
+      (data (i32.const 1056) "rel_escape.txt")
+      (data (i32.const 1088) "dir_escape/secret.txt")
+      (func (export "_start")
+        (i32.store (i32.const 0)
+          (call $path_open (i32.const 3) (i32.const 1) (i32.const 1024) (i32.const 14)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 100)))
+        (i32.store (i32.const 4)
+          (call $path_open (i32.const 3) (i32.const 1) (i32.const 1056) (i32.const 14)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 104)))
+        (i32.store (i32.const 8)
+          (call $path_open (i32.const 3) (i32.const 1) (i32.const 1088) (i32.const 21)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 108)))
+      )
+    )
+    "#,
+        r_ro = rights::FILE_RO,
+    );
+    let (res, state, mem) = run_wat(&wat, cfg);
+    res.unwrap();
+    assert_ne!(read_u32_le(&mem, 0), 0);
+    assert_ne!(read_u32_le(&mem, 4), 0);
+    assert_ne!(read_u32_le(&mem, 8), 0);
+    assert_eq!(state.open_guest_fds(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// 16. OutputKeep::Tail cut marker and stdout/stderr dropped_bytes accessors
+// ---------------------------------------------------------------------------
+
+#[test]
+fn output_keep_tail_emits_cut_marker_and_dropped_bytes() {
+    let payload = "0123456789".repeat(10); // 100 bytes
+    let err_payload = "abcdefghij".repeat(5); // 50 bytes
+    let cfg = WasiConfig {
+        stdout_limit: Some(32),
+        stderr_limit: Some(24),
+        output_keep: OutputKeep::Tail,
+        ..WasiConfig::default()
+    };
+
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "{payload}")
+      (data (i32.const 1280) "{err_payload}")
+      (func (export "_start")
+        (i32.store (i32.const 200) (i32.const 1024))
+        (i32.store (i32.const 204) (i32.const 100))
+        (drop (call $fd_write (i32.const 1) (i32.const 200) (i32.const 1) (i32.const 100)))
+        (i32.store (i32.const 200) (i32.const 1280))
+        (i32.store (i32.const 204) (i32.const 50))
+        (drop (call $fd_write (i32.const 2) (i32.const 200) (i32.const 1) (i32.const 104)))
+      )
+    )
+    "#
+    );
+
+    let (res, state, _) = run_wat(&wat, cfg);
+    res.unwrap();
+
+    let out = state.stdout_bytes();
+    let out_marker = b"[68 bytes cut]\n";
+    assert_eq!(out.len(), 32);
+    assert_eq!(&out[..out_marker.len()], out_marker);
+    assert_eq!(
+        &out[out_marker.len()..],
+        &payload.as_bytes()[68 + out_marker.len()..]
+    );
+    assert!(state.stdout_truncated());
+    assert_eq!(state.stdout_total_bytes(), 100);
+    assert_eq!(state.stdout_dropped_bytes(), 68);
+
+    let err = state.stderr_bytes();
+    let err_marker = b"[26 bytes cut]\n";
+    assert_eq!(err.len(), 24);
+    assert_eq!(&err[..err_marker.len()], err_marker);
+    assert_eq!(
+        &err[err_marker.len()..],
+        &err_payload.as_bytes()[26 + err_marker.len()..]
+    );
+    assert!(state.stderr_truncated());
+    assert_eq!(state.stderr_total_bytes(), 50);
+    assert_eq!(state.stderr_dropped_bytes(), 26);
+}
+
+// ---------------------------------------------------------------------------
+// 17. path_rename updates open directory descriptors' rel_path
+// ---------------------------------------------------------------------------
+
+#[test]
+fn path_rename_updates_open_directory_descriptor_rel_path() {
+    let mem_fs = MemFs::new(true, 65536);
+    mem_fs.add_file_bytes("dir_a/sub/leaf.txt", b"hello-moved".to_vec());
+    mem_fs.add_file_bytes("dir_ab/stay.txt", b"stay".to_vec());
+
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/work".into(),
+            writable: true,
+            backend: MountBackend::Inline(mem_fs.into_arc()),
+        }],
+        ..WasiConfig::default()
+    };
+
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_rename" (func $path_rename (param i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "dir_a")
+      (data (i32.const 1040) "dir_b")
+      (data (i32.const 1056) "dir_a/sub")
+      (data (i32.const 1072) "dir_ab")
+      (data (i32.const 1088) "sub/leaf.txt")
+      (data (i32.const 1104) "leaf.txt")
+      (data (i32.const 1120) "stay.txt")
+      (func (export "_start")
+        (local $dir_a i32)
+        (local $sub i32)
+        (local $sib i32)
+        (local $f i32)
+
+        ;; Open dir_a, dir_a/sub, and sibling dir_ab before rename
+        (i32.store (i32.const 16)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 5)
+            (i32.const {o_dir}) (i64.const {r_dir}) (i64.const {r_all}) (i32.const 0) (i32.const 100)))
+        (local.set $dir_a (i32.load (i32.const 100)))
+        (i32.store (i32.const 20)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 1056) (i32.const 9)
+            (i32.const {o_dir}) (i64.const {r_dir}) (i64.const {r_all}) (i32.const 0) (i32.const 104)))
+        (local.set $sub (i32.load (i32.const 104)))
+        (i32.store (i32.const 24)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 1072) (i32.const 6)
+            (i32.const {o_dir}) (i64.const {r_dir}) (i64.const {r_all}) (i32.const 0) (i32.const 108)))
+        (local.set $sib (i32.load (i32.const 108)))
+
+        ;; Rename dir_a -> dir_b while descriptors remain open
+        (i32.store (i32.const 0)
+          (call $path_rename (i32.const 3) (i32.const 1024) (i32.const 5)
+            (i32.const 3) (i32.const 1040) (i32.const 5)))
+
+        ;; Open sub/leaf.txt via the already-open dir_a fd -> must resolve under dir_b
+        (i32.store (i32.const 4)
+          (call $path_open (local.get $dir_a) (i32.const 0) (i32.const 1088) (i32.const 12)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 112)))
+        (local.set $f (i32.load (i32.const 112)))
+        (i32.store (i32.const 200) (i32.const 2048))
+        (i32.store (i32.const 204) (i32.const 32))
+        (drop (call $fd_read (local.get $f) (i32.const 200) (i32.const 1) (i32.const 116)))
+        (drop (call $fd_close (local.get $f)))
+
+        ;; Open leaf.txt via the already-open nested dir_a/sub fd -> must resolve under dir_b/sub
+        (i32.store (i32.const 8)
+          (call $path_open (local.get $sub) (i32.const 0) (i32.const 1104) (i32.const 8)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 120)))
+        (local.set $f (i32.load (i32.const 120)))
+        (i32.store (i32.const 200) (i32.const 2100))
+        (i32.store (i32.const 204) (i32.const 32))
+        (drop (call $fd_read (local.get $f) (i32.const 200) (i32.const 1) (i32.const 124)))
+        (drop (call $fd_close (local.get $f)))
+
+        ;; Open stay.txt via sibling dir_ab fd -> must remain untouched at dir_ab
+        (i32.store (i32.const 12)
+          (call $path_open (local.get $sib) (i32.const 0) (i32.const 1120) (i32.const 8)
+            (i32.const 0) (i64.const {r_ro}) (i64.const 0) (i32.const 0) (i32.const 128)))
+        (local.set $f (i32.load (i32.const 128)))
+        (i32.store (i32.const 200) (i32.const 2160))
+        (i32.store (i32.const 204) (i32.const 16))
+        (drop (call $fd_read (local.get $f) (i32.const 200) (i32.const 1) (i32.const 132)))
+        (drop (call $fd_close (local.get $f)))
+
+        (drop (call $fd_close (local.get $dir_a)))
+        (drop (call $fd_close (local.get $sub)))
+        (drop (call $fd_close (local.get $sib)))
+      )
+    )
+    "#,
+        o_dir = oflags::DIRECTORY,
+        r_dir = rights::DIR_RW,
+        r_all = rights::ALL,
+        r_ro = rights::FILE_RO,
+    );
+
+    let (res, state, mem) = run_wat(&wat, cfg);
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 16), 0);
+    assert_eq!(read_u32_le(&mem, 20), 0);
+    assert_eq!(read_u32_le(&mem, 24), 0);
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    assert_eq!(read_u32_le(&mem, 4), 0);
+    assert_eq!(read_u32_le(&mem, 8), 0);
+    assert_eq!(read_u32_le(&mem, 12), 0);
+    assert_eq!(read_u32_le(&mem, 116), 11);
+    assert_eq!(&mem[2048..2059], b"hello-moved");
+    assert_eq!(read_u32_le(&mem, 124), 11);
+    assert_eq!(&mem[2100..2111], b"hello-moved");
+    assert_eq!(read_u32_le(&mem, 132), 4);
+    assert_eq!(&mem[2160..2164], b"stay");
+    assert_eq!(state.open_guest_fds(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// 18. O_APPEND updates fd_tell / FdEntry::File.offset to post-append EOF
+// ---------------------------------------------------------------------------
+
+#[test]
+fn o_append_write_updates_fd_tell_to_post_append_eof() {
+    let mem_fs = MemFs::new(true, 65536);
+    mem_fs.add_file_bytes("log.txt", b"0123456789".to_vec());
+
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec {
+            guest_path: "/work".into(),
+            writable: true,
+            backend: MountBackend::Inline(mem_fs.into_arc()),
+        }],
+        ..WasiConfig::default()
+    };
+
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_seek" (func $fd_seek (param i32 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_tell" (func $fd_tell (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "log.txt")
+      (data (i32.const 1040) "abc")
+      (data (i32.const 1056) "XY")
+      (func (export "_start")
+        (local $fd i32)
+        ;; Open existing 10-byte log.txt with O_APPEND
+        (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 7)
+          (i32.const 0) (i64.const {r_rw}) (i64.const 0) (i32.const {f_append}) (i32.const 100)))
+        (local.set $fd (i32.load (i32.const 100)))
+
+        ;; Append 3 bytes ("abc") -> fd_tell must advance to 13 (not 3)
+        (i32.store (i32.const 200) (i32.const 1040))
+        (i32.store (i32.const 204) (i32.const 3))
+        (drop (call $fd_write (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 104)))
+        (drop (call $fd_tell (local.get $fd) (i32.const 128)))
+
+        ;; Seek back to offset 2, then append 2 bytes ("XY") -> fd_tell must advance to 15 (not 4)
+        (drop (call $fd_seek (local.get $fd) (i64.const 2) (i32.const {w_set}) (i32.const 136)))
+        (i32.store (i32.const 200) (i32.const 1056))
+        (i32.store (i32.const 204) (i32.const 2))
+        (drop (call $fd_write (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 108)))
+        (drop (call $fd_tell (local.get $fd) (i32.const 144)))
+
+        ;; Read whole file back from 0
+        (drop (call $fd_seek (local.get $fd) (i64.const 0) (i32.const {w_set}) (i32.const 152)))
+        (i32.store (i32.const 200) (i32.const 2048))
+        (i32.store (i32.const 204) (i32.const 32))
+        (drop (call $fd_read (local.get $fd) (i32.const 200) (i32.const 1) (i32.const 112)))
+        (drop (call $fd_close (local.get $fd)))
+      )
+    )
+    "#,
+        r_rw = rights::FILE_RW,
+        f_append = fdflags::APPEND,
+        w_set = whence::SET,
+    );
+
+    let (res, _, mem) = run_wat(&wat, cfg);
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 104), 3);
+    assert_eq!(read_u64_le(&mem, 128), 13);
+    assert_eq!(read_u64_le(&mem, 136), 2);
+    assert_eq!(read_u32_le(&mem, 108), 2);
+    assert_eq!(read_u64_le(&mem, 144), 15);
+    assert_eq!(read_u32_le(&mem, 112), 15);
+    assert_eq!(&mem[2048..2063], b"0123456789abcXY");
+}
+
+// ---------------------------------------------------------------------------
+// 19. WasiHostAccess::record_fuel_remaining hook fires before host yields
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fuel_remaining_hook_records_fuel_before_host_yield() {
+    struct FuelTestStore {
+        wasi: WasiState,
+        slot: Arc<Mutex<PendingSlot>>,
+        recorded_fuel: Arc<Mutex<Vec<u64>>>,
+    }
+
+    impl WasiHostAccess for FuelTestStore {
+        fn wasi(&self) -> &WasiState {
+            &self.wasi
+        }
+
+        fn wasi_mut(&mut self) -> &mut WasiState {
+            &mut self.wasi
+        }
+
+        fn record_fuel_remaining(&self, remaining: u64) {
+            self.recorded_fuel.lock().unwrap().push(remaining);
+        }
+
+        fn yield_host(
+            &self,
+            req: WasiHostRequest,
+        ) -> Pin<Box<dyn Future<Output = WasiHostReply> + Send>> {
+            Box::pin(YieldFuture {
+                slot: Arc::clone(&self.slot),
+                req: Some(req),
+            })
+        }
+    }
+
+    let mut engine_cfg = Config::new();
+    engine_cfg.consume_fuel(true);
+    let engine = Engine::new(&engine_cfg).unwrap();
+    let wat = format!(
+        r#"
+    (module
+      (import "wasi_snapshot_preview1" "clock_time_get" (func $clock_time_get (param i32 i64 i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (local $i i32)
+        (block $done
+          (loop $spin
+            (br_if $done (i32.ge_u (local.get $i) (i32.const 10)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $spin)
+          )
+        )
+        (drop (call $clock_time_get (i32.const {realtime}) (i64.const 0) (i32.const 0)))
+      )
+    )
+    "#,
+        realtime = clockid::REALTIME,
+    );
+    let wasm = wat::parse_str(&wat).unwrap();
+    let module = Module::new(&engine, &wasm).unwrap();
+    let mut linker: Linker<FuelTestStore> = Linker::new(&engine);
+    register_wasi_p1(&mut linker).unwrap();
+
+    let slot = Arc::new(Mutex::new(PendingSlot {
+        request: None,
+        reply: None,
+    }));
+    let recorded_fuel = Arc::new(Mutex::new(Vec::new()));
+    let wasi = WasiState::new(WasiConfig {
+        determinism: DeterminismConfig {
+            clocks: ClockMode::YieldToHost,
+            ..DeterminismConfig::default()
+        },
+        ..WasiConfig::default()
+    })
+    .unwrap();
+    let mut store = Store::new(
+        &engine,
+        FuelTestStore {
+            wasi,
+            slot: Arc::clone(&slot),
+            recorded_fuel: Arc::clone(&recorded_fuel),
+        },
+    );
+    store.set_fuel(10_000).unwrap();
+
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    let instance = {
+        let mut fut = Box::pin(linker.instantiate_async(&mut store, &module));
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(Ok(inst)) => inst,
+            other => panic!("unexpected instantiate result: {other:?}"),
+        }
+    };
+    let start = instance
+        .get_typed_func::<(), ()>(&mut store, "_start")
+        .unwrap();
+    let mut fut = Box::pin(start.call_async(&mut store, ()));
+    loop {
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(res) => {
+                res.unwrap();
+                break;
+            }
+            Poll::Pending => {
+                let req = slot.lock().unwrap().request.take().unwrap();
+                assert!(matches!(req, WasiHostRequest::ClockTimeGet { .. }));
+                // Fuel hook must have fired BEFORE the fiber suspended.
+                let recorded = recorded_fuel.lock().unwrap();
+                assert_eq!(recorded.len(), 1);
+                assert!(recorded[0] > 0 && recorded[0] < 10_000);
+                slot.lock().unwrap().reply = Some(WasiHostReply::ClockTime(Ok(42_000)));
+            }
+        }
+    }
+}

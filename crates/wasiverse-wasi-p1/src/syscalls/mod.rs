@@ -1,0 +1,333 @@
+#![forbid(unsafe_code)]
+//! Registration and shared mount-dispatch helpers for all 46 WASI preview1 functions.
+
+mod args_env;
+mod clock_rand;
+mod fd;
+mod mem;
+mod path;
+mod poll_sock;
+
+pub use crate::fs::{WasiHostAccess, WasiHostReply, WasiHostRequest};
+
+use crate::fs::{FsError, FsReply, FsRequest, HandleFs};
+use crate::state::{FdEntry, MountBackend, WasiState};
+use crate::types::Errno;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use wasmtime::{Caller, Error as WasmtimeError, Linker, Result as WasmtimeResult};
+
+pub(crate) const WASI_MODULE: &str = "wasi_snapshot_preview1";
+pub(crate) const READDIR_PAGE_SIZE: usize = 256;
+
+/// All 46 canonical WASI snapshot preview1 function names.
+pub const ALL_WASI_P1_FUNCTIONS: [&str; 46] = [
+    "args_get",
+    "args_sizes_get",
+    "clock_res_get",
+    "clock_time_get",
+    "environ_get",
+    "environ_sizes_get",
+    "fd_advise",
+    "fd_allocate",
+    "fd_close",
+    "fd_datasync",
+    "fd_fdstat_get",
+    "fd_fdstat_set_flags",
+    "fd_fdstat_set_rights",
+    "fd_filestat_get",
+    "fd_filestat_set_size",
+    "fd_filestat_set_times",
+    "fd_pread",
+    "fd_prestat_dir_name",
+    "fd_prestat_get",
+    "fd_pwrite",
+    "fd_read",
+    "fd_readdir",
+    "fd_renumber",
+    "fd_seek",
+    "fd_sync",
+    "fd_tell",
+    "fd_write",
+    "path_create_directory",
+    "path_filestat_get",
+    "path_filestat_set_times",
+    "path_link",
+    "path_open",
+    "path_readlink",
+    "path_remove_directory",
+    "path_rename",
+    "path_symlink",
+    "path_unlink_file",
+    "poll_oneoff",
+    "proc_exit",
+    "proc_raise",
+    "random_get",
+    "sched_yield",
+    "sock_accept",
+    "sock_recv",
+    "sock_send",
+    "sock_shutdown",
+];
+
+/// Register all 46 `wasi_snapshot_preview1` functions on `linker`.
+pub fn register_wasi_p1<T: WasiHostAccess + 'static>(linker: &mut Linker<T>) -> WasmtimeResult<()> {
+    args_env::register(linker)?;
+    clock_rand::register(linker)?;
+    fd::register(linker)?;
+    path::register(linker)?;
+    poll_sock::register(linker)?;
+    Ok(())
+}
+
+/// Snapshot remaining fuel into the host store data and yield `req` to the outer step driver.
+pub(crate) fn yield_to_host<T: WasiHostAccess>(
+    caller: &Caller<'_, T>,
+    req: WasiHostRequest,
+) -> Pin<Box<dyn Future<Output = WasiHostReply> + Send>> {
+    if let Ok(rem) = caller.get_fuel() {
+        caller.data().record_fuel_remaining(rem);
+    }
+    caller.data().yield_host(req)
+}
+
+pub(crate) fn record_mount_rofs(
+    state: &mut WasiState,
+    mount_idx: usize,
+    method: &str,
+    paths: Vec<String>,
+) -> Errno {
+    let mount_path = state.mounts[mount_idx].guest_path.clone();
+    state.file_record_mut().record_refused(
+        &mount_path,
+        method,
+        paths,
+        Errno::Rofs,
+        "mount",
+        "read-only mount",
+    );
+    Errno::Rofs
+}
+
+pub(crate) fn exec_inline(fs: &Arc<dyn HandleFs>, req: &FsRequest) -> Result<FsReply, FsError> {
+    match req {
+        FsRequest::Open {
+            path,
+            folder_only,
+            follow_symlinks,
+            open_flags,
+            access,
+            fd_flags,
+            ..
+        } => fs
+            .open(
+                path,
+                *folder_only,
+                *follow_symlinks,
+                *open_flags,
+                *access,
+                *fd_flags,
+            )
+            .map(FsReply::Opened),
+        FsRequest::ReadAt {
+            handle,
+            offset,
+            max_bytes,
+            ..
+        } => fs.read_at(*handle, *offset, *max_bytes).map(FsReply::Bytes),
+        FsRequest::Write {
+            handle,
+            target,
+            data,
+            ..
+        } => fs.write(*handle, *target, data).map(FsReply::Written),
+        FsRequest::SetSize { handle, size, .. } => {
+            fs.set_size(*handle, *size).map(|()| FsReply::Unit)
+        }
+        FsRequest::SetFlags {
+            handle, fd_flags, ..
+        } => fs.set_flags(*handle, *fd_flags).map(|()| FsReply::Unit),
+        FsRequest::StatHandle { handle, .. } => fs.stat_handle(*handle).map(FsReply::Stat),
+        FsRequest::Sync {
+            handle, data_only, ..
+        } => fs.sync(*handle, *data_only).map(|()| FsReply::Unit),
+        FsRequest::Close { handle, commit, .. } => {
+            fs.close(*handle, *commit).map(|()| FsReply::Unit)
+        }
+        FsRequest::ReaddirPage {
+            handle,
+            cursor,
+            max_entries,
+            ..
+        } => fs
+            .readdir_page(*handle, cursor.as_deref(), *max_entries)
+            .map(FsReply::DirPage),
+        _ => exec_inline_path_ops(fs, req),
+    }
+}
+
+fn exec_inline_path_ops(fs: &Arc<dyn HandleFs>, req: &FsRequest) -> Result<FsReply, FsError> {
+    match req {
+        FsRequest::StatPath {
+            path,
+            follow_symlinks,
+            ..
+        } => fs.stat_path(path, *follow_symlinks).map(FsReply::Stat),
+        FsRequest::Mkdir { path, .. } => fs.mkdir(path).map(|()| FsReply::Unit),
+        FsRequest::Unlink { path, .. } => fs.unlink(path).map(|()| FsReply::Unit),
+        FsRequest::Rmdir { path, .. } => fs.rmdir(path).map(|()| FsReply::Unit),
+        FsRequest::Rename {
+            old_path, new_path, ..
+        } => fs.rename(old_path, new_path).map(|()| FsReply::Unit),
+        FsRequest::SetTimes {
+            path,
+            handle,
+            follow_symlinks,
+            atim,
+            mtim,
+            ..
+        } => fs
+            .set_times(path.as_deref(), *handle, *follow_symlinks, *atim, *mtim)
+            .map(|()| FsReply::Unit),
+        FsRequest::Readlink { path, .. } => fs.readlink(path).map(FsReply::LinkTarget),
+        FsRequest::Symlink {
+            target, link_path, ..
+        } => fs.symlink(target, link_path).map(|()| FsReply::Unit),
+        FsRequest::Link {
+            old_path,
+            new_path,
+            follow_symlinks,
+            ..
+        } => fs
+            .link(old_path, new_path, *follow_symlinks)
+            .map(|()| FsReply::Unit),
+        _ => unreachable!("handle operations handled by exec_inline"),
+    }
+}
+
+pub(crate) async fn dispatch_fs<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    mount_idx: usize,
+    req: FsRequest,
+    record_paths: Vec<String>,
+    is_write: bool,
+) -> WasmtimeResult<Result<FsReply, Errno>> {
+    let method = req.method_name();
+    if let Err(exit) = caller.data_mut().wasi_mut().charge_file_call(method) {
+        return Err(WasmtimeError::new(exit));
+    }
+    match dispatch_raw(caller, mount_idx, req).await {
+        Ok(reply) => Ok(Ok(reply)),
+        Err(fs_err) => {
+            let mount_path = caller.data().wasi().mounts[mount_idx].guest_path.clone();
+            if fs_err.is_fault {
+                let first_path = record_paths.first().cloned().unwrap_or_default();
+                caller.data_mut().wasi_mut().file_record_mut().record_fault(
+                    method,
+                    &first_path,
+                    fs_err.message.clone(),
+                );
+            }
+            if is_write && matches!(fs_err.errno, Errno::Rofs | Errno::Acces | Errno::Perm) {
+                caller
+                    .data_mut()
+                    .wasi_mut()
+                    .file_record_mut()
+                    .record_refused(
+                        &mount_path,
+                        method,
+                        record_paths,
+                        fs_err.errno,
+                        "backend",
+                        &fs_err.message,
+                    );
+            }
+            Ok(Err(fs_err.errno))
+        }
+    }
+}
+
+pub(crate) async fn dispatch_raw<T: WasiHostAccess>(
+    caller: &mut Caller<'_, T>,
+    mount_idx: usize,
+    req: FsRequest,
+) -> Result<FsReply, FsError> {
+    let inline = match &caller.data().wasi().mounts[mount_idx].backend {
+        MountBackend::Inline(fs) => Some(Arc::clone(fs)),
+        MountBackend::Host { .. } => None,
+    };
+    if let Some(fs) = inline {
+        exec_inline(&fs, &req)
+    } else {
+        match yield_to_host(caller, WasiHostRequest::Fs(req)).await {
+            WasiHostReply::Fs(res) => res,
+            _ => Err(FsError::fault(
+                Errno::Io,
+                "host driver returned mismatched reply for filesystem request",
+            )),
+        }
+    }
+}
+
+/// Directory descriptor metadata used by relative `path_*` syscalls.
+pub(crate) struct DirContext {
+    pub mount_idx: usize,
+    pub mount_id: u32,
+    pub mount_guest_path: String,
+    pub dir_rel: String,
+    pub nested_mounts: Vec<String>,
+    pub rights_base: u64,
+    pub rights_inheriting: u64,
+    pub writable: bool,
+}
+
+pub(crate) fn dir_context(state: &WasiState, fd: u32) -> Result<DirContext, Errno> {
+    match state.fds.get(&fd) {
+        Some(FdEntry::Preopen {
+            mount_idx,
+            rights_base,
+            rights_inheriting,
+            ..
+        }) => {
+            let m = &state.mounts[*mount_idx];
+            Ok(DirContext {
+                mount_idx: *mount_idx,
+                mount_id: m.mount_id,
+                mount_guest_path: m.guest_path.clone(),
+                dir_rel: String::new(),
+                nested_mounts: m.nested_mounts.clone(),
+                rights_base: *rights_base,
+                rights_inheriting: *rights_inheriting,
+                writable: m.writable,
+            })
+        }
+        Some(FdEntry::File {
+            mount_idx,
+            rel_path,
+            is_dir,
+            rights_base,
+            rights_inheriting,
+            ..
+        }) => {
+            if !*is_dir {
+                return Err(Errno::NotDir);
+            }
+            let m = &state.mounts[*mount_idx];
+            Ok(DirContext {
+                mount_idx: *mount_idx,
+                mount_id: m.mount_id,
+                mount_guest_path: m.guest_path.clone(),
+                dir_rel: rel_path.clone(),
+                nested_mounts: m.nested_mounts.clone(),
+                rights_base: *rights_base,
+                rights_inheriting: *rights_inheriting,
+                writable: m.writable,
+            })
+        }
+        Some(FdEntry::Stdin { .. } | FdEntry::Stdout { .. } | FdEntry::Stderr { .. }) => {
+            Err(Errno::NotDir)
+        }
+        None => Err(Errno::Badf),
+    }
+}

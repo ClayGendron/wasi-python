@@ -1,0 +1,614 @@
+//! Guarded file-backed `.cwasm` module cache and process-private arbitrary `.wasm` memory LRU.
+//!
+//! All compiled-module deserialization in the crate passes through the single audited `unsafe`
+//! call to `wasmtime::Module::deserialize_open_file` in [`deserialize_verified_file`], after OS
+//! ownership, permission, link-count, and pinned-digest checks have succeeded.
+
+use crate::error::CoreError;
+use crate::platform::{
+    open_verified_cache_file, verify_existing_cache_dir, verify_or_create_cache_dir,
+    write_atomic_cache_file,
+};
+use crate::process::process;
+use std::collections::{BTreeMap, VecDeque};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use wasiverse_manifest::{current_host_platform, sha256_hex, verify_bytes_sha256};
+use wasmtime::{Engine, Module};
+
+/// Default byte budget for the process-private in-memory arbitrary `.wasm` LRU cache (128 MiB).
+pub const DEFAULT_ARBITRARY_LRU_BYTES: usize = 128 * 1024 * 1024;
+
+#[cfg(feature = "cranelift")]
+struct Sha256Hasher(sha2::Sha256);
+
+#[cfg(feature = "cranelift")]
+impl std::hash::Hasher for Sha256Hasher {
+    fn finish(&self) -> u64 {
+        0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        use sha2::Digest;
+        self.0.update(bytes);
+    }
+}
+
+/// Compute the 16-hex-character engine compatibility tag from Wasmtime's own
+/// `precompile_compatibility_hash()` (or a deterministic AOT tag when Cranelift is compiled out).
+pub fn engine_compat_hash(engine: &Engine) -> Result<String, CoreError> {
+    #[cfg(feature = "cranelift")]
+    {
+        use sha2::Digest;
+        use std::hash::Hash;
+        let mut hasher = Sha256Hasher(sha2::Sha256::new());
+        engine.precompile_compatibility_hash().hash(&mut hasher);
+        let digest = hasher.0.finalize();
+        let mut hex = String::with_capacity(16);
+        for b in &digest[..8] {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        Ok(hex)
+    }
+    #[cfg(not(feature = "cranelift"))]
+    {
+        let _ = engine;
+        Ok(sha256_hex(b"wasiverse-wasmtime-51.0-aot")[..16].to_string())
+    }
+}
+
+/// Build the canonical `.cwasm` filename for a guest digest, Wasmtime version, host platform,
+/// CPU profile (`"native"` or `"portable"`), and engine compatibility hash.
+pub fn cwasm_filename(
+    guest_sha256: &str,
+    wasmtime_ver: &str,
+    platform: &str,
+    cpu_profile: &str,
+    engine_hash: &str,
+) -> String {
+    let short_guest = &guest_sha256[..guest_sha256.len().min(32)];
+    let short_eng = &engine_hash[..engine_hash.len().min(16)];
+    format!("{short_guest}-wt{wasmtime_ver}-{platform}-{cpu_profile}-{short_eng}.cwasm")
+}
+
+/// Verification token proving a `.cwasm` payload passed its pinned SHA-256 check before entering
+/// the guarded module cache. Cannot be constructed outside verified artifact ingestion or local
+/// compilation of verified `.wasm` bytes.
+pub struct VerifiedCompiledBytes {
+    bytes: Vec<u8>,
+    guest_sha256: String,
+    cpu_profile: String,
+}
+
+impl VerifiedCompiledBytes {
+    /// Construct a verified token by checking downloaded `.cwasm` bytes against the exact SHA-256
+    /// pinned in the installed catalog manifest.
+    pub fn from_pinned_download(
+        cwasm_bytes: Vec<u8>,
+        expected_cwasm_sha256: &str,
+        guest_sha256: String,
+        cpu_profile: String,
+        asset_name: &str,
+    ) -> Result<Self, CoreError> {
+        verify_bytes_sha256(&cwasm_bytes, expected_cwasm_sha256, asset_name).map_err(|e| {
+            CoreError::UnverifiedModule(format!(
+                "downloaded precompiled module failed pinned SHA-256 verification: {e}"
+            ))
+        })?;
+        Ok(Self {
+            bytes: cwasm_bytes,
+            guest_sha256,
+            cpu_profile,
+        })
+    }
+
+    /// Construct a verified token from bytes just compiled locally by our own `Engine`.
+    #[cfg(feature = "cranelift")]
+    pub(crate) fn from_local_compile(
+        bytes: Vec<u8>,
+        guest_sha256: String,
+        cpu_profile: String,
+    ) -> Self {
+        Self {
+            bytes,
+            guest_sha256,
+            cpu_profile,
+        }
+    }
+
+    pub fn guest_sha256(&self) -> &str {
+        &self.guest_sha256
+    }
+
+    pub fn cpu_profile(&self) -> &str {
+        &self.cpu_profile
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// Options governing `.cwasm` caching behavior.
+#[derive(Debug, Clone)]
+pub struct CacheConfig {
+    /// Guarded disk directory, or `None` to keep compiled modules in memory only.
+    pub dir: Option<PathBuf>,
+    /// Allow loading from a root-owned `0755` system cache directory.
+    pub allow_system_cache: bool,
+    /// Write optional `<key>.cwasm.blake3` corruption sidecars on cache store.
+    pub write_blake3_sidecar: bool,
+    /// Verify optional `.cwasm.blake3` sidecar before mapping (off on hot path by default).
+    pub verify_blake3_on_load: bool,
+    /// Optional explicit 16-hex engine compatibility hash override (used by AOT-only builds
+    /// compiled without Cranelift to match manifest-pinned precompiled `.cwasm` filenames).
+    pub engine_compat_hash_override: Option<String>,
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            dir: crate::platform::default_cache_dir(),
+            allow_system_cache: false,
+            write_blake3_sidecar: true,
+            verify_blake3_on_load: false,
+            engine_compat_hash_override: None,
+        }
+    }
+}
+
+/// Audited single `unsafe` seam loading a Wasmtime compiled module from an already-verified `File`.
+///
+/// # Safety contract enforced by callers
+/// - `file` was opened without symlink/reparse traversal (`O_NOFOLLOW` / `FILE_FLAG_OPEN_REPARSE_POINT`)
+///   inside a directory verified to be writable only by this user (or root for system caches), with
+///   regular file type, `nlink == 1`, and no unexpected ACLs.
+/// - The file contents were either locally compiled by Wasmtime for this exact engine compatibility
+///   key or passed pinned SHA-256 verification against the installed catalog manifest before atomic
+///   publish into the guarded cache.
+#[allow(unsafe_code)]
+fn deserialize_verified_file(engine: &Engine, file: File) -> Result<Module, CoreError> {
+    // SAFETY: Caller guarantees `file` points to a guarded, verified `.cwasm` artifact written
+    // atomically by Wasmtime or verified against a pinned manifest SHA-256.
+    unsafe { Module::deserialize_open_file(engine, file) }
+        .map_err(|e| CoreError::Wasmtime(format!("failed to load cached module: {e:#}")))
+}
+
+/// Process-local compiled module cache backed by guarded file-backed `.cwasm` mapping.
+pub struct ModuleCache {
+    engine_hash: String,
+    wasmtime_ver: String,
+    platform: String,
+    cpu_profile: String,
+    config: CacheConfig,
+    in_memory: Mutex<BTreeMap<String, Module>>,
+}
+
+impl ModuleCache {
+    pub fn new(
+        engine: &Engine,
+        cpu_profile: impl Into<String>,
+        config: CacheConfig,
+    ) -> Result<Self, CoreError> {
+        let engine_hash = match config.engine_compat_hash_override.as_deref() {
+            Some(explicit) if !explicit.is_empty() => explicit.to_string(),
+            _ => engine_compat_hash(engine)?,
+        };
+        Ok(Self {
+            engine_hash,
+            wasmtime_ver: "51.0".to_string(),
+            platform: current_host_platform().to_string(),
+            cpu_profile: cpu_profile.into(),
+            config,
+            in_memory: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    pub fn engine_compat_hash(&self) -> &str {
+        &self.engine_hash
+    }
+
+    pub fn cache_dir(&self) -> Option<&Path> {
+        self.config.dir.as_deref()
+    }
+
+    /// Return the exact `.cwasm` filename for this engine's compatibility hash and CPU profile.
+    pub fn candidate_filenames(&self, guest_sha256: &str) -> Vec<String> {
+        vec![cwasm_filename(
+            guest_sha256,
+            &self.wasmtime_ver,
+            &self.platform,
+            &self.cpu_profile,
+            &self.engine_hash,
+        )]
+    }
+
+    /// Read-only check whether a verified cached module already exists in memory or on disk.
+    pub fn has_cached_for(&self, guest_sha256: &str) -> bool {
+        if self.in_memory.lock().unwrap().contains_key(guest_sha256) {
+            return true;
+        }
+        let Some(dir) = self.config.dir.as_deref() else {
+            return false;
+        };
+        let Ok(resolved_dir) = verify_existing_cache_dir(dir, self.config.allow_system_cache)
+        else {
+            return false;
+        };
+        for filename in self.candidate_filenames(guest_sha256) {
+            if open_verified_cache_file(&resolved_dir, &filename, self.config.allow_system_cache)
+                .is_ok()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Store a pinned, SHA-256-verified `.cwasm` artifact atomically into the guarded cache.
+    pub fn install_verified_cwasm(
+        &self,
+        verified: &VerifiedCompiledBytes,
+    ) -> Result<PathBuf, CoreError> {
+        let Some(dir) = self.config.dir.as_deref() else {
+            return Err(CoreError::EngineConfig(
+                "cannot install precompiled module when disk cache is disabled".to_string(),
+            ));
+        };
+        let filename = cwasm_filename(
+            verified.guest_sha256(),
+            &self.wasmtime_ver,
+            &self.platform,
+            verified.cpu_profile(),
+            &self.engine_hash,
+        );
+        let resolved_dir = verify_or_create_cache_dir(dir, self.config.allow_system_cache)?;
+        write_atomic_cache_file(
+            &resolved_dir,
+            &filename,
+            verified.bytes(),
+            self.config.allow_system_cache,
+        )?;
+        process().stats.written.fetch_add(1, Ordering::Relaxed);
+        if self.config.write_blake3_sidecar {
+            let hash = blake3::hash(verified.bytes()).to_hex().to_string();
+            let sidecar = format!("{filename}.blake3");
+            let _ = write_atomic_cache_file(
+                &resolved_dir,
+                &sidecar,
+                hash.as_bytes(),
+                self.config.allow_system_cache,
+            );
+        }
+        Ok(resolved_dir.join(filename))
+    }
+
+    /// Load a previously installed/compiled `.cwasm` from memory or the guarded disk cache without
+    /// falling back to compilation. Returns `Ok(None)` on cache miss.
+    pub fn try_load_cached(
+        &self,
+        engine: &Engine,
+        guest_sha256: &str,
+    ) -> Result<Option<Module>, CoreError> {
+        if let Some(m) = self.in_memory.lock().unwrap().get(guest_sha256).cloned() {
+            return Ok(Some(m));
+        }
+        let Some(dir) = self.config.dir.as_deref() else {
+            return Ok(None);
+        };
+        let resolved_dir = match verify_existing_cache_dir(dir, self.config.allow_system_cache) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                process().emit_warning(
+                    "cache",
+                    format!(
+                        "ignoring untrusted module cache at '{}': {e}; compiling in memory",
+                        dir.display()
+                    ),
+                );
+                return Ok(None);
+            }
+        };
+
+        for filename in self.candidate_filenames(guest_sha256) {
+            match open_verified_cache_file(&resolved_dir, &filename, self.config.allow_system_cache)
+            {
+                Ok(mut file) => {
+                    if self.config.verify_blake3_on_load
+                        && let Err(reason) =
+                            verify_sidecar_for_file(&resolved_dir, &filename, &mut file)
+                    {
+                        process().emit_warning("cache", reason);
+                        continue;
+                    }
+                    match deserialize_verified_file(engine, file) {
+                        Ok(module) => {
+                            process().stats.loaded.fetch_add(1, Ordering::Relaxed);
+                            self.in_memory
+                                .lock()
+                                .unwrap()
+                                .insert(guest_sha256.to_string(), module.clone());
+                            return Ok(Some(module));
+                        }
+                        Err(e) => {
+                            process().emit_warning(
+                                "cache",
+                                format!("cached module '{filename}' failed to load: {e}"),
+                            );
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    process()
+                        .emit_warning("cache", format!("refusing cache entry '{filename}': {e}"));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Load a module from memory/disk cache, or compile from `.wasm` bytes read once and atomically
+    /// publish to the guarded disk cache. If `expected_sha256` is given, bytes are held to it.
+    pub fn load_or_compile_wasm(
+        &self,
+        engine: &Engine,
+        wasm_bytes: &[u8],
+        expected_sha256: Option<&str>,
+    ) -> Result<(Module, String), CoreError> {
+        let actual_sha256 = sha256_hex(wasm_bytes);
+        if let Some(expected) = expected_sha256
+            && actual_sha256 != expected
+        {
+            return Err(CoreError::UnverifiedModule(format!(
+                "guest .wasm SHA-256 mismatch: expected {expected}, got {actual_sha256}"
+            )));
+        }
+
+        if let Some(cached) = self.try_load_cached(engine, &actual_sha256)? {
+            return Ok((cached, actual_sha256));
+        }
+
+        #[cfg(feature = "cranelift")]
+        {
+            let module = Module::new(engine, wasm_bytes).map_err(|e| {
+                CoreError::Wasmtime(format!("failed to compile wasm module: {e:#}"))
+            })?;
+            process().stats.compiled.fetch_add(1, Ordering::Relaxed);
+
+            if let Some(dir) = self.config.dir.as_deref() {
+                match module.serialize() {
+                    Ok(serialized) => {
+                        let verified = VerifiedCompiledBytes::from_local_compile(
+                            serialized,
+                            actual_sha256.clone(),
+                            self.cpu_profile.clone(),
+                        );
+                        if let Err(e) = self.install_verified_cwasm(&verified) {
+                            process().emit_warning(
+                                "cache",
+                                format!(
+                                    "not writing module cache at '{}': {e}; keeping compiled module in memory",
+                                    dir.display()
+                                ),
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        process().emit_warning(
+                            "cache",
+                            format!("failed to serialize compiled module for cache: {e:#}"),
+                        );
+                    }
+                }
+            }
+
+            self.in_memory
+                .lock()
+                .unwrap()
+                .insert(actual_sha256.clone(), module.clone());
+            Ok((module, actual_sha256))
+        }
+        #[cfg(not(feature = "cranelift"))]
+        {
+            Err(CoreError::EngineConfig(
+                "cranelift feature is disabled and no precompiled module was found in cache"
+                    .to_string(),
+            ))
+        }
+    }
+
+    /// Load a module from a `.wasm` file on disk, reading the bytes once and verifying optional hash.
+    pub fn load_or_compile_wasm_file(
+        &self,
+        engine: &Engine,
+        wasm_path: &Path,
+        expected_sha256: Option<&str>,
+    ) -> Result<(Module, String), CoreError> {
+        if let Some(expected) = expected_sha256
+            && let Some(cached) = self.try_load_cached(engine, expected)?
+        {
+            return Ok((cached, expected.to_string()));
+        }
+        let bytes = std::fs::read(wasm_path)?;
+        self.load_or_compile_wasm(engine, &bytes, expected_sha256)
+    }
+
+    /// Verify all `.cwasm` entries in the configured cache directory that carry `.blake3` sidecars.
+    pub fn verify_cache_integrity(&self) -> Result<CacheVerifyReport, CoreError> {
+        let Some(dir) = self.config.dir.as_deref() else {
+            return Ok(CacheVerifyReport::default());
+        };
+        let resolved = match verify_existing_cache_dir(dir, self.config.allow_system_cache) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(CacheVerifyReport::default());
+            }
+            Err(e) => return Err(CoreError::Io(e)),
+        };
+        let mut report = CacheVerifyReport::default();
+        for entry in std::fs::read_dir(&resolved)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".cwasm") {
+                continue;
+            }
+            report.total_files += 1;
+            match open_verified_cache_file(&resolved, &name, self.config.allow_system_cache) {
+                Ok(mut f) => match verify_sidecar_for_file(&resolved, &name, &mut f) {
+                    Ok(true) => report.verified_with_sidecar += 1,
+                    Ok(false) => report.missing_sidecar += 1,
+                    Err(reason) => report.corrupted.push((name, reason)),
+                },
+                Err(e) => report
+                    .corrupted
+                    .push((name, format!("permission/type check failed: {e}"))),
+            }
+        }
+        Ok(report)
+    }
+
+    /// Clear in-memory cached module references (does not touch disk files).
+    pub fn clear_memory(&self) {
+        self.in_memory.lock().unwrap().clear();
+    }
+}
+
+/// Summary returned by `ModuleCache::verify_cache_integrity`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CacheVerifyReport {
+    pub total_files: usize,
+    pub verified_with_sidecar: usize,
+    pub missing_sidecar: usize,
+    pub corrupted: Vec<(String, String)>,
+}
+
+fn verify_sidecar_for_file(dir: &Path, filename: &str, file: &mut File) -> Result<bool, String> {
+    let sidecar_path = dir.join(format!("{filename}.blake3"));
+    if !sidecar_path.exists() {
+        return Ok(false);
+    }
+    let expected = std::fs::read_to_string(&sidecar_path)
+        .map_err(|e| format!("failed to read sidecar for '{filename}': {e}"))?
+        .trim()
+        .to_string();
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("failed to hash '{filename}': {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = hasher.finalize().to_hex().to_string();
+    if actual != expected {
+        return Err(format!(
+            "BLAKE3 mismatch for '{filename}': expected {expected}, got {actual}"
+        ));
+    }
+    use std::io::{Seek, SeekFrom};
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("failed to rewind '{filename}': {e}"))?;
+    Ok(true)
+}
+
+/// Process-private byte-bounded in-memory LRU cache for arbitrary untrusted `.wasm` modules.
+/// Never writes untrusted modules to the persistent disk `.cwasm` cache.
+pub struct ArbitraryWasmCache {
+    #[cfg_attr(not(feature = "cranelift"), allow(dead_code))]
+    max_bytes: usize,
+    inner: Mutex<LruInner>,
+}
+
+#[derive(Default)]
+struct LruInner {
+    total_bytes: usize,
+    order: VecDeque<String>,
+    entries: BTreeMap<String, (Module, usize)>,
+}
+
+impl ArbitraryWasmCache {
+    pub fn new(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            inner: Mutex::new(LruInner::default()),
+        }
+    }
+
+    pub fn compile_or_get(
+        &self,
+        engine: &Engine,
+        wasm_bytes: &[u8],
+    ) -> Result<(Module, String), CoreError> {
+        let key = sha256_hex(wasm_bytes);
+        {
+            let mut guard = self.inner.lock().unwrap();
+            if let Some((module, _)) = guard.entries.get(&key).cloned() {
+                if let Some(pos) = guard.order.iter().position(|k| k == &key) {
+                    guard.order.remove(pos);
+                }
+                guard.order.push_back(key.clone());
+                return Ok((module, key));
+            }
+        }
+
+        #[cfg(feature = "cranelift")]
+        {
+            let module = Module::new(engine, wasm_bytes).map_err(|e| {
+                CoreError::Wasmtime(format!("failed to compile arbitrary wasm: {e:#}"))
+            })?;
+            process().stats.compiled.fetch_add(1, Ordering::Relaxed);
+
+            let weight = wasm_bytes.len().max(1);
+            if weight <= self.max_bytes {
+                let mut guard = self.inner.lock().unwrap();
+                while guard.total_bytes.saturating_add(weight) > self.max_bytes {
+                    let Some(evict_key) = guard.order.pop_front() else {
+                        break;
+                    };
+                    if let Some((_, evicted_bytes)) = guard.entries.remove(&evict_key) {
+                        guard.total_bytes = guard.total_bytes.saturating_sub(evicted_bytes);
+                    }
+                }
+                if !guard.entries.contains_key(&key) {
+                    guard.total_bytes += weight;
+                    guard.order.push_back(key.clone());
+                    guard.entries.insert(key.clone(), (module.clone(), weight));
+                }
+            }
+            Ok((module, key))
+        }
+        #[cfg(not(feature = "cranelift"))]
+        {
+            let _ = engine;
+            Err(CoreError::EngineConfig(
+                "cranelift feature is disabled; arbitrary .wasm compilation is unavailable"
+                    .to_string(),
+            ))
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.lock().unwrap().entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.inner.lock().unwrap().total_bytes
+    }
+
+    pub fn into_arc(self) -> Arc<Self> {
+        Arc::new(self)
+    }
+}

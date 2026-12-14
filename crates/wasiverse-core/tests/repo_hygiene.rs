@@ -1,0 +1,140 @@
+#![forbid(unsafe_code)]
+//! Repository hygiene checks for the Rust workspace (`crates/`, `manifests/`, `examples/`):
+//! enforces embedder neutrality (`context/embedders.txt`) and keeps internal archive citations
+//! out of production code and comments.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn load_forbidden_embedders(root: &Path) -> Vec<String> {
+    let path = root.join("context").join("embedders.txt");
+    let text = fs::read_to_string(&path).expect("context/embedders.txt must exist");
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn collect_source_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str == "target" || name_str == "node_modules" || name_str.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            collect_source_files(&path, out);
+        } else if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("rs" | "toml" | "py" | "ts" | "js" | "mjs" | "cjs" | "c" | "h" | "sh" | "patch")
+        ) {
+            out.push(path);
+        }
+    }
+}
+
+fn has_word_part_case_insensitive(haystack: &str, needle: &str) -> bool {
+    haystack.to_lowercase().contains(needle)
+}
+
+fn contains_archive_citation(line: &str) -> Option<&'static str> {
+    let lower = line.to_lowercase();
+    if lower.contains("context/") {
+        return Some("context/ path");
+    }
+    if lower.contains("constitution") {
+        return Some("constitution reference");
+    }
+    for prefix in ["spec ", "specification ", "finding ", "review "] {
+        let mut rest = lower.as_str();
+        while let Some(idx) = rest.find(prefix) {
+            let after = &rest[idx + prefix.len()..];
+            let min_digits = if prefix == "finding " || prefix == "review " {
+                1
+            } else {
+                3
+            };
+            if after.len() >= min_digits
+                && after.as_bytes()[..min_digits]
+                    .iter()
+                    .all(u8::is_ascii_digit)
+            {
+                return Some("numbered specification/review citation");
+            }
+            rest = after;
+        }
+    }
+    None
+}
+
+#[test]
+fn rust_workspace_is_embedder_neutral_and_citation_free() {
+    let root = repo_root();
+    let forbidden = load_forbidden_embedders(&root);
+    assert!(
+        !forbidden.is_empty(),
+        "expected at least one entry in embedders list"
+    );
+
+    let mut files = Vec::new();
+    for subdir in [
+        "crates",
+        "manifests",
+        "examples",
+        "python",
+        "tests_wasiverse",
+        "conformance",
+        "guests",
+    ] {
+        collect_source_files(&root.join(subdir), &mut files);
+    }
+    files.sort();
+    assert!(!files.is_empty());
+
+    let self_path = Path::new(file!());
+    let mut violations = Vec::new();
+
+    for path in files {
+        if path.ends_with(self_path.file_name().unwrap()) {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let rel = path.strip_prefix(&root).unwrap_or(&path);
+        for (idx, line) in content.lines().enumerate() {
+            let line_no = idx + 1;
+            for name in &forbidden {
+                if has_word_part_case_insensitive(line, name) {
+                    violations.push(format!(
+                        "{}:{line_no}: forbidden embedder token '{name}'",
+                        rel.display()
+                    ));
+                }
+            }
+            if let Some(reason) = contains_archive_citation(line) {
+                violations.push(format!("{}:{line_no}: {reason}", rel.display()));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "workspace hygiene violations:\n{}",
+        violations.join("\n")
+    );
+}

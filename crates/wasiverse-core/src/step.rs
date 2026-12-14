@@ -1,0 +1,944 @@
+#![forbid(unsafe_code)]
+//! Zero-`unsafe` fiber-backed `StepMachine` unifying synchronous Rust/CLI drivers, async Python
+//! and Node/Bun event loops, and custom host schedulers over a single Wasmtime core.
+
+use crate::config::{Entrypoint, RunConfig};
+use crate::door::{DoorHostAccess, DoorState};
+use crate::epoch::EpochTicker;
+use crate::error::{CoreError, Termination};
+use crate::grants::ActiveGrantGuard;
+use crate::limiter::WasiverseLimiter;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use thiserror::Error;
+use wasiverse_wasi_p1::{
+    FileRecord, FsError, FsReply, FsRequest, OutputStream, WasiConfig, WasiExit, WasiHostAccess,
+    WasiHostReply, WasiHostRequest, WasiState,
+};
+use wasmtime::{Engine, Instance, InstancePre, Store, Trap, UpdateDeadline};
+
+/// Internal fuel budget used exclusively for instantiation and snapshot restore so guest fuel
+/// accounting starts identically at zero across CoW and non-CoW platforms.
+pub(crate) const SETUP_FUEL_BUDGET: u64 = u64::MAX / 4;
+
+/// Default unthrottled guest fuel budget when `fuel_limit` is `None`.
+pub(crate) const UNLIMITED_FUEL_BUDGET: u64 = u64::MAX / 4;
+
+/// Sentinel error returned by `epoch_deadline_callback` to distinguish deadline vs cancellation.
+#[derive(Debug, Error)]
+pub(crate) enum EpochStop {
+    #[error("deadline")]
+    Deadline,
+    #[error("cancelled")]
+    Cancelled,
+}
+
+/// Handle allowing another thread or async task to cancel a running `StepMachine` or turn.
+#[derive(Clone)]
+pub struct CancelHandle {
+    cancelled: Arc<AtomicBool>,
+    engine: Arc<Engine>,
+}
+
+impl CancelHandle {
+    pub(crate) fn new(engine: Arc<Engine>) -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            engine,
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.engine.increment_epoch();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
+    }
+}
+
+/// Request yielded by a suspended guest waiting for a host action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostRequest {
+    Fs(FsRequest),
+    ToolCall {
+        frame: Vec<u8>,
+    },
+    OutputFlush {
+        stream: OutputStream,
+        bytes: Vec<u8>,
+    },
+    Sleep {
+        duration_ns: u64,
+    },
+    ClockTimeGet {
+        clock_id: u32,
+        precision: u64,
+    },
+    RandomGet {
+        len: usize,
+    },
+}
+
+/// Expected reply kind tracked in `StepPhase::AwaitingHost` to catch protocol mismatches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectedReplyKind {
+    Fs,
+    ToolCall,
+    OutputFlush,
+    Sleep,
+    ClockTime,
+    Random,
+}
+
+impl HostRequest {
+    pub fn expected_reply_kind(&self) -> ExpectedReplyKind {
+        match self {
+            Self::Fs(_) => ExpectedReplyKind::Fs,
+            Self::ToolCall { .. } => ExpectedReplyKind::ToolCall,
+            Self::OutputFlush { .. } => ExpectedReplyKind::OutputFlush,
+            Self::Sleep { .. } => ExpectedReplyKind::Sleep,
+            Self::ClockTimeGet { .. } => ExpectedReplyKind::ClockTime,
+            Self::RandomGet { .. } => ExpectedReplyKind::Random,
+        }
+    }
+}
+
+/// Reply passed back into `StepMachine::step` to resume a suspended host call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostReply {
+    Fs {
+        seq: u64,
+        result: Result<FsReply, FsError>,
+    },
+    ToolCall {
+        seq: u64,
+        response: Option<Vec<u8>>,
+    },
+    OutputFlushed {
+        seq: u64,
+        broken_pipe: bool,
+    },
+    Slept {
+        seq: u64,
+    },
+    ClockTime {
+        seq: u64,
+        result: Result<u64, wasiverse_wasi_p1::Errno>,
+    },
+    RandomBytes {
+        seq: u64,
+        result: Result<Vec<u8>, wasiverse_wasi_p1::Errno>,
+    },
+}
+
+impl HostReply {
+    pub fn seq(&self) -> u64 {
+        match self {
+            Self::Fs { seq, .. }
+            | Self::ToolCall { seq, .. }
+            | Self::OutputFlushed { seq, .. }
+            | Self::Slept { seq }
+            | Self::ClockTime { seq, .. }
+            | Self::RandomBytes { seq, .. } => *seq,
+        }
+    }
+
+    pub fn kind(&self) -> ExpectedReplyKind {
+        match self {
+            Self::Fs { .. } => ExpectedReplyKind::Fs,
+            Self::ToolCall { .. } => ExpectedReplyKind::ToolCall,
+            Self::OutputFlushed { .. } => ExpectedReplyKind::OutputFlush,
+            Self::Slept { .. } => ExpectedReplyKind::Sleep,
+            Self::ClockTime { .. } => ExpectedReplyKind::ClockTime,
+            Self::RandomBytes { .. } => ExpectedReplyKind::Random,
+        }
+    }
+}
+
+/// Final result produced when a `StepMachine` reaches `Step::Done`.
+#[derive(Debug, Clone)]
+pub struct RunOutput {
+    pub termination: Termination,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+    pub stdout_dropped_bytes: u64,
+    pub stderr_dropped_bytes: u64,
+    /// Guest instructions consumed, or `None` when stopped mid-slice by an epoch interrupt.
+    pub fuel_used: Option<u64>,
+    pub peak_memory_bytes: usize,
+    pub file_record: FileRecord,
+}
+
+/// Value returned by each `StepMachine::step` call.
+#[derive(Debug)]
+pub enum Step {
+    NeedsHost {
+        seq: u64,
+        request: HostRequest,
+        fuel_used: u64,
+        stdout_bytes_written: u64,
+        stderr_bytes_written: u64,
+    },
+    Yielded {
+        fuel_used: u64,
+    },
+    Done(RunOutput),
+}
+
+/// Explicit lifecycle state machine for `StepMachine`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepPhase {
+    Ready,
+    Running,
+    AwaitingHost {
+        seq: u64,
+        expected: ExpectedReplyKind,
+    },
+    Done,
+}
+
+#[derive(Default)]
+pub(crate) struct StepSlot {
+    pub pending_request: Option<(u64, HostRequest, u64, u64)>,
+    pub reply: Option<HostReply>,
+}
+
+pub(crate) type SharedStepSlot = Arc<Mutex<StepSlot>>;
+
+pub(crate) struct AwaitStepReply {
+    slot: SharedStepSlot,
+}
+
+impl Future for AwaitStepReply {
+    type Output = HostReply;
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut guard = self.slot.lock().unwrap();
+        match guard.reply.take() {
+            Some(r) => Poll::Ready(r),
+            None => Poll::Pending,
+        }
+    }
+}
+
+/// Per-store runtime state embedded inside every Wasmtime `Store`.
+pub struct StoreState {
+    pub(crate) wasi: WasiState,
+    pub(crate) door: DoorState,
+    pub(crate) limiter: WasiverseLimiter,
+    pub(crate) slot: SharedStepSlot,
+    pub(crate) next_seq: Arc<AtomicU64>,
+    pub(crate) cancelled: Arc<AtomicBool>,
+    pub(crate) ticker: EpochTicker,
+    pub(crate) deadline_tick: Option<u64>,
+    pub(crate) fuel_budget: Arc<AtomicU64>,
+    pub(crate) fuel_remaining: Arc<AtomicU64>,
+}
+
+impl StoreState {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        wasi: WasiState,
+        door: DoorState,
+        limiter: WasiverseLimiter,
+        slot: SharedStepSlot,
+        cancelled: Arc<AtomicBool>,
+        ticker: EpochTicker,
+        deadline_tick: Option<u64>,
+    ) -> Self {
+        Self {
+            wasi,
+            door,
+            limiter,
+            slot,
+            next_seq: Arc::new(AtomicU64::new(1)),
+            cancelled,
+            ticker,
+            deadline_tick,
+            fuel_budget: Arc::new(AtomicU64::new(0)),
+            fuel_remaining: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub(crate) fn yield_raw(
+        &self,
+        request: HostRequest,
+    ) -> Pin<Box<dyn Future<Output = HostReply> + Send>> {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        let stdout_at = self.wasi.stdout_total_bytes();
+        let stderr_at = self.wasi.stderr_total_bytes();
+        {
+            let mut guard = self.slot.lock().unwrap();
+            guard.pending_request = Some((seq, request, stdout_at, stderr_at));
+        }
+        Box::pin(AwaitStepReply {
+            slot: Arc::clone(&self.slot),
+        })
+    }
+}
+
+impl WasiHostAccess for StoreState {
+    fn wasi(&self) -> &WasiState {
+        &self.wasi
+    }
+
+    fn wasi_mut(&mut self) -> &mut WasiState {
+        &mut self.wasi
+    }
+
+    fn record_fuel_remaining(&self, remaining: u64) {
+        self.fuel_remaining.store(remaining, Ordering::Release);
+    }
+
+    fn yield_host(
+        &self,
+        req: WasiHostRequest,
+    ) -> Pin<Box<dyn Future<Output = WasiHostReply> + Send>> {
+        let wrapped = match req {
+            WasiHostRequest::Fs(fs) => HostRequest::Fs(fs),
+            WasiHostRequest::OutputFlush { stream, bytes } => {
+                HostRequest::OutputFlush { stream, bytes }
+            }
+            WasiHostRequest::Sleep { duration_ns } => HostRequest::Sleep { duration_ns },
+            WasiHostRequest::ClockTimeGet {
+                clock_id,
+                precision,
+            } => HostRequest::ClockTimeGet {
+                clock_id,
+                precision,
+            },
+            WasiHostRequest::RandomGet { len } => HostRequest::RandomGet { len },
+        };
+        let fut = self.yield_raw(wrapped);
+        Box::pin(async move {
+            match fut.await {
+                HostReply::Fs { result, .. } => WasiHostReply::Fs(result),
+                HostReply::OutputFlushed { broken_pipe, .. } => {
+                    WasiHostReply::OutputFlushed { broken_pipe }
+                }
+                HostReply::Slept { .. } => WasiHostReply::Slept,
+                HostReply::ClockTime { result, .. } => WasiHostReply::ClockTime(result),
+                HostReply::RandomBytes { result, .. } => WasiHostReply::RandomBytes(result),
+                HostReply::ToolCall { .. } => {
+                    WasiHostReply::Fs(Err(FsError::errno(wasiverse_wasi_p1::Errno::Inval)))
+                }
+            }
+        })
+    }
+}
+
+impl DoorHostAccess for StoreState {
+    fn door(&self) -> &DoorState {
+        &self.door
+    }
+
+    fn door_mut(&mut self) -> &mut DoorState {
+        &mut self.door
+    }
+
+    fn record_fuel_remaining(&self, remaining: u64) {
+        self.fuel_remaining.store(remaining, Ordering::Release);
+    }
+
+    fn yield_door(&self, frame: Vec<u8>) -> Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>> {
+        let fut = self.yield_raw(HostRequest::ToolCall { frame });
+        Box::pin(async move {
+            match fut.await {
+                HostReply::ToolCall { response, .. } => response,
+                _ => None,
+            }
+        })
+    }
+}
+
+/// Configure `store`'s epoch callback and initial deadline so cancellation and deadlines
+/// interrupt only this store cleanly.
+pub(crate) fn arm_store_epoch(store: &mut Store<StoreState>, deadline_tick: Option<u64>) {
+    store.data_mut().deadline_tick = deadline_tick;
+    store.set_epoch_deadline(1);
+    store.epoch_deadline_callback(|store| {
+        if store.data().cancelled.load(Ordering::Acquire) {
+            return Err(wasmtime::Error::new(EpochStop::Cancelled));
+        }
+        if let Some(target) = store.data().deadline_tick
+            && store.data().ticker.current_tick() >= target
+        {
+            return Err(wasmtime::Error::new(EpochStop::Deadline));
+        }
+        Ok(UpdateDeadline::Continue(1))
+    });
+}
+
+/// Configure store fuel and `fuel_async_yield_interval` cleanly for guest execution.
+pub(crate) fn arm_guest_fuel(
+    store: &mut Store<StoreState>,
+    fuel_limit: Option<u64>,
+    fuel_slice: u64,
+) -> Result<u64, CoreError> {
+    let budget = fuel_limit.unwrap_or(UNLIMITED_FUEL_BUDGET);
+    store
+        .set_fuel(budget)
+        .map_err(|e| CoreError::Wasmtime(format!("set_fuel failed: {e:#}")))?;
+    store.data().fuel_budget.store(budget, Ordering::Release);
+    store.data().fuel_remaining.store(budget, Ordering::Release);
+    let interval = if fuel_slice == 0 || budget <= fuel_slice {
+        None
+    } else {
+        Some(fuel_slice)
+    };
+    store
+        .fuel_async_yield_interval(interval)
+        .map_err(|e| CoreError::Wasmtime(format!("fuel_async_yield_interval failed: {e:#}")))?;
+    Ok(budget)
+}
+
+/// Restore a validated page-aligned linear memory image into `instance` on the setup budget.
+pub(crate) fn restore_memory_image(
+    store: &mut Store<StoreState>,
+    instance: &Instance,
+    image: &[u8],
+    memory_limit: Option<usize>,
+) -> Result<(), CoreError> {
+    if !image.len().is_multiple_of(65536) {
+        return Err(CoreError::SnapshotMismatch(format!(
+            "snapshot image size {} is not a multiple of 64 KiB pages",
+            image.len()
+        )));
+    }
+    if let Some(limit) = memory_limit
+        && image.len() > limit
+    {
+        return Err(CoreError::SnapshotMismatch(format!(
+            "snapshot image size {} exceeds configured memory limit {limit}",
+            image.len()
+        )));
+    }
+    let Some(memory) = instance.get_memory(&mut *store, "memory") else {
+        return Err(CoreError::MissingExport("memory".to_string()));
+    };
+    let current_bytes = memory.data_size(&*store);
+    if image.len() > current_bytes {
+        let delta_pages = ((image.len() - current_bytes) / 65536) as u64;
+        memory.grow(&mut *store, delta_pages).map_err(|e| {
+            CoreError::SnapshotMismatch(format!("failed growing memory for snapshot: {e:#}"))
+        })?;
+    }
+    let data = memory.data_mut(&mut *store);
+    let data_len = data.len();
+    if data_len < image.len() {
+        return Err(CoreError::SnapshotMismatch(
+            "guest linear memory smaller than snapshot image after grow".to_string(),
+        ));
+    }
+    data[..image.len()].copy_from_slice(image);
+    if data_len > image.len() {
+        data[image.len()..].fill(0);
+    }
+    store.data_mut().limiter.record_initial_memory(data_len);
+    Ok(())
+}
+
+/// Flush or discard all open descriptors in ascending descriptor order.
+pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: bool) {
+    let handles = store.data().wasi.open_handles_in_fd_order();
+    for info in handles {
+        if info.is_inline {
+            let _ = store.data_mut().wasi.close_inline_fd(info.fd, commit);
+        } else {
+            let req = HostRequest::Fs(FsRequest::Close {
+                mount_id: info.mount_id,
+                handle: info.handle,
+                commit,
+            });
+            let fut = store.data().yield_raw(req);
+            let _ = fut.await;
+            store.data_mut().wasi.remove_fd_after_host_close(info.fd);
+        }
+    }
+}
+
+/// Classify a Wasmtime execution error into a `Termination` and optional `fuel_used`.
+pub(crate) fn classify_error(
+    err: &wasmtime::Error,
+    memory_limit_hit: bool,
+    fuel_used: u64,
+) -> (Termination, Option<u64>) {
+    if let Some(exit) = err.downcast_ref::<WasiExit>() {
+        return match exit {
+            WasiExit::ProcExit(code) => (Termination::Exited(*code), Some(fuel_used)),
+            WasiExit::OutOfFileCalls => (Termination::OutOfFileCalls, Some(fuel_used)),
+            WasiExit::AbiViolation(msg) => (Termination::Trap(msg.clone()), Some(fuel_used)),
+        };
+    }
+    if let Some(epoch) = err.downcast_ref::<EpochStop>() {
+        return match epoch {
+            EpochStop::Deadline => (Termination::Deadline, None),
+            EpochStop::Cancelled => (Termination::Cancelled, None),
+        };
+    }
+    if let Some(trap) = err.downcast_ref::<Trap>() {
+        return match trap {
+            Trap::OutOfFuel => (Termination::OutOfFuel, Some(fuel_used)),
+            Trap::Interrupt => (Termination::Deadline, None),
+            Trap::StackOverflow => (
+                Termination::Trap("stack overflow".to_string()),
+                Some(fuel_used),
+            ),
+            Trap::MemoryOutOfBounds => (
+                Termination::Trap("out of bounds memory access".to_string()),
+                Some(fuel_used),
+            ),
+            Trap::IntegerDivisionByZero => (
+                Termination::Trap("integer divide by zero".to_string()),
+                Some(fuel_used),
+            ),
+            Trap::UnreachableCodeReached => {
+                if memory_limit_hit {
+                    (Termination::MemoryLimitExceeded, Some(fuel_used))
+                } else {
+                    (
+                        Termination::Trap("wasm `unreachable` instruction executed".to_string()),
+                        Some(fuel_used),
+                    )
+                }
+            }
+            other => {
+                if memory_limit_hit {
+                    (Termination::MemoryLimitExceeded, Some(fuel_used))
+                } else {
+                    (Termination::Trap(format!("{other}")), Some(fuel_used))
+                }
+            }
+        };
+    }
+    if err.downcast_ref::<wasmtime::ThrownException>().is_some() {
+        return (Termination::UncaughtException, Some(fuel_used));
+    }
+    let full = format!("{err:#}");
+    if full.contains("thrown Wasm exception") {
+        return (Termination::UncaughtException, Some(fuel_used));
+    }
+    if memory_limit_hit
+        || full.contains("failed to grow memory")
+        || full.contains("memory minimum size")
+        || full.contains("cannot allocate memory")
+    {
+        return (Termination::MemoryLimitExceeded, Some(fuel_used));
+    }
+    let first = full.lines().next().unwrap_or("trap").to_string();
+    (Termination::Trap(first), Some(fuel_used))
+}
+
+/// Check whether an instantiation error reflects pooling allocator exhaustion.
+pub(crate) fn is_pool_exhausted_error(err: &wasmtime::Error) -> bool {
+    #[cfg(feature = "pooling")]
+    if err
+        .downcast_ref::<wasmtime::PoolConcurrencyLimitError>()
+        .is_some()
+    {
+        return true;
+    }
+    let msg = format!("{err:#}");
+    msg.contains("maximum concurrent limit") || msg.contains("pool") && msg.contains("limit")
+}
+
+type StepFuture = Pin<Box<dyn Future<Output = Result<RunOutput, CoreError>> + Send>>;
+
+/// Suspendable, `Send`, zero-`unsafe` fiber step machine for one guest execution.
+pub struct StepMachine {
+    phase: StepPhase,
+    slot: SharedStepSlot,
+    cancel: CancelHandle,
+    fuel_budget: Arc<AtomicU64>,
+    fuel_remaining: Arc<AtomicU64>,
+    fuel_slice: u64,
+    estimated_fuel_used: u64,
+    has_started: bool,
+    grant_guard: Option<ActiveGrantGuard>,
+    fut: Option<StepFuture>,
+}
+
+impl StepMachine {
+    pub(crate) fn start(
+        engine: Arc<Engine>,
+        pre: InstancePre<StoreState>,
+        ticker: EpochTicker,
+        max_table_elements: usize,
+        config: RunConfig,
+    ) -> Result<Self, CoreError> {
+        let cancel = CancelHandle::new(Arc::clone(&engine));
+        let slot: SharedStepSlot = Arc::default();
+        let max_staged = config.memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024);
+
+        let wasi_cfg = WasiConfig {
+            args: config.args,
+            env: config.env,
+            stdin: config.stdin,
+            stdout_limit: config.output.limit_bytes,
+            stderr_limit: config.output.limit_bytes,
+            output_keep: config.output.keep,
+            stream_output: config.output.stream_to_host,
+            max_open_files: config.max_open_files,
+            max_file_calls: config.max_file_calls,
+            max_staged_bytes: max_staged,
+            determinism: config.determinism,
+            mounts: config.mounts,
+        };
+        let wasi = WasiState::new(wasi_cfg).map_err(CoreError::WasiSetup)?;
+        let door = DoorState::new(config.host_door_enabled, config.max_host_request_bytes);
+        let limiter = WasiverseLimiter::new(config.memory_bytes, max_table_elements);
+        let deadline_tick = config.deadline.map(|d| {
+            ticker
+                .current_tick()
+                .saturating_add(ticker.ticks_for_duration(d))
+        });
+
+        let state = StoreState::new(
+            wasi,
+            door,
+            limiter,
+            Arc::clone(&slot),
+            cancel.flag(),
+            ticker,
+            deadline_tick,
+        );
+        let fuel_budget = Arc::clone(&state.fuel_budget);
+        let fuel_remaining = Arc::clone(&state.fuel_remaining);
+
+        let mut store = Store::new(&engine, state);
+        store.limiter(|s| &mut s.limiter);
+        arm_store_epoch(&mut store, deadline_tick);
+
+        let entrypoint = config.entrypoint;
+        let fuel_limit = config.fuel_limit;
+        let fuel_slice = config.fuel_slice;
+        let memory_bytes = config.memory_bytes;
+        let snapshot_image = config.snapshot_image;
+
+        let fut = Box::pin(async move {
+            // Immediate fuel_limit == Some(0) exits with OutOfFuel before running guest code.
+            if fuel_limit == Some(0) {
+                finish_open_handles(&mut store, false).await;
+                return Ok(RunOutput {
+                    termination: Termination::OutOfFuel,
+                    stdout: store.data().wasi.stdout_bytes(),
+                    stderr: store.data().wasi.stderr_bytes(),
+                    stdout_truncated: store.data().wasi.stdout_truncated(),
+                    stderr_truncated: store.data().wasi.stderr_truncated(),
+                    stdout_dropped_bytes: store.data().wasi.stdout_dropped_bytes(),
+                    stderr_dropped_bytes: store.data().wasi.stderr_dropped_bytes(),
+                    fuel_used: Some(0),
+                    peak_memory_bytes: 0,
+                    file_record: store.data_mut().wasi.take_file_record(),
+                });
+            }
+
+            // Phase 1: instantiation and optional snapshot restore run on the setup budget.
+            store
+                .set_fuel(SETUP_FUEL_BUDGET)
+                .map_err(|e| CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}")))?;
+            let instance = match pre.instantiate_async(&mut store).await {
+                Ok(inst) => inst,
+                Err(e) => {
+                    if is_pool_exhausted_error(&e) {
+                        return Err(CoreError::PoolExhausted);
+                    }
+                    let mem_hit = store.data().limiter.memory_limit_hit();
+                    let (term, _) = classify_error(&e, mem_hit, 0);
+                    finish_open_handles(&mut store, false).await;
+                    return Ok(RunOutput {
+                        termination: term,
+                        stdout: store.data().wasi.stdout_bytes(),
+                        stderr: store.data().wasi.stderr_bytes(),
+                        stdout_truncated: store.data().wasi.stdout_truncated(),
+                        stderr_truncated: store.data().wasi.stderr_truncated(),
+                        stdout_dropped_bytes: store.data().wasi.stdout_dropped_bytes(),
+                        stderr_dropped_bytes: store.data().wasi.stderr_dropped_bytes(),
+                        fuel_used: Some(0),
+                        peak_memory_bytes: store.data().limiter.peak_memory_bytes(),
+                        file_record: store.data_mut().wasi.take_file_record(),
+                    });
+                }
+            };
+            if let Some(mem) = instance.get_memory(&mut store, "memory") {
+                let sz = mem.data_size(&store);
+                store.data_mut().limiter.record_initial_memory(sz);
+            }
+            if let Some(ref img) = snapshot_image {
+                restore_memory_image(&mut store, &instance, img, memory_bytes)?;
+                crate::process::process()
+                    .stats
+                    .snapshots_restored
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+
+            // Phase 2: arm guest fuel budget BEFORE running optional `_initialize` and entrypoint.
+            let budget = arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?;
+
+            let exec_res: wasmtime::Result<u8> = match entrypoint {
+                Entrypoint::Command => {
+                    let start = instance
+                        .get_typed_func::<(), ()>(&mut store, "_start")
+                        .map_err(|_| CoreError::MissingExport("_start".to_string()))?;
+                    start.call_async(&mut store, ()).await.map(|()| 0u8)
+                }
+                Entrypoint::ReactorRun => {
+                    let init_res = if let Ok(init) =
+                        instance.get_typed_func::<(), ()>(&mut store, "_initialize")
+                    {
+                        init.call_async(&mut store, ()).await
+                    } else {
+                        Ok(())
+                    };
+                    match init_res {
+                        Err(err) => Err(err),
+                        Ok(()) => {
+                            if let Ok(run_i32) =
+                                instance.get_typed_func::<(), i32>(&mut store, "run")
+                            {
+                                run_i32
+                                    .call_async(&mut store, ())
+                                    .await
+                                    .map(|c| (c & 0xff) as u8)
+                            } else if let Ok(run_unit) =
+                                instance.get_typed_func::<(), ()>(&mut store, "run")
+                            {
+                                run_unit.call_async(&mut store, ()).await.map(|()| 0u8)
+                            } else {
+                                return Err(CoreError::MissingExport("run".to_string()));
+                            }
+                        }
+                    }
+                }
+                Entrypoint::NamedExport(ref name) => {
+                    if let Ok(f_i32) = instance.get_typed_func::<(), i32>(&mut store, name) {
+                        f_i32
+                            .call_async(&mut store, ())
+                            .await
+                            .map(|c| (c & 0xff) as u8)
+                    } else if let Ok(f_unit) = instance.get_typed_func::<(), ()>(&mut store, name) {
+                        f_unit.call_async(&mut store, ()).await.map(|()| 0u8)
+                    } else {
+                        return Err(CoreError::MissingExport(name.clone()));
+                    }
+                }
+            };
+
+            let rem = store.get_fuel().unwrap_or(0);
+            store.data().fuel_remaining.store(rem, Ordering::Release);
+            let used = budget.saturating_sub(rem);
+
+            let (termination, reported_fuel, commit_handles) = match exec_res {
+                Ok(code) => (Termination::Exited(code), Some(used), true),
+                Err(err) => {
+                    if err.downcast_ref::<CoreError>().is_some() {
+                        finish_open_handles(&mut store, false).await;
+                        return Err(err.downcast::<CoreError>().unwrap());
+                    }
+                    let mem_hit = store.data().limiter.memory_limit_hit();
+                    let (term, fuel_opt) = classify_error(&err, mem_hit, used);
+                    let commit = matches!(term, Termination::Exited(_));
+                    (term, fuel_opt, commit)
+                }
+            };
+
+            finish_open_handles(&mut store, commit_handles).await;
+
+            Ok(RunOutput {
+                termination,
+                stdout: store.data().wasi.stdout_bytes(),
+                stderr: store.data().wasi.stderr_bytes(),
+                stdout_truncated: store.data().wasi.stdout_truncated(),
+                stderr_truncated: store.data().wasi.stderr_truncated(),
+                stdout_dropped_bytes: store.data().wasi.stdout_dropped_bytes(),
+                stderr_dropped_bytes: store.data().wasi.stderr_dropped_bytes(),
+                fuel_used: reported_fuel,
+                peak_memory_bytes: store.data().limiter.peak_memory_bytes(),
+                file_record: store.data_mut().wasi.take_file_record(),
+            })
+        });
+
+        Ok(Self {
+            phase: StepPhase::Ready,
+            slot,
+            cancel,
+            fuel_budget,
+            fuel_remaining,
+            fuel_slice,
+            estimated_fuel_used: 0,
+            has_started: false,
+            grant_guard: None,
+            fut: Some(fut),
+        })
+    }
+
+    /// Attach a validated `ActiveGrantGuard` so writable host grants stay registered for the exact
+    /// lifetime of this run.
+    pub fn with_grant_guard(mut self, guard: ActiveGrantGuard) -> Self {
+        self.grant_guard = Some(guard);
+        self
+    }
+
+    /// Current lifecycle phase of this step machine.
+    pub fn phase(&self) -> StepPhase {
+        self.phase
+    }
+
+    /// Obtain a cloneable handle that cancels this run from any thread.
+    pub fn cancel_handle(&self) -> CancelHandle {
+        self.cancel.clone()
+    }
+
+    /// Advance the guest synchronously until it needs the host, exhausts a fuel slice, or finishes.
+    pub fn step(&mut self, reply: Option<HostReply>) -> Result<Step, CoreError> {
+        match (self.phase, reply) {
+            (StepPhase::Done, _) => {
+                return Err(CoreError::ProtocolViolation(
+                    "cannot step a StepMachine after it reached Done".to_string(),
+                ));
+            }
+            (StepPhase::Ready, Some(_)) | (StepPhase::Running, Some(_)) => {
+                return Err(CoreError::ProtocolViolation(
+                    "unexpected HostReply when StepMachine is not awaiting a host response"
+                        .to_string(),
+                ));
+            }
+            (StepPhase::AwaitingHost { .. }, None) => {
+                return Err(CoreError::ProtocolViolation(
+                    "StepMachine is awaiting a HostReply but step(None) was called".to_string(),
+                ));
+            }
+            (StepPhase::AwaitingHost { seq, expected }, Some(rep)) => {
+                if rep.seq() != seq {
+                    return Err(CoreError::ProtocolViolation(format!(
+                        "HostReply sequence mismatch: expected seq {seq}, got {}",
+                        rep.seq()
+                    )));
+                }
+                if rep.kind() != expected {
+                    return Err(CoreError::ProtocolViolation(format!(
+                        "HostReply variant mismatch: expected {expected:?}, got {:?}",
+                        rep.kind()
+                    )));
+                }
+                self.slot.lock().unwrap().reply = Some(rep);
+                self.phase = StepPhase::Running;
+            }
+            (StepPhase::Ready, None) | (StepPhase::Running, None) => {
+                self.phase = StepPhase::Running;
+            }
+        }
+
+        // If cancelled before the first poll, no guest code has run and no host handles are open;
+        // drop the future immediately to release the pool slot without instantiating.
+        if self.cancel.is_cancelled() && !self.has_started {
+            self.fut = None;
+            self.grant_guard = None;
+            self.phase = StepPhase::Done;
+            return Ok(Step::Done(RunOutput {
+                termination: Termination::Cancelled,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                stdout_dropped_bytes: 0,
+                stderr_dropped_bytes: 0,
+                fuel_used: None,
+                peak_memory_bytes: 0,
+                file_record: FileRecord::default(),
+            }));
+        }
+        // If cancelled after guest execution started, ensure epoch is bumped and keep polling so
+        // Wasmtime unwinds via EpochStop::Cancelled, flushes Close(commit=false) on open host
+        // handles, and preserves captured stdout/stderr/file_record.
+        if self.cancel.is_cancelled() {
+            self.cancel.cancel();
+        }
+        self.has_started = true;
+
+        let Some(ref mut fut) = self.fut else {
+            self.phase = StepPhase::Done;
+            return Err(CoreError::ProtocolViolation(
+                "missing execution future".to_string(),
+            ));
+        };
+
+        let mut cx = Context::from_waker(Waker::noop());
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(Ok(out)) => {
+                self.fut = None;
+                self.grant_guard = None;
+                self.phase = StepPhase::Done;
+                Ok(Step::Done(out))
+            }
+            Poll::Ready(Err(e)) => {
+                self.fut = None;
+                self.grant_guard = None;
+                self.phase = StepPhase::Done;
+                Err(e)
+            }
+            Poll::Pending => {
+                let budget = self.fuel_budget.load(Ordering::Acquire);
+                let rem = self.fuel_remaining.load(Ordering::Acquire);
+                let pending = self.slot.lock().unwrap().pending_request.take();
+                match pending {
+                    Some((seq, request, stdout_bytes_written, stderr_bytes_written)) => {
+                        let exact = budget.saturating_sub(rem);
+                        self.estimated_fuel_used = self.estimated_fuel_used.max(exact);
+                        self.phase = StepPhase::AwaitingHost {
+                            seq,
+                            expected: request.expected_reply_kind(),
+                        };
+                        Ok(Step::NeedsHost {
+                            seq,
+                            request,
+                            fuel_used: self.estimated_fuel_used,
+                            stdout_bytes_written,
+                            stderr_bytes_written,
+                        })
+                    }
+                    None => {
+                        if budget > 0 {
+                            self.estimated_fuel_used = self
+                                .estimated_fuel_used
+                                .saturating_add(self.fuel_slice)
+                                .min(budget);
+                        }
+                        Ok(Step::Yielded {
+                            fuel_used: self.estimated_fuel_used,
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Thin synchronous driver looping over `StepMachine::step` on the caller's thread with zero
+/// background worker threads.
+pub fn drive_sync<F>(machine: &mut StepMachine, mut handler: F) -> Result<RunOutput, CoreError>
+where
+    F: FnMut(u64, HostRequest) -> HostReply,
+{
+    let mut reply = None;
+    loop {
+        match machine.step(reply.take())? {
+            Step::NeedsHost { seq, request, .. } => {
+                reply = Some(handler(seq, request));
+            }
+            Step::Yielded { .. } => {}
+            Step::Done(out) => return Ok(out),
+        }
+    }
+}

@@ -1,0 +1,42 @@
+[package]
+name = "wasiverse-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Zero-Tokio fiber step-machine WebAssembly sandbox engine for wasiverse."
+
+[features]
+default = ["cranelift", "pooling", "cache", "download", "os-fs"]
+cranelift = ["wasmtime/cranelift", "wasmtime/parallel-compilation"]
+pooling = ["wasmtime/pooling-allocator"]
+cache = []
+download = ["dep:ureq", "dep:zstd"]
+os-fs = ["wasiverse-wasi-p1/os-fs"]
+all-arch = ["wasmtime/all-arch"]
+
+[dependencies]
+wasiverse-manifest = { path = "../wasiverse-manifest" }
+wasiverse-wasi-p1 = { path = "../wasiverse-wasi-p1" }
+wasmtime = { version = "51.0", default-features = false, features = ["std", "runtime", "gc", "gc-drc", "async"] }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+sha2 = { workspace = true }
+blake3 = { workspace = true }
+flate2 = { workspace = true }
+ureq = { workspace = true, optional = true }
+zstd = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+wat = { workspace = true }
+tempfile = { workspace = true }
+zip = { workspace = true }

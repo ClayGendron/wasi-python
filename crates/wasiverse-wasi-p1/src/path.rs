@@ -1,0 +1,228 @@
+#![forbid(unsafe_code)]
+//! Strict guest path validation, normalization, length bounds, and nested-mount crossing guards.
+
+use crate::types::{Errno, MAX_NAME_BYTES, MAX_PATH_BYTES};
+
+/// Validated, normalized mount-relative path and trailing-slash marker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPath {
+    /// Relative path inside the mount with no leading or trailing `/` (`""` is the mount root).
+    pub rel: String,
+    /// Absolute guest path (`mount_guest + "/" + rel`), bounded to `MAX_PATH_BYTES`.
+    pub guest_abs: String,
+    /// True if the caller's raw path ended with `/` (requires a directory target).
+    pub trailing_slash: bool,
+}
+
+/// Normalize a guest preopen path such as `"/"`, `"/work/"`, or `"work"` into canonical form.
+pub fn normalize_guest_mount_path(raw: &str) -> Result<String, Errno> {
+    if raw.is_empty() || raw.contains('\0') || raw.contains('\\') || raw.contains(':') {
+        return Err(Errno::Inval);
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in raw.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return Err(Errno::Perm);
+        }
+        if seg.len() > MAX_NAME_BYTES {
+            return Err(Errno::NameTooLong);
+        }
+        parts.push(seg);
+    }
+    let abs = if parts.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", parts.join("/"))
+    };
+    if abs.len() > MAX_PATH_BYTES {
+        return Err(Errno::NameTooLong);
+    }
+    Ok(abs)
+}
+
+/// Resolve a guest-supplied relative path against a directory descriptor's base path inside its mount.
+///
+/// Enforces:
+/// - valid UTF-8 (`EILSEQ`)
+/// - length <= `MAX_PATH_BYTES` (`ENAMETOOLONG`)
+/// - no `\0`, `\`, or `:` (`EINVAL`)
+/// - no leading `/` (`EPERM`)
+/// - component length <= `MAX_NAME_BYTES` (`ENAMETOOLONG`)
+/// - no `..` climbing past the mount root (`EPERM`)
+/// - resolved relative and guest-absolute path <= `MAX_PATH_BYTES` (`ENAMETOOLONG`)
+/// - no crossing into a nested child mount (`EPERM`)
+pub fn resolve_guest_path(
+    mount_guest_path: &str,
+    dir_rel: &str,
+    raw_bytes: &[u8],
+    nested_mounts: &[String],
+) -> Result<ResolvedPath, Errno> {
+    if raw_bytes.len() > MAX_PATH_BYTES {
+        return Err(Errno::NameTooLong);
+    }
+    let raw = std::str::from_utf8(raw_bytes).map_err(|_| Errno::Ilseq)?;
+    if raw.is_empty() {
+        return Err(Errno::NoEnt);
+    }
+    if raw.contains('\0') || raw.contains('\\') || raw.contains(':') {
+        return Err(Errno::Inval);
+    }
+    if raw.starts_with('/') {
+        return Err(Errno::Perm);
+    }
+
+    let trailing_slash = raw.ends_with('/');
+    let mut parts: Vec<&str> = if dir_rel.is_empty() {
+        Vec::new()
+    } else {
+        dir_rel.split('/').filter(|s| !s.is_empty()).collect()
+    };
+
+    for seg in raw.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if parts.pop().is_none() {
+                return Err(Errno::Perm);
+            }
+            continue;
+        }
+        if seg.len() > MAX_NAME_BYTES {
+            return Err(Errno::NameTooLong);
+        }
+        parts.push(seg);
+        // Check intermediate path against nested mounts so climbing out from a nested mount cannot bypass.
+        let intermediate = join_guest_abs(mount_guest_path, &parts);
+        if crosses_nested_mount(&intermediate, nested_mounts) {
+            return Err(Errno::Perm);
+        }
+    }
+
+    let rel = parts.join("/");
+    let guest_abs = join_guest_abs(mount_guest_path, &parts);
+    if rel.len() > MAX_PATH_BYTES || guest_abs.len() > MAX_PATH_BYTES {
+        return Err(Errno::NameTooLong);
+    }
+    if crosses_nested_mount(&guest_abs, nested_mounts) {
+        return Err(Errno::Perm);
+    }
+
+    Ok(ResolvedPath {
+        rel,
+        guest_abs,
+        trailing_slash,
+    })
+}
+
+/// Check whether renaming a directory `old_rel` to `new_rel` would cause any descendant's
+/// resolved path to exceed `MAX_PATH_BYTES`.
+pub fn check_rename_descendant_length(
+    mount_guest_path: &str,
+    new_rel: &str,
+    max_descendant_suffix_len: usize,
+) -> Result<(), Errno> {
+    let base_len = if new_rel.is_empty() {
+        mount_guest_path.len()
+    } else if mount_guest_path == "/" {
+        1 + new_rel.len()
+    } else {
+        mount_guest_path.len() + 1 + new_rel.len()
+    };
+    let total = base_len.saturating_add(max_descendant_suffix_len);
+    if total > MAX_PATH_BYTES {
+        Err(Errno::NameTooLong)
+    } else {
+        Ok(())
+    }
+}
+
+/// Compute all other mount paths that sit strictly beneath `mount_guest_path`.
+pub fn compute_nested_mounts(mount_guest_path: &str, all_mounts: &[String]) -> Vec<String> {
+    all_mounts
+        .iter()
+        .filter(|other| {
+            let other = other.as_str();
+            if other == mount_guest_path {
+                return false;
+            }
+            if mount_guest_path == "/" {
+                other.starts_with('/') && other.len() > 1
+            } else {
+                other
+                    .strip_prefix(mount_guest_path)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+fn join_guest_abs(mount_guest_path: &str, parts: &[&str]) -> String {
+    if parts.is_empty() {
+        mount_guest_path.to_string()
+    } else if mount_guest_path == "/" {
+        format!("/{}", parts.join("/"))
+    } else {
+        format!("{mount_guest_path}/{}", parts.join("/"))
+    }
+}
+
+fn crosses_nested_mount(candidate: &str, nested_mounts: &[String]) -> bool {
+    nested_mounts.iter().any(|child| {
+        candidate == child
+            || candidate
+                .strip_prefix(child.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_chars_escape_and_nested_mounts() {
+        let nested = vec!["/work/secret".to_string()];
+        assert_eq!(
+            resolve_guest_path("/work", "", b"a\0b", &nested),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            resolve_guest_path("/work", "", b"a\\b", &nested),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            resolve_guest_path("/work", "", b"C:foo", &nested),
+            Err(Errno::Inval)
+        );
+        assert_eq!(
+            resolve_guest_path("/work", "", b"/etc/passwd", &nested),
+            Err(Errno::Perm)
+        );
+        assert_eq!(
+            resolve_guest_path("/work", "", b"../outside", &nested),
+            Err(Errno::Perm)
+        );
+        assert_eq!(
+            resolve_guest_path("/work", "", b"secret/key", &nested),
+            Err(Errno::Perm)
+        );
+        assert_eq!(
+            resolve_guest_path("/work", "", &[0xff, 0xfe], &nested),
+            Err(Errno::Ilseq)
+        );
+        let long_name = vec![b'a'; MAX_NAME_BYTES + 1];
+        assert_eq!(
+            resolve_guest_path("/work", "", &long_name, &nested),
+            Err(Errno::NameTooLong)
+        );
+        let ok = resolve_guest_path("/work", "sub", b"file.txt", &nested).unwrap();
+        assert_eq!(ok.rel, "sub/file.txt");
+        assert_eq!(ok.guest_abs, "/work/sub/file.txt");
+        assert!(!ok.trailing_slash);
+    }
+}

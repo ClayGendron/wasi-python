@@ -1,0 +1,94 @@
+#![forbid(unsafe_code)]
+//! Core error taxonomy and guest termination classifications for wasiverse.
+
+use thiserror::Error;
+use wasiverse_manifest::ManifestError;
+use wasiverse_wasi_p1::Errno;
+
+/// How a guest execution terminated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Termination {
+    /// Guest exited normally with an exit code masked to `0..=255`.
+    Exited(u8),
+    /// Guest exhausted its configured fuel cap.
+    OutOfFuel,
+    /// Guest exceeded its wall-clock deadline.
+    Deadline,
+    /// Guest was cancelled via its cancel handle.
+    Cancelled,
+    /// Guest exceeded its configured `max_file_calls` limit.
+    OutOfFileCalls,
+    /// Guest trapped or failed instantiation because it exceeded `memory_limit`.
+    MemoryLimitExceeded,
+    /// Guest threw a WebAssembly exception that was not caught.
+    UncaughtException,
+    /// Guest stopped with another WebAssembly trap.
+    Trap(String),
+}
+
+impl Termination {
+    /// Exit code if the guest exited normally, or `None` if it trapped or was stopped.
+    pub fn exit_code(&self) -> Option<u8> {
+        match self {
+            Self::Exited(code) => Some(*code),
+            _ => None,
+        }
+    }
+
+    /// Promised string description when stopped by a limit or trap, or `None` on normal exit.
+    pub fn trapped_string(&self) -> Option<String> {
+        match self {
+            Self::Exited(_) => None,
+            Self::OutOfFuel => Some("out of fuel".to_string()),
+            Self::Deadline => Some("deadline".to_string()),
+            Self::Cancelled => Some("cancelled".to_string()),
+            Self::OutOfFileCalls => Some("out of file calls".to_string()),
+            Self::MemoryLimitExceeded => Some("memory limit exceeded".to_string()),
+            Self::UncaughtException => Some("uncaught exception".to_string()),
+            Self::Trap(msg) => Some(msg.clone()),
+        }
+    }
+}
+
+/// Host-side errors raised by `wasiverse-core` (distinct from guest termination values).
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("engine configuration error: {0}")]
+    EngineConfig(String),
+    #[error("pooling allocator exhausted: no free instance slot available")]
+    PoolExhausted,
+    #[error(
+        "process forked after a WebAssembly engine was created; fork is unsupported after engine initialization"
+    )]
+    ForkAfterEngine,
+    #[error("disallowed guest import `{module}::{name}`: {reason}")]
+    DisallowedImport {
+        module: String,
+        name: String,
+        reason: String,
+    },
+    #[error("missing required guest export `{0}`")]
+    MissingExport(String),
+    #[error("step machine protocol violation: {0}")]
+    ProtocolViolation(String),
+    #[error("session has ended: {reason}")]
+    SessionEnded { reason: String },
+    #[error("invalid grant or mount configuration: {0}")]
+    InvalidGrant(String),
+    #[error("snapshot mismatch: {0}")]
+    SnapshotMismatch(String),
+    #[error("snapshot failed ({reason}): {message}")]
+    SnapshotFailed { reason: String, message: String },
+    #[error("unverified compiled module rejected: {0}")]
+    UnverifiedModule(String),
+    #[error("manifest error: {0}")]
+    Manifest(#[from] ManifestError),
+    #[error("WASI setup error: {0:?}")]
+    WasiSetup(Errno),
+    #[error("artifact download or verification failed: {0}")]
+    Artifact(String),
+    #[error("Wasmtime error: {0}")]
+    Wasmtime(String),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}

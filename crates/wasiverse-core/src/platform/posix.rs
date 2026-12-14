@@ -1,0 +1,705 @@
+//! POSIX platform implementation (Linux and macOS) for audited file identity, cache security,
+//! non-TOCTOU `openat` verification, and atomic private writes.
+
+use crate::platform::{FileIdentity, WalkedPath};
+use std::ffi::CString;
+use std::fs::{DirBuilder, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf};
+
+const OVERFLOW_UID: u32 = 65534;
+const MAX_SYMLINKS: usize = 40;
+
+#[allow(unsafe_code)]
+pub fn current_pid() -> u32 {
+    // SAFETY: `getpid` is always safe to call and returns the calling process's PID.
+    unsafe { libc::getpid() as u32 }
+}
+
+#[allow(unsafe_code)]
+fn current_euid() -> u32 {
+    // SAFETY: `geteuid` has no preconditions and never fails.
+    unsafe { libc::geteuid() }
+}
+
+#[allow(unsafe_code)]
+fn current_uid() -> u32 {
+    // SAFETY: `getuid` has no preconditions and never fails.
+    unsafe { libc::getuid() }
+}
+
+fn home_dir_from_env() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+#[allow(unsafe_code)]
+fn passwd_home_for_uid(uid: u32) -> Option<PathBuf> {
+    let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut buf = vec![0u8; 4096];
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: `getpwuid_r` writes into our owned `pwd` and `buf` and sets `result`.
+    let rc = unsafe {
+        libc::getpwuid_r(
+            uid,
+            pwd.as_mut_ptr(),
+            buf.as_mut_ptr().cast::<libc::c_char>(),
+            buf.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 || result.is_null() {
+        return None;
+    }
+    // SAFETY: `result` is non-null, so `pwd` is initialized and `pw_dir` points into `buf`.
+    let dir_ptr = unsafe { (*result).pw_dir };
+    if dir_ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `dir_ptr` is a NUL-terminated C string inside `buf`.
+    let cstr = unsafe { std::ffi::CStr::from_ptr(dir_ptr) };
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(cstr.to_bytes())))
+}
+
+pub fn default_cache_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = home_dir_from_env().or_else(|| passwd_home_for_uid(current_euid()))?;
+        Some(home.join("Library").join("Caches").join("wasiverse"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(xdg).join("wasiverse"));
+        }
+        let home = home_dir_from_env().or_else(|| passwd_home_for_uid(current_euid()))?;
+        Some(home.join(".cache").join("wasiverse"))
+    }
+}
+
+pub fn all_default_cache_dirs() -> Vec<PathBuf> {
+    let mut homes = Vec::new();
+    if let Some(h) = home_dir_from_env() {
+        homes.push(h);
+    }
+    for uid in [current_euid(), current_uid()] {
+        if let Some(h) = passwd_home_for_uid(uid)
+            && !homes.contains(&h)
+        {
+            homes.push(h);
+        }
+    }
+    let mut dirs = Vec::new();
+    if let Some(d) = default_cache_dir() {
+        dirs.push(d);
+    }
+    for home in homes {
+        #[cfg(target_os = "macos")]
+        {
+            dirs.push(home.join("Library").join("Caches").join("wasiverse"));
+            dirs.push(home.join("Library").join("Caches").join("wasi_python"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            dirs.push(home.join(".cache").join("wasiverse"));
+            dirs.push(home.join(".cache").join("wasi_python"));
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(&xdg).join("wasiverse"));
+        dirs.push(PathBuf::from(&xdg).join("wasi_python"));
+    }
+    if let Some(legacy) = std::env::var_os("WASI_PYTHON_CACHE").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(legacy));
+    }
+    dirs
+}
+
+pub fn default_artifacts_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = home_dir_from_env().or_else(|| passwd_home_for_uid(current_euid()))?;
+        Some(
+            home.join("Library")
+                .join("Application Support")
+                .join("wasiverse")
+                .join("artifacts"),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(xdg).join("wasiverse").join("artifacts"));
+        }
+        let home = home_dir_from_env().or_else(|| passwd_home_for_uid(current_euid()))?;
+        Some(
+            home.join(".local")
+                .join("share")
+                .join("wasiverse")
+                .join("artifacts"),
+        )
+    }
+}
+
+pub fn path_identity(path: &Path) -> io::Result<FileIdentity> {
+    let meta = std::fs::symlink_metadata(path)?;
+    Ok(FileIdentity {
+        device: meta.dev(),
+        inode: meta.ino(),
+    })
+}
+
+fn dir_is_user_writable(meta: &std::fs::Metadata) -> bool {
+    let euid = current_euid();
+    let mode = meta.mode();
+    if meta.uid() == euid && (mode & 0o200) != 0 {
+        return true;
+    }
+    (mode & 0o022) != 0
+}
+
+pub fn walk_host_path(
+    path: &Path,
+    refuse_writable_symlinks: bool,
+    allow_missing: bool,
+) -> io::Result<WalkedPath> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+
+    let mut todo: Vec<String> = Vec::new();
+    for comp in abs.components() {
+        match comp {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => todo.push("..".to_string()),
+            Component::Normal(s) => {
+                let text = s.to_str().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 path component")
+                })?;
+                todo.push(text.to_string());
+            }
+            Component::Prefix(_) => {}
+        }
+    }
+    todo.reverse();
+
+    let root_meta = std::fs::symlink_metadata("/")?;
+    let mut stack: Vec<(PathBuf, FileIdentity, std::fs::Metadata)> = vec![(
+        PathBuf::from("/"),
+        FileIdentity {
+            device: root_meta.dev(),
+            inode: root_meta.ino(),
+        },
+        root_meta,
+    )];
+    let mut symlinks_followed = 0usize;
+
+    while let Some(seg) = todo.pop() {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if stack.len() > 1 {
+                stack.pop();
+            }
+            continue;
+        }
+        let parent_path = &stack.last().unwrap().0;
+        let parent_meta = &stack.last().unwrap().2;
+        let next_path = parent_path.join(&seg);
+        let meta = match std::fs::symlink_metadata(&next_path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if !allow_missing {
+                    return Err(e);
+                }
+                let mut missing = vec![seg];
+                while let Some(rem) = todo.pop() {
+                    if rem == ".." {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "parent traversal inside missing path tail",
+                        ));
+                    }
+                    if !rem.is_empty() && rem != "." {
+                        missing.push(rem);
+                    }
+                }
+                let existing_path = stack.last().unwrap().0.clone();
+                let chain = stack.iter().rev().map(|(_, id, _)| *id).collect();
+                return Ok(WalkedPath {
+                    existing_path,
+                    chain,
+                    missing,
+                });
+            }
+            Err(e) => return Err(e),
+        };
+
+        if meta.file_type().is_symlink() {
+            if refuse_writable_symlinks && dir_is_user_writable(parent_meta) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "symlink '{}' inside user-writable directory '{}' is refused",
+                        seg,
+                        parent_path.display()
+                    ),
+                ));
+            }
+            symlinks_followed += 1;
+            if symlinks_followed > MAX_SYMLINKS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "too many symbolic links encountered",
+                ));
+            }
+            let target = std::fs::read_link(&next_path)?;
+            if target.is_absolute() {
+                stack.truncate(1);
+            }
+            let mut target_parts: Vec<String> = Vec::new();
+            for comp in target.components() {
+                match comp {
+                    Component::RootDir | Component::CurDir => {}
+                    Component::ParentDir => target_parts.push("..".to_string()),
+                    Component::Normal(s) => {
+                        let text = s.to_str().ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 symlink target")
+                        })?;
+                        target_parts.push(text.to_string());
+                    }
+                    Component::Prefix(_) => {}
+                }
+            }
+            for p in target_parts.into_iter().rev() {
+                todo.push(p);
+            }
+            continue;
+        }
+
+        stack.push((
+            next_path,
+            FileIdentity {
+                device: meta.dev(),
+                inode: meta.ino(),
+            },
+            meta,
+        ));
+    }
+
+    let existing_path = stack.last().unwrap().0.clone();
+    let chain = stack.iter().rev().map(|(_, id, _)| *id).collect();
+    Ok(WalkedPath {
+        existing_path,
+        chain,
+        missing: Vec::new(),
+    })
+}
+
+fn check_ancestor_way(dir: &Path) -> io::Result<()> {
+    let euid = current_euid();
+    let root_meta = std::fs::symlink_metadata("/")?;
+    let root_dev = root_meta.dev();
+    let root_uid = root_meta.uid();
+
+    let mut cur = PathBuf::from("/");
+    check_one_ancestor(&cur, &root_meta, euid, root_dev, root_uid, true)?;
+    for comp in dir.components() {
+        if let Component::Normal(part) = comp {
+            cur.push(part);
+            let meta = std::fs::symlink_metadata(&cur)?;
+            if meta.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("cache ancestor '{}' is a symlink", cur.display()),
+                ));
+            }
+            check_one_ancestor(&cur, &meta, euid, root_dev, root_uid, false)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_one_ancestor(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    euid: u32,
+    root_dev: u64,
+    root_uid: u32,
+    is_root: bool,
+) -> io::Result<()> {
+    if !meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            format!("cache ancestor '{}' is not a directory", path.display()),
+        ));
+    }
+    let uid = meta.uid();
+    let owner_ok = uid == euid
+        || uid == 0
+        || (is_root && (uid == root_uid || uid == OVERFLOW_UID))
+        || (!is_root && meta.dev() == root_dev && uid == root_uid && uid != OVERFLOW_UID);
+    if !owner_ok {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "cache ancestor '{}' is owned by untrusted uid {}",
+                path.display(),
+                uid
+            ),
+        ));
+    }
+    let mode = meta.mode();
+    let group_or_other_write = (mode & 0o022) != 0;
+    let sticky = (mode & 0o1000) != 0;
+    if group_or_other_write && !sticky {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "cache ancestor '{}' is writable by group or others (mode {:o})",
+                path.display(),
+                mode & 0o7777
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[allow(unsafe_code)]
+fn fd_has_posix_acl(fd: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        for name in [c"system.posix_acl_access", c"system.posix_acl_default"] {
+            // SAFETY: `fgetxattr` with null buffer and size 0 queries attribute existence safely.
+            let len = unsafe { libc::fgetxattr(fd, name.as_ptr(), std::ptr::null_mut(), 0) };
+            if len > 0 {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(target_os = "macos")]
+    {
+        const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+        unsafe extern "C" {
+            fn acl_get_fd_np(fd: libc::c_int, typ: libc::c_int) -> *mut libc::c_void;
+            fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
+        }
+        // SAFETY: `fd` is an open file descriptor; any non-null ACL returned is immediately freed.
+        let acl = unsafe { acl_get_fd_np(fd, ACL_TYPE_EXTENDED) };
+        if !acl.is_null() {
+            // SAFETY: `acl` was returned by `acl_get_fd_np`.
+            unsafe {
+                let _ = acl_free(acl);
+            }
+            return true;
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = fd;
+        false
+    }
+}
+
+#[allow(unsafe_code)]
+fn open_dir_nofollow(path: &Path) -> io::Result<OwnedFd> {
+    let cpath = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains interior NUL"))?;
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `cpath` is a valid NUL-terminated string; returned fd is checked for < 0 before wrapping.
+    let fd = unsafe { libc::open(cpath.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is a newly opened, valid file descriptor owned exclusively by us.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+#[allow(unsafe_code)]
+fn fstat_fd(fd: i32) -> io::Result<libc::stat> {
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `fstat` writes to `st` and returns 0 on success.
+    if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstat` succeeded, so `st` is initialized.
+    Ok(unsafe { st.assume_init() })
+}
+
+fn verify_existing_cache_dir_fd(
+    cache_dir: &Path,
+    allow_system_cache: bool,
+) -> io::Result<(PathBuf, OwnedFd)> {
+    let abs = if cache_dir.is_absolute() {
+        cache_dir.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(cache_dir)
+    };
+    let resolved = std::fs::canonicalize(&abs)?;
+    check_ancestor_way(&resolved)?;
+
+    let dir_fd = open_dir_nofollow(&resolved)?;
+    let st = fstat_fd(dir_fd.as_raw_fd())?;
+    let euid = current_euid();
+    let mode = st.st_mode & 0o7777;
+    let private_ok = st.st_uid == euid && (mode & 0o077) == 0;
+    let system_ok = allow_system_cache && st.st_uid == 0 && (mode & 0o022) == 0;
+    if !private_ok && !system_ok {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "cache directory '{}' must be owned by current user with mode 0700 (got uid={}, mode={:o})",
+                resolved.display(),
+                st.st_uid,
+                mode
+            ),
+        ));
+    }
+    if fd_has_posix_acl(dir_fd.as_raw_fd()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "cache directory '{}' has an unexpected POSIX ACL",
+                resolved.display()
+            ),
+        ));
+    }
+    Ok((resolved, dir_fd))
+}
+
+pub fn verify_existing_cache_dir(
+    cache_dir: &Path,
+    allow_system_cache: bool,
+) -> io::Result<PathBuf> {
+    let (resolved, _fd) = verify_existing_cache_dir_fd(cache_dir, allow_system_cache)?;
+    Ok(resolved)
+}
+
+pub fn verify_or_create_cache_dir(
+    cache_dir: &Path,
+    allow_system_cache: bool,
+) -> io::Result<PathBuf> {
+    let abs = if cache_dir.is_absolute() {
+        cache_dir.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(cache_dir)
+    };
+    if !abs.exists() {
+        // Verify nearest existing ancestor BEFORE creating any missing leaf directories,
+        // and create each missing directory atomically with restrictive mode 0700.
+        let walked = walk_host_path(&abs, false, true)?;
+        let base = std::fs::canonicalize(&walked.existing_path)?;
+        check_ancestor_way(&base)?;
+        let mut cur = base;
+        for seg in &walked.missing {
+            cur.push(seg);
+            match DirBuilder::new().mode(0o700).create(&cur) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    verify_existing_cache_dir(&abs, allow_system_cache)
+}
+
+#[allow(unsafe_code)]
+fn openat_verified_regular_file(
+    dir_fd: &OwnedFd,
+    file_name: &str,
+    allow_system_cache: bool,
+    allow_group_read: bool,
+) -> io::Result<File> {
+    let cname = CString::new(file_name)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid filename"))?;
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    // SAFETY: `dir_fd` is an open directory fd and `cname` is a valid NUL-terminated string.
+    let file_fd = unsafe { libc::openat(dir_fd.as_raw_fd(), cname.as_ptr(), flags) };
+    if file_fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `file_fd` is a valid newly opened descriptor; wrap immediately so errors close it.
+    let owned = unsafe { OwnedFd::from_raw_fd(file_fd) };
+    let st = fstat_fd(owned.as_raw_fd())?;
+    let is_reg = (st.st_mode & libc::S_IFMT) == libc::S_IFREG;
+    if !is_reg {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "entry is not a regular file",
+        ));
+    }
+    if st.st_nlink != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "entry must have exactly one hard link (got {})",
+                st.st_nlink
+            ),
+        ));
+    }
+    let euid = current_euid();
+    let mode = st.st_mode & 0o7777;
+    let private_mask = if allow_group_read { 0o022 } else { 0o077 };
+    let private_ok = st.st_uid == euid && (mode & private_mask) == 0;
+    let system_ok = allow_system_cache && st.st_uid == 0 && (mode & 0o022) == 0;
+    if !private_ok && !system_ok {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "entry must be owned by current user with restrictive permissions (got uid={}, mode={:o})",
+                st.st_uid, mode
+            ),
+        ));
+    }
+    if fd_has_posix_acl(owned.as_raw_fd()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "entry has an unexpected POSIX ACL",
+        ));
+    }
+    Ok(File::from(owned))
+}
+
+pub fn open_verified_cache_file(
+    cache_dir: &Path,
+    file_name: &str,
+    allow_system_cache: bool,
+) -> io::Result<File> {
+    if file_name.is_empty() || file_name.contains('/') || file_name.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid cache filename",
+        ));
+    }
+    let (_resolved_dir, dir_fd) = verify_existing_cache_dir_fd(cache_dir, allow_system_cache)?;
+    openat_verified_regular_file(&dir_fd, file_name, allow_system_cache, false)
+}
+
+pub fn open_verified_private_file(path: &Path) -> io::Result<File> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file path has no parent"))?;
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid UTF-8 file name"))?;
+    if file_name.is_empty() || file_name.contains('/') || file_name.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid filename",
+        ));
+    }
+    let abs_parent = if parent.is_absolute() {
+        parent.to_path_buf()
+    } else if parent.as_os_str().is_empty() {
+        std::env::current_dir()?
+    } else {
+        std::env::current_dir()?.join(parent)
+    };
+    let resolved_parent = std::fs::canonicalize(&abs_parent)?;
+    check_ancestor_way(&resolved_parent)?;
+    let dir_fd = open_dir_nofollow(&resolved_parent)?;
+    openat_verified_regular_file(&dir_fd, file_name, false, true)
+}
+
+pub fn write_atomic_cache_file(
+    cache_dir: &Path,
+    file_name: &str,
+    bytes: &[u8],
+    allow_system_cache: bool,
+) -> io::Result<()> {
+    if file_name.is_empty() || file_name.contains('/') || file_name.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid cache filename",
+        ));
+    }
+    let resolved_dir = verify_or_create_cache_dir(cache_dir, allow_system_cache)?;
+    let seq = crate::process::process().next_temp_id();
+    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", current_pid());
+    let tmp_path = resolved_dir.join(&tmp_name);
+    let final_path = resolved_dir.join(file_name);
+    let mode = if allow_system_cache && current_euid() == 0 {
+        0o644
+    } else {
+        0o600
+    };
+
+    let write_res = (|| -> io::Result<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp_path, &final_path)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+pub fn write_atomic_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file path has no parent"))?;
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid UTF-8 file name"))?;
+    if file_name.is_empty() || file_name.contains('/') || file_name.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid filename",
+        ));
+    }
+    let abs_parent = if parent.is_absolute() {
+        parent.to_path_buf()
+    } else if parent.as_os_str().is_empty() {
+        std::env::current_dir()?
+    } else {
+        std::env::current_dir()?.join(parent)
+    };
+    if !abs_parent.exists() {
+        let walked = walk_host_path(&abs_parent, false, true)?;
+        let base = std::fs::canonicalize(&walked.existing_path)?;
+        check_ancestor_way(&base)?;
+        std::fs::create_dir_all(&abs_parent)?;
+    }
+    let resolved_dir = std::fs::canonicalize(&abs_parent)?;
+    check_ancestor_way(&resolved_dir)?;
+    let seq = crate::process::process().next_temp_id();
+    let tmp_path = resolved_dir.join(format!(".{file_name}.tmp.{}.{seq}", current_pid()));
+    let final_path = resolved_dir.join(file_name);
+    let write_res = (|| -> io::Result<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp_path, &final_path)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
+}

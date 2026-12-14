@@ -1,0 +1,434 @@
+#![deny(unsafe_code)]
+//! Zero-Tokio fiber step-machine WebAssembly sandbox engine for wasiverse.
+//!
+//! `wasiverse-core` re-exports its `wasmtime` dependency (`pub use wasmtime;`) so Rust embedders
+//! link a single Wasmtime runtime, signal handler, Rayon pool, and `EpochTicker` without pulling
+//! Tokio, `wasmtime-wasi`, `pyo3`, or `napi`.
+
+pub use wasiverse_manifest as manifest;
+pub use wasiverse_wasi_p1 as wasi_p1;
+pub use wasmtime;
+
+pub mod artifacts;
+pub mod cache;
+pub mod config;
+pub mod door;
+pub mod epoch;
+pub mod error;
+pub mod grants;
+pub mod imports;
+pub mod limiter;
+pub mod platform;
+pub mod process;
+pub mod session;
+pub mod snapshot;
+pub mod step;
+
+use crate::cache::{ArbitraryWasmCache, CacheConfig, DEFAULT_ARBITRARY_LRU_BYTES, ModuleCache};
+use crate::config::{PoolConfig, RunConfig, SessionConfig};
+use crate::door::register_host_door;
+use crate::epoch::{EpochTicker, TickerRegistration};
+use crate::error::CoreError;
+use crate::imports::validate_imports;
+use crate::process::process;
+use crate::session::{SessionMachine, prepare_snapshot};
+use crate::snapshot::Snapshot;
+use crate::step::{HostReply, HostRequest, RunOutput, StepMachine, StoreState, drive_sync};
+use std::path::Path;
+use std::sync::Arc;
+use wasiverse_manifest::sha256_hex;
+use wasiverse_wasi_p1::register_wasi_p1;
+use wasmtime::{Config, Engine, InstancePre, Linker, Module};
+
+#[cfg(feature = "pooling")]
+use wasmtime::{Enabled, InstanceAllocationStrategy, PoolingAllocationConfig};
+
+/// Shared sandbox engine wrapping one trimmed Wasmtime `Engine`, its `EpochTicker` registration,
+/// one shared `Linker` (all 46 WASI preview1 functions + universal Host Door), a guarded
+/// file-backed `.cwasm` `ModuleCache`, and a process-private in-memory `ArbitraryWasmCache`.
+pub struct SandboxEngine {
+    engine: Arc<Engine>,
+    _ticker_reg: TickerRegistration,
+    ticker: EpochTicker,
+    linker: Arc<Linker<StoreState>>,
+    pool_config: PoolConfig,
+    module_cache: ModuleCache,
+    arbitrary_cache: ArbitraryWasmCache,
+}
+
+impl SandboxEngine {
+    /// Construct a new `SandboxEngine` with default `EpochTicker` and guarded module cache.
+    pub fn new(pool_config: PoolConfig, cache_config: CacheConfig) -> Result<Self, CoreError> {
+        Self::with_ticker(pool_config, cache_config, EpochTicker::default())
+    }
+
+    /// Construct a `SandboxEngine` attached to an existing shared (or manual test) `EpochTicker`.
+    pub fn with_ticker(
+        pool_config: PoolConfig,
+        cache_config: CacheConfig,
+        ticker: EpochTicker,
+    ) -> Result<Self, CoreError> {
+        process().mark_or_check_engine_pid()?;
+
+        if pool_config.async_stack_size <= pool_config.max_wasm_stack {
+            return Err(CoreError::EngineConfig(format!(
+                "async_stack_size ({}) must be strictly greater than max_wasm_stack ({})",
+                pool_config.async_stack_size, pool_config.max_wasm_stack
+            )));
+        }
+        if pool_config.max_memory_size > config::MAX_MEMORY_BYTES {
+            return Err(CoreError::EngineConfig(format!(
+                "max_memory_size ({}) exceeds 32-bit Wasm ceiling ({})",
+                pool_config.max_memory_size,
+                config::MAX_MEMORY_BYTES
+            )));
+        }
+
+        let cfg = build_wasmtime_config(&pool_config, None)?;
+
+        let engine =
+            Arc::new(Engine::new(&cfg).map_err(|e| {
+                CoreError::EngineConfig(format!("Wasmtime Engine::new failed: {e:#}"))
+            })?);
+        let ticker_reg = ticker.register(Arc::clone(&engine));
+
+        let mut linker = Linker::<StoreState>::new(&engine);
+        register_wasi_p1(&mut linker)
+            .map_err(|e| CoreError::Wasmtime(format!("failed registering WASI p1: {e:#}")))?;
+        register_host_door(&mut linker)
+            .map_err(|e| CoreError::Wasmtime(format!("failed registering host door: {e:#}")))?;
+
+        let module_cache =
+            ModuleCache::new(&engine, pool_config.cpu_profile.clone(), cache_config)?;
+        let arbitrary_cache = ArbitraryWasmCache::new(DEFAULT_ARBITRARY_LRU_BYTES);
+
+        Ok(Self {
+            engine,
+            _ticker_reg: ticker_reg,
+            ticker,
+            linker: Arc::new(linker),
+            pool_config,
+            module_cache,
+            arbitrary_cache,
+        })
+    }
+
+    pub fn engine(&self) -> &Arc<Engine> {
+        &self.engine
+    }
+
+    pub fn ticker(&self) -> &EpochTicker {
+        &self.ticker
+    }
+
+    pub fn pool_config(&self) -> &PoolConfig {
+        &self.pool_config
+    }
+
+    pub fn module_cache(&self) -> &ModuleCache {
+        &self.module_cache
+    }
+
+    pub fn arbitrary_cache(&self) -> &ArbitraryWasmCache {
+        &self.arbitrary_cache
+    }
+
+    /// Compute a deterministic fingerprint combining guest `.wasm` digest, optional snapshot
+    /// digest, Wasmtime version, and engine compatibility tag.
+    pub fn module_fingerprint(&self, guest_sha256: &str, snapshot_sha256: Option<&str>) -> String {
+        let mut material = format!(
+            "wasiverse:wt51:{}:{}:{}",
+            self.module_cache.engine_compat_hash(),
+            self.pool_config.canonicalize_nans,
+            guest_sha256
+        );
+        if let Some(snap) = snapshot_sha256 {
+            material.push(':');
+            material.push_str(snap);
+        }
+        sha256_hex(material.as_bytes())
+    }
+
+    /// Load a module from the guarded cache or compile from `.wasm` bytes.
+    pub fn load_or_compile_wasm(
+        &self,
+        wasm_bytes: &[u8],
+        expected_sha256: Option<&str>,
+    ) -> Result<(Module, String), CoreError> {
+        process().check_not_forked()?;
+        self.module_cache
+            .load_or_compile_wasm(&self.engine, wasm_bytes, expected_sha256)
+    }
+
+    /// Load a module from a `.wasm` file on disk using the guarded cache.
+    pub fn load_or_compile_wasm_file(
+        &self,
+        wasm_path: &Path,
+        expected_sha256: Option<&str>,
+    ) -> Result<(Module, String), CoreError> {
+        process().check_not_forked()?;
+        self.module_cache
+            .load_or_compile_wasm_file(&self.engine, wasm_path, expected_sha256)
+    }
+
+    /// Validate imports against the two-channel sandbox wall and eagerly pre-link `module`.
+    pub fn prepare_module(
+        &self,
+        module: &Module,
+        allow_host_door: bool,
+    ) -> Result<InstancePre<StoreState>, CoreError> {
+        process().check_not_forked()?;
+        validate_imports(module, allow_host_door)?;
+        self.linker
+            .instantiate_pre(module)
+            .map_err(|e| CoreError::Wasmtime(format!("instantiate_pre failed: {e:#}")))
+    }
+
+    /// Start a suspendable `StepMachine` on a pre-linked module.
+    pub fn start_step_machine(
+        &self,
+        pre: InstancePre<StoreState>,
+        config: RunConfig,
+    ) -> Result<StepMachine, CoreError> {
+        process().check_not_forked()?;
+        StepMachine::start(
+            Arc::clone(&self.engine),
+            pre,
+            self.ticker.clone(),
+            self.pool_config.table_elements as usize,
+            config,
+        )
+    }
+
+    /// Execute a pre-linked module synchronously on the caller's thread.
+    pub fn run_sync<F>(
+        &self,
+        pre: InstancePre<StoreState>,
+        config: RunConfig,
+        handler: F,
+    ) -> Result<RunOutput, CoreError>
+    where
+        F: FnMut(u64, HostRequest) -> HostReply,
+    {
+        let mut machine = self.start_step_machine(pre, config)?;
+        drive_sync(&mut machine, handler)
+    }
+
+    /// Compile and run an arbitrary untrusted `.wasm` binary through the process-private in-memory
+    /// LRU cache (never persisted to disk `.cwasm`), enforcing strict import validation.
+    pub fn run_wasm<F>(
+        &self,
+        wasm_bytes: &[u8],
+        config: RunConfig,
+        handler: F,
+    ) -> Result<RunOutput, CoreError>
+    where
+        F: FnMut(u64, HostRequest) -> HostReply,
+    {
+        process().check_not_forked()?;
+        let (module, _) = self
+            .arbitrary_cache
+            .compile_or_get(&self.engine, wasm_bytes)?;
+        let pre = self.prepare_module(&module, config.host_door_enabled)?;
+        self.run_sync(pre, config, handler)
+    }
+
+    /// Open a persistent `SessionMachine` on a pre-linked reactor module.
+    pub fn open_session<F>(
+        &self,
+        pre: InstancePre<StoreState>,
+        config: SessionConfig,
+        handler: F,
+    ) -> Result<SessionMachine, CoreError>
+    where
+        F: FnMut(u64, HostRequest) -> HostReply,
+    {
+        process().check_not_forked()?;
+        SessionMachine::open(
+            Arc::clone(&self.engine),
+            pre,
+            self.ticker.clone(),
+            self.pool_config.table_elements as usize,
+            config,
+            handler,
+        )
+    }
+
+    /// Run a reactor module's `prepare` export once and return a captured `Snapshot`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_snapshot<F>(
+        &self,
+        pre: InstancePre<StoreState>,
+        config: SessionConfig,
+        prelude_code: &str,
+        snapshot_sha256: String,
+        stdlib_zip_sha256: String,
+        home: String,
+        guest_paths: Vec<String>,
+        env_names: Vec<String>,
+        made_at: String,
+        handler: F,
+    ) -> Result<Snapshot, CoreError>
+    where
+        F: FnMut(u64, HostRequest) -> HostReply,
+    {
+        process().check_not_forked()?;
+        prepare_snapshot(
+            Arc::clone(&self.engine),
+            pre,
+            self.ticker.clone(),
+            self.pool_config.table_elements as usize,
+            config,
+            prelude_code,
+            snapshot_sha256,
+            stdlib_zip_sha256,
+            home,
+            guest_paths,
+            env_names,
+            made_at,
+            handler,
+        )
+    }
+
+    /// Judge host directory grants against all protected directories (including active caches,
+    /// artifacts, and snapshot directories), open capability-restricted `HostDirFs` mounts, and
+    /// return `(mounts, ActiveGrantGuard)` to attach to a `StepMachine` or `SessionMachine`.
+    #[cfg(feature = "os-fs")]
+    pub fn prepare_host_grants(
+        &self,
+        grants: &[config::HostGrant],
+        ctx: &grants::GrantJudgeContext,
+    ) -> Result<(Vec<wasi_p1::MountSpec>, grants::ActiveGrantGuard), CoreError> {
+        let mut effective_ctx = ctx.clone();
+        if effective_ctx.explicit_cache_dir.is_none() {
+            effective_ctx.explicit_cache_dir = self.module_cache.cache_dir().map(Path::to_path_buf);
+        }
+        let guard = grants::judge_host_grants(grants, &effective_ctx)?;
+        let mut mounts = Vec::with_capacity(grants.len());
+        for g in grants {
+            let dir_fs =
+                wasi_p1::HostDirFs::open_ambient(&g.host_path, g.writable).map_err(|e| {
+                    CoreError::InvalidGrant(format!(
+                        "failed opening host grant '{}': {e}",
+                        g.host_path.display()
+                    ))
+                })?;
+            mounts.push(wasi_p1::MountSpec {
+                guest_path: g.guest_path.clone(),
+                writable: g.writable,
+                backend: wasi_p1::MountBackend::Inline(dir_fs.into_arc()),
+            });
+        }
+        Ok((mounts, guard))
+    }
+
+    /// Precompile a `.wasm` module for an explicit Wasmtime target triple (such as
+    /// `"x86_64-unknown-linux-gnu"` or `"aarch64-apple-darwin"`) using baseline portable ISA
+    /// flags matching `pool_config`.
+    pub fn precompile_for_target(
+        pool_config: &PoolConfig,
+        target_triple: &str,
+        wasm_bytes: &[u8],
+    ) -> Result<Vec<u8>, CoreError> {
+        #[cfg(feature = "cranelift")]
+        {
+            let cfg = build_wasmtime_config(pool_config, Some(target_triple))?;
+            let engine = Engine::new(&cfg).map_err(|e| {
+                CoreError::EngineConfig(format!(
+                    "Wasmtime Engine::new for target '{target_triple}' failed: {e:#}"
+                ))
+            })?;
+            engine.precompile_module(wasm_bytes).map_err(|e| {
+                CoreError::Wasmtime(format!(
+                    "precompile_module for target '{target_triple}' failed: {e:#}"
+                ))
+            })
+        }
+        #[cfg(not(feature = "cranelift"))]
+        {
+            let _ = (pool_config, target_triple, wasm_bytes);
+            Err(CoreError::EngineConfig(
+                "cranelift feature is disabled; precompilation is unavailable".to_string(),
+            ))
+        }
+    }
+}
+
+/// Return the canonical Wasmtime target triple for the compiled host architecture/OS.
+pub fn host_target_triple() -> Option<&'static str> {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("x86_64-unknown-linux-gnu")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("aarch64-unknown-linux-gnu")
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some("x86_64-apple-darwin")
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("aarch64-apple-darwin")
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        Some("x86_64-pc-windows-msvc")
+    } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+        Some("aarch64-pc-windows-msvc")
+    } else if cfg!(all(target_os = "android", target_arch = "aarch64")) {
+        Some("aarch64-linux-android")
+    } else if cfg!(all(target_os = "android", target_arch = "x86_64")) {
+        Some("x86_64-linux-android")
+    } else {
+        None
+    }
+}
+
+fn build_wasmtime_config(
+    pool_config: &PoolConfig,
+    explicit_target: Option<&str>,
+) -> Result<Config, CoreError> {
+    let mut cfg = Config::new();
+    cfg.consume_fuel(true);
+    cfg.epoch_interruption(true);
+    cfg.wasm_exceptions(true);
+    cfg.wasm_simd(true);
+    cfg.wasm_gc(false);
+    cfg.macos_use_mach_ports(false);
+    cfg.async_stack_zeroing(true);
+    cfg.async_stack_size(pool_config.async_stack_size);
+    cfg.max_wasm_stack(pool_config.max_wasm_stack);
+    cfg.memory_init_cow(true);
+    cfg.memory_guaranteed_dense_image_size(pool_config.memory_guaranteed_dense_image_size);
+    #[cfg(feature = "cranelift")]
+    if pool_config.canonicalize_nans {
+        cfg.cranelift_nan_canonicalization(true);
+    }
+
+    if let Some(triple) = explicit_target {
+        cfg.target(triple).map_err(|e| {
+            CoreError::EngineConfig(format!("invalid Wasmtime target '{triple}': {e:#}"))
+        })?;
+    } else if pool_config.cpu_profile == "portable"
+        && let Some(triple) = host_target_triple()
+    {
+        cfg.target(triple).map_err(|e| {
+            CoreError::EngineConfig(format!("failed setting portable target '{triple}': {e:#}"))
+        })?;
+    }
+
+    // Cross-compilation engines never instantiate locally; skip pooling allocation setup for them.
+    #[cfg(feature = "pooling")]
+    if explicit_target.is_none() && pool_config.enabled {
+        let n = pool_config.total_core_instances.max(1);
+        let mut pool = PoolingAllocationConfig::new();
+        pool.total_core_instances(n)
+            .total_memories(n.saturating_mul(2))
+            .total_tables(n)
+            .total_gc_heaps(n)
+            .total_stacks(n.saturating_mul(2))
+            .table_elements(pool_config.table_elements as usize)
+            .max_core_instance_size(pool_config.max_core_instance_size)
+            .max_memory_size(pool_config.max_memory_size)
+            .async_stack_keep_resident(0)
+            .linear_memory_keep_resident(pool_config.linear_memory_keep_resident)
+            .decommit_batch_size(1)
+            .pagemap_scan(Enabled::Auto);
+        cfg.allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
+    }
+
+    Ok(cfg)
+}

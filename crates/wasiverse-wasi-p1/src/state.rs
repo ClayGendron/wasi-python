@@ -1,0 +1,636 @@
+#![forbid(unsafe_code)]
+//! Unified WASI preview1 descriptor table, mount registry, directory pagination state, and I/O buffers.
+
+use crate::determinism::{DeterminismConfig, DeterminismState};
+use crate::fs::{FdFlags, FsError, FsHandle, HandleFs, MountId};
+use crate::output::{DEFAULT_OUTPUT_BYTES, OutputBuffer, OutputKeep};
+use crate::path::{compute_nested_mounts, normalize_guest_mount_path};
+use crate::types::{
+    DEFAULT_MAX_FILE_CALLS, DEFAULT_MAX_OPEN_FILES, DirEntry, Errno, FileRecord, WasiExit, rights,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::Arc;
+
+/// Default per-run byte cap for in-memory staging files (1 GiB).
+pub const DEFAULT_MAX_STAGED_BYTES: usize = 1024 * 1024 * 1024;
+
+/// Backend implementation backing a single mounted directory.
+#[derive(Clone)]
+pub enum MountBackend {
+    /// Synchronous Rust filesystem executed inline without yielding the guest fiber.
+    Inline(Arc<dyn HandleFs>),
+    /// Host-driven filesystem served by yielding `WasiHostRequest::Fs` across the step machine.
+    Host { mount_id: MountId },
+}
+
+impl fmt::Debug for MountBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Inline(_) => f.write_str("MountBackend::Inline(..)"),
+            Self::Host { mount_id } => f
+                .debug_struct("MountBackend::Host")
+                .field("mount_id", mount_id)
+                .finish(),
+        }
+    }
+}
+
+/// Specification of one directory mount exposed to the guest as a WASI preopen.
+#[derive(Clone, Debug)]
+pub struct MountSpec {
+    pub guest_path: String,
+    pub writable: bool,
+    pub backend: MountBackend,
+}
+
+/// Complete WASI preview1 configuration for one guest store.
+#[derive(Clone, Debug)]
+pub struct WasiConfig {
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub stdin: Vec<u8>,
+    pub stdout_limit: Option<usize>,
+    pub stderr_limit: Option<usize>,
+    pub output_keep: OutputKeep,
+    pub stream_output: bool,
+    pub max_open_files: Option<usize>,
+    pub max_file_calls: Option<u64>,
+    pub max_staged_bytes: usize,
+    pub determinism: DeterminismConfig,
+    pub mounts: Vec<MountSpec>,
+}
+
+impl Default for WasiConfig {
+    fn default() -> Self {
+        Self {
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            stdin: Vec::new(),
+            stdout_limit: Some(DEFAULT_OUTPUT_BYTES),
+            stderr_limit: Some(DEFAULT_OUTPUT_BYTES),
+            output_keep: OutputKeep::Head,
+            stream_output: false,
+            max_open_files: Some(DEFAULT_MAX_OPEN_FILES),
+            max_file_calls: Some(DEFAULT_MAX_FILE_CALLS),
+            max_staged_bytes: DEFAULT_MAX_STAGED_BYTES,
+            determinism: DeterminismConfig::default(),
+            mounts: Vec::new(),
+        }
+    }
+}
+
+/// Summary of an open non-stdio, non-preopen descriptor held by the guest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenHandleInfo {
+    pub fd: u32,
+    pub mount_id: MountId,
+    pub handle: FsHandle,
+    pub is_inline: bool,
+}
+
+pub(crate) struct MountEntry {
+    pub mount_id: MountId,
+    pub guest_path: String,
+    pub writable: bool,
+    pub backend: MountBackend,
+    pub nested_mounts: Vec<String>,
+}
+
+impl MountEntry {
+    pub fn is_inline(&self) -> bool {
+        matches!(self.backend, MountBackend::Inline(_))
+    }
+}
+
+/// Per-directory pagination cache mapping WASI `u64` cookies (`0 -> "."`, `1 -> ".."`,
+/// `2.. -> real entries`) onto opaque provider cursors.
+#[derive(Debug, Clone)]
+pub(crate) struct DirStreamState {
+    /// Maps starting cookie of a real-entry page (>= 2) to the cursor that fetches that page.
+    cookie_to_cursor: BTreeMap<u64, Option<String>>,
+    /// Starting cookie of `cached_entries`.
+    cached_start_cookie: u64,
+    /// Currently cached page of real directory entries.
+    cached_entries: Vec<DirEntry>,
+    /// First cookie at or past end-of-directory, once known.
+    eof_cookie: Option<u64>,
+}
+
+impl Default for DirStreamState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DirStreamState {
+    pub fn new() -> Self {
+        let mut cookie_to_cursor = BTreeMap::new();
+        cookie_to_cursor.insert(2, None);
+        Self {
+            cookie_to_cursor,
+            cached_start_cookie: 2,
+            cached_entries: Vec::new(),
+            eof_cookie: None,
+        }
+    }
+
+    /// Reset cached directory pagination when rewinding to cookie 0.
+    pub fn reset(&mut self) {
+        self.cookie_to_cursor.clear();
+        self.cookie_to_cursor.insert(2, None);
+        self.cached_start_cookie = 2;
+        self.cached_entries.clear();
+        self.eof_cookie = None;
+    }
+
+    pub fn is_eof(&self, cookie: u64) -> bool {
+        self.eof_cookie.is_some_and(|eof| cookie >= eof)
+    }
+
+    pub fn cached_entry(&self, cookie: u64) -> Option<&DirEntry> {
+        if cookie < self.cached_start_cookie {
+            return None;
+        }
+        let idx = usize::try_from(cookie - self.cached_start_cookie).ok()?;
+        self.cached_entries.get(idx)
+    }
+
+    /// Return `(page_start_cookie, cursor)` for the page covering `cookie`, or `None` if past EOF.
+    pub fn cursor_for_fetch(&self, cookie: u64) -> Option<(u64, Option<String>)> {
+        if self.is_eof(cookie) || cookie < 2 {
+            return None;
+        }
+        let (&start_cookie, cursor) = self.cookie_to_cursor.range(..=cookie).next_back()?;
+        Some((start_cookie, cursor.clone()))
+    }
+
+    pub fn store_page(
+        &mut self,
+        start_cookie: u64,
+        entries: Vec<DirEntry>,
+        next_cursor: Option<String>,
+    ) {
+        let count = entries.len() as u64;
+        let end_cookie = start_cookie.saturating_add(count);
+        self.cached_start_cookie = start_cookie;
+        self.cached_entries = entries;
+        match next_cursor {
+            Some(cursor) if count > 0 => {
+                self.cookie_to_cursor.insert(end_cookie, Some(cursor));
+            }
+            _ => {
+                self.eof_cookie = Some(end_cookie);
+            }
+        }
+    }
+}
+
+pub(crate) enum FdEntry {
+    Stdin {
+        rights_base: u64,
+        rights_inheriting: u64,
+        fd_flags: FdFlags,
+    },
+    Stdout {
+        rights_base: u64,
+        rights_inheriting: u64,
+        fd_flags: FdFlags,
+    },
+    Stderr {
+        rights_base: u64,
+        rights_inheriting: u64,
+        fd_flags: FdFlags,
+    },
+    Preopen {
+        mount_idx: usize,
+        rights_base: u64,
+        rights_inheriting: u64,
+        fd_flags: FdFlags,
+        dir_handle: Option<FsHandle>,
+        dir_stream: DirStreamState,
+    },
+    File {
+        mount_idx: usize,
+        handle: FsHandle,
+        ino: u64,
+        rel_path: String,
+        is_dir: bool,
+        offset: u64,
+        rights_base: u64,
+        rights_inheriting: u64,
+        fd_flags: FdFlags,
+        dir_stream: DirStreamState,
+    },
+}
+
+/// Complete WASI preview1 runtime state held inside a Wasmtime `Store`.
+pub struct WasiState {
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+    stdin_data: Vec<u8>,
+    stdin_pos: usize,
+    stdout: OutputBuffer,
+    stderr: OutputBuffer,
+    max_open_files: Option<usize>,
+    max_file_calls: Option<u64>,
+    file_calls_used: u64,
+    max_staged_bytes: usize,
+    determinism: DeterminismState,
+    file_record: FileRecord,
+    pub(crate) mounts: Vec<MountEntry>,
+    pub(crate) fds: BTreeMap<u32, FdEntry>,
+    min_dynamic_fd: u32,
+}
+
+impl WasiState {
+    /// Construct a validated WASI state from `config`, normalizing mount paths and assigning
+    /// deterministic preopen descriptors starting at fd 3.
+    pub fn new(config: WasiConfig) -> Result<Self, Errno> {
+        let mut normalized: Vec<(String, bool, MountBackend)> =
+            Vec::with_capacity(config.mounts.len());
+        let mut seen_paths: BTreeSet<String> = BTreeSet::new();
+        let mut used_host_ids: BTreeSet<MountId> = BTreeSet::new();
+
+        for spec in config.mounts {
+            let guest_path = normalize_guest_mount_path(&spec.guest_path)?;
+            if !seen_paths.insert(guest_path.clone()) {
+                return Err(Errno::Exist);
+            }
+            if let MountBackend::Host { mount_id } = spec.backend {
+                used_host_ids.insert(mount_id);
+            }
+            normalized.push((guest_path, spec.writable, spec.backend));
+        }
+
+        // Sort preopens deterministically by normalized guest path.
+        normalized.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let all_paths: Vec<String> = normalized.iter().map(|(p, _, _)| p.clone()).collect();
+        let mut mounts = Vec::with_capacity(normalized.len());
+        let mut next_inline_id: MountId = 1;
+
+        for (guest_path, writable, backend) in normalized {
+            let mount_id = match backend {
+                MountBackend::Host { mount_id } => mount_id,
+                MountBackend::Inline(_) => {
+                    while used_host_ids.contains(&next_inline_id) {
+                        next_inline_id = next_inline_id.wrapping_add(1);
+                    }
+                    let assigned = next_inline_id;
+                    used_host_ids.insert(assigned);
+                    next_inline_id = next_inline_id.wrapping_add(1);
+                    assigned
+                }
+            };
+            let nested_mounts = compute_nested_mounts(&guest_path, &all_paths);
+            mounts.push(MountEntry {
+                mount_id,
+                guest_path,
+                writable,
+                backend,
+                nested_mounts,
+            });
+        }
+
+        let mut fds = BTreeMap::new();
+        fds.insert(
+            0,
+            FdEntry::Stdin {
+                rights_base: rights::FD_READ
+                    | rights::FD_FDSTAT_SET_FLAGS
+                    | rights::FD_FILESTAT_GET
+                    | rights::POLL_FD_READWRITE,
+                rights_inheriting: 0,
+                fd_flags: FdFlags::default(),
+            },
+        );
+        fds.insert(
+            1,
+            FdEntry::Stdout {
+                rights_base: rights::FD_WRITE
+                    | rights::FD_FDSTAT_SET_FLAGS
+                    | rights::FD_FILESTAT_GET
+                    | rights::POLL_FD_READWRITE,
+                rights_inheriting: 0,
+                fd_flags: FdFlags::default(),
+            },
+        );
+        fds.insert(
+            2,
+            FdEntry::Stderr {
+                rights_base: rights::FD_WRITE
+                    | rights::FD_FDSTAT_SET_FLAGS
+                    | rights::FD_FILESTAT_GET
+                    | rights::POLL_FD_READWRITE,
+                rights_inheriting: 0,
+                fd_flags: FdFlags::default(),
+            },
+        );
+
+        let mut next_fd = 3u32;
+        for (idx, mount) in mounts.iter().enumerate() {
+            let (rights_base, rights_inheriting) = if mount.writable {
+                (rights::DIR_RW, rights::ALL)
+            } else {
+                (rights::DIR_RO, rights::ALL & !rights::WRITE_MASK)
+            };
+            fds.insert(
+                next_fd,
+                FdEntry::Preopen {
+                    mount_idx: idx,
+                    rights_base,
+                    rights_inheriting,
+                    fd_flags: FdFlags::default(),
+                    dir_handle: None,
+                    dir_stream: DirStreamState::new(),
+                },
+            );
+            next_fd += 1;
+        }
+
+        Ok(Self {
+            args: config.args,
+            env: config.env,
+            stdin_data: config.stdin,
+            stdin_pos: 0,
+            stdout: OutputBuffer::new(
+                config.stdout_limit,
+                config.output_keep,
+                config.stream_output,
+            ),
+            stderr: OutputBuffer::new(
+                config.stderr_limit,
+                config.output_keep,
+                config.stream_output,
+            ),
+            max_open_files: config.max_open_files,
+            max_file_calls: config.max_file_calls,
+            file_calls_used: 0,
+            max_staged_bytes: config.max_staged_bytes,
+            determinism: DeterminismState::new(config.determinism),
+            file_record: FileRecord::default(),
+            mounts,
+            fds,
+            min_dynamic_fd: next_fd,
+        })
+    }
+
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+
+    pub fn env(&self) -> &BTreeMap<String, String> {
+        &self.env
+    }
+
+    pub fn max_open_files(&self) -> Option<usize> {
+        self.max_open_files
+    }
+
+    pub fn max_file_calls(&self) -> Option<u64> {
+        self.max_file_calls
+    }
+
+    pub fn max_staged_bytes(&self) -> usize {
+        self.max_staged_bytes
+    }
+
+    pub fn determinism(&self) -> &DeterminismState {
+        &self.determinism
+    }
+
+    pub fn determinism_mut(&mut self) -> &mut DeterminismState {
+        &mut self.determinism
+    }
+
+    /// Number of currently open guest file/directory descriptors, excluding stdio and preopens.
+    pub fn open_guest_fds(&self) -> usize {
+        self.fds
+            .values()
+            .filter(|entry| matches!(entry, FdEntry::File { .. }))
+            .count()
+    }
+
+    /// Charge one filesystem backend call against `max_file_calls` and record it in `FileRecord`.
+    pub fn charge_file_call(&mut self, method: &str) -> Result<(), WasiExit> {
+        if let Some(limit) = self.max_file_calls
+            && self.file_calls_used >= limit
+        {
+            return Err(WasiExit::OutOfFileCalls);
+        }
+        self.file_calls_used += 1;
+        self.file_record.record_call(method);
+        Ok(())
+    }
+
+    /// Reset per-turn stdin, stdout, and stderr buffers for a multi-turn session.
+    pub fn reset_turn_io(
+        &mut self,
+        stdin: Vec<u8>,
+        stdout_limit: Option<usize>,
+        stderr_limit: Option<usize>,
+        keep: OutputKeep,
+        stream_output: bool,
+    ) {
+        self.stdin_data = stdin;
+        self.stdin_pos = 0;
+        self.stdout = OutputBuffer::new(stdout_limit, keep, stream_output);
+        self.stderr = OutputBuffer::new(stderr_limit, keep, stream_output);
+    }
+
+    /// Replace stdin contents and reset the stdin read position to zero.
+    pub fn set_stdin(&mut self, stdin: Vec<u8>) {
+        self.stdin_data = stdin;
+        self.stdin_pos = 0;
+    }
+
+    pub fn stdout_bytes(&self) -> Vec<u8> {
+        self.stdout.snapshot_bytes()
+    }
+
+    pub fn stderr_bytes(&self) -> Vec<u8> {
+        self.stderr.snapshot_bytes()
+    }
+
+    pub fn stdout_truncated(&self) -> bool {
+        self.stdout.truncated()
+    }
+
+    pub fn stderr_truncated(&self) -> bool {
+        self.stderr.truncated()
+    }
+
+    pub fn stdout_total_bytes(&self) -> u64 {
+        self.stdout.total_bytes()
+    }
+
+    pub fn stderr_total_bytes(&self) -> u64 {
+        self.stderr.total_bytes()
+    }
+
+    pub fn stdout_dropped_bytes(&self) -> u64 {
+        self.stdout.dropped_bytes()
+    }
+
+    pub fn stderr_dropped_bytes(&self) -> u64 {
+        self.stderr.dropped_bytes()
+    }
+
+    pub fn file_record(&self) -> &FileRecord {
+        &self.file_record
+    }
+
+    pub fn take_file_record(&mut self) -> FileRecord {
+        std::mem::take(&mut self.file_record)
+    }
+
+    /// Return all open non-preopen, non-stdio handles sorted ascending by guest descriptor number.
+    pub fn open_handles_in_fd_order(&self) -> Vec<OpenHandleInfo> {
+        let mut out = Vec::new();
+        for (&fd, entry) in &self.fds {
+            if let FdEntry::File {
+                mount_idx, handle, ..
+            } = entry
+                && let Some(mount) = self.mounts.get(*mount_idx)
+            {
+                out.push(OpenHandleInfo {
+                    fd,
+                    mount_id: mount.mount_id,
+                    handle: *handle,
+                    is_inline: mount.is_inline(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Close a single inline file descriptor and remove it from the descriptor table.
+    pub fn close_inline_fd(&mut self, fd: u32, commit: bool) -> Result<(), FsError> {
+        let is_inline_file = matches!(
+            self.fds.get(&fd),
+            Some(FdEntry::File { mount_idx, .. })
+                if self.mounts.get(*mount_idx).is_some_and(MountEntry::is_inline)
+        );
+        if !is_inline_file {
+            return Err(FsError::errno(Errno::Badf));
+        }
+        let Some(FdEntry::File {
+            mount_idx, handle, ..
+        }) = self.fds.remove(&fd)
+        else {
+            return Err(FsError::errno(Errno::Badf));
+        };
+        if let MountBackend::Inline(ref fs) = self.mounts[mount_idx].backend {
+            fs.close(handle, commit)?;
+        }
+        Ok(())
+    }
+
+    /// Remove a descriptor from the table after the host driver has closed its handle.
+    pub fn remove_fd_after_host_close(&mut self, fd: u32) {
+        self.fds.remove(&fd);
+    }
+
+    /// Close all open inline descriptors and any lazily opened inline preopen directory handles.
+    pub fn close_all_inline_handles(&mut self, commit: bool) {
+        let file_fds: Vec<u32> = self
+            .fds
+            .iter()
+            .filter_map(|(&fd, entry)| match entry {
+                FdEntry::File { mount_idx, .. }
+                    if self
+                        .mounts
+                        .get(*mount_idx)
+                        .is_some_and(MountEntry::is_inline) =>
+                {
+                    Some(fd)
+                }
+                _ => None,
+            })
+            .collect();
+        for fd in file_fds {
+            let _ = self.close_inline_fd(fd, commit);
+        }
+
+        for entry in self.fds.values_mut() {
+            if let FdEntry::Preopen {
+                mount_idx,
+                dir_handle,
+                ..
+            } = entry
+                && let Some(h) = dir_handle.take()
+                && let Some(MountEntry {
+                    backend: MountBackend::Inline(fs),
+                    ..
+                }) = self.mounts.get(*mount_idx)
+            {
+                let _ = fs.close(h, commit);
+            }
+        }
+    }
+
+    pub(crate) fn file_record_mut(&mut self) -> &mut FileRecord {
+        &mut self.file_record
+    }
+
+    /// Update cached mount-relative paths on open descriptors inside `mount_idx` after a rename.
+    pub(crate) fn update_fds_after_rename(
+        &mut self,
+        mount_idx: usize,
+        old_rel: &str,
+        new_rel: &str,
+    ) {
+        let prefix = format!("{old_rel}/");
+        for entry in self.fds.values_mut() {
+            if let FdEntry::File {
+                mount_idx: fd_mount,
+                rel_path,
+                ..
+            } = entry
+                && *fd_mount == mount_idx
+            {
+                if rel_path == old_rel {
+                    *rel_path = new_rel.to_string();
+                } else if let Some(rest) = rel_path.strip_prefix(&prefix) {
+                    *rel_path = format!("{new_rel}/{rest}");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn alloc_fd(&self) -> Result<u32, Errno> {
+        let mut candidate = self.min_dynamic_fd;
+        while self.fds.contains_key(&candidate) {
+            candidate = candidate.checked_add(1).ok_or(Errno::Mfile)?;
+        }
+        Ok(candidate)
+    }
+
+    pub(crate) fn stdin_remaining(&self) -> usize {
+        self.stdin_data.len().saturating_sub(self.stdin_pos)
+    }
+
+    pub(crate) fn read_stdin(&mut self, max_bytes: usize) -> &[u8] {
+        let start = self.stdin_pos.min(self.stdin_data.len());
+        let end = start.saturating_add(max_bytes).min(self.stdin_data.len());
+        self.stdin_pos = end;
+        &self.stdin_data[start..end]
+    }
+
+    pub(crate) fn push_stdout(&mut self, bytes: &[u8]) -> bool {
+        self.stdout.push(bytes);
+        self.stdout.should_stream()
+    }
+
+    pub(crate) fn push_stderr(&mut self, bytes: &[u8]) -> bool {
+        self.stderr.push(bytes);
+        self.stderr.should_stream()
+    }
+}
+
+impl Drop for WasiState {
+    fn drop(&mut self) {
+        self.close_all_inline_handles(false);
+    }
+}

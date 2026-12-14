@@ -1,0 +1,156 @@
+schema_version = 1
+release_tag = "v0.1.0"
+wasmtime_version = "51.0"
+base_url = "https://github.com/ClayGendron/wasi-python/releases/download"
+
+[[programs]]
+name = "python"
+aliases = ["python3"]
+tier = 1
+version = "3.15.2"
+licence = "PSF-2.0 AND permissive-notices"
+exec_model = "reactor"
+has_host_door = true
+supports_sessions = true
+supports_snapshots = true
+release_tag = "v0.1.8"
+description = "Statically linked CPython 3.15 with NumPy, Pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and office packages."
+
+[[programs.files]]
+role = "snapshot"
+local_path = "python/python-snapshot.wasm"
+asset_name = "python-snapshot.wasm"
+sha256 = "dfe0ea1c81c875fd279477d295ac4bd8372bd9cb376cfe65b2bc900fac9eef29"
+size_bytes = 118592564
+
+[[programs.files]]
+role = "plain"
+local_path = "python/python.wasm"
+asset_name = "python.wasm"
+sha256 = "a6a22c243881a33587a5c8a896be00aee7675c6dbb841825caa02621c96f4655"
+size_bytes = 111234551
+
+[[programs.files]]
+role = "stdlib"
+local_path = "python/python-stdlib.zip"
+asset_name = "python-stdlib.zip"
+sha256 = "f194b4185e2d29deb1fcc7d079087f0f350a7bca9349c8ef29a8b89d964f4cdb"
+size_bytes = 77965180
+
+[[programs]]
+name = "js"
+aliases = ["node", "bun", "qjs"]
+tier = 1
+version = "0.1.0"
+licence = "MIT AND Apache-2.0 AND Public-Domain"
+exec_model = "command"
+has_host_door = true
+supports_sessions = false
+supports_snapshots = true
+release_tag = "v0.1.0"
+description = "JavaScript and TypeScript runtime built on QuickJS-ng, OXC transpiler, SQLite, and curated Web/Node/Bun APIs."
+
+[[programs]]
+name = "perl"
+aliases = []
+tier = 2
+version = "5.42.3"
+licence = "Apache-2.0 AND Artistic-1.0-Perl"
+exec_model = "reactor"
+has_host_door = true
+supports_sessions = false
+supports_snapshots = true
+release_tag = "v0.1.0"
+description = "Perl 5.42 with core XS modules, JSON, MIME::Base64, and host door bridge."
+
+[[programs.files]]
+role = "plain"
+local_path = "perl/perl.wasm"
+asset_name = "perl.wasm"
+sha256 = "524922e32d801d5f234841090741525ab0f2f950403b8dff0575a7086d6c6aad"
+size_bytes = 8675094
+
+[[programs.files]]
+role = "reactor"
+local_path = "perl/perl-reactor.wasm"
+asset_name = "perl-reactor.wasm"
+sha256 = "e43ba81eac6e87aa3bd66c72a6b3a1bd965dc477544f05f34f70cdac131fc22d"
+size_bytes = 8677592
+
+[[programs]]
+name = "jq"
+aliases = ["jaq"]
+tier = 2
+version = "2.1.0"
+licence = "MIT"
+exec_model = "command"
+has_host_door = false
+supports_sessions = false
+supports_snapshots = false
+release_tag = "v0.1.0"
+description = "JSON, YAML, TOML, XML, CSV, and CBOR processor powered by jaq."
+
+[[programs]]
+name = "awk"
+aliases = []
+tier = 2
+version = "20250116"
+licence = "MIT"
+exec_model = "command"
+has_host_door = false
+supports_sessions = false
+supports_snapshots = false
+release_tag = "v0.1.0"
+description = "POSIX AWK with UTF-8 and RFC-4180 CSV support built from onetrueawk."
+
+[[programs]]
+name = "utils"
+aliases = ["comm", "paste", "readlink", "realpath", "ln", "du", "df", "yes", "md5sum", "sha256sum", "base64", "diff", "cmp", "rev", "column", "less"]
+tier = 3
+version = "0.1.0"
+licence = "Apache-2.0"
+exec_model = "command"
+has_host_door = false
+supports_sessions = false
+supports_snapshots = false
+release_tag = "v0.1.0"
+description = "Pure-Rust 16-command multicall binary for POSIX text and file utilities."
+
+[[programs]]
+name = "sqlite3"
+aliases = []
+tier = 4
+version = "3.54.1"
+licence = "Public-Domain"
+exec_model = "command"
+has_host_door = false
+supports_sessions = false
+supports_snapshots = false
+release_tag = "v0.1.0"
+description = "SQLite 3 CLI shell compiled with unix-none locking, FTS5, JSON1, RTree, and math functions."
+
+[[programs]]
+name = "rg"
+aliases = ["ripgrep"]
+tier = 4
+version = "14.1.1"
+licence = "MIT OR Unlicense"
+exec_model = "command"
+has_host_door = false
+supports_sessions = false
+supports_snapshots = false
+release_tag = "v0.1.0"
+description = "Single-threaded WASI ripgrep for fast gitignore-aware text search."
+
+[[programs]]
+name = "sed"
+aliases = []
+tier = 4
+version = "14.2"
+licence = "BSD-3-Clause"
+exec_model = "command"
+has_host_door = false
+supports_sessions = false
+supports_snapshots = false
+release_tag = "v0.1.0"
+description = "FreeBSD sed with in-place editing and sandboxed command refusals."

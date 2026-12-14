@@ -1,0 +1,236 @@
+#![forbid(unsafe_code)]
+//! Single owner of process-wide mutable state, atomic observability counters, lock ordering,
+//! lock-free warning delivery, and fork-after-engine detection.
+//!
+//! Documented lock acquisition order (never acquire out of order):
+//! 1. `live_dirs` (active writable grant and snapshot folder identities)
+//! 2. `cache` (in-memory compiled module and cache registries)
+//! 3. `ticker` (epoch ticker weak engine list)
+//!
+//! Atomic counters (`Stats`) and the warning sink are read without holding any of the above locks.
+
+use crate::error::CoreError;
+use crate::platform::{FileIdentity, current_pid};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+/// Structured warning emitted without holding internal locks so an embedder callback cannot deadlock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    pub category: &'static str,
+    pub message: String,
+}
+
+/// Callback signature for non-blocking process warnings.
+pub type WarningSink = Arc<dyn Fn(Warning) + Send + Sync>;
+
+/// Snapshot of process-wide observability counters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatsSnapshot {
+    pub compiled: u64,
+    pub loaded: u64,
+    pub written: u64,
+    pub snapshots_made: u64,
+    pub snapshots_restored: u64,
+    pub sessions_open: u64,
+    pub tool_threads_running: u64,
+}
+
+/// Atomic process-wide counters.
+#[derive(Default)]
+pub struct AtomicStats {
+    pub compiled: AtomicU64,
+    pub loaded: AtomicU64,
+    pub written: AtomicU64,
+    pub snapshots_made: AtomicU64,
+    pub snapshots_restored: AtomicU64,
+    pub sessions_open: AtomicU64,
+    pub tool_threads_running: AtomicU64,
+}
+
+impl AtomicStats {
+    pub fn snapshot(&self) -> StatsSnapshot {
+        StatsSnapshot {
+            compiled: self.compiled.load(Ordering::Relaxed),
+            loaded: self.loaded.load(Ordering::Relaxed),
+            written: self.written.load(Ordering::Relaxed),
+            snapshots_made: self.snapshots_made.load(Ordering::Relaxed),
+            snapshots_restored: self.snapshots_restored.load(Ordering::Relaxed),
+            sessions_open: self.sessions_open.load(Ordering::Relaxed),
+            tool_threads_running: self.tool_threads_running.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn reset(&self) {
+        self.compiled.store(0, Ordering::Relaxed);
+        self.loaded.store(0, Ordering::Relaxed);
+        self.written.store(0, Ordering::Relaxed);
+        self.snapshots_made.store(0, Ordering::Relaxed);
+        self.snapshots_restored.store(0, Ordering::Relaxed);
+        self.sessions_open.store(0, Ordering::Relaxed);
+        self.tool_threads_running.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Tracks active writable host directories and active snapshot directories (with full ancestor
+/// identity chains) by OS file identity.
+#[derive(Default)]
+pub struct LiveDirRegistry {
+    writable_grants: BTreeMap<FileIdentity, usize>,
+    snapshot_dirs: BTreeMap<FileIdentity, (usize, Vec<FileIdentity>)>,
+}
+
+impl LiveDirRegistry {
+    pub fn register_writable(&mut self, id: FileIdentity) {
+        *self.writable_grants.entry(id).or_insert(0) += 1;
+    }
+
+    pub fn unregister_writable(&mut self, id: FileIdentity) {
+        if let Some(count) = self.writable_grants.get_mut(&id) {
+            if *count <= 1 {
+                self.writable_grants.remove(&id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
+    pub fn register_snapshot_dir(&mut self, id: FileIdentity, chain: Vec<FileIdentity>) {
+        self.snapshot_dirs
+            .entry(id)
+            .and_modify(|(count, _)| *count += 1)
+            .or_insert((1, chain));
+    }
+
+    pub fn unregister_snapshot_dir(&mut self, id: FileIdentity) {
+        if let Some((count, _)) = self.snapshot_dirs.get_mut(&id) {
+            if *count <= 1 {
+                self.snapshot_dirs.remove(&id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
+    pub fn is_writable_active(&self, id: &FileIdentity) -> bool {
+        self.writable_grants.contains_key(id)
+    }
+
+    pub fn is_snapshot_active(&self, id: &FileIdentity) -> bool {
+        self.snapshot_dirs.contains_key(id)
+    }
+
+    pub fn active_snapshot_ids(&self) -> Vec<FileIdentity> {
+        self.snapshot_dirs.keys().copied().collect()
+    }
+
+    pub fn active_snapshot_chains(&self) -> Vec<(FileIdentity, Vec<FileIdentity>)> {
+        self.snapshot_dirs
+            .iter()
+            .map(|(id, (_, chain))| (*id, chain.clone()))
+            .collect()
+    }
+
+    pub fn active_writable_ids(&self) -> Vec<FileIdentity> {
+        self.writable_grants.keys().copied().collect()
+    }
+}
+
+/// Process-wide singleton state container.
+pub struct ProcessState {
+    engine_created: AtomicBool,
+    engine_pid: AtomicU32,
+    temp_counter: AtomicU64,
+    pub stats: AtomicStats,
+    pub live_dirs: Mutex<LiveDirRegistry>,
+    warning_sink: RwLock<Option<WarningSink>>,
+}
+
+impl ProcessState {
+    fn new() -> Self {
+        Self {
+            engine_created: AtomicBool::new(false),
+            engine_pid: AtomicU32::new(0),
+            temp_counter: AtomicU64::new(1),
+            stats: AtomicStats::default(),
+            live_dirs: Mutex::new(LiveDirRegistry::default()),
+            warning_sink: RwLock::new(None),
+        }
+    }
+
+    /// Allocate a process-unique monotonic identifier for atomic temporary filenames.
+    pub fn next_temp_id(&self) -> u64 {
+        self.temp_counter.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Record engine creation and verify the current process has not forked since an earlier engine
+    /// was initialized. Uses only lock-free atomics and `getpid`.
+    pub fn mark_or_check_engine_pid(&self) -> Result<(), CoreError> {
+        let pid = current_pid();
+        if self.engine_created.load(Ordering::Acquire) {
+            let original = self.engine_pid.load(Ordering::Acquire);
+            if original != 0 && original != pid {
+                return Err(CoreError::ForkAfterEngine);
+            }
+            return Ok(());
+        }
+        let _ = self
+            .engine_pid
+            .compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire);
+        self.engine_created.store(true, Ordering::Release);
+        let original = self.engine_pid.load(Ordering::Acquire);
+        if original != pid {
+            return Err(CoreError::ForkAfterEngine);
+        }
+        Ok(())
+    }
+
+    /// Check whether this process is a forked child of a process that already created an engine.
+    pub fn check_not_forked(&self) -> Result<(), CoreError> {
+        if self.engine_created.load(Ordering::Acquire) {
+            let original = self.engine_pid.load(Ordering::Acquire);
+            if original != 0 && original != current_pid() {
+                return Err(CoreError::ForkAfterEngine);
+            }
+        }
+        Ok(())
+    }
+
+    /// Install or clear the process warning callback.
+    pub fn set_warning_sink(&self, sink: Option<WarningSink>) {
+        if let Ok(mut guard) = self.warning_sink.write() {
+            *guard = sink;
+        }
+    }
+
+    /// Emit a warning after cloning the callback handle so no internal lock is held while it runs.
+    pub fn emit_warning(&self, category: &'static str, message: impl Into<String>) {
+        let sink = self.warning_sink.read().ok().and_then(|g| g.clone());
+        let warning = Warning {
+            category,
+            message: message.into(),
+        };
+        if let Some(cb) = sink {
+            cb(warning);
+        }
+    }
+}
+
+static PROCESS: OnceLock<ProcessState> = OnceLock::new();
+
+/// Access the single process-wide state owner.
+pub fn process() -> &'static ProcessState {
+    PROCESS.get_or_init(ProcessState::new)
+}
+
+/// Snapshot current process counters.
+pub fn stats() -> StatsSnapshot {
+    process().stats.snapshot()
+}
+
+/// Register a custom warning sink (replaces any prior sink).
+pub fn set_warning_sink(sink: Option<WarningSink>) {
+    process().set_warning_sink(sink);
+}

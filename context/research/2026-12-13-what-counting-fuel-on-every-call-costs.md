@@ -1,6 +1,6 @@
 # What counting fuel on every call costs
 
-- **Status:** executed (unmetered vs metered complete; `fuel_async_yield_interval` slice sweep added when W1 executes `python-snapshot.wasm`), 2026-12-13.
+- **Status:** executed (unmetered vs metered complete, 2026-12-13; `wasiverse-core` `fuel_async_yield_interval` slice sweep complete, 2026-12-14).
 - **Owner:** Clay Gendron
 - **Researcher:** an agent (Antigravity)
 - **Blocks:** the first compiled module the wasiverse release ships, and the fuel row of the core's first specification ([the plan](2026-12-13-wasiverse-the-plan-after-the-owners-rulings.md), R8 and milestone W1).
@@ -44,10 +44,21 @@ Each mode ran in an isolated Python subprocess with an empty guarded cache (`bui
 | `pandas_groupby` (100,000 rows, 100 groups) | 2.3022 | 2.6214 | 1.139× | 4,829,792,250 |
 | `sklearn_fit` (`Ridge` on 2,000×30) | 7.2097 | 8.2667 | 1.147× | 15,330,735,196 |
 
+### Step-machine `fuel_slice` sweep (`wasiverse-core`, 2026-12-14)
+
+EXECUTED with `CARGO_BUILD_JOBS=2 cargo test -p wasiverse-core --release --test python_snapshot_e2e fuel_slice_sweep_measurement -- --ignored --nocapture` against pinned v0.1.8 `python-snapshot.wasm` (portable `.cwasm` cached on disk, `import numpy as np; print(int(np.arange(100000, dtype=np.int64).sum()))`, median of 3 warm runs per slice):
+
+| `fuel_slice` | Median (ms) | Fiber yields | `fuel_used` | Overhead vs `100_000_000` |
+|---:|---:|---:|---:|---:|
+| 100,000 | 301.87 | 8,067 | 810,766,150 | +4.47% |
+| 1,000,000 | 293.54 | 810 | 810,766,150 | +1.59% |
+| 10,000,000 | 296.31 | 81 | 810,766,150 | +2.54% |
+| 100,000,000 | 288.96 | 8 | 810,766,150 | baseline |
+
 ## Where it stopped
 
-This pass measured `wasmtime` 51.0.0 unmetered versus metered execution through `wasi_python`. Once `wasiverse-core` executes `python-snapshot.wasm` in milestone W1, an addendum table will record the additional overhead of `fuel_async_yield_interval` (`fuel_slice = 10_000_000`) on the Rust step machine on the same four jobs.
+Both the `wasmtime` 51.0.0 metered-versus-unmetered pass and the `wasiverse-core` fiber `fuel_slice` sweep are executed. `fuel_used` is invariant across all four slice sizes (`810,766,150`), and the default `fuel_slice = 10_000_000` yields every ~3.6 ms with 2.54% median overhead over `100_000_000`.
 
 ## One line
 
-Counting fuel on every call adds 19.4% to the compiled `python-snapshot.wasm` `.cwasm` size and 4.6% to 14.7% to warm execution time across empty, numpy, pandas, and scikit-learn jobs, eliminating a second compiled module and engine per host.
+Counting fuel on every call adds 19.4% to the compiled `python-snapshot.wasm` `.cwasm` size and 4.6% to 14.7% to warm execution time, while `wasiverse-core`'s default `fuel_slice = 10_000_000` adds 2.54% over `100_000_000` with invariant instruction accounting.

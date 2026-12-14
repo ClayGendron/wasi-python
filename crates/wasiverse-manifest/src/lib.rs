@@ -1,0 +1,381 @@
+#![forbid(unsafe_code)]
+//! Pinned guest catalog manifest, SHA-256 verification helpers, and platform triple detection.
+//!
+//! Kept as a leaf crate so updating guest artifact hashes never forces recompilation of the
+//! sandbox engine or its Wasmtime dependency graph.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::io::Read;
+use thiserror::Error;
+
+/// Raw TOML text of the built-in catalog manifest embedded at compile time.
+pub const EMBEDDED_MANIFEST_TOML: &str = include_str!("../../../manifests/artifacts.toml");
+
+/// Errors returned while parsing or querying a catalog manifest.
+#[derive(Debug, Error)]
+pub enum ManifestError {
+    #[error("failed to parse manifest TOML: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("unsupported manifest schema version {0}")]
+    UnsupportedSchema(u32),
+    #[error("unknown program '{0}'")]
+    UnknownProgram(String),
+    #[error("invalid SHA-256 digest '{0}' for asset '{1}'")]
+    InvalidDigest(String, String),
+    #[error("SHA-256 mismatch for '{asset}': expected {expected}, got {actual}")]
+    DigestMismatch {
+        asset: String,
+        expected: String,
+        actual: String,
+    },
+    #[error("I/O error while hashing '{asset}': {source}")]
+    Io {
+        asset: String,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Guest execution model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecModel {
+    Command,
+    Reactor,
+}
+
+/// One pinned file belonging to a catalog program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactFile {
+    /// Logical role (`plain`, `snapshot`, `reactor`, `stdlib`, `cwasm`, `notices`).
+    pub role: String,
+    /// Relative path inside the local artifact store.
+    pub local_path: String,
+    /// Release asset filename (possibly compressed with `.zst`).
+    pub asset_name: String,
+    /// Expected lowercase hex SHA-256 of the unpacked file bytes.
+    pub sha256: String,
+    /// Expected unpacked byte length.
+    pub size_bytes: u64,
+    /// Optional compressed release asset SHA-256 when shipped as `.zst`.
+    #[serde(default)]
+    pub compressed_sha256: Option<String>,
+    /// Optional compressed byte length.
+    #[serde(default)]
+    pub compressed_size_bytes: Option<u64>,
+    /// Optional platform triple (`linux-x86_64`, `darwin-arm64`, etc.) for precompiled `.cwasm`.
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// Optional CPU profile (`portable` or `native`) for precompiled `.cwasm`.
+    #[serde(default)]
+    pub cpu_profile: Option<String>,
+    /// Optional serialized empty-module engine compatibility tag (16 lowercase hex chars).
+    #[serde(default)]
+    pub engine_compat_hash: Option<String>,
+}
+
+/// One program entry in the catalog manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramEntry {
+    pub name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    pub tier: u8,
+    pub version: String,
+    pub licence: String,
+    pub exec_model: ExecModel,
+    #[serde(default)]
+    pub has_host_door: bool,
+    #[serde(default)]
+    pub supports_sessions: bool,
+    #[serde(default)]
+    pub supports_snapshots: bool,
+    #[serde(default)]
+    pub release_tag: Option<String>,
+    pub description: String,
+    #[serde(default)]
+    pub files: Vec<ArtifactFile>,
+}
+
+impl ProgramEntry {
+    /// Look up the first file entry matching a role (e.g. `"snapshot"` or `"plain"`).
+    pub fn file_by_role(&self, role: &str) -> Option<&ArtifactFile> {
+        self.files.iter().find(|f| f.role == role)
+    }
+
+    /// Look up a precompiled `.cwasm` file entry for a host platform key and CPU profile.
+    pub fn precompiled_for(&self, platform: &str, cpu_profile: &str) -> Option<&ArtifactFile> {
+        self.files.iter().find(|f| {
+            f.role == "cwasm"
+                && f.platform.as_deref() == Some(platform)
+                && f.cpu_profile.as_deref() == Some(cpu_profile)
+        })
+    }
+
+    /// Sum of all unpacked file sizes recorded for this program.
+    pub fn total_unpacked_bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.size_bytes).sum()
+    }
+
+    /// Sum of compressed wire sizes (falling back to unpacked size when uncompressed).
+    pub fn total_download_bytes(&self) -> u64 {
+        self.files
+            .iter()
+            .map(|f| f.compressed_size_bytes.unwrap_or(f.size_bytes))
+            .sum()
+    }
+}
+
+/// Parsed guest catalog manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogManifest {
+    pub schema_version: u32,
+    pub release_tag: String,
+    pub wasmtime_version: String,
+    pub base_url: String,
+    #[serde(default)]
+    pub programs: Vec<ProgramEntry>,
+}
+
+impl CatalogManifest {
+    /// Parse the compiled-in catalog manifest.
+    pub fn embedded() -> Result<Self, ManifestError> {
+        Self::from_toml_str(EMBEDDED_MANIFEST_TOML)
+    }
+
+    /// Parse and validate a manifest from TOML text.
+    pub fn from_toml_str(input: &str) -> Result<Self, ManifestError> {
+        let manifest: Self = toml::from_str(input)?;
+        if manifest.schema_version != 1 {
+            return Err(ManifestError::UnsupportedSchema(manifest.schema_version));
+        }
+        for program in &manifest.programs {
+            for file in &program.files {
+                validate_hex_sha256(&file.sha256, &file.asset_name)?;
+                if let Some(ref csha) = file.compressed_sha256 {
+                    validate_hex_sha256(csha, &file.asset_name)?;
+                }
+            }
+        }
+        Ok(manifest)
+    }
+
+    /// Look up a program by canonical name or command alias (for example `python3` or `bun`).
+    pub fn resolve_program(&self, name_or_alias: &str) -> Option<&ProgramEntry> {
+        self.programs
+            .iter()
+            .find(|p| p.name == name_or_alias || p.aliases.iter().any(|a| a == name_or_alias))
+    }
+
+    /// Return all programs sorted by tier ascending, then name ascending.
+    pub fn programs_by_tier(&self) -> Vec<&ProgramEntry> {
+        let mut list: Vec<&ProgramEntry> = self.programs.iter().collect();
+        list.sort_by(|a, b| a.tier.cmp(&b.tier).then_with(|| a.name.cmp(&b.name)));
+        list
+    }
+
+    /// Build the download URL for a program's release asset.
+    pub fn asset_url(
+        &self,
+        program: &ProgramEntry,
+        file: &ArtifactFile,
+        base_override: Option<&str>,
+    ) -> String {
+        let base = base_override
+            .unwrap_or(&self.base_url)
+            .trim_end_matches('/');
+        let tag = program.release_tag.as_deref().unwrap_or(&self.release_tag);
+        format!("{base}/{tag}/{}", file.asset_name)
+    }
+
+    /// Look up any pinned `.cwasm` entry matching an exact SHA-256 digest.
+    pub fn find_pinned_cwasm_by_sha256(
+        &self,
+        sha256: &str,
+    ) -> Option<(&ProgramEntry, &ArtifactFile)> {
+        for program in &self.programs {
+            for file in &program.files {
+                if file.role == "cwasm" && file.sha256.eq_ignore_ascii_case(sha256) {
+                    return Some((program, file));
+                }
+            }
+        }
+        None
+    }
+
+    /// Build a map of alias -> canonical program name.
+    pub fn alias_map(&self) -> BTreeMap<&str, &str> {
+        let mut map = BTreeMap::new();
+        for p in &self.programs {
+            map.insert(p.name.as_str(), p.name.as_str());
+            for alias in &p.aliases {
+                map.insert(alias.as_str(), p.name.as_str());
+            }
+        }
+        map
+    }
+}
+
+/// Validate that a string is a 64-character lowercase hexadecimal SHA-256 digest.
+pub fn validate_hex_sha256(digest: &str, asset: &str) -> Result<(), ManifestError> {
+    if digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(())
+    } else {
+        Err(ManifestError::InvalidDigest(
+            digest.to_string(),
+            asset.to_string(),
+        ))
+    }
+}
+
+/// Compute lowercase hex SHA-256 of an in-memory byte slice.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    hex_encode(&digest)
+}
+
+/// Compute lowercase hex SHA-256 by streaming from a reader.
+pub fn sha256_reader<R: Read>(mut reader: R, asset: &str) -> Result<String, ManifestError> {
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf).map_err(|source| ManifestError::Io {
+            asset: asset.to_string(),
+            source,
+        })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex_encode(&hasher.finalize()))
+}
+
+/// Verify an in-memory buffer matches its expected lowercase hex SHA-256.
+pub fn verify_bytes_sha256(bytes: &[u8], expected: &str, asset: &str) -> Result<(), ManifestError> {
+    validate_hex_sha256(expected, asset)?;
+    let actual = sha256_hex(bytes);
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(ManifestError::DigestMismatch {
+            asset: asset.to_string(),
+            expected: expected.to_string(),
+            actual,
+        })
+    }
+}
+
+/// Canonical precompiled platform identifier for the current compilation host.
+pub fn current_host_platform() -> &'static str {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        "linux-x86_64"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "linux-aarch64"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        "macos-x86_64"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "macos-aarch64"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        "windows-x86_64"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        "windows-aarch64"
+    }
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    {
+        "android-aarch64"
+    }
+    #[cfg(all(target_os = "android", target_arch = "x86_64"))]
+    {
+        "android-x86_64"
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "aarch64"),
+        all(target_os = "android", target_arch = "aarch64"),
+        all(target_os = "android", target_arch = "x86_64"),
+    )))]
+    {
+        "unknown"
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_manifest_parses_and_resolves_catalog() {
+        let m = CatalogManifest::embedded().expect("embedded manifest must parse");
+        assert_eq!(m.schema_version, 1);
+        assert_eq!(m.programs.len(), 9);
+        assert_eq!(m.resolve_program("python3").unwrap().name, "python");
+        assert_eq!(m.resolve_program("bun").unwrap().name, "js");
+        assert_eq!(m.resolve_program("node").unwrap().name, "js");
+        assert_eq!(m.resolve_program("jaq").unwrap().name, "jq");
+        assert_eq!(m.resolve_program("diff").unwrap().name, "utils");
+        assert!(m.resolve_program("nonexistent").is_none());
+    }
+
+    #[test]
+    fn sha256_verification_catches_mismatch() {
+        let digest = sha256_hex(b"hello wasiverse");
+        verify_bytes_sha256(b"hello wasiverse", &digest, "test.wasm").unwrap();
+        let err = verify_bytes_sha256(b"tampered", &digest, "test.wasm").unwrap_err();
+        assert!(matches!(err, ManifestError::DigestMismatch { .. }));
+    }
+
+    #[test]
+    fn invalid_schema_and_digest_are_rejected() {
+        let bad_schema = r#"
+schema_version = 99
+release_tag = "v0.1.0"
+wasmtime_version = "51.0"
+base_url = "https://example.invalid"
+"#;
+        assert!(matches!(
+            CatalogManifest::from_toml_str(bad_schema),
+            Err(ManifestError::UnsupportedSchema(99))
+        ));
+        assert!(matches!(
+            validate_hex_sha256("not-a-digest", "a.wasm"),
+            Err(ManifestError::InvalidDigest(_, _))
+        ));
+    }
+
+    #[test]
+    fn host_platform_is_known_on_supported_targets() {
+        assert_ne!(current_host_platform(), "unknown");
+    }
+}
