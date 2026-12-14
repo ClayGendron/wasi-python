@@ -1,0 +1,5 @@
+# Pure-Perl distributions from CPAN, laid into the library. Each line names a tarball pinned in
+# guests/SHA256SUMS. guests/perl/build.sh copies each lib/ tree into lib/perl5/5.42.
+JSON-MaybeXS-1.004008.tar.gz
+Text-CSV-2.06.tar.gz
+Algorithm-Diff-1.201.tar.gz

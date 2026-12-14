@@ -79,6 +79,15 @@ pub struct ArtifactFile {
     pub guest_role: Option<String>,
 }
 
+/// One recorded upstream source patch carried for a guest build.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarriedPatch {
+    /// Repository-relative path to the patch file (for example `guests/sed/patches/0001-...patch`).
+    pub path: String,
+    /// Expected lowercase hex SHA-256 digest of the patch file bytes.
+    pub sha256: String,
+}
+
 /// One program entry in the catalog manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramEntry {
@@ -100,6 +109,8 @@ pub struct ProgramEntry {
     pub description: String,
     #[serde(default)]
     pub files: Vec<ArtifactFile>,
+    #[serde(default)]
+    pub patches: Vec<CarriedPatch>,
 }
 
 impl ProgramEntry {
@@ -201,6 +212,9 @@ impl CatalogManifest {
                 if let Some(ref csha) = file.compressed_sha256 {
                     validate_hex_sha256(csha, &file.asset_name)?;
                 }
+            }
+            for patch in &program.patches {
+                validate_hex_sha256(&patch.sha256, &patch.path)?;
             }
         }
         Ok(manifest)

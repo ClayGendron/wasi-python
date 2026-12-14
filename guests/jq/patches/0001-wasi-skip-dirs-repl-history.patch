@@ -1,0 +1,28 @@
+--- a/jaq/Cargo.toml
++++ b/jaq/Cargo.toml
+@@ -17,9 +17,11 @@
+ [dependencies]
+ jaq-all  = { workspace = true, features = ["formats", "std-all"] }
+ 
+-dirs = { version = "7.0" }
+ env_logger = { version = "0.10.0", default-features = false }
+ log = { version = "0.4.17" }
+ mimalloc = { version = "0.1.29", default-features = false, optional = true }
+ rustyline = { version = "18.0.1", default-features = false, features = ["with-file-history"] }
+ tempfile = "3.3.0"
++
++[target.'cfg(not(target_os = "wasi"))'.dependencies]
++dirs = { version = "7.0" }
+--- a/jaq/src/funs.rs
++++ b/jaq/src/funs.rs
+@@ -58,7 +58,10 @@
+         .auto_add_history(true)
+         .build();
+     let mut rl = DefaultEditor::with_config(config)?;
++    #[cfg(not(target_os = "wasi"))]
+     let history = dirs::cache_dir().map(|dir| dir.join("jaq-history"));
++    #[cfg(target_os = "wasi")]
++    let history: Option<std::path::PathBuf> = None;
+     let color = runner.color_stdout();
+     let prompt = if color { "\x1b[1m>\x1b[0m" } else { ">" };
+     let _ = history.iter().try_for_each(|h| rl.load_history(h));

@@ -1,0 +1,16 @@
+--- a/crates/core/flags/hiargs.rs
++++ b/crates/core/flags/hiargs.rs
+@@ -265,6 +265,13 @@
+             }
+         };
+ 
++        #[cfg(target_os = "wasi")]
++        let threads = 1;
++        #[cfg(target_os = "wasi")]
++        if low.pre.is_some() || low.search_zip {
++            anyhow::bail!("--pre and -z/--search-zip are not available in the sandbox");
++        }
++
+         Ok(HiArgs {
+             mode: low.mode,
+             patterns,

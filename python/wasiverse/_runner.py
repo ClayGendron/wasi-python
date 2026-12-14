@@ -75,7 +75,9 @@ def stats() -> dict[str, int]:
     return dict(native.native_stats())
 
 
-def _check_guest_path(where: str, value: Any, *, allow_root: bool = False) -> str:
+def _check_guest_path(
+    where: str, value: Any, *, allow_root: bool = False, reserve_stdlib: bool = True
+) -> str:
     if not isinstance(value, str):
         raise TypeError(f"{where}: guest path must be a str, not {type(value).__name__}")
     path = _check_text(f"{where}: guest path", value)
@@ -87,7 +89,7 @@ def _check_guest_path(where: str, value: Any, *, allow_root: bool = False) -> st
         raise ValueError(f"{where}: guest path '/' is reserved for root=")
     if any(part in ("", ".", "..") for part in path.split("/")[1:]):
         raise ValueError(f"{where}: invalid guest path {path!r}")
-    if path == ZIP_GUEST or path.startswith(ZIP_GUEST + "/"):
+    if reserve_stdlib and (path == ZIP_GUEST or path.startswith(ZIP_GUEST + "/")):
         raise ValueError(f"{where}: {path!r} is reserved for the runtime ({ZIP_GUEST})")
     return path
 
@@ -117,7 +119,7 @@ def _check_root(root: Any) -> str | bool | None:
     return _check_host_path("root", root)
 
 
-def _check_grants(grants: Any) -> tuple[Grant, ...]:
+def _check_grants(grants: Any, *, reserve_stdlib: bool = True) -> tuple[Grant, ...]:
     if isinstance(grants, (str, bytes, bytearray, Grant)) or not isinstance(grants, Iterable):
         raise TypeError(f"grants must be an iterable of Grant, not {type(grants).__name__}")
     out: list[Grant] = []
@@ -125,7 +127,9 @@ def _check_grants(grants: Any) -> tuple[Grant, ...]:
     for i, g in enumerate(grants):
         if not isinstance(g, Grant):
             raise TypeError(f"grants[{i}] must be a Grant, not {type(g).__name__}")
-        guest = _check_guest_path(f"grants[{i}]", g.guest, allow_root=False)
+        guest = _check_guest_path(
+            f"grants[{i}]", g.guest, allow_root=False, reserve_stdlib=reserve_stdlib
+        )
         if type(g.writable) is not bool:
             raise TypeError(f"grants[{i}]: writable must be bool")
         if guest in seen:
@@ -136,7 +140,7 @@ def _check_grants(grants: Any) -> tuple[Grant, ...]:
 
 
 def _check_mounts(
-    mounts: Any, grants: tuple[Grant, ...], root: str | bool | None
+    mounts: Any, grants: tuple[Grant, ...], root: str | bool | None, *, reserve_stdlib: bool = True
 ) -> tuple[Mount | HandleMount, ...]:
     if isinstance(mounts, (str, bytes, bytearray, Mount, HandleMount)) or not isinstance(
         mounts, Iterable
@@ -150,7 +154,9 @@ def _check_mounts(
     for i, m in enumerate(mounts):
         if not isinstance(m, (Mount, HandleMount)):
             raise TypeError(f"mounts[{i}] must be Mount or HandleMount, not {type(m).__name__}")
-        guest = _check_guest_path(f"mounts[{i}]", m.guest, allow_root=True)
+        guest = _check_guest_path(
+            f"mounts[{i}]", m.guest, allow_root=True, reserve_stdlib=reserve_stdlib
+        )
         if type(m.writable) is not bool:
             raise TypeError(f"mounts[{i}]: writable must be bool")
         if guest == "/" and root is not False:

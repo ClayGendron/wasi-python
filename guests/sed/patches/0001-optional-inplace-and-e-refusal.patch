@@ -1,0 +1,50 @@
+--- a/main.c
++++ b/main.c
+@@ -133,7 +133,7 @@
+ 	fflagstdin = 0;
+ 	inplace = NULL;
+ 
+-	while ((c = getopt(argc, argv, "EI:ae:f:i:lnru")) != -1)
++	while ((c = getopt(argc, argv, "EI:ae:f:i::lnru")) != -1)
+ 		switch (c) {
+ 		case 'r':		/* Gnu sed compat */
+ 		case 'E':
+@@ -161,7 +161,13 @@
+ 			add_compunit(CU_FILE, optarg);
+ 			break;
+ 		case 'i':
+-			inplace = optarg;
++			if (optarg != NULL) {
++				inplace = optarg;
++			} else if (optind < argc && argv[optind][0] == '\0') {
++				inplace = argv[optind++];
++			} else {
++				inplace = "";
++			}
+ 			ispan = 0;	/* don't span across input files */
+ 			break;
+ 		case 'l':
+--- a/compile.c
++++ b/compile.c
+@@ -215,8 +215,11 @@
+ 		for (fp = cmd_fmts; fp->code; fp++)
+ 			if (fp->code == *p)
+ 				break;
+-		if (!fp->code)
++		if (!fp->code) {
++			if (*p == 'e')
++				errx(1, "%lu: %s: command 'e' is not available in the sandbox", linenum, fname);
+ 			errx(1, "%lu: %s: invalid command code %c", linenum, fname, *p);
++		}
+ 		if (naddr > fp->naddr)
+ 			errx(1,
+ 				"%lu: %s: command %c expects up to %d address(es), found %d",
+@@ -701,6 +704,8 @@
+ 		case '\n':
+ 		case ';':
+ 			return (p);
++		case 'e':
++			errx(1, "%lu: %s: substitute flag 'e' is not available in the sandbox", linenum, fname);
+ 		case 'p':
+ 			s->p = 1;
+ 			break;

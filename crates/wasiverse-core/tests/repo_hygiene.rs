@@ -93,6 +93,30 @@ fn contains_archive_citation(line: &str) -> Option<&'static str> {
     None
 }
 
+fn sanitize_line_for_embedder_scan(rel: &Path, line: &str) -> String {
+    let rel_str = rel.to_string_lossy();
+    let mut cleaned = line.to_string();
+    if rel_str.starts_with("guests/sqlite3/") || rel_str.starts_with("guests/js/") {
+        // Upstream SQLite's compile-time Unix file-backend macro and struct names contain a
+        // coincidental substring collision; strip only those exact C identifiers so all other
+        // tokens on the same line remain strictly checked.
+        for token in [
+            "SQLITE_DEFAULT_UNIX_VFS",
+            "sqlite3_vfs_find",
+            "sqlite3_vfs_register",
+            "sqlite3_vfs",
+        ] {
+            cleaned = cleaned.replace(token, "");
+        }
+    } else if rel_str == "guests/perl/recipes/config.sh" {
+        // Upstream Perl Configure keys for POSIX <sys/statvfs.h> and <sys/vfs.h>.
+        for token in ["d_fstatvfs", "d_statvfs", "i_sysstatvfs", "i_sysvfs"] {
+            cleaned = cleaned.replace(token, "");
+        }
+    }
+    cleaned
+}
+
 #[test]
 fn rust_workspace_is_embedder_neutral_and_citation_free() {
     let root = repo_root();
@@ -128,10 +152,15 @@ fn rust_workspace_is_embedder_neutral_and_citation_free() {
             continue;
         };
         let rel = path.strip_prefix(&root).unwrap_or(&path);
+        let is_patch = rel.extension().and_then(|e| e.to_str()) == Some("patch");
         for (idx, line) in content.lines().enumerate() {
+            if is_patch && !(line.starts_with('+') && !line.starts_with("+++")) {
+                continue;
+            }
             let line_no = idx + 1;
+            let sanitized = sanitize_line_for_embedder_scan(rel, line);
             for name in &forbidden {
-                if has_word_part_case_insensitive(line, name) {
+                if has_word_part_case_insensitive(&sanitized, name) {
                     violations.push(format!(
                         "{}:{line_no}: forbidden embedder token '{name}'",
                         rel.display()

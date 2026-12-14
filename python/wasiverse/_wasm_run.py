@@ -21,19 +21,22 @@ from wasiverse._types import (
 )
 
 
+def _load_wasm_bytes(wasm: Any) -> bytes:
+    if isinstance(wasm, (bytes, bytearray, memoryview)):
+        return bytes(wasm)
+    return Path(os.fspath(wasm)).read_bytes()
+
+
 def _run_wasm_impl(p: Mapping[str, Any]) -> Completed:
     from wasiverse import _runner
 
-    wasm = p["wasm"]
-    wasm_bytes = (
-        bytes(wasm)
-        if isinstance(wasm, (bytes, bytearray, memoryview))
-        else Path(os.fspath(wasm)).read_bytes()
-    )
+    wasm_bytes = _load_wasm_bytes(p["wasm"])
     checked_argv = _runner._check_argv(p["argv"])
     checked_root = _runner._check_root(p["root"])
-    checked_grants = _runner._check_grants(p["grants"])
-    checked_mounts = _runner._check_mounts(p["mounts"], checked_grants, checked_root)
+    checked_grants = _runner._check_grants(p["grants"], reserve_stdlib=False)
+    checked_mounts = _runner._check_mounts(
+        p["mounts"], checked_grants, checked_root, reserve_stdlib=False
+    )
     checked_env = _runner._check_env(p["env"])
     checked_stdin = _runner._check_stdin(p["stdin"])
     host = _runner._check_sync_host(p["host"])
@@ -41,10 +44,14 @@ def _run_wasm_impl(p: Mapping[str, Any]) -> Completed:
     checked_keep = _runner._check_output_keep(p["output_keep"])
     cl = _runner._check_limits(p, _runner.defaults())
     det: DeterminismConfig | None = p["determinism"]
-    canon_nans = det.canonicalize_nans if det is not None else False
-    engine = process().run_engine(cache_dir=None, disable_cache=False, canonicalize_nans=canon_nans)
+    engine = process().run_engine(
+        cache_dir=None, disable_cache=False, canonicalize_nans=bool(det and det.canonicalize_nans)
+    )
+    allow_host_door = p["allow_host_door"]
+    if type(allow_host_door) is not bool:
+        raise TypeError(f"allow_host_door must be a bool, not {type(allow_host_door).__name__}")
     try:
-        pre = engine.prepare_arbitrary_wasm(wasm_bytes, host is not None)
+        pre = engine.prepare_arbitrary_wasm(wasm_bytes, allow_host_door or (host is not None))
     except BaseException as exc:
         raise translate_native_error(exc) from None
     fs_layout = _runner._prepare_filesystem_layout(
@@ -113,6 +120,7 @@ def run_wasm(
     env: Mapping[str, str] | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
+    allow_host_door: bool = False,
     fuel: int | None = None,
     deadline_s: float | None = _UNSET,
     memory_bytes: int | None = _UNSET,

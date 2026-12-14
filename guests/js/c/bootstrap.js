@@ -1,0 +1,1212 @@
+// Wasiverse JS/TS sandbox runtime bootstrap (QuickJS-ng 0.18.0 + OXC + SQLite 3.54.1).
+(function initWasiverseJs(G) {
+  "use strict";
+
+  // 1. Reseed Math.random() from WASI random_get at run() entry for deterministic replay.
+  (function initDeterministicRandom() {
+    const seed = G.__wasi_random_bytes(16);
+    const dv = new DataView(seed.buffer, seed.byteOffset, seed.byteLength);
+    let s0 = dv.getUint32(0, true) || 0x9e3779b9;
+    let s1 = dv.getUint32(4, true) || 0x243f6a88;
+    let s2 = dv.getUint32(8, true) || 0xb7e15162;
+    let s3 = dv.getUint32(12, true) || 0x6a09e667;
+    function rotl(x, k) {
+      return ((x << k) | (x >>> (32 - k))) >>> 0;
+    }
+    Math.random = function random() {
+      const result = Math.imul(rotl(Math.imul(s1, 5) >>> 0, 7), 9) >>> 0;
+      const t = (s1 << 9) >>> 0;
+      s2 ^= s0;
+      s3 ^= s1;
+      s1 ^= s2;
+      s0 ^= s3;
+      s2 ^= t;
+      s3 = rotl(s3, 11);
+      return result / 4294967296;
+    };
+  })();
+
+  // 2. UTF-8 TextEncoder / TextDecoder + Base64 atob / btoa
+  function utf8Encode(str) {
+    const s = String(str);
+    const out = [];
+    for (let i = 0; i < s.length; i++) {
+      let cp = s.codePointAt(i);
+      if (cp > 0xffff) i++;
+      if (cp < 0x80) {
+        out.push(cp);
+      } else if (cp < 0x800) {
+        out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+      } else if (cp < 0x10000) {
+        out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+      } else {
+        out.push(
+          0xf0 | (cp >> 18),
+          0x80 | ((cp >> 12) & 0x3f),
+          0x80 | ((cp >> 6) & 0x3f),
+          0x80 | (cp & 0x3f)
+        );
+      }
+    }
+    return new Uint8Array(out);
+  }
+
+  function utf8Decode(bytes) {
+    const u = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    let out = "";
+    let i = 0;
+    while (i < u.length) {
+      const b0 = u[i++];
+      if (b0 < 0x80) {
+        out += String.fromCharCode(b0);
+      } else if ((b0 & 0xe0) === 0xc0 && i < u.length) {
+        out += String.fromCharCode(((b0 & 0x1f) << 6) | (u[i++] & 0x3f));
+      } else if ((b0 & 0xf0) === 0xe0 && i + 1 < u.length) {
+        out += String.fromCharCode(((b0 & 0x0f) << 12) | ((u[i++] & 0x3f) << 6) | (u[i++] & 0x3f));
+      } else if ((b0 & 0xf8) === 0xf0 && i + 2 < u.length) {
+        const cp =
+          ((b0 & 0x07) << 18) |
+          ((u[i++] & 0x3f) << 12) |
+          ((u[i++] & 0x3f) << 6) |
+          (u[i++] & 0x3f);
+        out += String.fromCodePoint(cp);
+      } else {
+        out += "\ufffd";
+      }
+    }
+    return out;
+  }
+
+  class TextEncoder {
+    constructor() {
+      this.encoding = "utf-8";
+    }
+    encode(input = "") {
+      return utf8Encode(input);
+    }
+  }
+  class TextDecoder {
+    constructor(label = "utf-8") {
+      this.encoding = String(label).toLowerCase();
+    }
+    decode(input) {
+      if (!input) return "";
+      if (input instanceof ArrayBuffer) return utf8Decode(new Uint8Array(input));
+      if (ArrayBuffer.isView(input)) {
+        return utf8Decode(new Uint8Array(input.buffer, input.byteOffset, input.byteLength));
+      }
+      return utf8Decode(input);
+    }
+  }
+  G.TextEncoder = TextEncoder;
+  G.TextDecoder = TextDecoder;
+
+  const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  function bytesToBase64(u8) {
+    let out = "";
+    for (let i = 0; i < u8.length; i += 3) {
+      const a = u8[i];
+      const b = i + 1 < u8.length ? u8[i + 1] : 0;
+      const c = i + 2 < u8.length ? u8[i + 2] : 0;
+      const t = (a << 16) | (b << 8) | c;
+      out += B64_CHARS[(t >> 18) & 63];
+      out += B64_CHARS[(t >> 12) & 63];
+      out += i + 1 < u8.length ? B64_CHARS[(t >> 6) & 63] : "=";
+      out += i + 2 < u8.length ? B64_CHARS[t & 63] : "=";
+    }
+    return out;
+  }
+  function base64ToBytes(str) {
+    const clean = String(str).replace(/\s+/g, "");
+    const out = [];
+    for (let i = 0; i < clean.length; i += 4) {
+      const c0 = B64_CHARS.indexOf(clean[i]);
+      const c1 = B64_CHARS.indexOf(clean[i + 1]);
+      const c2 = clean[i + 2] === "=" ? -1 : B64_CHARS.indexOf(clean[i + 2]);
+      const c3 = clean[i + 3] === "=" ? -1 : B64_CHARS.indexOf(clean[i + 3]);
+      if (c0 < 0 || c1 < 0) throw new Error("invalid base64");
+      const t = (c0 << 18) | (c1 << 12) | ((c2 < 0 ? 0 : c2) << 6) | (c3 < 0 ? 0 : c3);
+      out.push((t >> 16) & 0xff);
+      if (c2 >= 0) out.push((t >> 8) & 0xff);
+      if (c3 >= 0) out.push(t & 0xff);
+    }
+    return new Uint8Array(out);
+  }
+  function bytesToHex(u8) {
+    let out = "";
+    for (let i = 0; i < u8.length; i++) out += u8[i].toString(16).padStart(2, "0");
+    return out;
+  }
+  function hexToBytes(str) {
+    const s = String(str);
+    const out = new Uint8Array(Math.floor(s.length / 2));
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(s.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  }
+
+  G.btoa = function btoa(s) {
+    const raw = String(s);
+    const u8 = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) u8[i] = raw.charCodeAt(i) & 0xff;
+    return bytesToBase64(u8);
+  };
+  G.atob = function atob(s) {
+    const u8 = base64ToBytes(s);
+    let out = "";
+    for (let i = 0; i < u8.length; i++) out += String.fromCharCode(u8[i]);
+    return out;
+  };
+
+  // 3. Node Buffer
+  class Buffer extends Uint8Array {
+    static isBuffer(x) {
+      return x instanceof Buffer;
+    }
+    static alloc(size, fill = 0) {
+      const b = new Buffer(size);
+      if (fill) b.fill(typeof fill === "string" ? fill.charCodeAt(0) : fill);
+      return b;
+    }
+    static allocUnsafe(size) {
+      return new Buffer(size);
+    }
+    static from(input, enc = "utf8") {
+      if (typeof input === "string") {
+        const e = String(enc).toLowerCase();
+        if (e === "base64") return new Buffer(base64ToBytes(input));
+        if (e === "hex") return new Buffer(hexToBytes(input));
+        if (e === "latin1" || e === "binary") {
+          const b = new Buffer(input.length);
+          for (let i = 0; i < input.length; i++) b[i] = input.charCodeAt(i) & 0xff;
+          return b;
+        }
+        return new Buffer(utf8Encode(input));
+      }
+      if (input instanceof ArrayBuffer) return new Buffer(new Uint8Array(input));
+      if (ArrayBuffer.isView(input)) {
+        return new Buffer(new Uint8Array(input.buffer, input.byteOffset, input.byteLength));
+      }
+      if (Array.isArray(input)) return new Buffer(input);
+      throw new TypeError("Unsupported Buffer.from input");
+    }
+    static concat(list, totalLength) {
+      const len = totalLength ?? list.reduce((a, b) => a + b.length, 0);
+      const out = new Buffer(len);
+      let off = 0;
+      for (const item of list) {
+        const u = item instanceof Uint8Array ? item : Buffer.from(item);
+        const take = Math.min(u.length, len - off);
+        out.set(u.subarray(0, take), off);
+        off += take;
+      }
+      return out;
+    }
+    static byteLength(str, enc = "utf8") {
+      return typeof str === "string" ? Buffer.from(str, enc).length : str.byteLength;
+    }
+    toString(enc = "utf8", start = 0, end = this.length) {
+      const slice = this.subarray(start, end);
+      const e = String(enc).toLowerCase();
+      if (e === "base64") return bytesToBase64(slice);
+      if (e === "hex") return bytesToHex(slice);
+      if (e === "latin1" || e === "binary") {
+        let s = "";
+        for (let i = 0; i < slice.length; i++) s += String.fromCharCode(slice[i]);
+        return s;
+      }
+      return utf8Decode(slice);
+    }
+    equals(other) {
+      if (!(other instanceof Uint8Array) || other.length !== this.length) return false;
+      for (let i = 0; i < this.length; i++) if (this[i] !== other[i]) return false;
+      return true;
+    }
+  }
+  G.Buffer = Buffer;
+
+  // 4. Deep equality & inspection helpers
+  function deepEquals(a, b, strict = true) {
+    if (Object.is(a, b)) return true;
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object") {
+      return strict ? false : a == b;
+    }
+    if (a instanceof Uint8Array && b instanceof Uint8Array) {
+      if (a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+      return true;
+    }
+    if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+    if (a instanceof RegExp && b instanceof RegExp) return a.source === b.source && a.flags === b.flags;
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    if (Array.isArray(a)) {
+      if (a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) if (!deepEquals(a[i], b[i], strict)) return false;
+      return true;
+    }
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    if (ka.length !== kb.length) return false;
+    for (const k of ka) {
+      if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+      if (!deepEquals(a[k], b[k], strict)) return false;
+    }
+    return true;
+  }
+
+  function inspectVal(v, seen = new WeakSet()) {
+    if (v === null) return "null";
+    if (v === undefined) return "undefined";
+    const t = typeof v;
+    if (t === "string") return v;
+    if (t === "bigint") return `${v}n`;
+    if (t !== "object") return String(v);
+    if (v instanceof Error) return v.stack || `${v.name}: ${v.message}`;
+    if (v instanceof Uint8Array) return `Uint8Array(${v.length}) [ ${Array.from(v.subarray(0, 16)).join(", ")} ]`;
+    if (seen.has(v)) return "[Circular]";
+    seen.add(v);
+    if (Array.isArray(v)) {
+      return `[ ${v.map((x) => (typeof x === "string" ? JSON.stringify(x) : inspectVal(x, seen))).join(", ")} ]`;
+    }
+    const entries = Object.keys(v).map(
+      (k) => `${k}: ${typeof v[k] === "string" ? JSON.stringify(v[k]) : inspectVal(v[k], seen)}`
+    );
+    return `{ ${entries.join(", ")} }`;
+  }
+
+  G.structuredClone = function structuredClone(val) {
+    if (val === null || typeof val !== "object") return val;
+    if (val instanceof Uint8Array) return new Uint8Array(val);
+    if (val instanceof Date) return new Date(val.getTime());
+    if (val instanceof RegExp) return new RegExp(val.source, val.flags);
+    if (Array.isArray(val)) return val.map((x) => structuredClone(x));
+    const out = {};
+    for (const k of Object.keys(val)) out[k] = structuredClone(val[k]);
+    return out;
+  };
+
+  // 5. Console, performance, crypto, URL, queueMicrotask, zero-Asyncify timers
+  function formatArgs(args) {
+    return args.map((a) => (typeof a === "string" ? a : inspectVal(a))).join(" ");
+  }
+  G.console = {
+    log: (...a) => G.__io_write(1, formatArgs(a) + "\n"),
+    info: (...a) => G.__io_write(1, formatArgs(a) + "\n"),
+    debug: (...a) => G.__io_write(1, formatArgs(a) + "\n"),
+    dir: (v) => G.__io_write(1, inspectVal(v) + "\n"),
+    warn: (...a) => G.__io_write(2, formatArgs(a) + "\n"),
+    error: (...a) => G.__io_write(2, formatArgs(a) + "\n"),
+  };
+
+  const t0 = Number(G.__wasi_mono_ns()) / 1e6;
+  G.performance = {
+    now: () => Number(G.__wasi_mono_ns()) / 1e6 - t0,
+    timeOrigin: G.__wasi_now_ms(),
+  };
+
+  G.crypto = {
+    getRandomValues(typedArray) {
+      const bytes = G.__wasi_random_bytes(typedArray.byteLength);
+      new Uint8Array(typedArray.buffer, typedArray.byteOffset, typedArray.byteLength).set(bytes);
+      return typedArray;
+    },
+    randomUUID() {
+      const b = G.__wasi_random_bytes(16);
+      b[6] = (b[6] & 0x0f) | 0x40;
+      b[8] = (b[8] & 0x3f) | 0x80;
+      const h = bytesToHex(b);
+      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+    },
+  };
+
+  G.queueMicrotask = (fn) => Promise.resolve().then(fn);
+
+  let nextTimerId = 1;
+  const timers = new Map();
+  G.setTimeout = function setTimeout(fn, delay = 0, ...args) {
+    const id = nextTimerId++;
+    const nowMs = Number(G.__wasi_mono_ns()) / 1e6;
+    timers.set(id, { fn, args, due: nowMs + Math.max(0, Number(delay) || 0) });
+    return id;
+  };
+  G.clearTimeout = function clearTimeout(id) {
+    timers.delete(id);
+  };
+  G.setImmediate = function setImmediate(fn, ...args) {
+    return G.setTimeout(fn, 0, ...args);
+  };
+  G.clearImmediate = G.clearTimeout;
+
+  G.__step_timers = function __step_timers() {
+    if (timers.size === 0) return false;
+    let earliestId = null;
+    let earliestDue = Infinity;
+    for (const [id, t] of timers.entries()) {
+      if (t.due < earliestDue) {
+        earliestDue = t.due;
+        earliestId = id;
+      }
+    }
+    if (earliestId === null) return false;
+    const nowMs = Number(G.__wasi_mono_ns()) / 1e6;
+    if (earliestDue > nowMs) {
+      G.__wasi_sleep_ms(earliestDue - nowMs);
+    }
+    const entry = timers.get(earliestId);
+    timers.delete(earliestId);
+    if (entry) entry.fn(...entry.args);
+    return timers.size > 0;
+  };
+
+  G.fetch = function fetch() {
+    return Promise.reject(new Error("fetch/network is not available in the sandbox"));
+  };
+
+  // URL & URLSearchParams
+  class URLSearchParams {
+    constructor(init = "") {
+      this._entries = [];
+      if (typeof init === "string") {
+        const s = init.startsWith("?") ? init.slice(1) : init;
+        if (s) {
+          for (const part of s.split("&")) {
+            const eq = part.indexOf("=");
+            const k = decodeURIComponent((eq >= 0 ? part.slice(0, eq) : part).replace(/\+/g, " "));
+            const v = eq >= 0 ? decodeURIComponent(part.slice(eq + 1).replace(/\+/g, " ")) : "";
+            this._entries.push([k, v]);
+          }
+        }
+      } else if (init && typeof init === "object") {
+        for (const [k, v] of Object.entries(init)) this._entries.push([String(k), String(v)]);
+      }
+    }
+    get(k) {
+      const f = this._entries.find((e) => e[0] === k);
+      return f ? f[1] : null;
+    }
+    getAll(k) {
+      return this._entries.filter((e) => e[0] === k).map((e) => e[1]);
+    }
+    has(k) {
+      return this._entries.some((e) => e[0] === k);
+    }
+    set(k, v) {
+      this._entries = this._entries.filter((e) => e[0] !== k);
+      this._entries.push([String(k), String(v)]);
+    }
+    append(k, v) {
+      this._entries.push([String(k), String(v)]);
+    }
+    delete(k) {
+      this._entries = this._entries.filter((e) => e[0] !== k);
+    }
+    entries() {
+      return this._entries[Symbol.iterator]();
+    }
+    [Symbol.iterator]() {
+      return this.entries();
+    }
+    toString() {
+      return this._entries
+        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+        .join("&");
+    }
+  }
+  class URL {
+    constructor(raw, base) {
+      let full = String(raw);
+      if (base && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(full)) {
+        const b = new URL(base);
+        const dir = b.pathname.replace(/\/[^/]*$/, "/");
+        full = `${b.protocol}//${b.host}${full.startsWith("/") ? full : dir + full}`;
+      }
+      const m = /^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/.exec(full);
+      if (!m) throw new TypeError(`Invalid URL: ${raw}`);
+      this.protocol = m[1];
+      this.host = m[2];
+      const colon = this.host.lastIndexOf(":");
+      this.hostname = colon >= 0 ? this.host.slice(0, colon) : this.host;
+      this.port = colon >= 0 ? this.host.slice(colon + 1) : "";
+      this.origin = `${this.protocol}//${this.host}`;
+      this.pathname = m[3] || "/";
+      this.search = m[4] || "";
+      this.hash = m[5] || "";
+      this.searchParams = new URLSearchParams(this.search);
+    }
+    get href() {
+      const qs = this.searchParams.toString();
+      const s = qs ? `?${qs}` : "";
+      return `${this.protocol}//${this.host}${this.pathname}${s}${this.hash}`;
+    }
+    toString() {
+      return this.href;
+    }
+  }
+  G.URL = URL;
+  G.URLSearchParams = URLSearchParams;
+
+  // 6. node:path
+  function normPath(p) {
+    const isAbs = p.startsWith("/");
+    const parts = p.split("/");
+    const stack = [];
+    for (const seg of parts) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") {
+        if (stack.length && stack[stack.length - 1] !== "..") stack.pop();
+        else if (!isAbs) stack.push("..");
+      } else {
+        stack.push(seg);
+      }
+    }
+    const joined = stack.join("/");
+    return isAbs ? `/${joined}` : joined || ".";
+  }
+  const nodePath = {
+    sep: "/",
+    delimiter: ":",
+    normalize: normPath,
+    isAbsolute: (p) => String(p).startsWith("/"),
+    join: (...segs) => normPath(segs.filter((s) => s !== "").join("/") || "."),
+    resolve: (...segs) => {
+      let cur = G.__proc_cwd();
+      for (const s of segs) {
+        if (!s) continue;
+        cur = s.startsWith("/") ? s : `${cur}/${s}`;
+      }
+      return normPath(cur);
+    },
+    dirname: (p) => {
+      const n = String(p).replace(/\/+$/, "");
+      const idx = n.lastIndexOf("/");
+      if (idx < 0) return ".";
+      return idx === 0 ? "/" : n.slice(0, idx);
+    },
+    basename: (p, ext) => {
+      const n = String(p).replace(/\/+$/, "");
+      const base = n.slice(n.lastIndexOf("/") + 1);
+      return ext && base.endsWith(ext) ? base.slice(0, -ext.length) : base;
+    },
+    extname: (p) => {
+      const b = nodePath.basename(p);
+      const idx = b.lastIndexOf(".");
+      return idx > 0 ? b.slice(idx) : "";
+    },
+    parse: (p) => {
+      const dir = nodePath.dirname(p);
+      const base = nodePath.basename(p);
+      const ext = nodePath.extname(base);
+      return { root: p.startsWith("/") ? "/" : "", dir, base, ext, name: base.slice(0, base.length - ext.length) };
+    },
+    format: (obj) => nodePath.join(obj.dir || obj.root || "", obj.base || `${obj.name || ""}${obj.ext || ""}`),
+    relative: (from, to) => {
+      const a = nodePath.resolve(from).split("/").filter(Boolean);
+      const b = nodePath.resolve(to).split("/").filter(Boolean);
+      let i = 0;
+      while (i < a.length && i < b.length && a[i] === b[i]) i++;
+      return [...Array(a.length - i).fill(".."), ...b.slice(i)].join("/") || ".";
+    },
+  };
+  nodePath.posix = nodePath;
+
+  // 7. node:fs
+  function makeStatObj(raw) {
+    return {
+      size: raw.size,
+      mtimeMs: raw.mtimeMs,
+      mtime: new Date(raw.mtimeMs),
+      isFile: () => Boolean(raw.isFile),
+      isDirectory: () => Boolean(raw.isDirectory),
+      isSymbolicLink: () => Boolean(raw.isSymbolicLink),
+    };
+  }
+  function mkdirRecursive(p) {
+    const abs = nodePath.normalize(p);
+    const parts = abs.split("/").filter(Boolean);
+    let cur = abs.startsWith("/") ? "" : ".";
+    for (const seg of parts) {
+      cur = `${cur}/${seg}`;
+      try {
+        G.__fs_stat(cur, false);
+      } catch {
+        G.__fs_mkdir(cur);
+      }
+    }
+  }
+  const nodeFs = {
+    readFileSync(p, opts) {
+      const bytes = Buffer.from(G.__fs_read(String(p)));
+      const enc = typeof opts === "string" ? opts : opts && opts.encoding;
+      return enc ? bytes.toString(enc) : bytes;
+    },
+    writeFileSync(p, data) {
+      G.__fs_write(String(p), typeof data === "string" ? data : Buffer.from(data), false);
+    },
+    appendFileSync(p, data) {
+      G.__fs_write(String(p), typeof data === "string" ? data : Buffer.from(data), true);
+    },
+    existsSync(p) {
+      try {
+        G.__fs_stat(String(p), false);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    statSync: (p) => makeStatObj(G.__fs_stat(String(p), false)),
+    lstatSync: (p) => makeStatObj(G.__fs_stat(String(p), true)),
+    readdirSync: (p) => G.__fs_readdir(String(p)),
+    mkdirSync(p, opts) {
+      if (opts && opts.recursive) mkdirRecursive(String(p));
+      else G.__fs_mkdir(String(p));
+    },
+    unlinkSync: (p) => G.__fs_unlink(String(p)),
+    rmdirSync: (p) => G.__fs_rmdir(String(p)),
+    renameSync: (a, b) => G.__fs_rename(String(a), String(b)),
+    copyFileSync: (a, b) => nodeFs.writeFileSync(b, nodeFs.readFileSync(a)),
+    rmSync(p, opts) {
+      const target = String(p);
+      let st;
+      try {
+        st = nodeFs.lstatSync(target);
+      } catch (e) {
+        if (opts && opts.force) return;
+        throw e;
+      }
+      if (st.isDirectory()) {
+        if (opts && opts.recursive) {
+          for (const name of nodeFs.readdirSync(target)) {
+            nodeFs.rmSync(nodePath.join(target, name), opts);
+          }
+        }
+        G.__fs_rmdir(target);
+      } else {
+        G.__fs_unlink(target);
+      }
+    },
+  };
+  nodeFs.promises = {
+    readFile: async (p, o) => nodeFs.readFileSync(p, o),
+    writeFile: async (p, d) => nodeFs.writeFileSync(p, d),
+    appendFile: async (p, d) => nodeFs.appendFileSync(p, d),
+    stat: async (p) => nodeFs.statSync(p),
+    lstat: async (p) => nodeFs.lstatSync(p),
+    readdir: async (p) => nodeFs.readdirSync(p),
+    mkdir: async (p, o) => nodeFs.mkdirSync(p, o),
+    unlink: async (p) => nodeFs.unlinkSync(p),
+    rmdir: async (p) => nodeFs.rmdirSync(p),
+    rename: async (a, b) => nodeFs.renameSync(a, b),
+    rm: async (p, o) => nodeFs.rmSync(p, o),
+  };
+
+  // 8. node:crypto, node:zlib, node:assert, node:events, node:util, node:url, node:querystring, node:os
+  function algId(name, isHmac) {
+    const n = String(name).toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (isHmac) {
+      if (n === "sha256") return 3;
+      if (n === "sha512") return 4;
+      throw new Error(`Unsupported HMAC algorithm: ${name}`);
+    }
+    if (n === "md5") return 0;
+    if (n === "sha256") return 1;
+    if (n === "sha512") return 2;
+    throw new Error(`Unsupported hash algorithm: ${name}`);
+  }
+  class Hasher {
+    constructor(alg, key = null) {
+      this._alg = algId(alg, key !== null);
+      this._key = key === null ? null : Buffer.from(key);
+      this._chunks = [];
+    }
+    update(data, enc = "utf8") {
+      this._chunks.push(typeof data === "string" ? Buffer.from(data, enc) : Buffer.from(data));
+      return this;
+    }
+    digest(enc) {
+      const joined = Buffer.concat(this._chunks);
+      const out = Buffer.from(G.__crypto_hash(this._alg, this._key, joined));
+      return enc ? out.toString(enc) : out;
+    }
+  }
+  const nodeCrypto = {
+    createHash: (alg) => new Hasher(alg, null),
+    createHmac: (alg, key) => new Hasher(alg, key),
+    randomBytes: (n) => Buffer.from(G.__wasi_random_bytes(n)),
+    randomUUID: () => G.crypto.randomUUID(),
+    getRandomValues: (a) => G.crypto.getRandomValues(a),
+    timingSafeEqual(a, b) {
+      if (a.length !== b.length) throw new RangeError("Input buffers must have the same byte length");
+      let diff = 0;
+      for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+      return diff === 0;
+    },
+  };
+
+  const nodeZlib = {
+    gzipSync: (d) => Buffer.from(G.__zlib_op(0, typeof d === "string" ? Buffer.from(d) : d)),
+    gunzipSync: (d) => Buffer.from(G.__zlib_op(1, d)),
+    deflateSync: (d) => Buffer.from(G.__zlib_op(2, typeof d === "string" ? Buffer.from(d) : d)),
+    inflateSync: (d) => Buffer.from(G.__zlib_op(3, d)),
+  };
+
+  function assertFn(cond, msg = "Assertion failed") {
+    if (!cond) throw new Error(msg);
+  }
+  assertFn.ok = assertFn;
+  assertFn.strictEqual = (a, b, m) => {
+    if (!Object.is(a, b)) throw new Error(m || `Expected ${inspectVal(a)} === ${inspectVal(b)}`);
+  };
+  assertFn.notStrictEqual = (a, b, m) => {
+    if (Object.is(a, b)) throw new Error(m || `Expected ${inspectVal(a)} !== ${inspectVal(b)}`);
+  };
+  assertFn.equal = (a, b, m) => {
+    if (a != b) throw new Error(m || `Expected ${a} == ${b}`);
+  };
+  assertFn.deepStrictEqual = (a, b, m) => {
+    if (!deepEquals(a, b, true)) throw new Error(m || `Expected ${inspectVal(a)} deepStrictEqual ${inspectVal(b)}`);
+  };
+  assertFn.deepEqual = (a, b, m) => {
+    if (!deepEquals(a, b, false)) throw new Error(m || `Expected ${inspectVal(a)} deepEqual ${inspectVal(b)}`);
+  };
+  assertFn.throws = (fn, match) => {
+    let threw = false;
+    let err;
+    try {
+      fn();
+    } catch (e) {
+      threw = true;
+      err = e;
+    }
+    if (!threw) throw new Error("Missing expected exception");
+    if (match instanceof RegExp && !match.test(String(err && err.message || err))) {
+      throw new Error(`Error '${err}' did not match ${match}`);
+    }
+  };
+  assertFn.rejects = async (p, match) => {
+    let threw = false;
+    let err;
+    try {
+      await (typeof p === "function" ? p() : p);
+    } catch (e) {
+      threw = true;
+      err = e;
+    }
+    if (!threw) throw new Error("Missing expected rejection");
+    if (match instanceof RegExp && !match.test(String(err && err.message || err))) {
+      throw new Error(`Rejection '${err}' did not match ${match}`);
+    }
+  };
+  assertFn.match = (s, re, m) => {
+    if (!re.test(String(s))) throw new Error(m || `${s} did not match ${re}`);
+  };
+  assertFn.fail = (m) => {
+    throw new Error(m || "Failed");
+  };
+  assertFn.strict = assertFn;
+
+  class EventEmitter {
+    constructor() {
+      this._events = new Map();
+    }
+    on(ev, fn) {
+      if (!this._events.has(ev)) this._events.set(ev, []);
+      this._events.get(ev).push(fn);
+      return this;
+    }
+    addListener(ev, fn) {
+      return this.on(ev, fn);
+    }
+    once(ev, fn) {
+      const wrap = (...a) => {
+        this.off(ev, wrap);
+        fn(...a);
+      };
+      return this.on(ev, wrap);
+    }
+    off(ev, fn) {
+      const list = this._events.get(ev);
+      if (list) this._events.set(ev, list.filter((x) => x !== fn));
+      return this;
+    }
+    removeListener(ev, fn) {
+      return this.off(ev, fn);
+    }
+    emit(ev, ...args) {
+      const list = this._events.get(ev);
+      if (!list || list.length === 0) return false;
+      for (const fn of list.slice()) fn(...args);
+      return true;
+    }
+    listeners(ev) {
+      return (this._events.get(ev) || []).slice();
+    }
+  }
+
+  const nodeUtil = {
+    inspect: (v) => inspectVal(v),
+    isDeepStrictEqual: (a, b) => deepEquals(a, b, true),
+    TextEncoder,
+    TextDecoder,
+    format: (fmt, ...args) => {
+      if (typeof fmt !== "string") return formatArgs([fmt, ...args]);
+      let idx = 0;
+      const s = fmt.replace(/%[sdifjoO%]/g, (tok) => {
+        if (tok === "%%") return "%";
+        if (idx >= args.length) return tok;
+        const v = args[idx++];
+        if (tok === "%j") return JSON.stringify(v);
+        if (tok === "%d" || tok === "%i") return String(parseInt(v, 10));
+        if (tok === "%f") return String(Number(v));
+        return typeof v === "string" ? v : inspectVal(v);
+      });
+      return idx < args.length ? `${s} ${formatArgs(args.slice(idx))}` : s;
+    },
+    promisify: (fn) => (...args) =>
+      new Promise((resolve, reject) => fn(...args, (err, res) => (err ? reject(err) : resolve(res)))),
+  };
+
+  const nodeUrl = {
+    URL,
+    URLSearchParams,
+    fileURLToPath: (u) => new URL(u).pathname,
+    pathToFileURL: (p) => new URL(`file://${nodePath.resolve(p)}`),
+  };
+
+  const nodeQs = {
+    parse(str) {
+      const out = {};
+      for (const [k, v] of new URLSearchParams(str).entries()) {
+        if (k in out) out[k] = Array.isArray(out[k]) ? [...out[k], v] : [out[k], v];
+        else out[k] = v;
+      }
+      return out;
+    },
+    stringify: (obj) => new URLSearchParams(obj).toString(),
+    escape: encodeURIComponent,
+    unescape: decodeURIComponent,
+  };
+
+  const nodeOs = {
+    EOL: "\n",
+    platform: () => "wasi",
+    arch: () => "wasm32",
+    endianness: () => "LE",
+    tmpdir: () => "/tmp",
+    homedir: () => G.process.env.HOME || "/",
+    cpus: () => [{ model: "wasm32-wasip1", speed: 0 }],
+  };
+
+  // 9. process global
+  const proc = {
+    argv: G.__raw_argv.slice(),
+    env: G.__proc_env(),
+    cwd: () => G.__proc_cwd(),
+    chdir: (d) => G.__proc_chdir(String(d)),
+    exit: (c = 0) => G.__proc_exit(c),
+    exitCode: 0,
+    platform: "wasi",
+    arch: "wasm32",
+    version: "v0.1.0-wasiverse",
+    versions: { wasiverse: "0.1.0", quickjs: "0.18.0" },
+    hrtime: Object.assign(() => [0, 0], { bigint: () => G.__wasi_mono_ns() }),
+    stdout: { write: (d) => (G.__io_write(1, d), true) },
+    stderr: { write: (d) => (G.__io_write(2, d), true) },
+    stdin: { readAllSync: () => Buffer.from(G.__read_stdin()) },
+  };
+  G.process = proc;
+
+  // 10. bun:sqlite, bun:test, wasiverse:host, and Bun global
+  class Database {
+    constructor(filename = ":memory:", opts) {
+      const ro = Boolean(opts && (opts === true || opts.readonly));
+      this._id = G.__sqlite_open(String(filename), ro);
+    }
+    exec(sql) {
+      G.__sqlite_exec(this._id, String(sql));
+    }
+    run(sql, ...params) {
+      const r = G.__sqlite_query(this._id, String(sql), params);
+      return { changes: r.changes, lastInsertRowid: r.lastInsertRowid };
+    }
+    query(sql) {
+      const id = this._id;
+      const q = String(sql);
+      return {
+        all: (...params) => G.__sqlite_query(id, q, params).rows,
+        get: (...params) => G.__sqlite_query(id, q, params).rows[0] ?? null,
+        run: (...params) => {
+          const r = G.__sqlite_query(id, q, params);
+          return { changes: r.changes, lastInsertRowid: r.lastInsertRowid };
+        },
+        values: (...params) => G.__sqlite_query(id, q, params).rows.map((row) => Object.values(row)),
+      };
+    }
+    prepare(sql) {
+      return this.query(sql);
+    }
+    close() {
+      G.__sqlite_close(this._id);
+    }
+  }
+  const bunSqlite = { Database, default: Database };
+
+  // bun:test
+  const registeredTests = [];
+  let suitePrefix = "";
+  function makeExpect(actual) {
+    const check = (cond, msg) => {
+      if (!cond) throw new Error(msg);
+    };
+    const matchers = (neg) => ({
+      toBe: (exp) => check(neg ? !Object.is(actual, exp) : Object.is(actual, exp), `Expected ${inspectVal(actual)} ${neg ? "not " : ""}toBe ${inspectVal(exp)}`),
+      toEqual: (exp) => check(neg ? !deepEquals(actual, exp, true) : deepEquals(actual, exp, true), `Expected ${inspectVal(actual)} ${neg ? "not " : ""}toEqual ${inspectVal(exp)}`),
+      toBeTruthy: () => check(neg ? !actual : Boolean(actual), `Expected ${inspectVal(actual)} ${neg ? "not " : ""}to be truthy`),
+      toBeFalsy: () => check(neg ? Boolean(actual) : !actual, `Expected ${inspectVal(actual)} ${neg ? "not " : ""}to be falsy`),
+      toContain: (item) => {
+        const has = typeof actual === "string" || Array.isArray(actual) ? actual.includes(item) : false;
+        check(neg ? !has : has, `Expected ${inspectVal(actual)} ${neg ? "not " : ""}to contain ${inspectVal(item)}`);
+      },
+      toHaveLength: (n) => check(neg ? actual.length !== n : actual.length === n, `Expected length ${actual.length} ${neg ? "!= " : "== "}${n}`),
+      toThrow: (re) => {
+        let threw = false;
+        let err;
+        try {
+          actual();
+        } catch (e) {
+          threw = true;
+          err = e;
+        }
+        if (neg) check(!threw, `Expected function not to throw, got ${err}`);
+        else {
+          check(threw, "Expected function to throw");
+          if (re instanceof RegExp) check(re.test(String(err && err.message || err)), `Error '${err}' did not match ${re}`);
+        }
+      },
+    });
+    const api = matchers(false);
+    api.not = matchers(true);
+    return api;
+  }
+  const beforeEachHooks = [];
+  const afterEachHooks = [];
+  const beforeAllHooks = [];
+  const afterAllHooks = [];
+  function addTest(name, fn) {
+    registeredTests.push({ name: suitePrefix ? `${suitePrefix} > ${name}` : name, fn });
+  }
+  const bunTest = {
+    describe(name, fn) {
+      const prev = suitePrefix;
+      suitePrefix = prev ? `${prev} > ${name}` : name;
+      try {
+        fn();
+      } finally {
+        suitePrefix = prev;
+      }
+    },
+    test: addTest,
+    it: addTest,
+    expect: makeExpect,
+    beforeEach: (fn) => { if (typeof fn === "function") beforeEachHooks.push(fn); },
+    afterEach: (fn) => { if (typeof fn === "function") afterEachHooks.push(fn); },
+    beforeAll: (fn) => { if (typeof fn === "function") beforeAllHooks.push(fn); },
+    afterAll: (fn) => { if (typeof fn === "function") afterAllHooks.push(fn); },
+  };
+
+  const wasiverseHost = {
+    call: (bytes) => G.__wasiverse_host_call(bytes),
+  };
+
+  function walkFiles(dir, prefix = "") {
+    const out = [];
+    for (const name of nodeFs.readdirSync(dir)) {
+      const full = nodePath.join(dir, name);
+      const rel = prefix ? `${prefix}/${name}` : name;
+      const st = nodeFs.lstatSync(full);
+      if (st.isDirectory()) out.push(...walkFiles(full, rel));
+      else out.push(rel);
+    }
+    return out;
+  }
+  class BunGlob {
+    constructor(pattern) {
+      this.pattern = String(pattern);
+    }
+    match(input) {
+      return G.__glob_match(this.pattern, String(input));
+    }
+    *scanSync(opts) {
+      const cwd = typeof opts === "string" ? opts : (opts && opts.cwd) || proc.cwd();
+      for (const rel of walkFiles(cwd)) {
+        if (this.match(rel)) yield rel;
+      }
+    }
+  }
+
+  function sandboxRefusal(name) {
+    return function refused() {
+      throw new Error(`${name} is not available in the sandbox`);
+    };
+  }
+
+  G.Bun = {
+    version: "0.1.0-wasiverse",
+    file(p) {
+      const target = String(p);
+      return {
+        name: target,
+        get size() {
+          return nodeFs.statSync(target).size;
+        },
+        exists: async () => nodeFs.existsSync(target),
+        bytes: async () => nodeFs.readFileSync(target),
+        arrayBuffer: async () => {
+          const b = nodeFs.readFileSync(target);
+          return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+        },
+        text: async () => nodeFs.readFileSync(target, "utf8"),
+        json: async () => JSON.parse(nodeFs.readFileSync(target, "utf8")),
+      };
+    },
+    write: async (p, data) => {
+      const buf = typeof data === "string" ? Buffer.from(data) : Buffer.from(data);
+      nodeFs.writeFileSync(String(p), buf);
+      return buf.length;
+    },
+    Glob: BunGlob,
+    hash(data) {
+      const raw = G.__crypto_hash(5, null, typeof data === "string" ? Buffer.from(data) : Buffer.from(data));
+      const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+      return dv.getBigUint64(0, true);
+    },
+    CryptoHasher: Hasher,
+    gzipSync: nodeZlib.gzipSync,
+    gunzipSync: nodeZlib.gunzipSync,
+    deflateSync: nodeZlib.deflateSync,
+    inflateSync: nodeZlib.inflateSync,
+    deepEquals,
+    inspect: inspectVal,
+    TOML: { parse: (s) => JSON.parse(G.__parse_toml(String(s))) },
+    YAML: { parse: (s) => JSON.parse(G.__parse_yaml(String(s))) },
+    semver: {
+      order: (a, b) => G.__semver(0, String(a), String(b)),
+      satisfies: (v, r) => G.__semver(1, String(v), String(r)) !== 0,
+    },
+    spawn: sandboxRefusal("Bun.spawn"),
+    spawnSync: sandboxRefusal("Bun.spawnSync"),
+    serve: sandboxRefusal("Bun.serve"),
+    $: sandboxRefusal("Bun.$"),
+  };
+
+  // 11. Builtin module registry, refused modules, ESM loader & CJS require()
+  const REFUSED_MODULES = new Set([
+    "child_process",
+    "net",
+    "http",
+    "https",
+    "dgram",
+    "tls",
+    "dns",
+    "worker_threads",
+    "cluster",
+  ]);
+
+  const BUILTINS = {
+    fs: nodeFs,
+    "fs/promises": nodeFs.promises,
+    path: nodePath,
+    process: proc,
+    buffer: { Buffer },
+    url: nodeUrl,
+    util: nodeUtil,
+    crypto: nodeCrypto,
+    zlib: nodeZlib,
+    assert: assertFn,
+    "assert/strict": assertFn,
+    events: { EventEmitter, default: EventEmitter },
+    querystring: nodeQs,
+    os: nodeOs,
+    "bun:sqlite": bunSqlite,
+    "bun:test": bunTest,
+    "wasiverse:host": wasiverseHost,
+  };
+  G.__wasiverse_builtins = BUILTINS;
+
+  function canonicalBuiltin(spec) {
+    if (spec.startsWith("node:")) return spec.slice(5);
+    return spec;
+  }
+
+  function resolveFilePath(baseFile, spec) {
+    const baseDir = baseFile && baseFile.startsWith("/") ? nodePath.dirname(baseFile) : proc.cwd();
+    const candidate = spec.startsWith("/") ? nodePath.normalize(spec) : nodePath.resolve(baseDir, spec);
+    const tryPaths = [
+      candidate,
+      `${candidate}.ts`,
+      `${candidate}.tsx`,
+      `${candidate}.js`,
+      `${candidate}.mjs`,
+      `${candidate}.cjs`,
+      `${candidate}.json`,
+      `${candidate}/index.ts`,
+      `${candidate}/index.js`,
+    ];
+    for (const p of tryPaths) {
+      if (nodeFs.existsSync(p) && nodeFs.statSync(p).isFile()) return p;
+    }
+    return candidate;
+  }
+
+  G.__resolve_module_specifier = function __resolve_module_specifier(baseName, name) {
+    const canon = canonicalBuiltin(name);
+    if (REFUSED_MODULES.has(canon)) return `__refused__:${name}`;
+    if (Object.prototype.hasOwnProperty.call(BUILTINS, canon)) return `__builtin__:${canon}`;
+    if (name.startsWith(".") || name.startsWith("/")) return resolveFilePath(baseName, name);
+    return name;
+  };
+
+  G.__load_module_source = function __load_module_source(modName) {
+    if (modName.startsWith("__refused__:")) {
+      const orig = modName.slice("__refused__:".length);
+      throw new Error(`${orig} is not available in the sandbox`);
+    }
+    if (modName.startsWith("__builtin__:")) {
+      const key = modName.slice("__builtin__:".length);
+      const obj = BUILTINS[key];
+      const names = Object.keys(obj).filter((k) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k) && k !== "default");
+      const exports = names.map((k) => `export const ${k} = __m[${JSON.stringify(k)}];`).join("\n");
+      return `const __m = globalThis.__wasiverse_builtins[${JSON.stringify(key)}];\n${exports}\nexport default __m;\n`;
+    }
+    const raw = nodeFs.readFileSync(modName, "utf8");
+    if (modName.endsWith(".json")) return `export default ${raw};\n`;
+    if (/\.(ts|tsx|jsx)$/.test(modName)) return G.__oxc_transpile(raw, modName);
+    return raw;
+  };
+
+  const cjsCache = new Map();
+  function makeRequire(fromFile) {
+    return function require(spec) {
+      const canon = canonicalBuiltin(spec);
+      if (REFUSED_MODULES.has(canon)) {
+        throw new Error(`${spec} is not available in the sandbox`);
+      }
+      if (Object.prototype.hasOwnProperty.call(BUILTINS, canon)) return BUILTINS[canon];
+      const resolved = resolveFilePath(fromFile, spec);
+      if (cjsCache.has(resolved)) return cjsCache.get(resolved).exports;
+      const mod = { exports: {} };
+      cjsCache.set(resolved, mod);
+      const raw = nodeFs.readFileSync(resolved, "utf8");
+      if (resolved.endsWith(".json")) {
+        mod.exports = JSON.parse(raw);
+        return mod.exports;
+      }
+      const code = /\.(ts|tsx|jsx)$/.test(resolved) ? G.__oxc_transpile(raw, resolved) : raw;
+      const fn = new Function("exports", "require", "module", "__filename", "__dirname", code);
+      fn(mod.exports, makeRequire(resolved), mod, resolved, nodePath.dirname(resolved));
+      return mod.exports;
+    };
+  }
+  G.require = makeRequire(proc.cwd() + "/index.js");
+
+  // 12. argv[0] CLI dispatch (bun / node / js / qjs) and honest --version
+  function evalSnippet(code, alias, printResult, isTs) {
+    const src = isTs ? G.__oxc_transpile(code, "eval.ts") : code;
+    const isEsm = /^\s*(import\s+[\w*{'"\s]|export\s+)/m.test(src);
+    if (isEsm) {
+      G.__eval_code(src, `${proc.cwd()}/eval.mjs`, true);
+      return 0;
+    }
+    const val = G.__eval_code(src, `${proc.cwd()}/eval.js`, false);
+    if (printResult) G.console.log(val);
+    return 0;
+  }
+
+  function runScriptFile(filePath, isTsForced) {
+    const resolved = resolveFilePath(proc.cwd() + "/index.js", filePath);
+    G.require = makeRequire(resolved);
+    const raw = nodeFs.readFileSync(resolved, "utf8");
+    const isTs = isTsForced || /\.(ts|tsx|jsx)$/.test(resolved);
+    const code = isTs ? G.__oxc_transpile(raw, resolved) : raw;
+    const useCjs = resolved.endsWith(".cjs") || (!resolved.endsWith(".mjs") && /\b(require\(|module\.exports|exports\.)/.test(code) && !/^\s*(import|export)\s/m.test(code));
+    if (useCjs) {
+      const mod = { exports: {} };
+      const fn = new Function("exports", "require", "module", "__filename", "__dirname", code);
+      fn(mod.exports, makeRequire(resolved), mod, resolved, nodePath.dirname(resolved));
+      return Promise.resolve();
+    }
+    return Promise.resolve(G.__eval_code(code, resolved, true));
+  }
+
+  async function executeBunTests(targets) {
+    let files = [];
+    if (targets.length === 0) {
+      for (const rel of walkFiles(proc.cwd())) {
+        if (/\.(test|spec)\.(ts|tsx|js|jsx|mjs)$/.test(rel)) files.push(nodePath.resolve(proc.cwd(), rel));
+      }
+    } else {
+      for (const t of targets) files.push(resolveFilePath(proc.cwd() + "/index.js", t));
+    }
+    for (const f of files) {
+      await runScriptFile(f, true);
+    }
+    let passed = 0;
+    let failed = 0;
+    for (const h of beforeAllHooks) await h();
+    for (const tc of registeredTests) {
+      try {
+        for (const h of beforeEachHooks) await h();
+        await tc.fn();
+        for (const h of afterEachHooks) await h();
+        passed++;
+        G.console.log(`(pass) ${tc.name}`);
+      } catch (err) {
+        failed++;
+        G.console.error(`(fail) ${tc.name}: ${err && err.message || err}`);
+      }
+    }
+    for (const h of afterAllHooks) await h();
+    G.console.log(`${passed} pass, ${failed} fail`);
+    if (failed > 0) proc.exitCode = 1;
+  }
+
+  G.__wasiverse_main = function __wasiverse_main() {
+    const argv = proc.argv;
+    const raw0 = argv[0] || "js";
+    const base0 = nodePath.basename(raw0).replace(/\.wasm$/, "");
+    const alias = ["bun", "node", "js", "qjs"].includes(base0) ? base0 : "js";
+    const args = argv.slice(1);
+
+    if (args.length > 0 && (args[0] === "--version" || args[0] === "-v")) {
+      G.console.log(`wasiverse-js 0.1.0 (QuickJS-ng 0.18.0 + OXC; sandboxed ${alias} compatibility)`);
+      return 0;
+    }
+    if (args.length === 0) {
+      const stdinText = Buffer.from(G.__read_stdin()).toString("utf8");
+      if (!stdinText.trim()) return 0;
+      return evalSnippet(stdinText, alias, false, alias === "bun");
+    }
+
+    let idx = 0;
+    if (alias === "bun" && args[0] === "run") idx = 1;
+    if (alias === "bun" && args[0] === "test") {
+      executeBunTests(args.slice(1));
+      return 0;
+    }
+
+    const flag = args[idx];
+    if (flag === "--version" || flag === "-v") {
+      G.console.log(`wasiverse-js 0.1.0 (QuickJS-ng 0.18.0 + OXC; sandboxed ${alias} compatibility)`);
+      return 0;
+    }
+    if (flag === "-e" || flag === "--eval") {
+      return evalSnippet(args[idx + 1] || "", alias, false, alias === "bun");
+    }
+    if (flag === "-p" || flag === "--print") {
+      return evalSnippet(args[idx + 1] || "", alias, true, alias === "bun");
+    }
+    if (flag) {
+      runScriptFile(flag, alias === "bun");
+      return 0;
+    }
+    return 0;
+  };
+})(globalThis);

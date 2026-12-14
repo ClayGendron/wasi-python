@@ -172,7 +172,8 @@ jobs:
           key: wasiverse-py-layers-${{ matrix.arch }}-${{ hashFiles('downloads/SHA256SUMS', 'scripts/steps/*.sh', 'guests/python/build_layered.sh') }}
           restore-keys: |
             wasiverse-py-layers-${{ matrix.arch }}-
-      - name: Verify pinned downloads, build selected guests, and stage flat digests
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - name: Verify pinned downloads, build selected guests, verify inside wasiverse, and stage flat digests
         shell: bash
         env:
           BUILD_GUESTS: ${{ needs.plan-lane.outputs.build_guests }}
@@ -182,14 +183,17 @@ jobs:
           set -euo pipefail
           mkdir -p build/release-guests
           if [ "$BUILD_GUESTS" = "true" ]; then
+            uv sync --group dev
+            rustup target add wasm32-wasip1
+            cargo build --release -p wasiverse-core --example guest_tool
             if [ -x guests/download.sh ]; then
               guests/download.sh
             fi
             if [ -f guests/check_licenses.py ]; then
-              python3 -I guests/check_licenses.py
+              uv run --no-sync python guests/check_licenses.py --require-downloads
             fi
             if [ -f guests/verify_patches.py ]; then
-              python3 -I guests/verify_patches.py
+              uv run --no-sync python guests/verify_patches.py
             fi
             if [ -n "$TARGET_GUEST" ]; then
               [ -x "guests/${TARGET_GUEST}/build.sh" ] || { echo "ERROR: missing build script for guest '$TARGET_GUEST'" >&2; exit 1; }
@@ -200,22 +204,31 @@ jobs:
                 "$b"
               done
             fi
+            if [ -f guests/verify_all.py ]; then
+              uvx maturin build --release -m crates/wasiverse-py/Cargo.toml -o build/wheels
+              uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
+              if [ -n "$TARGET_GUEST" ]; then
+                uv run --no-sync python guests/verify_all.py "$TARGET_GUEST"
+              else
+                uv run --no-sync python guests/verify_all.py
+              fi
+            fi
           fi
           if [ "$BUILD_PYTHON" = "true" ]; then
             guests/python/build_layered.sh --list-steps > build/release-guests/python-steps.txt
             guests/python/build_layered.sh --dry-run > build/release-guests/python-dry-run.txt
           fi
-          # Copy produced guest .wasm binaries into a flat uniquely-named directory.
+          # Copy produced guest artifacts (.wasm, .wasm.zst, -notices.zip, perl-lib.zip) into a flat uniquely-named directory.
           if [ -d build/guests ]; then
-            while IFS= read -r wasm; do
-              [ -f "$wasm" ] || continue
-              base="$(basename "$wasm")"
+            while IFS= read -r art; do
+              [ -f "$art" ] || continue
+              base="$(basename "$art")"
               if [ -e "build/release-guests/$base" ]; then
                 echo "ERROR: duplicate guest artifact filename '$base'" >&2
                 exit 1
               fi
-              cp "$wasm" "build/release-guests/$base"
-            done < <(find build/guests -maxdepth 3 -type f -name '*.wasm' | LC_ALL=C sort)
+              cp "$art" "build/release-guests/$base"
+            done < <(find build/guests -maxdepth 1 -type f \( -name '*.wasm' -o -name '*.wasm.zst' -o -name '*-notices.zip' -o -name 'perl-lib.zip' \) | LC_ALL=C sort)
           fi
           (
             cd build/release-guests

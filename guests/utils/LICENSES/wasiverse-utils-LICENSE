@@ -1,0 +1,5 @@
+wasiverse-utils is licensed under the Apache License, Version 2.0.
+Transitive crate dependencies (imara-diff, md-5, sha2, unicode-width, and their
+dependencies) are audited under permissive MIT / Apache-2.0 licences.
+Full Apache-2.0 and MIT texts are bundled in runtime/ alongside wasi-libc and
+Rust standard library notices.

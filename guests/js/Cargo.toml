@@ -1,0 +1,33 @@
+[workspace]
+
+[package]
+name = "wasiverse-js-native"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Rust OXC transpiler, zlib, crypto, TOML, YAML, glob, and semver staticlib for guests/js."
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+hmac = "0.12"
+md-5 = "0.10"
+oxc_allocator = "0.162"
+oxc_codegen = "0.162"
+oxc_parser = "0.162"
+oxc_semantic = "0.162"
+oxc_span = "0.162"
+oxc_transformer = "0.162"
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.8"
+yaml-rust2 = "0.10"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

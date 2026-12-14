@@ -69,14 +69,17 @@ jobs:
       - name: Python lint and format checks
         run: |
           set -euo pipefail
-          uv run ruff check release/ci_classifier.py python/ tests_wasiverse/
-          uv run ruff format --check release/ci_classifier.py python/ tests_wasiverse/
+          uv run ruff check release/ci_classifier.py python/ tests_wasiverse/ guests/
+          uv run ruff format --check release/ci_classifier.py python/ tests_wasiverse/ guests/
           uv run pytest tests/lint -q
           uv run pytest tests_wasiverse/test_ci_classifier.py -q
       - name: Rust formatting and repository hygiene
         run: |
           set -euo pipefail
           cargo fmt --all -- --check
+          cargo fmt --manifest-path crates/wasiverse-node/Cargo.toml -- --check
+          cargo fmt --manifest-path guests/utils/Cargo.toml -- --check
+          cargo fmt --manifest-path guests/js/Cargo.toml -- --check
           cargo test -p wasiverse-core --test repo_hygiene
 
   rust-core:
@@ -254,19 +257,22 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Verify 28-step Python layer script and guest metadata
+      - name: Verify 28-step Python layer script, guest clippy, licences, and patches
         shell: bash
         run: |
           set -euo pipefail
-          bash -n guests/python/build_layered.sh
+          bash -n guests/download.sh guests/python/build_layered.sh guests/*/build.sh
           count="$(guests/python/build_layered.sh --list-steps | wc -l)"
           [ "$count" -eq 28 ] || { echo "expected 28 layered steps, got $count" >&2; exit 1; }
           guests/python/build_layered.sh --dry-run > /dev/null
+          rustup target add wasm32-wasip1
+          cargo clippy --manifest-path guests/utils/Cargo.toml --target wasm32-wasip1 --locked -- -D warnings
+          cargo clippy --manifest-path guests/js/Cargo.toml --target wasm32-wasip1 --locked -- -D warnings
           if [ -f guests/check_licenses.py ]; then
-            python3 -I guests/check_licenses.py
+            python3 -I guests/check_licenses.py --static-only
           fi
           if [ -f guests/verify_patches.py ]; then
-            python3 -I guests/verify_patches.py
+            python3 -I guests/verify_patches.py --drafts-only
           fi
 
   ci-summary:

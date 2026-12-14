@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Reproducibly build rg.wasm (ripgrep 16.0.0) for wasm32-wasip1.
+set -euo pipefail
+
+export SOURCE_DATE_EPOCH=1767225600
+export LC_ALL=C
+export TZ=UTC
+export CARGO_INCREMENTAL=0
+export CARGO_BUILD_JOBS=2
+
+REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+TARBALL="$REPO_ROOT/downloads/ripgrep-16.0.0.tar.gz"
+PATCHES="$REPO_ROOT/guests/rg/patches"
+OUT_DIR="$REPO_ROOT/build/guests"
+mkdir -p "$OUT_DIR"
+
+build_one() {
+  local workdir="$1"
+  rm -rf "$workdir"
+  mkdir -p "$workdir/src" "$workdir/target"
+  tar -C "$workdir/src" --strip-components=1 -xzf "$TARBALL"
+  (
+    cd "$workdir/src"
+    for p in "$PATCHES"/*.patch; do
+      [ -f "$p" ] || continue
+      patch --batch --forward -p1 --fuzz=0 -i "$p" >/dev/null
+    done
+    # Verify transitive crate licences against the permissive allowlist.
+    uv run --no-sync python -c "
+import sys
+from pathlib import Path
+sys.path.insert(0, '$REPO_ROOT/guests')
+import check_licenses
+errs = check_licenses.check_rust_manifest(Path('$workdir/src/Cargo.toml'))
+if errs:
+    raise SystemExit('\n'.join(errs))
+"
+    CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+      CARGO_PROFILE_RELEASE_LTO=fat \
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+      CARGO_PROFILE_RELEASE_PANIC=abort \
+      CARGO_PROFILE_RELEASE_STRIP=symbols \
+      RUSTFLAGS="--remap-path-prefix=$workdir/src=/rg-src --remap-path-prefix=$HOME=/home/build" \
+      CARGO_TARGET_DIR="$workdir/target" \
+      cargo build --target wasm32-wasip1 --release --locked --bin rg
+  )
+}
+
+build_one "$OUT_DIR/rg-a"
+build_one "$OUT_DIR/rg-b"
+cmp "$OUT_DIR/rg-a/target/wasm32-wasip1/release/rg.wasm" \
+    "$OUT_DIR/rg-b/target/wasm32-wasip1/release/rg.wasm" || {
+  echo "REPRODUCIBILITY FAILURE: rg-a != rg-b" >&2
+  exit 1
+}
+cp "$OUT_DIR/rg-a/target/wasm32-wasip1/release/rg.wasm" "$OUT_DIR/rg.wasm"
+uv run --no-sync python "$REPO_ROOT/guests/common/pack_notices.py" rg "$OUT_DIR/rg-notices.zip" --rust --cargo-manifest "$OUT_DIR/rg-a/src/Cargo.toml"
+rm -rf "$OUT_DIR/rg-a" "$OUT_DIR/rg-b"
+
+"$REPO_ROOT/target/release/examples/guest_tool" inspect "$OUT_DIR/rg.wasm" false
+"$REPO_ROOT/target/release/examples/guest_tool" zstd19 "$OUT_DIR/rg.wasm" "$OUT_DIR/rg.wasm.zst"
+echo "rg: reproducible build, licences, validate_imports(false), zstd-19, and notices OK."
