@@ -370,7 +370,10 @@ impl WasiState {
             let (rights_base, rights_inheriting) = if mount.writable {
                 (rights::DIR_RW, rights::ALL)
             } else {
-                (rights::DIR_RO, rights::ALL & !rights::WRITE_MASK)
+                // Keep rights::ALL in rights_inheriting so libc openat() preserves FD_WRITE
+                // when the guest requests O_WRONLY/O_RDWR/r+, allowing path_open to refuse
+                // with EPERM instead of silently downgrading to a read-only open.
+                (rights::DIR_RO, rights::ALL)
             };
             fds.insert(
                 next_fd,

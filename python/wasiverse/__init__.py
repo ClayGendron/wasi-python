@@ -7,6 +7,7 @@ Importing this package loads no native WebAssembly engine until execution (`run`
 from __future__ import annotations
 
 from wasiverse._artifacts import artifact_dir, artifacts
+from wasiverse._download import download
 from wasiverse._packages import Package, packages
 from wasiverse._runner import defaults, run, run_async, run_wasm, set_defaults, stats
 from wasiverse._session import Session
@@ -69,6 +70,7 @@ __all__ = [
     "artifact_dir",
     "artifacts",
     "defaults",
+    "download",
     "make_package_snapshot",
     "make_snapshot",
     "packages",

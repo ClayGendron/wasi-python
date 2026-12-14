@@ -669,37 +669,54 @@ fn unattested_manifest_rejects_default_cache_aliases_and_missing_sidecar_fails_v
     let server = LoopbackServer::start(routes);
 
     let tmp = TempDir::new().unwrap();
-    let fake_home = tmp.path().join("home");
-    let default_cache = fake_home.join(".cache").join("wasiverse");
+    #[cfg(unix)]
+    let (fake_base, default_cache, dotdot_alias, rel_arg) = {
+        let fake_home = tmp.path().join("home");
+        let default_cache = fake_home.join(".cache").join("wasiverse");
+        let dotdot_alias = fake_home
+            .join(".cache")
+            .join("..")
+            .join(".cache")
+            .join("wasiverse");
+        (fake_home, default_cache, dotdot_alias, ".cache/wasiverse")
+    };
+    #[cfg(windows)]
+    let (fake_base, default_cache, dotdot_alias, rel_arg) = {
+        let fake_local = tmp.path().join("localappdata");
+        let default_cache = fake_local.join("wasiverse").join("cache");
+        let dotdot_alias = fake_local
+            .join("wasiverse")
+            .join("..")
+            .join("wasiverse")
+            .join("cache");
+        (fake_local, default_cache, dotdot_alias, r"wasiverse\cache")
+    };
     std::fs::create_dir_all(&default_cache).unwrap();
-    let dotdot_alias = fake_home
-        .join(".cache")
-        .join("..")
-        .join(".cache")
-        .join("wasiverse");
     let env_other = tmp.path().join("other-cache");
     std::fs::create_dir_all(&env_other).unwrap();
     let store_dir = tmp.path().join("store");
 
     let run_alias = |cache_arg: &str, cwd: Option<&Path>, extra_env: Option<(&str, &Path)>| {
         let mut cmd = Command::new(cli_bin());
-        cmd.env("HOME", &fake_home)
-            .env("XDG_CACHE_HOME", fake_home.join(".cache"))
-            .env_remove("WASIVERSE_CACHE")
-            .args([
-                "download",
-                "--programs",
-                "demo",
-                "--manifest",
-                fixture.manifest_path.to_str().unwrap(),
-                "--base-url",
-                &server.base_url,
-                "--dir",
-                store_dir.to_str().unwrap(),
-                "--cache-dir",
-                cache_arg,
-                "--allow-unattested-test-manifest",
-            ]);
+        #[cfg(unix)]
+        cmd.env("HOME", &fake_base)
+            .env("XDG_CACHE_HOME", fake_base.join(".cache"));
+        #[cfg(windows)]
+        cmd.env("LOCALAPPDATA", &fake_base);
+        cmd.env_remove("WASIVERSE_CACHE").args([
+            "download",
+            "--programs",
+            "demo",
+            "--manifest",
+            fixture.manifest_path.to_str().unwrap(),
+            "--base-url",
+            &server.base_url,
+            "--dir",
+            store_dir.to_str().unwrap(),
+            "--cache-dir",
+            cache_arg,
+            "--allow-unattested-test-manifest",
+        ]);
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
         }
@@ -713,11 +730,11 @@ fn unattested_manifest_rejects_default_cache_aliases_and_missing_sidecar_fails_v
     let r1 = run_alias(dotdot_alias.to_str().unwrap(), None, None);
     assert_eq!(r1.status.code(), Some(2), "dotdot alias must be refused");
 
-    // 2. Relative path from $HOME resolving to default user cache must be refused.
-    let r2 = run_alias(".cache/wasiverse", Some(&fake_home), None);
+    // 2. Relative path resolving to default user cache must be refused.
+    let r2 = run_alias(rel_arg, Some(&fake_base), None);
     assert_eq!(r2.status.code(), Some(2), "relative alias must be refused");
 
-    // 3. $WASIVERSE_CACHE set elsewhere must still protect $HOME/.cache/wasiverse.
+    // 3. $WASIVERSE_CACHE set elsewhere must still protect default user cache.
     let r3 = run_alias(
         default_cache.to_str().unwrap(),
         None,

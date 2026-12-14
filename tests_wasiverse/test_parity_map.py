@@ -1,14 +1,20 @@
-"""Parity map coverage, public API surface lock, and structural/zero-clock hygiene tests."""
+"""Parity map coverage, full public API signature lock, and structural/zero-clock hygiene tests."""
 
 from __future__ import annotations
 
 import ast
+import dataclasses
+import enum
+import inspect
 import json
+import re
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import wasiverse
 import wasiverse.tools as wv_tools
+from wasiverse._types import _UNSET
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TESTS_DIR = Path(__file__).resolve().parent
@@ -21,6 +27,21 @@ def _accepted_checks() -> dict[str, object]:
     checks = data["checks"]
     assert isinstance(checks, dict)
     return checks
+
+
+def _count_executable_tests(path: Path) -> int:
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".py":
+        tree = ast.parse(text, filename=str(path))
+        return sum(
+            1
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name.startswith("test_")
+        )
+    if path.suffix == ".rs":
+        return len(re.findall(r"#\[(?:tokio::)?test\b", text))
+    return 0
 
 
 def test_parity_map_covers_every_accepted_check_with_closed_categories() -> None:
@@ -43,7 +64,11 @@ def test_parity_map_covers_every_accepted_check_with_closed_categories() -> None
             targets = entry.get("targets", [])
             assert targets, f"ported mapping {entry['prefix']} must name target test file(s)"
             for rel in targets:
-                assert (REPO_ROOT / rel).is_file(), f"missing ported target file {rel}"
+                target_path = REPO_ROOT / rel
+                assert target_path.is_file(), f"missing ported target file {rel}"
+                assert _count_executable_tests(target_path) > 0, (
+                    f"ported target {rel} contains no executable tests"
+                )
 
     checks = _accepted_checks()
     assert len(checks) >= 2400
@@ -56,64 +81,97 @@ def test_parity_map_covers_every_accepted_check_with_closed_categories() -> None
     assert not unmapped, f"unmapped or ambiguously mapped checks: {unmapped[:10]}"
 
 
-def test_public_api_matches_snapshot() -> None:
-    text = (TESTS_DIR / "public_api.txt").read_text(encoding="utf-8")
-    lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
+def _format_default(val: Any) -> str:
+    if val is _UNSET:
+        return "<unset>"
+    if val is inspect.Parameter.empty:
+        return ""
+    return repr(val)
 
-    section = ""
-    exports: list[str] = []
-    defaults_map: dict[str, str] = {}
-    stats_keys: list[str] = []
-    errno_map: dict[str, int] = {}
-    tool_symbols: list[str] = []
 
-    for ln in lines:
-        if ln in (
-            "exports:",
-            "defaults:",
-            "stats_keys:",
-            "errno_members:",
-            "module wasiverse.tools",
-        ):
-            section = ln
+def _format_signature(obj: Any) -> str:
+    sig = inspect.signature(obj)
+    parts: list[str] = []
+    for p in sig.parameters.values():
+        if p.name == "self":
             continue
-        if ln.startswith("module wasiverse") or ln.startswith("command "):
-            section = ""
-            continue
-        if not ln.startswith("  "):
-            continue
-        item = ln.strip()
-        if section == "exports:":
-            exports.append(item)
-        elif section == "defaults:":
-            k, _, v = item.partition(" = ")
-            defaults_map[k] = v
-        elif section == "stats_keys:":
-            stats_keys.append(item)
-        elif section == "errno_members:":
-            k, _, v = item.partition(" = ")
-            errno_map[k] = int(v)
-        elif section == "module wasiverse.tools":
-            tool_symbols.append(item.split(" = ")[0])
+        tok = p.name
+        if p.kind == inspect.Parameter.VAR_POSITIONAL:
+            tok = "*" + tok
+        elif p.kind == inspect.Parameter.VAR_KEYWORD:
+            tok = "**" + tok
+        elif p.kind == inspect.Parameter.KEYWORD_ONLY:
+            tok = f"kw:{tok}"
+        if p.default is not inspect.Parameter.empty:
+            tok = f"{tok}={_format_default(p.default)}"
+        parts.append(tok)
+    return "(" + ", ".join(parts) + ")"
 
-    assert sorted(wasiverse.__all__) == sorted(exports)
-    for name in exports:
-        assert hasattr(wasiverse, name), f"wasiverse missing export {name}"
 
+def _render_symbol_lines(name: str, obj: Any) -> list[str]:
+    if dataclasses.is_dataclass(obj) and isinstance(obj, type):
+        frozen = "frozen" if obj.__dataclass_params__.frozen else "mutable"
+        fields = [f.name for f in dataclasses.fields(obj) if not f.name.startswith("_")]
+        return [f"  dataclass {name} ({frozen}): {', '.join(fields)}"]
+    if isinstance(obj, type) and issubclass(obj, enum.Enum):
+        members = ", ".join(f"{m.name}={int(m.value)}" for m in obj)
+        return [f"  enum {name}({obj.__mro__[1].__name__}): {members}"]
+    if isinstance(obj, type) and issubclass(obj, BaseException):
+        return [f"  exception {name}({obj.__mro__[1].__name__})"]
+    if isinstance(obj, type):
+        lines = [f"  class {name}"]
+        if not getattr(obj, "_is_protocol", False):
+            lines.append(f"    __init__{_format_signature(obj.__init__)}")
+        for mname in sorted(vars(obj)):
+            if mname.startswith("_"):
+                continue
+            member = getattr(obj, mname)
+            if callable(member):
+                lines.append(f"    def {mname}{_format_signature(member)}")
+        return lines
+    if callable(obj):
+        kind = "async def" if inspect.iscoroutinefunction(obj) else "def"
+        return [f"  {kind} {name}{_format_signature(obj)}"]
+    return [f"  const {name} = {obj!r}"]
+
+
+def render_public_api_snapshot() -> str:
+    """Render the exact locked public surface of `wasiverse` and `wasiverse.tools`."""
+    lines: list[str] = ["module wasiverse", "exports:"]
+    for name in sorted(wasiverse.__all__):
+        lines.extend(_render_symbol_lines(name, getattr(wasiverse, name)))
+
+    lines.append("defaults:")
     d = wasiverse.defaults()
-    for field_name, raw_val in defaults_map.items():
-        actual = getattr(d, field_name)
-        assert str(actual) == raw_val, f"Defaults.{field_name}: got {actual!r}, want {raw_val!r}"
+    for field in sorted(dataclasses.fields(d), key=lambda f: f.name):
+        if field.name == "async_workers":
+            continue
+        lines.append(f"  {field.name} = {getattr(d, field.name)}")
 
-    actual_errno = {m.name: int(m.value) for m in wasiverse.Errno}
-    assert actual_errno == errno_map
+    lines.append("stats_keys:")
+    for k in sorted(wasiverse.stats().keys()):
+        lines.append(f"  {k}")
 
-    assert wv_tools.PROTOCOL == 1
-    for sym in tool_symbols:
-        assert hasattr(wv_tools, sym), f"wasiverse.tools missing {sym}"
+    lines.append("module wasiverse.tools")
+    for name in sorted(wv_tools.__all__):
+        lines.extend(_render_symbol_lines(name, getattr(wv_tools, name)))
 
-    actual_stats = wasiverse.stats()
-    assert sorted(actual_stats.keys()) == sorted(stats_keys)
+    lines.extend(
+        [
+            "command wasiverse-py = wasiverse.cli:main",
+            "  subcommands: run packages download",
+            "  exit_codes: 0 1 2 130",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def test_public_api_matches_snapshot() -> None:
+    expected = (TESTS_DIR / "public_api.txt").read_text(encoding="utf-8")
+    actual = render_public_api_snapshot()
+    assert actual == expected, (
+        "public API surface or callable signatures drifted from tests_wasiverse/public_api.txt"
+    )
 
 
 def test_python_package_structure_and_zero_wall_clock_test_rules() -> None:

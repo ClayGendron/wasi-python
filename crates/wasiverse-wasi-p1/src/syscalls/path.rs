@@ -764,7 +764,7 @@ async fn handle_path_rename<T: WasiHostAccess>(
     new_len: u32,
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
-    let (old_ctx, old_res, new_ctx, new_res) = match resolve_pair_same_mount(
+    let (old_ctx, old_res, new_ctx, new_res) = match resolve_pair_paths(
         caller, mem, old_fd, old_ptr, old_len, new_fd, new_ptr, new_len,
     ) {
         Ok(quad) => quad,
@@ -778,6 +778,18 @@ async fn handle_path_rename<T: WasiHostAccess>(
             vec![old_res.guest_abs, new_res.guest_abs],
         );
         return Ok(e.as_i32());
+    }
+    if !new_ctx.writable {
+        let e = record_mount_rofs(
+            caller.data_mut().wasi_mut(),
+            new_ctx.mount_idx,
+            "rename",
+            vec![old_res.guest_abs, new_res.guest_abs],
+        );
+        return Ok(e.as_i32());
+    }
+    if old_ctx.mount_idx != new_ctx.mount_idx {
+        return Ok(Errno::Xdev.as_i32());
     }
     if (old_ctx.rights_base & rights::PATH_RENAME_SOURCE) == 0
         || (new_ctx.rights_base & rights::PATH_RENAME_TARGET) == 0
@@ -817,7 +829,7 @@ async fn handle_path_rename<T: WasiHostAccess>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn resolve_pair_same_mount<T: WasiHostAccess>(
+fn resolve_pair_paths<T: WasiHostAccess>(
     caller: &Caller<'_, T>,
     mem: Memory,
     old_fd: u32,
@@ -831,9 +843,6 @@ fn resolve_pair_same_mount<T: WasiHostAccess>(
     let raw_new = read_raw_path(caller, mem, new_ptr, new_len)?;
     let old_ctx = dir_context(caller.data().wasi(), old_fd)?;
     let new_ctx = dir_context(caller.data().wasi(), new_fd)?;
-    if old_ctx.mount_idx != new_ctx.mount_idx {
-        return Err(Errno::Xdev);
-    }
     let old_res = resolve_guest_path(
         &old_ctx.mount_guest_path,
         &old_ctx.dir_rel,
@@ -1052,7 +1061,7 @@ async fn handle_path_link<T: WasiHostAccess>(
     new_len: u32,
 ) -> WasmtimeResult<i32> {
     let mem = get_memory(caller)?;
-    let (old_ctx, old_res, new_ctx, new_res) = match resolve_pair_same_mount(
+    let (old_ctx, old_res, new_ctx, new_res) = match resolve_pair_paths(
         caller, mem, old_fd, old_ptr, old_len, new_fd, new_ptr, new_len,
     ) {
         Ok(quad) => quad,
@@ -1066,6 +1075,18 @@ async fn handle_path_link<T: WasiHostAccess>(
             vec![old_res.guest_abs, new_res.guest_abs],
         );
         return Ok(e.as_i32());
+    }
+    if !new_ctx.writable {
+        let e = record_mount_rofs(
+            caller.data_mut().wasi_mut(),
+            new_ctx.mount_idx,
+            "link",
+            vec![old_res.guest_abs, new_res.guest_abs],
+        );
+        return Ok(e.as_i32());
+    }
+    if old_ctx.mount_idx != new_ctx.mount_idx {
+        return Ok(Errno::Xdev.as_i32());
     }
     if (old_ctx.rights_base & rights::PATH_LINK_SOURCE) == 0
         || (new_ctx.rights_base & rights::PATH_LINK_TARGET) == 0

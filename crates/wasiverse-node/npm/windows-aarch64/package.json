@@ -1,0 +1,24 @@
+{
+  "name": "@wasiverse/native-windows-aarch64",
+  "version": "0.1.0",
+  "description": "Prebuilt native wasiverse addon for Windows aarch64",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ClayGendron/wasi-python.git",
+    "directory": "crates/wasiverse-node/npm/windows-aarch64"
+  },
+  "main": "wasiverse.node",
+  "files": [
+    "wasiverse.node"
+  ],
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

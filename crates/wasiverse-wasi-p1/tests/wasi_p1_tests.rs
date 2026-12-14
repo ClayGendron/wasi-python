@@ -1896,7 +1896,8 @@ fn overlapping_iovecs_capped_invalid_fd_rejected_and_excess_iovecs_refused() {
     assert_eq!(read_u32_le(&mem, 20), 0);
     assert_eq!(read_u32_le(&mem, 124) as usize, PREAD_CHUNK_BYTES);
     assert_eq!(read_u64_le(&mem, 256 + 32), PREAD_CHUNK_BYTES as u64);
-    assert_eq!(read_u32_le(&mem, 24), Errno::Perm.as_u16() as u32);
+    // Writing through a descriptor opened without FD_WRITE returns EBADF before copying iovecs.
+    assert_eq!(read_u32_le(&mem, 24), Errno::Badf.as_u16() as u32);
 }
 
 #[test]

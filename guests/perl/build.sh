@@ -73,6 +73,7 @@ build_one() {
 
   # Unpack Perl 5.42.3 and XS CPAN distributions
   tar -C "$src" --strip-components=1 -xf "$PERL_TARBALL"
+  python3 -I "$REPO_ROOT/guests/verify_patches.py" --tree perl "$src"
   while read -r tball folder; do
     [ -z "${tball:-}" ] && continue
     case "$tball" in \#*) continue ;; esac

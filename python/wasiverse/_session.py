@@ -503,7 +503,7 @@ class Session:
             outcome: str | None = "skipped"
             try:
                 native.close(self._sync_fs_callback)
-                outcome = native.shutdown_outcome() or "clean"
+                outcome = native.shutdown_outcome() or "finished"
             except Exception:
                 outcome = "skipped"
             with self._lock:
@@ -694,6 +694,23 @@ class Session:
         output_keep: Literal["head", "tail"] = "head",
     ) -> Completed:
         """Execute one turn synchronously in this persistent session."""
+        if cancel is not None and cancel.is_set():
+            _check_text("code", code)
+            _runner._check_stdin(stdin)
+            _runner._check_on_output(on_output, asynchronous=False)
+            _runner._check_output_keep(output_keep)
+            self._resolve_turn_limits(fuel, deadline_s, output_bytes)
+            native = self._claim_turn_slot()
+            self._release_turn_slot(native, native.ended(), native.shutdown_outcome())
+            self._turn_done.set()
+            return Completed(
+                exit_code=None,
+                stdout=b"",
+                stderr=b"",
+                trapped="cancelled",
+                fuel_used=None,
+                image_sha256=self._parent_sha,
+            )
         ctx = self._begin_turn(
             code=code,
             fuel=fuel,
@@ -813,7 +830,7 @@ class Session:
             if native is not None:
                 try:
                     native.close(self._sync_fs_callback)
-                    outcome = native.shutdown_outcome() or "clean"
+                    outcome = native.shutdown_outcome() or "finished"
                 except Exception:
                     outcome = "skipped"
             with self._lock:

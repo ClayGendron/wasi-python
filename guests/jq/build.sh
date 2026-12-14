@@ -22,6 +22,7 @@ build_one() {
     [ -e "$p" ] || continue
     patch -d "$workdir/src" --batch --forward -p1 --fuzz=0 -i "$p"
   done
+  python3 -I "$REPO_ROOT/guests/verify_patches.py" --tree jq "$workdir/src"
   (
     cd "$workdir/src"
     uv run --no-sync python -c "

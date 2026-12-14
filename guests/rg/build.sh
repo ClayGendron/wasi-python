@@ -25,6 +25,7 @@ build_one() {
       [ -f "$p" ] || continue
       patch --batch --forward -p1 --fuzz=0 -i "$p" >/dev/null
     done
+    python3 -I "$REPO_ROOT/guests/verify_patches.py" --tree rg "$workdir/src"
     # Verify transitive crate licences against the permissive allowlist.
     uv run --no-sync python -c "
 import sys

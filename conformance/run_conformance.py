@@ -3,7 +3,8 @@
 Compiles ``conformance/fixtures/*.wat`` into a temporary directory at runtime (zero
 tracked ``.wasm`` binaries), runs every case in ``conformance/cases.json`` across
 all four hosts, validates expected outputs, and asserts exact byte-for-byte parity
-on ``exit_code``, ``stdout_b64``, ``stderr_b64``, ``trapped``, and ``fuel_used``.
+on ``exit_code``, ``stdout_b64``, ``stderr_b64``, ``trapped``, ``fuel_used``,
+``output_truncated``, and committed ``fs_after`` state.
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ class _MemProvider:
 
         norm = "/" + path.lstrip("/") if path else "/"
         if norm == "/":
-            return wasiverse.Stat(kind="directory", size=0)
+            return wasiverse.Stat(kind="dir", size=0)
         if norm in self._files:
             return wasiverse.Stat(kind="file", size=len(self._files[norm]))
         raise FileNotFoundError(norm)
@@ -78,6 +79,39 @@ class _MemProvider:
         return self._files[norm]
 
 
+class _WritableMemProvider(_MemProvider):
+    def write(self, path: str, data: bytes) -> None:
+        norm = "/" + path.lstrip("/") if path else "/"
+        self._files[norm] = bytes(data)
+
+    def mkdir(self, path: str) -> None:
+        raise FileExistsError(path)
+
+    def remove(self, path: str) -> None:
+        norm = "/" + path.lstrip("/") if path else "/"
+        if norm not in self._files:
+            raise FileNotFoundError(norm)
+        del self._files[norm]
+
+    def rmdir(self, path: str) -> None:
+        raise FileNotFoundError(path)
+
+    def rename(self, old: str, new: str) -> None:
+        o = "/" + old.lstrip("/") if old else "/"
+        n = "/" + new.lstrip("/") if new else "/"
+        if o not in self._files:
+            raise FileNotFoundError(o)
+        self._files[n] = self._files.pop(o)
+
+
+def _snapshot_dir_b64(dir_path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for entry in sorted(dir_path.iterdir()):
+        if entry.is_file():
+            out[entry.name] = base64.b64encode(entry.read_bytes()).decode("ascii")
+    return out
+
+
 def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, Any]]:
     import wasiverse
 
@@ -89,16 +123,30 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
         door_enabled = bool(door_cfg.get("enabled", False))
         door_mode = door_cfg.get("mode", "")
 
-        mounts = [
-            wasiverse.Mount(
-                _MemProvider(
-                    {rel: base64.b64decode(b64) for rel, b64 in (m.get("files") or {}).items()}
-                ),
-                m["guest_path"],
-                writable=bool(m.get("writable", False)),
+        writable_providers: list[_WritableMemProvider] = []
+        mounts: list[wasiverse.Mount] = []
+        for m in case.get("mounts") or []:
+            init_files = {rel: base64.b64decode(b64) for rel, b64 in (m.get("files") or {}).items()}
+            if m.get("writable"):
+                prov = _WritableMemProvider(init_files)
+                writable_providers.append(prov)
+                mounts.append(wasiverse.Mount(prov, m["guest_path"], writable=True))
+            else:
+                mounts.append(
+                    wasiverse.Mount(_MemProvider(init_files), m["guest_path"], writable=False)
+                )
+
+        grant_dirs: list[Path] = []
+        grants: list[wasiverse.Grant] = []
+        for idx, g in enumerate(case.get("grants") or []):
+            gdir = wasm_dir / f"py-grant-{case['id']}-{idx}"
+            gdir.mkdir(parents=True, exist_ok=True)
+            for rel, b64 in (g.get("files") or {}).items():
+                (gdir / rel).write_bytes(base64.b64decode(b64))
+            grants.append(
+                wasiverse.Grant(str(gdir), g["guest_path"], writable=bool(g.get("writable", False)))
             )
-            for m in (case.get("mounts") or [])
-        ]
+            grant_dirs.append(gdir)
 
         det = case.get("determinism")
         det_cfg: wasiverse.DeterminismConfig | None = None
@@ -126,6 +174,16 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
             cancel_ev = threading.Event()
             cancel_ev.set()
 
+        extra_kw: dict[str, Any] = {}
+        if "memory_bytes" in case:
+            extra_kw["memory_bytes"] = case["memory_bytes"]
+        if "output_bytes" in case:
+            extra_kw["output_bytes"] = case["output_bytes"]
+        if "output_keep" in case:
+            extra_kw["output_keep"] = case["output_keep"]
+        if "max_file_calls" in case:
+            extra_kw["max_file_calls"] = case["max_file_calls"]
+
         completed = wasiverse.run_wasm(
             wasm_bytes,
             argv=case.get("args") or [case["id"]],
@@ -134,9 +192,21 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
             fuel=case.get("fuel_limit"),
             host=_host_cb if door_enabled else None,
             mounts=mounts,
+            grants=grants,
             determinism=det_cfg,
             cancel=cancel_ev,
+            **extra_kw,
         )
+
+        fs_after: dict[str, str] = {}
+        if grant_dirs:
+            fs_after = _snapshot_dir_b64(grant_dirs[0])
+        elif writable_providers:
+            fs_after = {
+                k.lstrip("/"): base64.b64encode(v).decode("ascii")
+                for k, v in sorted(writable_providers[0]._files.items())
+            }
+
         results.append(
             {
                 "id": case["id"],
@@ -145,6 +215,8 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
                 "stdout_b64": base64.b64encode(completed.stdout).decode("ascii"),
                 "stderr_b64": base64.b64encode(completed.stderr).decode("ascii"),
                 "fuel_used": completed.fuel_used,
+                "output_truncated": bool(completed.truncated),
+                "fs_after": fs_after,
             }
         )
     return results
@@ -194,6 +266,14 @@ def _check_expected(case: dict[str, Any], host: str, row: dict[str, Any]) -> Non
         raise AssertionError(
             f"{host}/{case['id']}: fuel_used {row['fuel_used']!r} != {exp['fuel_used']!r}"
         )
+    if "output_truncated" in exp and row["output_truncated"] != exp["output_truncated"]:
+        got_t = row["output_truncated"]
+        exp_t = exp["output_truncated"]
+        raise AssertionError(f"{host}/{case['id']}: output_truncated {got_t!r} != {exp_t!r}")
+    if "fs_after" in exp and row["fs_after"] != exp["fs_after"]:
+        raise AssertionError(
+            f"{host}/{case['id']}: fs_after {row['fs_after']!r} != {exp['fs_after']!r}"
+        )
 
 
 def main() -> int:
@@ -213,7 +293,16 @@ def main() -> int:
         for host, rows in by_host.items():
             row = rows[idx]
             _check_expected(case, host, row)
-            for field in ("id", "exit_code", "trapped", "stdout_b64", "stderr_b64", "fuel_used"):
+            for field in (
+                "id",
+                "exit_code",
+                "trapped",
+                "stdout_b64",
+                "stderr_b64",
+                "fuel_used",
+                "output_truncated",
+                "fs_after",
+            ):
                 if row[field] != baseline[field]:
                     raise AssertionError(
                         f"parity mismatch on {case['id']}.{field}: "
@@ -222,7 +311,7 @@ def main() -> int:
 
     print(
         f"CONFORMANCE PASS: {len(cases)} cases verified identically across "
-        "rust, python, node, and bun (including exact fuel_used)."
+        "rust, python, node, and bun (including exact fuel_used, output caps, mounts, and grants)."
     )
     return 0
 

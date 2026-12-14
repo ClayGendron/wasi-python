@@ -291,14 +291,36 @@ def translate_native_error(exc: BaseException) -> BaseException:
     native = _STATE._native_mod
     if native is None:
         return exc
+    msg = str(exc)
     if isinstance(exc, native.NativeArtifactsMissing):
-        return ArtifactsMissing(str(exc))
+        return ArtifactsMissing(msg)
     if isinstance(exc, native.NativeSnapshotMismatch):
-        return SnapshotMismatch(str(exc))
+        return SnapshotMismatch(msg)
     if isinstance(exc, native.NativeSnapshotFailed):
-        return SnapshotFailed(str(exc))
+        reason = "error"
+        detail = msg
+        if msg.startswith("snapshot failed (") and "): " in msg:
+            sep = msg.index("): ")
+            reason = msg[len("snapshot failed (") : sep].replace("_", " ")
+            detail = msg[sep + 3 :]
+        elif "open file" in msg.lower() or "open descriptor" in msg.lower():
+            reason = "open file"
+        if reason == "open file":
+            import re
+
+            m = re.search(r"\b(\d+)\s+guest file\(s\)", detail)
+            if m:
+                n = int(m.group(1))
+                noun = "file" if n == 1 else "files"
+                detail = f"cannot checkpoint session: {n} {noun} open; close them first"
+        return SnapshotFailed(detail, reason=reason, completed=None)
     if isinstance(exc, native.NativeSessionEnded):
-        return SessionEnded(str(exc))
+        reason = msg
+        for prefix in ("session has ended: ", "the session has ended: "):
+            if reason.startswith(prefix):
+                reason = reason[len(prefix) :]
+                break
+        return SessionEnded(reason)
     return exc
 
 

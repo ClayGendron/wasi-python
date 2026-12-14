@@ -88,6 +88,7 @@ def _run_wasm_impl(p: Mapping[str, Any]) -> Completed:
         python_stdlib_zip=None,
         python_version_tag=None,
         memory_bytes=cl.memory_bytes,
+        inject_home=False,
     )
     ctx = _runner._start_prepared_run(
         target=target,

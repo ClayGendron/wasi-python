@@ -9,10 +9,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::{PoolConfig, RunConfig};
+use wasiverse_core::config::{HostGrant, OutputConfig, PoolConfig, RunConfig};
+use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_core::step::{HostReply, HostRequest};
 use wasiverse_wasi_p1::{
-    ClockMode, DeterminismConfig, Errno, FsError, MemFs, MountBackend, MountSpec, RandomMode,
+    ClockMode, DeterminismConfig, Errno, FileStat, FileType, FsError, FsReply, FsRequest, MemFs,
+    MountBackend, MountSpec, OutputKeep, RandomMode, WriteTarget,
 };
 
 #[derive(Deserialize)]
@@ -30,11 +32,17 @@ struct Case {
     env: BTreeMap<String, String>,
     stdin_b64: Option<String>,
     fuel_limit: Option<u64>,
+    memory_bytes: Option<usize>,
+    output_bytes: Option<usize>,
+    output_keep: Option<String>,
+    max_file_calls: Option<u64>,
     #[serde(default)]
     pre_cancel: bool,
     determinism: Option<DetSpec>,
     #[serde(default)]
     mounts: Vec<MountCase>,
+    #[serde(default)]
+    grants: Vec<MountCase>,
     host_door: Option<DoorCase>,
 }
 
@@ -61,6 +69,176 @@ struct MountCase {
 struct DoorCase {
     enabled: bool,
     mode: String,
+}
+
+/// Staged in-memory virtual mount matching Python/Node PathMountAdapter commit-on-clean-close
+/// and rollback-on-trap semantics.
+struct StagedMount {
+    writable: bool,
+    files: BTreeMap<String, Vec<u8>>,
+    next_handle: u64,
+    handles: BTreeMap<u64, StagedHandle>,
+}
+
+struct StagedHandle {
+    path: String,
+    is_dir: bool,
+    writable: bool,
+    buf: Vec<u8>,
+    dirty: bool,
+}
+
+impl StagedMount {
+    fn new(writable: bool, files: BTreeMap<String, Vec<u8>>) -> Self {
+        Self {
+            writable,
+            files,
+            next_handle: 1,
+            handles: BTreeMap::new(),
+        }
+    }
+
+    fn stat_for(path: &str, size: u64, is_dir: bool) -> FileStat {
+        FileStat {
+            dev: 1,
+            ino: (path
+                .bytes()
+                .fold(1u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64)))
+                | 1,
+            file_type: if is_dir {
+                FileType::Directory
+            } else {
+                FileType::RegularFile
+            },
+            nlink: 1,
+            size,
+            atim_ns: 0,
+            mtim_ns: 0,
+            ctim_ns: 0,
+        }
+    }
+
+    fn dispatch(&mut self, req: FsRequest) -> Result<FsReply, FsError> {
+        match req {
+            FsRequest::StatPath { path, .. } => {
+                let norm = path.trim_start_matches('/').to_string();
+                if norm.is_empty() {
+                    return Ok(FsReply::Stat(Self::stat_for("", 0, true)));
+                }
+                match self.files.get(&norm) {
+                    Some(b) => Ok(FsReply::Stat(Self::stat_for(&norm, b.len() as u64, false))),
+                    None => Err(FsError::errno(Errno::NoEnt)),
+                }
+            }
+            FsRequest::Open {
+                path,
+                open_flags,
+                access,
+                ..
+            } => {
+                let norm = path.trim_start_matches('/').to_string();
+                if norm.is_empty() {
+                    let id = self.next_handle;
+                    self.next_handle += 1;
+                    self.handles.insert(
+                        id,
+                        StagedHandle {
+                            path: norm.clone(),
+                            is_dir: true,
+                            writable: false,
+                            buf: Vec::new(),
+                            dirty: false,
+                        },
+                    );
+                    return Ok(FsReply::Opened(wasiverse_wasi_p1::OpenedHandle {
+                        handle: id,
+                        stat: Self::stat_for("", 0, true),
+                    }));
+                }
+                let want_write = access != wasiverse_wasi_p1::AccessMode::ReadOnly
+                    || open_flags.create
+                    || open_flags.truncate;
+                if want_write && !self.writable {
+                    return Err(FsError::errno(Errno::Rofs));
+                }
+                let existing = self.files.get(&norm).cloned();
+                let (buf, dirty) = match existing {
+                    Some(_) if open_flags.create && open_flags.exclusive => {
+                        return Err(FsError::errno(Errno::Exist));
+                    }
+                    Some(_) if open_flags.truncate => (Vec::new(), true),
+                    Some(b) => (b, false),
+                    None if open_flags.create => (Vec::new(), true),
+                    None => return Err(FsError::errno(Errno::NoEnt)),
+                };
+                let size = buf.len() as u64;
+                let id = self.next_handle;
+                self.next_handle += 1;
+                self.handles.insert(
+                    id,
+                    StagedHandle {
+                        path: norm.clone(),
+                        is_dir: false,
+                        writable: want_write,
+                        buf,
+                        dirty,
+                    },
+                );
+                Ok(FsReply::Opened(wasiverse_wasi_p1::OpenedHandle {
+                    handle: id,
+                    stat: Self::stat_for(&norm, size, false),
+                }))
+            }
+            FsRequest::ReadAt {
+                handle,
+                offset,
+                max_bytes,
+                ..
+            } => {
+                let h = self.handles.get(&handle).ok_or(Errno::Badf)?;
+                if h.is_dir {
+                    return Err(FsError::errno(Errno::IsDir));
+                }
+                let start = (offset as usize).min(h.buf.len());
+                let end = start.saturating_add(max_bytes).min(h.buf.len());
+                Ok(FsReply::Bytes(h.buf[start..end].to_vec()))
+            }
+            FsRequest::Write {
+                handle,
+                target,
+                data,
+                ..
+            } => {
+                let h = self.handles.get_mut(&handle).ok_or(Errno::Badf)?;
+                if !self.writable || !h.writable {
+                    return Err(FsError::errno(Errno::Perm));
+                }
+                let off = match target {
+                    WriteTarget::Append => h.buf.len(),
+                    WriteTarget::At(o) => o as usize,
+                };
+                let need = off.saturating_add(data.len());
+                if need > h.buf.len() {
+                    h.buf.resize(need, 0);
+                }
+                h.buf[off..off + data.len()].copy_from_slice(&data);
+                h.dirty = true;
+                Ok(FsReply::Written(data.len() as u64))
+            }
+            FsRequest::Close { handle, commit, .. } => {
+                if let Some(h) = self.handles.remove(&handle)
+                    && commit
+                    && h.dirty
+                    && !h.is_dir
+                    && self.writable
+                {
+                    self.files.insert(h.path, h.buf);
+                }
+                Ok(FsReply::Unit)
+            }
+            _ => Err(FsError::errno(Errno::NoSys)),
+        }
+    }
 }
 
 fn b64_encode(input: &[u8]) -> String {
@@ -147,7 +325,11 @@ fn compile_wat_dir(src_dir: &Path, out_dir: &Path) {
     }
 }
 
-fn build_run_config(case: &Case) -> RunConfig {
+fn build_run_config(case: &Case, staged_mounts: &mut BTreeMap<u32, StagedMount>) -> RunConfig {
+    let output_keep = match case.output_keep.as_deref() {
+        Some("tail") => OutputKeep::Tail,
+        _ => OutputKeep::Head,
+    };
     let mut cfg = RunConfig {
         args: if case.args.is_empty() {
             vec![case.id.clone()]
@@ -161,6 +343,13 @@ fn build_run_config(case: &Case) -> RunConfig {
             .map(b64_decode)
             .unwrap_or_default(),
         fuel_limit: case.fuel_limit,
+        memory_bytes: case.memory_bytes.or(RunConfig::default().memory_bytes),
+        output: OutputConfig {
+            limit_bytes: case.output_bytes.or(OutputConfig::default().limit_bytes),
+            keep: output_keep,
+            stream_to_host: false,
+        },
+        max_file_calls: case.max_file_calls,
         host_door_enabled: case.host_door.as_ref().is_some_and(|d| d.enabled),
         ..RunConfig::default()
     };
@@ -179,21 +368,65 @@ fn build_run_config(case: &Case) -> RunConfig {
         }
         cfg.determinism = d;
     }
+    let mut next_id = 1u32;
     for m in &case.mounts {
-        let mem = MemFs::new(m.writable, 16 * 1024 * 1024);
-        for (rel, b64) in &m.files {
-            mem.add_file_bytes(rel, b64_decode(b64));
+        if m.writable {
+            let mut files = BTreeMap::new();
+            for (rel, b64) in &m.files {
+                files.insert(rel.trim_start_matches('/').to_string(), b64_decode(b64));
+            }
+            let mid = next_id;
+            next_id += 1;
+            staged_mounts.insert(mid, StagedMount::new(true, files));
+            cfg.mounts.push(MountSpec::new(
+                m.guest_path.clone(),
+                true,
+                MountBackend::Host { mount_id: mid },
+            ));
+        } else {
+            let mem = MemFs::new(false, 16 * 1024 * 1024);
+            for (rel, b64) in &m.files {
+                mem.add_file_bytes(rel, b64_decode(b64));
+            }
+            cfg.mounts.push(MountSpec::new(
+                m.guest_path.clone(),
+                false,
+                MountBackend::Inline(mem.into_arc()),
+            ));
         }
-        cfg.mounts.push(MountSpec::new(
-            m.guest_path.clone(),
-            m.writable,
-            MountBackend::Inline(mem.into_arc()),
-        ));
     }
     cfg
 }
 
-fn reply_for_case(door_mode: &str, seq: u64, req: HostRequest) -> HostReply {
+fn fs_request_mount_id(req: &FsRequest) -> u32 {
+    match req {
+        FsRequest::Open { mount_id, .. }
+        | FsRequest::ReadAt { mount_id, .. }
+        | FsRequest::Write { mount_id, .. }
+        | FsRequest::SetSize { mount_id, .. }
+        | FsRequest::SetFlags { mount_id, .. }
+        | FsRequest::StatHandle { mount_id, .. }
+        | FsRequest::Sync { mount_id, .. }
+        | FsRequest::Close { mount_id, .. }
+        | FsRequest::ReaddirPage { mount_id, .. }
+        | FsRequest::StatPath { mount_id, .. }
+        | FsRequest::Mkdir { mount_id, .. }
+        | FsRequest::Unlink { mount_id, .. }
+        | FsRequest::Rmdir { mount_id, .. }
+        | FsRequest::Rename { mount_id, .. }
+        | FsRequest::SetTimes { mount_id, .. }
+        | FsRequest::Readlink { mount_id, .. }
+        | FsRequest::Symlink { mount_id, .. }
+        | FsRequest::Link { mount_id, .. } => *mount_id,
+    }
+}
+
+fn reply_for_case(
+    door_mode: &str,
+    staged_mounts: &mut BTreeMap<u32, StagedMount>,
+    seq: u64,
+    req: HostRequest,
+) -> HostReply {
     match req {
         HostRequest::ToolCall { frame } => {
             if door_mode == "prefix_pong" {
@@ -227,11 +460,30 @@ fn reply_for_case(door_mode: &str, seq: u64, req: HostRequest) -> HostReply {
             seq,
             result: Err(Errno::NoSys),
         },
-        HostRequest::Fs(_) => HostReply::Fs {
-            seq,
-            result: Err(FsError::errno(Errno::NoSys)),
-        },
+        HostRequest::Fs(fs_req) => {
+            let mid = fs_request_mount_id(&fs_req);
+            let result = match staged_mounts.get_mut(&mid) {
+                Some(m) => m.dispatch(fs_req),
+                None => Err(FsError::errno(Errno::NoSys)),
+            };
+            HostReply::Fs { seq, result }
+        }
     }
+}
+
+fn snapshot_dir_b64(dir: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if let Ok(rd) = fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let bytes = fs::read(&p).unwrap_or_default();
+                out.insert(name, b64_encode(&bytes));
+            }
+        }
+    }
+    out
 }
 
 fn run_case(engine: &SandboxEngine, wasm_dir: &Path, case: &Case) -> Value {
@@ -240,7 +492,36 @@ fn run_case(engine: &SandboxEngine, wasm_dir: &Path, case: &Case) -> Value {
         .unwrap()
         .to_string_lossy();
     let wasm = fs::read(wasm_dir.join(format!("{stem}.wasm"))).expect("read compiled wasm");
-    let cfg = build_run_config(case);
+    let mut staged_mounts: BTreeMap<u32, StagedMount> = BTreeMap::new();
+    let mut cfg = build_run_config(case, &mut staged_mounts);
+
+    let mut grant_dirs: Vec<PathBuf> = Vec::new();
+    let mut host_grants: Vec<HostGrant> = Vec::new();
+    for (idx, g) in case.grants.iter().enumerate() {
+        let dir = wasm_dir.join(format!("grant-{}-{idx}", case.id));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create grant dir");
+        for (rel, b64) in &g.files {
+            fs::write(dir.join(rel), b64_decode(b64)).expect("seed grant file");
+        }
+        host_grants.push(HostGrant {
+            host_path: dir.clone(),
+            guest_path: g.guest_path.clone(),
+            writable: g.writable,
+        });
+        grant_dirs.push(dir);
+    }
+
+    let _grant_guard = if !host_grants.is_empty() {
+        let (specs, guard) = engine
+            .prepare_host_grants(&host_grants, &GrantJudgeContext::default())
+            .expect("prepare host grants");
+        cfg.mounts.extend(specs);
+        Some(guard)
+    } else {
+        None
+    };
+
     let door_mode = case
         .host_door
         .as_ref()
@@ -259,10 +540,23 @@ fn run_case(engine: &SandboxEngine, wasm_dir: &Path, case: &Case) -> Value {
             wasiverse_core::step::Step::Done(done) => break done,
             wasiverse_core::step::Step::Yielded { .. } => {}
             wasiverse_core::step::Step::NeedsHost { seq, request, .. } => {
-                reply = Some(reply_for_case(&door_mode, seq, request));
+                reply = Some(reply_for_case(&door_mode, &mut staged_mounts, seq, request));
             }
         }
     };
+    drop(machine);
+
+    let fs_after: BTreeMap<String, String> = if let Some(first_dir) = grant_dirs.first() {
+        snapshot_dir_b64(first_dir)
+    } else if let Some(m) = staged_mounts.values().next() {
+        m.files
+            .iter()
+            .map(|(k, v)| (k.clone(), b64_encode(v)))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+
     json!({
         "id": case.id,
         "exit_code": out.termination.exit_code(),
@@ -270,6 +564,8 @@ fn run_case(engine: &SandboxEngine, wasm_dir: &Path, case: &Case) -> Value {
         "stdout_b64": b64_encode(&out.stdout),
         "stderr_b64": b64_encode(&out.stderr),
         "fuel_used": out.fuel_used,
+        "output_truncated": out.stdout_truncated || out.stderr_truncated,
+        "fs_after": fs_after,
     })
 }
 

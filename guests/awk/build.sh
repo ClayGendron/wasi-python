@@ -20,6 +20,7 @@ build_one() {
   rm -rf "$workdir"
   mkdir -p "$workdir"
   tar -C "$workdir" --strip-components=1 -xzf "$TARBALL"
+  python3 -I "$REPO_ROOT/guests/verify_patches.py" --tree awk "$workdir"
   (
     cd "$workdir"
     "$YACC" -d -b awkgram awkgram.y

@@ -117,10 +117,71 @@ def verify_guest(guest: str, pins: dict[str, str], *, drafts_only: bool = False)
     return errors
 
 
+def _tree_digest_map(root: Path, ignore_prefixes: tuple[str, ...] = ()) -> dict[str, str]:
+    digests: dict[str, str] = {}
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if any(rel == pref or rel.startswith(pref + "/") for pref in ignore_prefixes):
+            continue
+        if p.is_symlink():
+            digests[rel] = f"symlink:{p.readlink()}"
+        elif p.is_file():
+            digests[rel] = _sha256_file(p)
+    return digests
+
+
+def verify_tree(guest: str, actual_dir: Path, pins: dict[str, str]) -> list[str]:
+    """Compare an unpacked build tree byte-for-byte against pinned source + recorded patches."""
+    errors: list[str] = []
+    if guest not in GUEST_SOURCES:
+        return [f"unknown guest '{guest}' for --tree verification"]
+    if not actual_dir.is_dir():
+        return [f"tree directory '{actual_dir}' does not exist"]
+    patch_dir = GUESTS_DIR / guest / "patches"
+    patches = sorted(patch_dir.glob("*.patch")) if patch_dir.is_dir() else []
+    with tempfile.TemporaryDirectory(prefix=f"verify-tree-{guest}-") as tmp:
+        ref_dir = _unpack_guest(guest, Path(tmp), pins)
+        for p in patches:
+            proc = subprocess.run(
+                ["patch", "--batch", "--forward", "-p1", "--fuzz=0", "-i", str(p)],
+                cwd=ref_dir,
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode != 0:
+                return [f"patch {p.name} failed cleanly on {guest}: {proc.stderr or proc.stdout}"]
+        ref_map = _tree_digest_map(ref_dir)
+        actual_map = _tree_digest_map(actual_dir)
+        missing = sorted(set(ref_map) - set(actual_map))
+        extra = sorted(set(actual_map) - set(ref_map))
+        changed = sorted(k for k in (set(ref_map) & set(actual_map)) if ref_map[k] != actual_map[k])
+        for rel in missing[:20]:
+            errors.append(f"{guest} tree missing expected file: {rel}")
+        for rel in extra[:20]:
+            errors.append(f"{guest} tree has unrecorded extra file: {rel}")
+        for rel in changed[:20]:
+            errors.append(f"{guest} tree differs from pinned source + patches: {rel}")
+    return errors
+
+
 def main() -> int:
     pins = _load_pins()
-    args = [a for a in sys.argv[1:] if a != "--drafts-only"]
-    drafts_only = "--drafts-only" in sys.argv[1:]
+    argv = sys.argv[1:]
+    if len(argv) >= 1 and argv[0] == "--tree":
+        if len(argv) != 3:
+            print("Usage: verify_patches.py --tree <guest> <dir>", file=sys.stderr)
+            return 2
+        guest, target = argv[1], Path(argv[2])
+        errs = verify_tree(guest, target, pins)
+        if errs:
+            for e in errs:
+                print(f"TREE VERIFY ERROR: {e}", file=sys.stderr)
+            return 1
+        print(f"TREE VERIFY PASS: {guest} ({target}) matches pinned source + recorded patches.")
+        return 0
+
+    args = [a for a in argv if a != "--drafts-only"]
+    drafts_only = "--drafts-only" in argv
     selected = args or list(GUEST_SOURCES.keys())
     errors: list[str] = []
     patch_count = 0

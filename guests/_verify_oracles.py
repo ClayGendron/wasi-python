@@ -74,10 +74,17 @@ def verify_notices_zip(name: str, notices_path: pathlib.Path) -> int:
         return len(names)
 
 
-def verify_awk_upstream_slice(wasm: bytes, downloads_dir: pathlib.Path) -> tuple[int, int]:
+def verify_awk_upstream_slice(
+    wasm: bytes, downloads_dir: pathlib.Path, *, require_upstream: bool = False
+) -> tuple[int, int]:
     """Run upstream onetrueawk testdir/p.* programs against test.countries."""
     tb = downloads_dir / "onetrueawk-20261106.tar.gz"
-    if not tb.is_file() or subprocess.run(["which", "awk"], capture_output=True).returncode != 0:
+    has_awk = subprocess.run(["which", "awk"], capture_output=True).returncode == 0
+    if not tb.is_file() or not has_awk:
+        if require_upstream:
+            raise AssertionError(
+                f"upstream awk suite required: tarball={tb.is_file()}, awk={has_awk}"
+            )
         return (0, 0)
     passed = 0
     excluded = 0
@@ -515,10 +522,14 @@ def verify_perl_base_t_suite(
     cmd_wasm: bytes,
     lib_grants: list[wasiverse.Grant],
     repo_root: pathlib.Path,
+    *,
+    require_upstream: bool = False,
 ) -> tuple[int, int]:
     """Run upstream perl-5.42.3/t/base/*.t honoring guests/perl/tests/exclusions.toml."""
     tb = repo_root / "downloads" / "perl-5.42.3.tar.xz"
     if not tb.is_file():
+        if require_upstream:
+            raise AssertionError(f"missing pinned Perl tarball for t/base suite: {tb}")
         return (0, 0)
     excl = tomllib.loads(
         (repo_root / "guests" / "perl" / "tests" / "exclusions.toml").read_text()

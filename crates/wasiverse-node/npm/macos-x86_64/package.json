@@ -1,0 +1,24 @@
+{
+  "name": "@wasiverse/native-macos-x86_64",
+  "version": "0.1.0",
+  "description": "Prebuilt native wasiverse addon for macOS x86_64",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ClayGendron/wasi-python.git",
+    "directory": "crates/wasiverse-node/npm/macos-x86_64"
+  },
+  "main": "wasiverse.node",
+  "files": [
+    "wasiverse.node"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

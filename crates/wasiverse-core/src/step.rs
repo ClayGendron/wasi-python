@@ -661,12 +661,14 @@ pub struct StepMachine {
 }
 
 impl StepMachine {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         engine: Arc<Engine>,
         pre: InstancePre<StoreState>,
         ticker: EpochTicker,
         ticker_reg: Arc<TickerRegistration>,
         max_table_elements: usize,
+        is_start_free: bool,
         config: RunConfig,
     ) -> Result<Self, CoreError> {
         let cancel = CancelHandle::new(Arc::clone(&engine));
@@ -735,18 +737,33 @@ impl StepMachine {
                 });
             }
 
-            // Arm the real guest fuel budget and yield interval BEFORE instantiation so module
-            // `start` functions cannot bypass `fuel_limit` or run unyielded.
-            let budget = arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?;
+            // Modules proven to lack a WebAssembly `start` section run no guest bytecode during
+            // instantiation (only Wasmtime's own memory/table segment copy bounded by
+            // `WasiverseLimiter`), so run instantiation on `SETUP_FUEL_BUDGET` to keep `fuel_used`
+            // identical across CoW (Linux) and non-CoW (macOS/Windows) platforms. Any module with
+            // a `start` section (or unknown provenance, fail-closed) pays directly from guest fuel
+            // and yields every `fuel_slice` instructions during instantiation.
+            let pre_budget = if is_start_free {
+                store
+                    .set_fuel(SETUP_FUEL_BUDGET)
+                    .map_err(|e| CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}")))?;
+                None
+            } else {
+                Some(arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?)
+            };
             let instance = match pre.instantiate_async(&mut store).await {
                 Ok(inst) => inst,
                 Err(e) => {
                     if is_pool_exhausted_error(&e) {
                         return Err(CoreError::PoolExhausted);
                     }
-                    let rem = store.get_fuel().unwrap_or(0);
-                    store.data().fuel_remaining.store(rem, Ordering::Release);
-                    let used = budget.saturating_sub(rem);
+                    let used = if let Some(b) = pre_budget {
+                        let rem = store.get_fuel().unwrap_or(0);
+                        store.data().fuel_remaining.store(rem, Ordering::Release);
+                        b.saturating_sub(rem)
+                    } else {
+                        0
+                    };
                     let mem_hit = store.data().limiter.memory_limit_hit();
                     let (term, fuel_opt) = classify_error(&e, mem_hit, used);
                     finish_open_handles(&mut store, false).await;
@@ -775,6 +792,11 @@ impl StepMachine {
                     .snapshots_restored
                     .fetch_add(1, Ordering::Relaxed);
             }
+
+            let budget = match pre_budget {
+                Some(b) => b,
+                None => arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?,
+            };
 
             let exec_res: wasmtime::Result<u8> = match entrypoint {
                 Entrypoint::Command => {

@@ -99,6 +99,13 @@ nav:
       - explanation/performance-and-size.md
       - explanation/design-decisions.md
       - explanation/how-it-was-built.md
+  - Wasiverse:
+      - wasiverse/index.md
+      - wasiverse/cli.md
+      - wasiverse/python.md
+      - wasiverse/node.md
+      - wasiverse/guests.md
+      - wasiverse/security.md
   - Contributing:
       - contributing/first-change.md
       - contributing/building.md

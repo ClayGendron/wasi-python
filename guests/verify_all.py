@@ -7,6 +7,7 @@ replay (exact bytes and `fuel_used`) inside `wasiverse.run_wasm`.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import pathlib
@@ -17,6 +18,7 @@ import zipfile
 from typing import Any
 
 import _verify_oracles as oracles
+import _verify_upstream as upstream
 import wasiverse
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -129,7 +131,7 @@ def _artifact_record(
     return rec
 
 
-def verify_awk() -> dict[str, Any]:
+def verify_awk(*, require_upstream: bool = False) -> dict[str, Any]:
     wasm = (OUT_DIR / "awk.wasm").read_bytes()
     csv_in = b'name,note\n"Alice","hello, world"\n"Bob","ok"\n'
     r_csv = wasiverse.run_wasm(wasm, argv=["awk", "--csv", '{print $1 "=" $2}'], stdin=csv_in)
@@ -144,7 +146,9 @@ def verify_awk() -> dict[str, Any]:
     )
     assert not r_pipe.trapped and (r_pipe.exit_code != 0 or r_pipe.stdout.decode().strip() == "-1")
 
-    up_pass, up_excl = oracles.verify_awk_upstream_slice(wasm, DOWNLOADS_DIR)
+    up_pass, up_excl = oracles.verify_awk_upstream_slice(
+        wasm, DOWNLOADS_DIR, require_upstream=require_upstream
+    )
     fuel = _assert_replay(wasm, ["awk", 'BEGIN { srand(); printf "%.6f\\n", rand() }'])
     return _artifact_record(
         "awk",
@@ -156,7 +160,7 @@ def verify_awk() -> dict[str, Any]:
     )
 
 
-def verify_sed() -> dict[str, Any]:
+def verify_sed(*, require_upstream: bool = False) -> dict[str, Any]:
     wasm = (OUT_DIR / "sed.wasm").read_bytes()
     r = wasiverse.run_wasm(
         wasm, argv=["sed", "-E", "s/([a-z]+)=([0-9]+)/\\2:\\1/g"], stdin=b"a=1 b=22\n"
@@ -187,13 +191,22 @@ def verify_sed() -> dict[str, Any]:
         )
 
     slice_passed = oracles.verify_sed_regression_slice(wasm)
+    upstream_passed = upstream.verify_sed_freebsd_upstream(
+        wasm, DOWNLOADS_DIR, require_upstream=require_upstream
+    )
     fuel = _assert_replay(wasm, ["sed", "-E", "s/[0-9]+/N/g"], stdin=b"x1 y22 z333\n")
     return _artifact_record(
-        "sed", "sed.wasm", "sed-notices.zip", False, fuel, extra={"slice_passed": slice_passed}
+        "sed",
+        "sed.wasm",
+        "sed-notices.zip",
+        False,
+        fuel,
+        extra={"slice_passed": slice_passed, "upstream_passed": upstream_passed},
     )
 
 
-def verify_utils() -> dict[str, Any]:
+def verify_utils(*, require_upstream: bool = False) -> dict[str, Any]:
+    del require_upstream
     wasm = (OUT_DIR / "wasiverse-utils.wasm").read_bytes()
     with tempfile.TemporaryDirectory() as td:
         root = pathlib.Path(td)
@@ -266,7 +279,8 @@ def verify_utils() -> dict[str, Any]:
     )
 
 
-def verify_sqlite3() -> dict[str, Any]:
+def verify_sqlite3(*, require_upstream: bool = False) -> dict[str, Any]:
+    del require_upstream
     wasm = (OUT_DIR / "sqlite3.wasm").read_bytes()
     sql = (
         "CREATE VIRTUAL TABLE docs USING fts5(body);"
@@ -326,7 +340,8 @@ def verify_sqlite3() -> dict[str, Any]:
     )
 
 
-def verify_rg() -> dict[str, Any]:
+def verify_rg(*, require_upstream: bool = False) -> dict[str, Any]:
+    del require_upstream
     wasm = (OUT_DIR / "rg.wasm").read_bytes()
     with tempfile.TemporaryDirectory() as td:
         root = pathlib.Path(td)
@@ -356,7 +371,7 @@ def verify_rg() -> dict[str, Any]:
     )
 
 
-def verify_jq() -> dict[str, Any]:
+def verify_jq(*, require_upstream: bool = False) -> dict[str, Any]:
     wasm = (OUT_DIR / "jq.wasm").read_bytes()
     # Captured stdio is non-TTY: clean output with zero ANSI codes even without NO_COLOR
     r_plain = wasiverse.run_wasm(wasm, argv=["jq", "-c", ".a + 1"], stdin=b'{"a":41}\n')
@@ -386,9 +401,17 @@ def verify_jq() -> dict[str, Any]:
     assert r_raw.exit_code == 0 and r_raw.stdout == b"x\x00y\x00"
 
     slice_passed = oracles.verify_jq_formats_and_conformance(wasm)
+    upstream_passed = upstream.verify_jaq_upstream_suite(
+        wasm, DOWNLOADS_DIR, require_upstream=require_upstream
+    )
     fuel = _assert_replay(wasm, ["jq", "-c", "map(. * 2)"], stdin=b"[1,2,3]\n", env=env)
     return _artifact_record(
-        "jq", "jq.wasm", "jq-notices.zip", False, fuel, extra={"slice_passed": slice_passed}
+        "jq",
+        "jq.wasm",
+        "jq-notices.zip",
+        False,
+        fuel,
+        extra={"slice_passed": slice_passed, "upstream_passed": upstream_passed},
     )
 
 
@@ -436,7 +459,7 @@ def _verify_perl_basics(cmd_wasm: bytes, work: pathlib.Path, grants: list[wasive
     )
 
 
-def verify_perl() -> dict[str, Any]:
+def verify_perl(*, require_upstream: bool = False) -> dict[str, Any]:
     cmd_wasm = (OUT_DIR / "perl.wasm").read_bytes()
     reactor_path = OUT_DIR / "perl-reactor.wasm"
     reactor_wasm = reactor_path.read_bytes()
@@ -455,6 +478,7 @@ def verify_perl() -> dict[str, Any]:
 
         _verify_perl_basics(cmd_wasm, work, grants)
         _verify_perl_door_and_refusals(cmd_wasm, grants)
+        escapes_passed = upstream.verify_perl_escapes_and_mounts(cmd_wasm, lib_grants)
         reactor_fuel = oracles.verify_perl_reactor_and_mounts(reactor_wasm, lib_grants, DET_CONFIG)
 
         native_perl = OUT_DIR / "perl-native" / "install" / "bin" / "perl"
@@ -463,7 +487,11 @@ def verify_perl() -> dict[str, Any]:
             oneliner_pass, oneliner_total = oracles.verify_perl_full_oneliners(
                 cmd_wasm, lib_grants, native_perl, REPO_ROOT
             )
-        t_pass, t_excl = oracles.verify_perl_base_t_suite(cmd_wasm, lib_grants, REPO_ROOT)
+        elif require_upstream:
+            raise AssertionError(f"native perl 5.42 oracle required at {native_perl}")
+        t_pass, t_excl = oracles.verify_perl_base_t_suite(
+            cmd_wasm, lib_grants, REPO_ROOT, require_upstream=require_upstream
+        )
         fuel = _assert_replay(
             cmd_wasm,
             ["perl", "-e", "srand(1); printf '%.6f\\n', rand()"],
@@ -490,6 +518,7 @@ def verify_perl() -> dict[str, Any]:
             "oneliner_total": oneliner_total,
             "perl_t_passed": t_pass,
             "perl_t_excluded": t_excl,
+            "escapes_passed": escapes_passed,
         },
     )
 
@@ -666,7 +695,7 @@ def _verify_js_door_and_sandbox(wasm: bytes) -> None:
         )
 
 
-def verify_js() -> dict[str, Any]:
+def verify_js(*, require_upstream: bool = False) -> dict[str, Any]:
     wasm = (OUT_DIR / "js.wasm").read_bytes()
     for alias in ("bun", "node", "js", "qjs"):
         rv = wasiverse.run_wasm(wasm, argv=[alias, "--version"], allow_host_door=True)
@@ -701,11 +730,19 @@ def verify_js() -> dict[str, Any]:
         assert nat_b.returncode == w_b.exit_code and nat_b.stdout == w_b.stdout
 
     slice_passed = oracles.verify_js_conformance_and_regressions(wasm, DET_CONFIG)
+    upstream_passed = upstream.verify_quickjs_upstream_suite(
+        wasm, DOWNLOADS_DIR, require_upstream=require_upstream
+    )
     fuel = _assert_replay(
         wasm, ["node", "-e", "console.log(Math.random().toFixed(12))"], allow_host_door=True
     )
     return _artifact_record(
-        "js", "js.wasm", "js-notices.zip", True, fuel, extra={"slice_passed": slice_passed}
+        "js",
+        "js.wasm",
+        "js-notices.zip",
+        True,
+        fuel,
+        extra={"slice_passed": slice_passed, "upstream_passed": upstream_passed},
     )
 
 
@@ -721,14 +758,22 @@ VERIFIERS = {
 }
 
 
-def main() -> int:
-    selected = sys.argv[1:] or list(VERIFIERS.keys())
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Verify built non-Python wasiverse guests.")
+    parser.add_argument(
+        "--require-upstream",
+        action="store_true",
+        help="Fail loudly if any pinned upstream test fixture or tarball is absent.",
+    )
+    parser.add_argument("guests", nargs="*", help="Subset of guests to verify (default: all).")
+    args = parser.parse_args(argv)
+    selected = args.guests or list(VERIFIERS.keys())
     results = []
     for name in selected:
         if name not in VERIFIERS:
             print(f"unknown guest: {name}", file=sys.stderr)
             return 2
-        rec = VERIFIERS[name]()
+        rec = VERIFIERS[name](require_upstream=args.require_upstream)
         results.append(rec)
         raw, zst, imps, fuel = (
             rec["raw_bytes"],
@@ -741,9 +786,12 @@ def main() -> int:
         if "slice_passed" in rec:
             excl = f"/{rec['slice_excluded']}excl" if "slice_excluded" in rec else ""
             extra_bits.append(f"slice={rec['slice_passed']}pass{excl}")
+        if "upstream_passed" in rec:
+            extra_bits.append(f"upstream={rec['upstream_passed']}pass")
         if "oneliner_passed" in rec:
             extra_bits.append(f"oneliners={rec['oneliner_passed']}/{rec['oneliner_total']}")
             extra_bits.append(f"t_base={rec['perl_t_passed']}pass/{rec['perl_t_excluded']}excl")
+            extra_bits.append(f"escapes={rec['escapes_passed']}pass")
             extra_bits.append(f"reactor_fuel={rec['reactor_ref_fuel']}")
         suffix = (" " + " ".join(extra_bits)) if extra_bits else ""
         print(

@@ -505,19 +505,20 @@ sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         for prog in &m.programs {
             let guest = prog.primary_guest_file().expect("primary guest file");
             let url = m.asset_url(prog, guest, None);
+            assert_eq!(
+                prog.release_tag.as_deref(),
+                Some("wasiverse-v0.1.0"),
+                "program {} must align with unified release tag",
+                prog.name
+            );
+            assert!(
+                url.contains("/releases/download/wasiverse-v0.1.0/"),
+                "unexpected {} asset URL: {url}",
+                prog.name
+            );
             if prog.name == "python" {
-                assert_eq!(prog.release_tag.as_deref(), Some("v0.1.8"));
-                assert!(
-                    url.contains("/releases/download/v0.1.8/"),
-                    "unexpected python asset URL: {url}"
-                );
-            } else {
-                assert_eq!(prog.release_tag.as_deref(), Some("wasiverse-v0.1.0"));
-                assert!(
-                    url.contains("/releases/download/wasiverse-v0.1.0/"),
-                    "unexpected {} asset URL: {url}",
-                    prog.name
-                );
+                assert!(prog.file_by_role("manifest").is_some());
+                assert!(prog.file_by_role("checksums").is_some());
             }
         }
     }

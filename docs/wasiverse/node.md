@@ -1,0 +1,38 @@
+# Node and Bun API
+
+`@wasiverse/node` is a native N-API addon for Node 22+ and Bun 1.2+ that embeds `wasiverse-core` directly in-process. Platform-specific native binaries ship as optional dependencies (`@wasiverse/native-*`) for Linux (`x86_64`, `aarch64`), macOS (`x86_64`, `aarch64`), and Windows (`x86_64`, `aarch64`).
+
+## Creating an engine and running modules
+
+```js
+import fs from "node:fs";
+import { Engine } from "@wasiverse/node";
+
+const wasm = fs.readFileSync("/path/to/jq.wasm");
+const engine = new Engine();
+const result = await engine.runWasmAsync(wasm, {
+  args: ["jq", "-c", ".a + 1"],
+  stdin: Buffer.from('{"a": 41}\n'),
+  fuelLimit: 50_000_000,
+});
+
+console.log(result.exitCode, result.stdout.toString());
+engine.close();
+```
+
+Both synchronous (`runWasm`) and asynchronous (`runWasmAsync`) methods are exported on `Engine` and at the module top level. Asynchronous calls execute on background worker threads and resolve on the JavaScript event loop.
+
+## Options
+
+- **`args`, `env`, `stdin`** — command-line arguments, environment mapping, and stdin `Buffer`.
+- **`grants`** — array of `{ hostPath, guestPath, writable }` host directory capabilities.
+- **`mounts`** — object mapping guest paths to virtual filesystems (`{ writable, files }` for static bytes, or `new Mount(...)` / `new HandleMount(...)` for custom provider callbacks).
+- **`host` and `hostDoorEnabled`** — synchronous or async callback answering Host Door frames from guests that declare the `wasiverse_host` import.
+- **`fuelLimit`, `deadlineMs`, `memoryBytes`, `outputBytes`, `outputKeep`, `maxFileCalls`, `maxOpenFiles`** — per-call resource caps enforced inside `wasiverse-core`.
+- **`signal`** — standard `AbortSignal` cancelling a running guest cooperatively; a cancelled call reports `trapped: "cancelled"` and `fuelUsed: null`.
+- **`onOutput`** — streaming callback receiving `{ stream, data, cut }` chunks as the guest writes stdout or stderr.
+- **`determinism`** — `{ seedHex, virtualClock, realtimeStartNs, monotonicStartNs, tickPerCallNs, sortReaddir, normalizeFilestat, canonicalizeNans }` for byte-identical replay.
+
+## Persistent sessions
+
+`engine.openSession(wasmBytes, opts)` opens a stateful multi-turn reactor session (`session.run(code, turnOpts)` / `await session.runAsync(code, turnOpts)`), supporting `session.checkpoint()` and `session.close()`. Call `session.close()` and `engine.close()` when finished so compiled module caches and pool slots are released promptly.

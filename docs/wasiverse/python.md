@@ -1,0 +1,49 @@
+# Python API
+
+The `wasiverse` Python package wraps `wasiverse-core` as a `cp311-abi3` native extension. Importing `wasiverse` loads no WebAssembly engine until you execute code, load a snapshot, or read engine statistics.
+
+## Downloading verified artifacts
+
+Install `wasiverse` and download the pinned Python runtime (or any other catalog program) with `wasiverse.download()` or the `wasiverse-py download` command:
+
+```python
+import wasiverse
+
+files = wasiverse.download("python")
+```
+
+```bash
+wasiverse-py download --programs python
+```
+
+Downloaded files are verified against the SHA-256 digests embedded in the wheel's manifest. Re-running `download()` against a verified store performs zero HTTP requests.
+
+## One-shot execution
+
+`wasiverse.run()` runs a program synchronously and returns a `Completed` object with `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `files`, `tools`, `image_sha256`, `value`, and `displays`.
+
+```python
+import wasiverse
+
+res = wasiverse.run(["-c", "import numpy as np; print(int(np.arange(5).sum()))"])
+assert res.exit_code == 0
+assert res.stdout == b"10\n"
+```
+
+Pass `program=` to run any other downloaded catalog guest (`"awk"`, `"sed"`, `"sqlite3"`, `"rg"`, `"jq"`, `"perl"`, `"js"`, `"utils"`), or call `wasiverse.run_wasm(wasm_bytes, ...)` to execute an arbitrary WebAssembly module inside an in-memory cache without persisting it to disk.
+
+## Async execution and streaming output
+
+`wasiverse.run_async()` and `Session.run_async()` yield back to the event loop across guest fuel slices, async tools, and virtual filesystem providers without holding worker threads across `await`. Pass `on_output=` (a synchronous callback or an `OutputFeed` async iterator) to read stdout and stderr chunks while the guest runs.
+
+## Grants, virtual mounts, and limits
+
+Guests start with no writable directories and no host paths visible. Use `Grant(host_path, guest_path, writable=False)` to expose a host directory, or `Mount(provider, guest_path, writable=False)` and `HandleMount` to serve in-memory or custom Python providers.
+
+Resource limits are set per call or globally via `set_defaults(Defaults(...))`: `fuel`, `deadline_s`, `memory_bytes`, `output_bytes`, `output_keep`, `max_file_calls`, `max_open_files`, `max_tool_calls`, `max_host_request_bytes`, and `max_tool_request_bytes`.
+
+## Sessions, snapshots, and tools
+
+- **`Session`** keeps one Python interpreter alive across turns (`session.run(code)` / `await session.run_async(code)`), enforces idle and lifetime bounds, and supports `session.checkpoint()` to capture live interpreter memory into a reusable `Snapshot`.
+- **`make_snapshot()` and `make_package_snapshot()`** run a deterministic prelude once and save a verified `Snapshot` whose starting image is checked by SHA-256 on load.
+- **`wasiverse.tools`** exposes typed host functions to guest code through the Host Door protocol (`@tool`, `Tool`, `ToolCall`, `gate=`), and `results=True` / `figures=True` capture structured display records and Matplotlib PNG figures alongside stdout.

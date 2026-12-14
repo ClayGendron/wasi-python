@@ -86,6 +86,172 @@ fn native_default_artifacts_dir() -> Option<String> {
     wasiverse_core::platform::default_artifacts_dir().map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Download and SHA-256 verify pinned catalog program assets (and matching platform `.cwasm`
+/// into the guarded module cache) using `wasiverse_core::artifacts::ArtifactStore`.
+#[pyfunction]
+#[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, allow_unattested_test_manifest=false))]
+#[allow(clippy::too_many_arguments)]
+fn native_download_programs(
+    py: Python<'_>,
+    programs: Vec<String>,
+    store_dir: Option<String>,
+    cache_dir: Option<String>,
+    disable_cache: bool,
+    cpu_profile: &str,
+    base_url: Option<String>,
+    manifest_path: Option<String>,
+    allow_unattested_test_manifest: bool,
+) -> PyResult<Vec<PyObject>> {
+    use std::path::PathBuf;
+    use wasiverse_core::SandboxEngine;
+    use wasiverse_core::artifacts::ArtifactStore;
+    use wasiverse_core::cache::CacheConfig;
+    use wasiverse_core::config::PoolConfig;
+    use wasiverse_core::grants::paths_overlap;
+    use wasiverse_core::platform::{
+        all_computable_cache_dirs, default_system_cache_dir, walk_host_path,
+    };
+    use wasiverse_manifest::CatalogManifest;
+
+    if cpu_profile != "portable" && cpu_profile != "native" {
+        return Err(PyValueError::new_err(format!(
+            "cpu_profile must be 'portable' or 'native', got {cpu_profile:?}"
+        )));
+    }
+    if programs.is_empty() {
+        return Err(PyValueError::new_err("programs must not be empty"));
+    }
+
+    let is_custom_manifest = manifest_path.is_some();
+    let manifest = match manifest_path.as_deref() {
+        Some(path) => {
+            let text = std::fs::read_to_string(path).map_err(|e| {
+                PyRuntimeError::new_err(format!("cannot read manifest '{path}': {e}"))
+            })?;
+            CatalogManifest::from_toml_str(&text)
+                .map_err(|e| PyValueError::new_err(format!("invalid manifest '{path}': {e}")))?
+        }
+        None => CatalogManifest::embedded()
+            .map_err(|e| PyRuntimeError::new_err(format!("embedded manifest error: {e}")))?,
+    };
+
+    let resolved_store = match store_dir {
+        Some(d) => PathBuf::from(d),
+        None => wasiverse_core::platform::default_artifacts_dir().ok_or_else(|| {
+            NativeArtifactsMissing::new_err(
+                "cannot determine default artifacts directory; pass dir= or set $WASIVERSE_ARTIFACTS",
+            )
+        })?,
+    };
+
+    let allow_cwasm = if !is_custom_manifest {
+        !disable_cache
+    } else if !allow_unattested_test_manifest || disable_cache {
+        false
+    } else {
+        let Some(ref explicit_cache) = cache_dir else {
+            return Err(PyValueError::new_err(
+                "allow_unattested_test_manifest requires an explicit non-default cache_dir",
+            ));
+        };
+        let walked_target = walk_host_path(std::path::Path::new(explicit_cache), true, true)
+            .map_err(|e| {
+                PyValueError::new_err(format!(
+                    "cannot resolve cache_dir '{explicit_cache}' for unattested manifest: {e}"
+                ))
+            })?;
+        let mut protected = all_computable_cache_dirs(None);
+        protected.push(default_system_cache_dir());
+        for prot in protected {
+            let walked_prot = match walk_host_path(&prot, false, true) {
+                Ok(w) => w,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(PyValueError::new_err(format!(
+                        "cannot verify protected cache directory '{}': {e}",
+                        prot.display()
+                    )));
+                }
+            };
+            if paths_overlap(&walked_target, &walked_prot) {
+                return Err(PyValueError::new_err(format!(
+                    "allow_unattested_test_manifest cannot target or overlap protected cache directory '{}'",
+                    prot.display()
+                )));
+            }
+        }
+        true
+    };
+
+    let mut selected: Vec<String> = Vec::new();
+    for item in &programs {
+        if item == "all" {
+            for entry in manifest.programs_by_tier() {
+                if !selected.contains(&entry.name) {
+                    selected.push(entry.name.clone());
+                }
+            }
+        } else {
+            let Some(entry) = manifest.resolve_program(item) else {
+                return Err(PyValueError::new_err(format!(
+                    "unknown catalog program '{item}'"
+                )));
+            };
+            if !selected.contains(&entry.name) {
+                selected.push(entry.name.clone());
+            }
+        }
+    }
+
+    let profile = cpu_profile.to_string();
+    let verified = py
+        .allow_threads(move || -> Result<Vec<wasiverse_core::artifacts::VerifiedFile>, wasiverse_core::error::CoreError> {
+            let cache_cfg = CacheConfig {
+                dir: if disable_cache {
+                    None
+                } else {
+                    cache_dir
+                        .map(PathBuf::from)
+                        .or_else(wasiverse_core::platform::default_cache_dir)
+                },
+                ..CacheConfig::default()
+            };
+            let engine = if allow_cwasm {
+                let mut pool_cfg = PoolConfig::on_demand();
+                pool_cfg.cpu_profile = profile.clone();
+                Some(SandboxEngine::new(pool_cfg, cache_cfg)?)
+            } else {
+                None
+            };
+            let store = ArtifactStore::new(resolved_store, manifest);
+            let mut all_files = Vec::new();
+            for prog in &selected {
+                let cache_ref = engine.as_ref().map(|e| e.module_cache());
+                let files = store.download_program(
+                    prog,
+                    base_url.as_deref(),
+                    cache_ref,
+                    &profile,
+                )?;
+                all_files.extend(files);
+            }
+            Ok(all_files)
+        })
+        .map_err(convert::core_err_to_py)?;
+
+    let mut out = Vec::with_capacity(verified.len());
+    for vf in verified {
+        let d = PyDict::new(py);
+        d.set_item("program", vf.program)?;
+        d.set_item("role", vf.role)?;
+        d.set_item("path", vf.path.to_string_lossy().into_owned())?;
+        d.set_item("sha256", vf.sha256)?;
+        d.set_item("size_bytes", vf.size_bytes)?;
+        out.push(d.into_any().unbind());
+    }
+    Ok(out)
+}
+
 /// Reset process-wide observability counters (for test isolation only).
 #[pyfunction]
 fn native_reset_stats_for_test() {
@@ -120,6 +286,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_set_warning_callback, m)?)?;
     m.add_function(wrap_pyfunction!(native_catalog_manifest_toml, m)?)?;
     m.add_function(wrap_pyfunction!(native_default_artifacts_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;
     m.add_function(wrap_pyfunction!(native_reset_stats_for_test, m)?)?;
     Ok(())
 }

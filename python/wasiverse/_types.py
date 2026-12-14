@@ -48,9 +48,24 @@ class ArtifactsMissing(RuntimeError):
 class SessionEnded(RuntimeError):
     """Raised when a session operation is attempted after the session has ended."""
 
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"the session has ended: {reason}")
+
 
 class SnapshotFailed(RuntimeError):
     """Raised when capturing a snapshot or checkpoint fails."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str = "error",
+        completed: Completed | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.completed = completed
 
 
 class SnapshotMismatch(ValueError):

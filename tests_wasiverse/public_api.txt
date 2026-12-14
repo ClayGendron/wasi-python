@@ -1,42 +1,76 @@
 module wasiverse
 exports:
-  Artifacts
-  ArtifactsMissing
-  Completed
-  Defaults
-  DeterminismConfig
-  Display
-  Errno
-  FileFault
-  FileProvider
-  FileRecord
-  Grant
-  HandleFileProvider
-  HandleMount
-  Mount
-  OutputChunk
-  OutputFeed
-  Package
-  RefusedWrite
-  Session
-  SessionEnded
-  Snapshot
-  SnapshotFailed
-  SnapshotMismatch
-  SnapshotOrigin
-  Stat
-  WritableFileProvider
-  artifact_dir
-  artifacts
-  defaults
-  make_package_snapshot
-  make_snapshot
-  packages
-  run
-  run_async
-  run_wasm
-  set_defaults
-  stats
+  dataclass Artifacts (frozen): snapshot, plain, stdlib_zip, manifest
+  exception ArtifactsMissing(RuntimeError)
+  dataclass Completed (frozen): exit_code, stdout, stderr, trapped, fuel_used, truncated, files, tools, image_sha256, value, displays
+  dataclass Defaults (frozen): memory_bytes, deadline_s, output_bytes, async_workers, file_calls, tool_calls, tool_request_bytes, open_files, session_idle_s, session_lifetime_s, session_shutdown_s, host_request_bytes
+  dataclass DeterminismConfig (frozen): seed, realtime_start_ns, monotonic_start_ns, tick_per_call_ns, advance_on_poll_sleep, sort_readdir, normalize_filestat, canonicalize_nans
+  dataclass Display (frozen): data, truncated, stdout_at, stderr_at
+  enum Errno(IntEnum): EACCES=2, EBUSY=10, ECANCELED=11, EDQUOT=19, EEXIST=20, EFBIG=22, EINVAL=28, EIO=29, EISDIR=31, ENAMETOOLONG=37, ENOENT=44, ENOSPC=51, ENOSYS=52, ENOTDIR=54, ENOTEMPTY=55, ENOTSUP=58, EPERM=63, EROFS=69, ESTALE=72, ETIMEDOUT=73, EXDEV=75
+  dataclass FileFault (frozen): method, path, error
+  class FileProvider
+    def list(path)
+    def read(path)
+    def stat(path)
+  dataclass FileRecord (frozen): calls, faults, refused, refused_total
+  dataclass Grant (frozen): host, guest, writable
+  class HandleFileProvider
+    def close(handle, kw:commit=True)
+    def mkdir(path)
+    def open(path, kw:folder_only, kw:follow_symlinks, kw:create, kw:directory, kw:exclusive, kw:truncate, kw:access, kw:append)
+    def read_at(handle, offset, max_bytes)
+    def readdir_page(handle, cursor=None, max_entries=256)
+    def rename(old_path, new_path)
+    def rmdir(path)
+    def set_flags(handle, kw:append=False, kw:nonblock=False)
+    def set_size(handle, size)
+    def stat_handle(handle)
+    def stat_path(path, kw:follow_symlinks=True)
+    def sync(handle, kw:data_only=False)
+    def unlink(path)
+    def write(handle, data, kw:offset=None, kw:append=False)
+  dataclass HandleMount (frozen): provider, guest, writable
+  dataclass Mount (frozen): provider, guest, writable
+  dataclass OutputChunk (frozen): stream, data, cut
+  class OutputFeed
+    __init__()
+    def follow(task)
+  dataclass Package (frozen): name, version, imports
+  dataclass RefusedWrite (frozen): mount, method, paths, errno, at, cause
+  class Session
+    __init__(kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:host=None, kw:snapshot=True, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:idle_s=<unset>, kw:lifetime_s=<unset>, kw:shutdown_s=<unset>, kw:results=False, kw:figures=False, kw:determinism=None)
+    def checkpoint()
+    def close()
+    def run(code, kw:fuel=<unset>, kw:deadline_s=<unset>, kw:output_bytes=<unset>, kw:cancel=None, kw:stdin=None, kw:on_output=None, kw:output_keep='head')
+    def run_async(code, kw:fuel=<unset>, kw:deadline_s=<unset>, kw:output_bytes=<unset>, kw:executor=None, kw:stdin=None, kw:on_output=None, kw:output_keep='head')
+  exception SessionEnded(RuntimeError)
+  class Snapshot
+    __init__(native_snapshot)
+    def check(artifacts=None)
+    def load(path)
+    def save(path)
+  exception SnapshotFailed(RuntimeError)
+  exception SnapshotMismatch(ValueError)
+  dataclass SnapshotOrigin (frozen): prelude, prelude_sha256, prelude_fuel, image_bytes, image_sha256, home, guest_paths, env_names, snapshot_sha256, stdlib_zip_sha256, wasi_python, made_at, kind, parent_sha256
+  dataclass Stat (frozen): kind, size, mtime_ns
+  class WritableFileProvider
+    def mkdir(path)
+    def remove(path)
+    def rename(src, dst)
+    def rmdir(path)
+    def write(path, data)
+  def artifact_dir()
+  def artifacts()
+  def defaults()
+  def download(programs='python', kw:dir=None, kw:cache_dir=None, kw:cpu_profile='portable', kw:base_url=None, kw:manifest=None, kw:allow_unattested_test_manifest=False)
+  def make_package_snapshot(packages=None, kw:root=True, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:host=None, kw:fuel=None, kw:deadline_s=600.0, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:max_file_calls=<unset>, kw:max_open_files=<unset>)
+  def make_snapshot(code, kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:host=None, kw:fuel=None, kw:deadline_s=600.0, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:max_file_calls=<unset>, kw:max_open_files=<unset>)
+  def packages(artifacts=None)
+  def run(argv, kw:program='python', kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:stdin=None, kw:host=None, kw:snapshot=True, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:cancel=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:on_output=None, kw:output_keep='head', kw:results=False, kw:figures=False, kw:determinism=None)
+  async def run_async(argv, kw:program='python', kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:stdin=None, kw:host=None, kw:snapshot=True, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:executor=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:on_output=None, kw:output_keep='head', kw:results=False, kw:figures=False, kw:determinism=None)
+  def run_wasm(wasm, argv=(), kw:entrypoint='command', kw:root=False, kw:grants=(), kw:mounts=(), kw:env=None, kw:stdin=None, kw:host=None, kw:allow_host_door=False, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cancel=None, kw:max_file_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_open_files=<unset>, kw:on_output=None, kw:output_keep='head', kw:determinism=None)
+  def set_defaults(new)
+  def stats()
 defaults:
   deadline_s = 60.0
   file_calls = 10000
@@ -57,38 +91,16 @@ stats_keys:
   snapshots_restored
   tool_threads_running
   written
-errno_members:
-  EACCES = 2
-  EBUSY = 10
-  ECANCELED = 11
-  EDQUOT = 19
-  EEXIST = 20
-  EFBIG = 22
-  EINVAL = 28
-  EIO = 29
-  EISDIR = 31
-  ENAMETOOLONG = 37
-  ENOENT = 44
-  ENOSPC = 51
-  ENOSYS = 52
-  ENOTDIR = 54
-  ENOTEMPTY = 55
-  ENOTSUP = 58
-  EPERM = 63
-  EROFS = 69
-  ESTALE = 72
-  ETIMEDOUT = 73
-  EXDEV = 75
 module wasiverse.tools
-  PROTOCOL = 1
-  Tool
-  ToolCall
-  ToolDenied
-  ToolError
-  ToolOutcome
-  ToolRecord
-  stubs
-  tool
+  const PROTOCOL = 1
+  dataclass Tool (frozen): name, description, fn, validates_input, timeout_s, read_only, destructive, idempotent, open_world
+  dataclass ToolCall (frozen): seq, tool, arguments, request_bytes
+  exception ToolDenied(ToolError)
+  exception ToolError(Exception)
+  dataclass ToolOutcome (frozen): seq, op, tool, outcome, message, request_bytes, response_bytes, fault, abandoned
+  dataclass ToolRecord (frozen): frames, outcomes, unlisted, abandoned
+  def stubs(tools)
+  def tool(fn=None, kw:name=None, kw:description=None, kw:input_schema=None, kw:validates_input=False, kw:timeout_s=None, kw:read_only=False, kw:destructive=False, kw:idempotent=False, kw:open_world=False)
 command wasiverse-py = wasiverse.cli:main
-  subcommands: run packages
+  subcommands: run packages download
   exit_codes: 0 1 2 130

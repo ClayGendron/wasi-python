@@ -28,6 +28,7 @@ build_one() {
       [ -f "$p" ] || continue
       patch --batch --forward -p1 --fuzz=0 -i "$p" >/dev/null
     done
+    python3 -I "$REPO_ROOT/guests/verify_patches.py" --tree sed "$workdir"
 
     local cflags=(
       --target=wasm32-wasip1

@@ -10,6 +10,10 @@ import wasiverse
 from wasiverse import _artifacts, _native
 from wasiverse._process import process
 
+from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+
+__all__ = ["_wasiverse_test_env", "artifacts_ready"]
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GUESTS_DIR = REPO_ROOT / "build" / "guests"
 
@@ -153,7 +157,7 @@ def test_python_artifact_dir_discovers_artifact_store_layout(
 ) -> None:
     """artifact_dir() and artifacts() discover <store>/<python_tag>/python layouts."""
     store = tmp_path / "store"
-    py_dir = store / "v0.1.8" / "python"
+    py_dir = store / "wasiverse-v0.1.0" / "python"
     py_dir.mkdir(parents=True)
     (py_dir / "MANIFEST").write_text("python 3.15.2\n", encoding="utf-8")
 
@@ -263,7 +267,7 @@ def test_builtin_stdlib_mounts_excluded_from_max_file_calls(tmp_path: Path) -> N
         max_file_calls=5,
     )
     assert trapped.exit_code is None
-    assert trapped.trapped == "file calls"
+    assert trapped.trapped == "out of file calls"
 
 
 def test_unclosed_session_cleans_up_private_root_on_gc() -> None:

@@ -30,7 +30,9 @@ pub fn core_err_to_py(err: CoreError) -> PyErr {
     match err {
         CoreError::InvalidGrant(msg) => PyValueError::new_err(msg),
         CoreError::SnapshotMismatch(msg) => NativeSnapshotMismatch::new_err(msg),
-        CoreError::SnapshotFailed { message, .. } => NativeSnapshotFailed::new_err(message),
+        CoreError::SnapshotFailed { reason, message } => {
+            NativeSnapshotFailed::new_err(format!("snapshot failed ({reason}): {message}"))
+        }
         CoreError::SessionEnded { reason } => NativeSessionEnded::new_err(reason),
         CoreError::Artifact(msg) => NativeArtifactsMissing::new_err(msg),
         CoreError::Io(e) => PyOSError::new_err(e.to_string()),
@@ -42,9 +44,9 @@ pub fn core_err_to_py(err: CoreError) -> PyErr {
 pub fn shutdown_outcome_str(outcome: Option<&ShutdownOutcome>) -> Option<String> {
     match outcome {
         None => None,
-        Some(ShutdownOutcome::Clean) => Some("clean".to_string()),
+        Some(ShutdownOutcome::Clean) => Some("finished".to_string()),
         Some(ShutdownOutcome::Skipped) => Some("skipped".to_string()),
-        Some(ShutdownOutcome::Trapped(msg)) => Some(format!("trapped: {msg}")),
+        Some(ShutdownOutcome::Trapped(_)) => Some("stopped".to_string()),
     }
 }
 

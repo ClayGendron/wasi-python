@@ -29,19 +29,23 @@ use crate::config::{PoolConfig, RunConfig, SessionConfig};
 use crate::door::register_host_door;
 use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::CoreError;
-use crate::imports::validate_imports;
+use crate::imports::{validate_imports, wasm_file_has_start_section, wasm_has_start_section};
 use crate::process::process;
 use crate::session::{SessionMachine, prepare_snapshot};
 use crate::snapshot::Snapshot;
 use crate::step::{HostReply, HostRequest, RunOutput, StepMachine, StoreState, drive_sync};
+use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use wasiverse_manifest::sha256_hex;
 use wasiverse_wasi_p1::register_wasi_p1;
 use wasmtime::{Config, Engine, InstancePre, Linker, Module};
 
 #[cfg(feature = "pooling")]
 use wasmtime::{Enabled, InstanceAllocationStrategy, PoolingAllocationConfig};
+
+/// Maximum number of verified start-section-free modules remembered per `SandboxEngine`.
+const MAX_TRACKED_START_FREE_MODULES: usize = 64;
 
 /// Shared sandbox engine wrapping one trimmed Wasmtime `Engine`, its `EpochTicker` registration,
 /// one shared `Linker` (all 46 WASI preview1 functions + universal Host Door), a guarded
@@ -54,6 +58,7 @@ pub struct SandboxEngine {
     pool_config: PoolConfig,
     module_cache: ModuleCache,
     arbitrary_cache: ArbitraryWasmCache,
+    start_free_modules: Mutex<VecDeque<Module>>,
 }
 
 impl SandboxEngine {
@@ -110,7 +115,30 @@ impl SandboxEngine {
             pool_config,
             module_cache,
             arbitrary_cache,
+            start_free_modules: Mutex::new(VecDeque::new()),
         })
+    }
+
+    fn record_start_status(&self, module: &Module, has_start: bool) {
+        if has_start {
+            return;
+        }
+        if let Ok(mut guard) = self.start_free_modules.lock() {
+            if guard.iter().any(|existing| Module::same(existing, module)) {
+                return;
+            }
+            if guard.len() >= MAX_TRACKED_START_FREE_MODULES {
+                guard.pop_front();
+            }
+            guard.push_back(module.clone());
+        }
+    }
+
+    fn is_module_start_free(&self, module: &Module) -> bool {
+        self.start_free_modules
+            .lock()
+            .map(|guard| guard.iter().any(|existing| Module::same(existing, module)))
+            .unwrap_or(false)
     }
 
     pub fn engine(&self) -> &Arc<Engine> {
@@ -156,8 +184,11 @@ impl SandboxEngine {
         expected_sha256: Option<&str>,
     ) -> Result<(Module, String), CoreError> {
         process().check_not_forked()?;
-        self.module_cache
-            .load_or_compile_wasm(&self.engine, wasm_bytes, expected_sha256)
+        let (module, hash) =
+            self.module_cache
+                .load_or_compile_wasm(&self.engine, wasm_bytes, expected_sha256)?;
+        self.record_start_status(&module, wasm_has_start_section(wasm_bytes));
+        Ok((module, hash))
     }
 
     /// Load a module from a `.wasm` file on disk using the guarded cache.
@@ -167,8 +198,13 @@ impl SandboxEngine {
         expected_sha256: Option<&str>,
     ) -> Result<(Module, String), CoreError> {
         process().check_not_forked()?;
-        self.module_cache
-            .load_or_compile_wasm_file(&self.engine, wasm_path, expected_sha256)
+        let (module, hash) = self.module_cache.load_or_compile_wasm_file(
+            &self.engine,
+            wasm_path,
+            expected_sha256,
+        )?;
+        self.record_start_status(&module, wasm_file_has_start_section(wasm_path));
+        Ok((module, hash))
     }
 
     /// Validate imports against the two-channel sandbox wall and eagerly pre-link `module`.
@@ -191,12 +227,14 @@ impl SandboxEngine {
         config: RunConfig,
     ) -> Result<StepMachine, CoreError> {
         process().check_not_forked()?;
+        let is_start_free = self.is_module_start_free(pre.module());
         StepMachine::start(
             Arc::clone(&self.engine),
             pre,
             self.ticker.clone(),
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
+            is_start_free,
             config,
         )
     }
@@ -226,6 +264,7 @@ impl SandboxEngine {
         let (module, _) = self
             .arbitrary_cache
             .compile_or_get(&self.engine, wasm_bytes)?;
+        self.record_start_status(&module, wasm_has_start_section(wasm_bytes));
         self.prepare_module(&module, allow_host_door)
     }
 
@@ -255,12 +294,14 @@ impl SandboxEngine {
         F: FnMut(u64, HostRequest) -> HostReply,
     {
         process().check_not_forked()?;
+        let is_start_free = self.is_module_start_free(pre.module());
         SessionMachine::open(
             Arc::clone(&self.engine),
             pre,
             self.ticker.clone(),
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
+            is_start_free,
             config,
             handler,
         )
@@ -285,12 +326,14 @@ impl SandboxEngine {
         F: FnMut(u64, HostRequest) -> HostReply,
     {
         process().check_not_forked()?;
+        let is_start_free = self.is_module_start_free(pre.module());
         prepare_snapshot(
             Arc::clone(&self.engine),
             pre,
             self.ticker.clone(),
             Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
+            is_start_free,
             config,
             prelude_code,
             snapshot_sha256,

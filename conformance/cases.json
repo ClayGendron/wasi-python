@@ -138,6 +138,173 @@
         "stderr_b64": "",
         "fuel_used": null
       }
+    },
+    {
+      "id": "output_cap_head",
+      "fixture": "output_burst.wat",
+      "args": ["out_head"],
+      "output_bytes": 8,
+      "output_keep": "head",
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "MDEyMzQ1Njc=",
+        "stderr_b64": "",
+        "output_truncated": true
+      }
+    },
+    {
+      "id": "output_cap_tail",
+      "fixture": "output_burst.wat",
+      "args": ["out_tail"],
+      "output_bytes": 8,
+      "output_keep": "tail",
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "ODlBQkNERUY=",
+        "stderr_b64": "",
+        "output_truncated": true
+      }
+    },
+    {
+      "id": "memory_limit_denied",
+      "fixture": "memory_grow.wat",
+      "args": ["mem_cap"],
+      "memory_bytes": 2097152,
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "REVOSUVE",
+        "stderr_b64": ""
+      }
+    },
+    {
+      "id": "max_file_calls_exhausted",
+      "fixture": "file_calls_loop.wat",
+      "args": ["fcalls"],
+      "max_file_calls": 3,
+      "mounts": [
+        {
+          "guest_path": "/",
+          "writable": false,
+          "files": {
+            "hello.txt": "aGk="
+          }
+        }
+      ],
+      "expected": {
+        "exit_code": null,
+        "trapped": "out of file calls",
+        "stdout_b64": "",
+        "stderr_b64": ""
+      }
+    },
+    {
+      "id": "writable_mount_commit",
+      "fixture": "mount_write.wat",
+      "args": ["mw_ok"],
+      "mounts": [
+        {
+          "guest_path": "/work",
+          "writable": true,
+          "files": {}
+        }
+      ],
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "T0s=",
+        "stderr_b64": "",
+        "fs_after": {
+          "out.txt": "c2F2ZWQ="
+        }
+      }
+    },
+    {
+      "id": "writable_mount_trap_rollback",
+      "fixture": "mount_write.wat",
+      "args": ["mw_trap"],
+      "stdin_b64": "VA==",
+      "mounts": [
+        {
+          "guest_path": "/work",
+          "writable": true,
+          "files": {
+            "out.txt": "b3JpZw=="
+          }
+        }
+      ],
+      "expected": {
+        "exit_code": null,
+        "trapped_non_null": true,
+        "stdout_b64": "",
+        "stderr_b64": "",
+        "fs_after": {
+          "out.txt": "b3JpZw=="
+        }
+      }
+    },
+    {
+      "id": "host_grant_ro_refusal",
+      "fixture": "mount_write.wat",
+      "args": ["grant_ro"],
+      "grants": [
+        {
+          "guest_path": "/work",
+          "writable": false,
+          "files": {
+            "seed.txt": "aGk="
+          }
+        }
+      ],
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "Uk9GUw==",
+        "stderr_b64": "",
+        "fs_after": {
+          "seed.txt": "aGk="
+        }
+      }
+    },
+    {
+      "id": "host_grant_rw_persist",
+      "fixture": "mount_write.wat",
+      "args": ["grant_rw"],
+      "grants": [
+        {
+          "guest_path": "/work",
+          "writable": true,
+          "files": {}
+        }
+      ],
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "T0s=",
+        "stderr_b64": "",
+        "fs_after": {
+          "out.txt": "c2F2ZWQ="
+        }
+      }
+    },
+    {
+      "id": "bounded_virtual_sleep",
+      "fixture": "virtual_sleep.wat",
+      "args": ["vsleep"],
+      "determinism": {
+        "seed_hex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "virtual_clock": true,
+        "realtime_start_ns": 1767225600000000000,
+        "monotonic_start_ns": 1000000,
+        "tick_per_call_ns": 1000
+      },
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stderr_b64": ""
+      }
     }
   ]
 }

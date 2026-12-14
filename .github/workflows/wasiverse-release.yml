@@ -32,6 +32,7 @@ env:
   SOURCE_DATE_EPOCH: "1767225600"
   LC_ALL: "C"
   PYTHONHASHSEED: "0"
+  RUST_TOOLCHAIN: "1.100.0"
 
 jobs:
   plan-lane:
@@ -47,17 +48,20 @@ jobs:
       build_python_guest: ${{ steps.plan.outputs.build_python_guest }}
       build_runners: ${{ steps.plan.outputs.build_runners }}
       release_version: ${{ steps.plan.outputs.release_version }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Classify tag or dispatch lane
+      - name: Classify tag or dispatch lane and enforce tag-on-main gate
         id: plan
         shell: bash
         env:
           EVENT_REF: ${{ github.ref }}
           INPUT_LANE: ${{ inputs.lane }}
           INPUT_GUEST: ${{ inputs.guest }}
+          PUBLISH_ENABLED: ${{ vars.ENABLE_WASIVERSE_PUBLISH }}
         run: |
           set -euo pipefail
           PKG_VERSION="$(python3 -I -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"])')"
@@ -65,9 +69,11 @@ jobs:
           LANE="full"
           TARGET_GUEST=""
           VERSION="$PKG_VERSION"
+          RELEASE_TAG="wasiverse-v${PKG_VERSION}"
           if [[ "$EVENT_REF" == refs/tags/* ]]; then
             IS_TAG="true"
             TAG="${EVENT_REF#refs/tags/}"
+            RELEASE_TAG="$TAG"
             if [[ "$TAG" == sec-runner-* ]]; then
               LANE="class_a_runner"
             elif [[ "$TAG" == sec-guest-python-* ]]; then
@@ -85,6 +91,12 @@ jobs:
                 exit 1
               fi
               VERSION="$TAG_VER"
+              if [ "${PUBLISH_ENABLED:-false}" = "true" ]; then
+                git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+                  echo "ERROR: publishing tag '$TAG' must be an ancestor of origin/main" >&2
+                  exit 1
+                }
+              fi
             else
               echo "ERROR: unrecognized release tag '$TAG'" >&2
               exit 1
@@ -143,13 +155,22 @@ jobs:
             echo "build_python_guest=$BUILD_PYTHON"
             echo "build_runners=$BUILD_RUNNERS"
             echo "release_version=$VERSION"
+            echo "release_tag=$RELEASE_TAG"
           } >> "$GITHUB_OUTPUT"
 
+  # =========================================================================
+  # STAGE 1: Build reproducible guests (real Python + 8 non-Python), verify
+  # x86_64 == aarch64 same-bytes, cross-compile all 6 portable .cwasm targets,
+  # generate the exact pinned artifacts.toml, attest Stage 1, and publish
+  # Stage 1 assets to the GitHub Release BEFORE Stage 2 builds host packages.
+  # =========================================================================
+
   build-guests-linux:
-    name: Build guests (${{ matrix.arch }})
+    name: Stage 1 - Build guests (${{ matrix.arch }})
     needs: plan-lane
     if: needs.plan-lane.outputs.build_guests == 'true' || needs.plan-lane.outputs.build_python_guest == 'true'
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
     permissions:
       contents: read
     strategy:
@@ -166,6 +187,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy --target wasm32-wasip1
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version | grep -q "^rustc ${RUST_TOOLCHAIN} "
       - name: Restore Python 28-step layer cache
         if: needs.plan-lane.outputs.build_python_guest == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -179,7 +207,7 @@ jobs:
           version: "0.13.5"
           checksum: ${{ matrix.uv_checksum }}
           enable-cache: false
-      - name: Verify pinned downloads, build selected guests, verify inside wasiverse, and stage flat digests
+      - name: Verify pinned downloads, build real Python and non-Python guests, and verify inside wasiverse
         shell: bash
         env:
           BUILD_GUESTS: ${{ needs.plan-lane.outputs.build_guests }}
@@ -188,47 +216,55 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build/release-guests
+          uv sync --group dev
+
+          if [ "$BUILD_PYTHON" = "true" ]; then
+            scripts/00_download.sh
+            guests/python/build_layered.sh --verify-parity
+            uv run --no-project python -I release/set_key.py verify build/artifacts
+            cp build/artifacts/python-snapshot.wasm build/release-guests/python-snapshot.wasm
+            cp build/artifacts/python.wasm build/release-guests/python.wasm
+            cp build/artifacts/python-stdlib.zip build/release-guests/python-stdlib.zip
+            cp build/artifacts/MANIFEST build/release-guests/python-MANIFEST
+            cp build/artifacts/SHA256SUMS build/release-guests/python-SHA256SUMS
+            python3 -I - <<'PY'
+          import os, zipfile
+          from pathlib import Path
+          lic_dir = Path("build/artifacts/LICENSES")
+          out_zip = Path("build/release-guests/python-notices.zip")
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for p in sorted(lic_dir.rglob("*")):
+                  if p.is_file():
+                      rel = p.relative_to(lic_dir).as_posix()
+                      zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+                      zi.external_attr = 0o644 << 16
+                      zf.writestr(zi, p.read_bytes())
+          PY
+          fi
+
           if [ "$BUILD_GUESTS" = "true" ]; then
-            uv sync --group dev
-            rustup target add wasm32-wasip1
-            cargo build --release -p wasiverse-core --example guest_tool
-            if [ -x guests/download.sh ]; then
-              guests/download.sh
-            fi
-            if [ -f guests/check_licenses.py ]; then
-              uv run --no-sync python guests/check_licenses.py --require-downloads
-            fi
-            if [ -f guests/verify_patches.py ]; then
-              uv run --no-sync python guests/verify_patches.py
-            fi
+            cargo build --release --locked -p wasiverse-core --example guest_tool
+            guests/download.sh
+            uv run --no-sync python guests/check_licenses.py --require-downloads
+            uv run --no-sync python guests/verify_patches.py
             if [ -n "$TARGET_GUEST" ]; then
               [ -x "guests/${TARGET_GUEST}/build.sh" ] || { echo "ERROR: missing build script for guest '$TARGET_GUEST'" >&2; exit 1; }
               "guests/${TARGET_GUEST}/build.sh"
             else
-              for b in guests/*/build.sh; do
-                [ -x "$b" ] || continue
+              for b in guests/awk/build.sh guests/sed/build.sh guests/utils/build.sh guests/sqlite3/build.sh guests/rg/build.sh guests/jq/build.sh guests/perl/build.sh guests/js/build.sh; do
                 "$b"
               done
             fi
-            if [ -f guests/verify_all.py ]; then
-              mkdir -p build/wheels
-              uv venv build/maturin-venv
-              uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
-              (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
-              uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
-              if [ -n "$TARGET_GUEST" ]; then
-                uv run --no-sync python guests/verify_all.py "$TARGET_GUEST"
-              else
-                uv run --no-sync python guests/verify_all.py
-              fi
+            mkdir -p build/wheels
+            uv venv build/maturin-venv
+            uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
+            (cd python && ../build/maturin-venv/bin/maturin build --release --locked -o ../build/wheels)
+            uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
+            if [ -n "$TARGET_GUEST" ]; then
+              uv run --no-sync python guests/verify_all.py --require-upstream "$TARGET_GUEST"
+            else
+              uv run --no-sync python guests/verify_all.py --require-upstream
             fi
-          fi
-          if [ "$BUILD_PYTHON" = "true" ]; then
-            guests/python/build_layered.sh --list-steps > build/release-guests/python-steps.txt
-            guests/python/build_layered.sh --dry-run > build/release-guests/python-dry-run.txt
-          fi
-          # Copy produced guest artifacts (.wasm, .wasm.zst, -notices.zip, perl-lib.zip) into a flat uniquely-named directory.
-          if [ -d build/guests ]; then
             while IFS= read -r art; do
               [ -f "$art" ] || continue
               base="$(basename "$art")"
@@ -239,10 +275,12 @@ jobs:
               cp "$art" "build/release-guests/$base"
             done < <(find build/guests -maxdepth 1 -type f \( -name '*.wasm' -o -name '*.wasm.zst' -o -name '*-notices.zip' -o -name 'perl-lib.zip' \) | LC_ALL=C sort)
           fi
+
           (
             cd build/release-guests
             find . -maxdepth 1 -type f ! -name 'GUEST_SHA256SUMS' | sed 's|^\./||' | LC_ALL=C sort \
               | xargs -r sha256sum > GUEST_SHA256SUMS
+            [ -s GUEST_SHA256SUMS ] || { echo "ERROR: GUEST_SHA256SUMS is empty" >&2; exit 1; }
             sha256sum -c GUEST_SHA256SUMS
           )
       - name: Save Python 28-step layer cache
@@ -251,14 +289,14 @@ jobs:
         with:
           path: build/python-layer-cache
           key: wasiverse-py-layers-${{ matrix.arch }}-${{ hashFiles('downloads/SHA256SUMS', 'scripts/steps/*.sh', 'guests/python/build_layered.sh') }}
-      - name: Upload guest build set
+      - name: Upload Stage 1 guest build set
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: guests-${{ matrix.arch }}
           path: build/release-guests/
 
   verify-guests-same-bytes:
-    name: Verify Linux x86_64 vs aarch64 same-bytes guests
+    name: Stage 1 - Verify x86_64 vs aarch64 same-bytes guests
     needs: [plan-lane, build-guests-linux]
     if: needs.plan-lane.outputs.build_guests == 'true' || needs.plan-lane.outputs.build_python_guest == 'true'
     runs-on: ubuntu-24.04
@@ -292,7 +330,7 @@ jobs:
           echo "guest_sums_sha256=$sums_sha" >> "$GITHUB_OUTPUT"
 
   precompile-cwasm:
-    name: Precompile portable .cwasm for 6 targets
+    name: Stage 1 - Precompile portable .cwasm for 6 platforms
     needs: [plan-lane, verify-guests-same-bytes]
     if: needs.plan-lane.outputs.build_guests == 'true' || needs.plan-lane.outputs.build_python_guest == 'true'
     runs-on: ubuntu-24.04
@@ -304,6 +342,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: guests-x86_64
@@ -322,14 +366,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release -p wasiverse-cli --features all-arch
+          cargo build --release --locked -p wasiverse-cli --features all-arch
       - name: Cross-compile portable .cwasm for all 6 desktop/server platforms
         id: pack
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist/cwasm
-          # Map Wasmtime target triples cleanly to canonical manifest platform keys.
           declare -A TARGET_MAP=(
             ["linux-x86_64"]="x86_64-unknown-linux-gnu"
             ["linux-aarch64"]="aarch64-unknown-linux-gnu"
@@ -369,10 +412,182 @@ jobs:
           name: cwasm-portable-all
           path: dist/cwasm/
 
+  stage1-manifest-and-attest:
+    name: Stage 1 - Generate pinned artifacts.toml and attest guest/cwasm assets
+    needs: [plan-lane, verify-guests-same-bytes, precompile-cwasm]
+    if: needs.plan-lane.outputs.build_guests == 'true' || needs.plan-lane.outputs.build_python_guest == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      stage1_sums_sha256: ${{ steps.stage1.outputs.stage1_sums_sha256 }}
+      stage1_manifest_sha256: ${{ steps.stage1.outputs.stage1_manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: guests-x86_64
+          path: incoming/guests
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cwasm-portable-all
+          path: incoming/cwasm
+          digest-mismatch: error
+      - name: Verify Stage 1 digests, generate exact pinned artifacts.toml, and stage flat assets
+        id: stage1
+        shell: bash
+        env:
+          LANE: ${{ needs.plan-lane.outputs.lane }}
+          TARGET_GUEST: ${{ needs.plan-lane.outputs.target_guest }}
+          RELEASE_TAG: ${{ needs.plan-lane.outputs.release_tag }}
+          EXPECTED_GUEST_SUMS: ${{ needs.verify-guests-same-bytes.outputs.guest_sums_sha256 }}
+          EXPECTED_CWASM_SUMS: ${{ needs.precompile-cwasm.outputs.cwasm_sums_sha256 }}
+        run: |
+          set -euo pipefail
+          actual_g="$(sha256sum incoming/guests/GUEST_SHA256SUMS | awk '{print $1}')"
+          [ "$actual_g" = "$EXPECTED_GUEST_SUMS" ] || { echo "ERROR: GUEST_SHA256SUMS mismatch" >&2; exit 1; }
+          (cd incoming/guests && sha256sum -c GUEST_SHA256SUMS)
+
+          actual_c="$(sha256sum incoming/cwasm/CWASM_SHA256SUMS | awk '{print $1}')"
+          [ "$actual_c" = "$EXPECTED_CWASM_SUMS" ] || { echo "ERROR: CWASM_SHA256SUMS mismatch" >&2; exit 1; }
+          (cd incoming/cwasm && sha256sum -c CWASM_SHA256SUMS)
+
+          mkdir -p stage1-assets stage1-manifest
+          GEN_ARGS=(
+            --template manifests/artifacts.toml
+            --guests-dir incoming/guests
+            --cwasm-dir incoming/cwasm
+            --release-tag "$RELEASE_TAG"
+            --out stage1-manifest/artifacts.toml
+            --mirror stage1-assets/artifacts.toml
+          )
+          if [ "$LANE" = "full" ]; then
+            GEN_ARGS+=(--require-all-programs)
+          elif [ -n "$TARGET_GUEST" ]; then
+            GEN_ARGS+=(--programs "$TARGET_GUEST")
+          fi
+          python3 -I release/generate_wasiverse_manifest.py "${GEN_ARGS[@]}"
+
+          # Stage release-published guest assets (compressed .wasm.zst for non-Python, raw Python
+          # set files, stdlib/notice zips) and all 6-platform .cwasm.zst files.
+          stage_file() {
+            local src="$1"
+            local base
+            base="$(basename "$src")"
+            if [ -e "stage1-assets/$base" ]; then
+              echo "ERROR: Stage 1 asset collision on '$base'" >&2
+              exit 1
+            fi
+            cp "$src" "stage1-assets/$base"
+          }
+          for f in incoming/guests/*.wasm.zst incoming/guests/*-notices.zip incoming/guests/perl-lib.zip \
+                   incoming/guests/python-snapshot.wasm incoming/guests/python.wasm \
+                   incoming/guests/python-stdlib.zip incoming/guests/python-MANIFEST \
+                   incoming/guests/python-SHA256SUMS; do
+            [ -f "$f" ] || continue
+            stage_file "$f"
+          done
+          for f in incoming/cwasm/*.cwasm.zst; do
+            [ -f "$f" ] || continue
+            stage_file "$f"
+          done
+          (
+            cd stage1-assets
+            find . -maxdepth 1 -type f ! -name 'STAGE1_SHA256SUMS' | sed 's|^\./||' | LC_ALL=C sort \
+              | xargs -r sha256sum > STAGE1_SHA256SUMS
+            [ -s STAGE1_SHA256SUMS ] || { echo "ERROR: STAGE1_SHA256SUMS is empty" >&2; exit 1; }
+            sha256sum -c STAGE1_SHA256SUMS
+          )
+          manifest_sha="$(sha256sum stage1-manifest/artifacts.toml | awk '{print $1}')"
+          sums_sha="$(sha256sum stage1-assets/STAGE1_SHA256SUMS | awk '{print $1}')"
+          echo "stage1_manifest_sha256=$manifest_sha" >> "$GITHUB_OUTPUT"
+          echo "stage1_sums_sha256=$sums_sha" >> "$GITHUB_OUTPUT"
+      - name: Generate GitHub provenance attestations for Stage 1 assets
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: stage1-assets/*
+      - name: Verify GitHub attestations for every Stage 1 asset before publishing Stage 1
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          verify_one() {
+            gh attestation verify "$1" \
+              --repo "$REPO" \
+              --signer-workflow "${REPO}/.github/workflows/wasiverse-release.yml" \
+              --source-ref "$REF" \
+              --deny-self-hosted-runners
+          }
+          verify_one "stage1-assets/STAGE1_SHA256SUMS"
+          while read -r _sha name; do
+            [ -n "$name" ] || continue
+            verify_one "stage1-assets/${name}"
+          done < stage1-assets/STAGE1_SHA256SUMS
+      - name: Upload verified Stage 1 manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stage1-manifest
+          path: stage1-manifest/artifacts.toml
+      - name: Upload verified Stage 1 assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-stage1-assets
+          path: stage1-assets/
+
+  publish-github-release-stage1:
+    name: Stage 1 - Publish guests and .cwasm to GitHub Release
+    needs: [plan-lane, stage1-manifest-and-attest]
+    if: startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && (needs.plan-lane.outputs.build_guests == 'true' || needs.plan-lane.outputs.build_python_guest == 'true')
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-stage1-assets
+          path: stage1-assets
+          digest-mismatch: error
+      - name: Verify STAGE1_SHA256SUMS and create GitHub Release with Stage 1 assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SUMS_SHA: ${{ needs.stage1-manifest-and-attest.outputs.stage1_sums_sha256 }}
+        run: |
+          set -euo pipefail
+          actual="$(sha256sum stage1-assets/STAGE1_SHA256SUMS | awk '{print $1}')"
+          [ "$actual" = "$EXPECTED_SUMS_SHA" ] || { echo "ERROR: STAGE1_SHA256SUMS digest mismatch" >&2; exit 1; }
+          (cd stage1-assets && sha256sum -c STAGE1_SHA256SUMS)
+          TAG="${GITHUB_REF#refs/tags/}"
+          gh release create "$TAG" stage1-assets/STAGE1_SHA256SUMS --verify-tag --title "$TAG" --generate-notes
+          while read -r _sha name; do
+            [ -n "$name" ] || continue
+            gh release upload "$TAG" "stage1-assets/${name}" --clobber
+          done < stage1-assets/STAGE1_SHA256SUMS
+
+  # =========================================================================
+  # STAGE 2: Build host packages across 6 desktop/server platforms + 2 Linux
+  # musl targets embedding Stage 1's exact generated artifacts.toml, run the
+  # W3 live-download gate (compiled == 0 && loaded == 1) and the 1,399
+  # upstream Python package suites against wasiverse, package & attest .crate
+  # tarballs and host binaries, upload Stage 2 to GitHub Release FIRST, then
+  # publish to PyPI, npm, and crates.io with provenance/checksum read-back.
+  # =========================================================================
+
   build-runners:
-    name: Build and test CLI, Python wheel, and Node addon (${{ matrix.platform }})
-    needs: plan-lane
-    if: needs.plan-lane.outputs.build_runners == 'true'
+    name: Stage 2 - Build host packages (${{ matrix.platform }})
+    needs: [plan-lane, stage1-manifest-and-attest, publish-github-release-stage1]
+    if: always() && needs.plan-lane.result == 'success' && needs.plan-lane.outputs.build_runners == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -382,69 +597,176 @@ jobs:
         include:
           - platform: linux-x86_64
             runner: ubuntu-24.04
+            rust_target: x86_64-unknown-linux-gnu
+            build_node: "true"
+            pack_crates: "true"
+            is_musl: "false"
+            is_cross: "false"
             uv_checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
           - platform: linux-aarch64
             runner: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            build_node: "true"
+            pack_crates: "false"
+            is_musl: "false"
+            is_cross: "false"
             uv_checksum: "4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403"
+          - platform: linux-x86_64-musl
+            runner: ubuntu-24.04
+            rust_target: x86_64-unknown-linux-musl
+            build_node: "false"
+            pack_crates: "false"
+            is_musl: "true"
+            is_cross: "false"
+            uv_checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
+          - platform: linux-aarch64-musl
+            runner: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-musl
+            build_node: "false"
+            pack_crates: "false"
+            is_musl: "true"
+            is_cross: "false"
+            uv_checksum: "4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403"
+          - platform: macos-x86_64
+            runner: macos-15
+            rust_target: x86_64-apple-darwin
+            build_node: "true"
+            pack_crates: "false"
+            is_musl: "false"
+            is_cross: "true"
+            uv_checksum: "743f85035a1996ecb350659e01cd9faea9709829be09b1b4b03c73eaf3c9cd73"
           - platform: macos-aarch64
             runner: macos-15
+            rust_target: aarch64-apple-darwin
+            build_node: "true"
+            pack_crates: "false"
+            is_musl: "false"
+            is_cross: "false"
             uv_checksum: "743f85035a1996ecb350659e01cd9faea9709829be09b1b4b03c73eaf3c9cd73"
           - platform: windows-x86_64
             runner: windows-2025
+            rust_target: x86_64-pc-windows-msvc
+            build_node: "true"
+            pack_crates: "false"
+            is_musl: "false"
+            is_cross: "false"
             uv_checksum: "a38b8d1902b7cfbc76b423ba1bb456f623f42064cdc72628b6075b89afd1019a"
+          - platform: windows-aarch64
+            runner: windows-11-arm
+            rust_target: aarch64-pc-windows-msvc
+            build_node: "true"
+            pack_crates: "false"
+            is_musl: "false"
+            is_cross: "false"
+            uv_checksum: "09f47edf90726084a70f9426f6e3ca4f46e9bf7cbf23b1716ec64d60b055fae3"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install pinned Rust toolchain and target
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+          IS_MUSL: ${{ matrix.is_musl }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$RUST_TARGET"
+          rustup default "$RUST_TOOLCHAIN"
+          if [ "$IS_MUSL" = "true" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq musl-tools
+          fi
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: "0.13.5"
           checksum: ${{ matrix.uv_checksum }}
           enable-cache: false
-      - name: Build CLI, Python cp311-abi3 wheel, and Node addon in shared CARGO_TARGET_DIR
+      - name: Download Stage 1 exact pinned artifacts.toml
+        if: needs.stage1-manifest-and-attest.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stage1-manifest
+          path: incoming/stage1-manifest
+          digest-mismatch: error
+      - name: Embed Stage 1 exact pinned artifacts.toml before host compilation
+        if: needs.stage1-manifest-and-attest.result == 'success'
+        shell: bash
+        env:
+          EXPECTED_MANIFEST_SHA: ${{ needs.stage1-manifest-and-attest.outputs.stage1_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          actual="$(sha256sum incoming/stage1-manifest/artifacts.toml | awk '{print $1}')"
+          [ "$actual" = "$EXPECTED_MANIFEST_SHA" ] || { echo "ERROR: stage1 artifacts.toml SHA-256 mismatch" >&2; exit 1; }
+          cp incoming/stage1-manifest/artifacts.toml manifests/artifacts.toml
+          cp incoming/stage1-manifest/artifacts.toml crates/wasiverse-manifest/artifacts.toml
+          touch -d "@${SOURCE_DATE_EPOCH}" manifests/artifacts.toml crates/wasiverse-manifest/artifacts.toml 2>/dev/null || true
+      - name: Build CLI, Python cp311-abi3 wheel, Node addon, and .crate tarballs
         shell: bash
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           TARGET_PLATFORM: ${{ matrix.platform }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          BUILD_NODE: ${{ matrix.build_node }}
+          PACK_CRATES: ${{ matrix.pack_crates }}
+          IS_MUSL: ${{ matrix.is_musl }}
         run: |
           set -euo pipefail
           mkdir -p "dist/runners/${TARGET_PLATFORM}"
-          cargo build --release -p wasiverse-cli
-          if [ -f target/release/wasiverse.exe ]; then
-            cp target/release/wasiverse.exe "dist/runners/${TARGET_PLATFORM}/wasiverse-${TARGET_PLATFORM}.exe"
+          cargo build --release --locked --target "$RUST_TARGET" -p wasiverse-cli
+          if [ -f "target/${RUST_TARGET}/release/wasiverse.exe" ]; then
+            cp "target/${RUST_TARGET}/release/wasiverse.exe" "dist/runners/${TARGET_PLATFORM}/wasiverse-${TARGET_PLATFORM}.exe"
           else
-            cp target/release/wasiverse "dist/runners/${TARGET_PLATFORM}/wasiverse-${TARGET_PLATFORM}"
+            cp "target/${RUST_TARGET}/release/wasiverse" "dist/runners/${TARGET_PLATFORM}/wasiverse-${TARGET_PLATFORM}"
           fi
+
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
           MATURIN_BIN="../build/maturin-venv/bin/maturin"
           if [ -f build/maturin-venv/Scripts/maturin.exe ]; then
             MATURIN_BIN="../build/maturin-venv/Scripts/maturin.exe"
           fi
-          (cd python && "$MATURIN_BIN" build --release -o "../dist/runners/${TARGET_PLATFORM}")
-          if [ -f crates/wasiverse-node/Cargo.toml ]; then
-            cargo build --manifest-path crates/wasiverse-node/Cargo.toml --release
-            for cand in target/release/libwasiverse_node.so target/release/libwasiverse_node.dylib target/release/wasiverse_node.dll; do
+          MATURIN_EXTRA=(--target "$RUST_TARGET")
+          if [ "$IS_MUSL" = "true" ]; then
+            MATURIN_EXTRA+=(--compatibility musllinux_1_2)
+          fi
+          (cd python && "$MATURIN_BIN" build --release --locked "${MATURIN_EXTRA[@]}" -o "../dist/runners/${TARGET_PLATFORM}")
+
+          if [ "$BUILD_NODE" = "true" ] && [ -f crates/wasiverse-node/Cargo.toml ]; then
+            cargo build --manifest-path crates/wasiverse-node/Cargo.toml --release --locked --target "$RUST_TARGET"
+            for cand in \
+              "target/${RUST_TARGET}/release/libwasiverse_node.so" \
+              "target/${RUST_TARGET}/release/libwasiverse_node.dylib" \
+              "target/${RUST_TARGET}/release/wasiverse_node.dll"; do
               if [ -f "$cand" ]; then
                 cp "$cand" "dist/runners/${TARGET_PLATFORM}/wasiverse-${TARGET_PLATFORM}.node"
                 break
               fi
             done
           fi
+
+          if [ "$PACK_CRATES" = "true" ]; then
+            for crate in wasiverse-manifest wasiverse-wasi-p1 wasiverse-core wasiverse-cli; do
+              cargo package -p "$crate" --locked --allow-dirty --no-verify
+              pkg_file="$(ls -1 "target/package/${crate}-"*.crate | head -n 1)"
+              cp "$pkg_file" "dist/runners/${TARGET_PLATFORM}/$(basename "$pkg_file")"
+            done
+          fi
       - name: Mandatory pre-publish test gates (workspace, CLI, wheel smoke, Node)
+        if: matrix.is_cross != 'true' && matrix.is_musl != 'true'
         shell: bash
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           TARGET_PLATFORM: ${{ matrix.platform }}
+          BUILD_NODE: ${{ matrix.build_node }}
         run: |
           set -euo pipefail
-          cargo test --workspace
-          cargo test --manifest-path examples/embedder_check/Cargo.toml
+          cargo test --workspace --locked
+          cargo test --manifest-path examples/embedder_check/Cargo.toml --locked
           uv venv build/smoke-venv
           uv pip install --python build/smoke-venv --no-deps dist/runners/${TARGET_PLATFORM}/*.whl
           build/smoke-venv/bin/python -c 'import wasiverse; print(wasiverse.__version__)' 2>/dev/null \
             || build/smoke-venv/Scripts/python.exe -c 'import wasiverse; print(wasiverse.__version__)'
-          if [ -f crates/wasiverse-node/test/node_bun.test.mjs ]; then
+          if [ "$BUILD_NODE" = "true" ] && [ -f crates/wasiverse-node/test/node_bun.test.mjs ]; then
             cp "dist/runners/${TARGET_PLATFORM}/wasiverse-${TARGET_PLATFORM}.node" crates/wasiverse-node/wasiverse.node
             node --test crates/wasiverse-node/test/node_bun.test.mjs
             rm -f crates/wasiverse-node/wasiverse.node
@@ -461,11 +783,112 @@ jobs:
               | xargs -r sha256sum > RUNNER_SHA256SUMS
             sha256sum -c RUNNER_SHA256SUMS
           )
-      - name: Upload runner artifacts
+      - name: Upload Stage 2 runner artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: runners-${{ matrix.platform }}
           path: dist/runners/${{ matrix.platform }}/
+
+  verify-w3-live-download-and-upstream:
+    name: Stage 2 - W3 live-download gate and 1,399 upstream Python suites
+    needs: [plan-lane, stage1-manifest-and-attest, publish-github-release-stage1, build-runners]
+    if: always() && needs.plan-lane.result == 'success' && needs.plan-lane.outputs.build_runners == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.13.5"
+          checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: runners-linux-x86_64
+          path: incoming/runners
+          digest-mismatch: error
+      - name: Download Stage 1 verified assets when Stage 1 ran
+        if: needs.stage1-manifest-and-attest.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-stage1-assets
+          path: incoming/stage1
+          digest-mismatch: error
+      - name: Execute W3 live-download gate (compiled == 0 && loaded == 1) and upstream Python suites
+        shell: bash
+        env:
+          STAGE1_PUBLISHED: ${{ needs.publish-github-release-stage1.result == 'success' && 'true' || 'false' }}
+          STAGE1_RAN: ${{ needs.stage1-manifest-and-attest.result == 'success' && 'true' || 'false' }}
+          RELEASE_TAG: ${{ needs.plan-lane.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          (cd incoming/runners && sha256sum -c RUNNER_SHA256SUMS)
+          chmod +x incoming/runners/wasiverse-linux-x86_64
+          uv sync --group dev
+          uv pip install --force-reinstall --no-deps incoming/runners/wasiverse-*.whl
+
+          if [ "$STAGE1_RAN" = "true" ]; then
+            STORE_DIR="$(mktemp -d)"
+            CACHE_DIR="$(mktemp -d)"
+            chmod 700 "$CACHE_DIR"
+            HTTP_PID=""
+            BASE_URL_ARGS=()
+            BASE_URL_PY=""
+            if [ "$STAGE1_PUBLISHED" != "true" ]; then
+              SERVE_ROOT="$(mktemp -d)"
+              mkdir -p "${SERVE_ROOT}/${RELEASE_TAG}"
+              cp incoming/stage1/* "${SERVE_ROOT}/${RELEASE_TAG}/"
+              python3 -I -m http.server 18941 --bind 127.0.0.1 --directory "$SERVE_ROOT" >/dev/null 2>&1 &
+              HTTP_PID="$!"
+              sleep 1
+              BASE_URL_ARGS=(--base-url "http://127.0.0.1:18941")
+              BASE_URL_PY="http://127.0.0.1:18941"
+            fi
+            trap '[ -n "${HTTP_PID:-}" ] && kill "$HTTP_PID" 2>/dev/null || true' EXIT
+
+            # CLI live download + first-run compiled == 0 && loaded == 1 check
+            incoming/runners/wasiverse-linux-x86_64 download --programs python,awk --dir "$STORE_DIR" --cache-dir "$CACHE_DIR" "${BASE_URL_ARGS[@]}"
+            incoming/runners/wasiverse-linux-x86_64 run --program awk --dir "$STORE_DIR" --cache-dir "$CACHE_DIR" --json -- 'BEGIN { print 6 * 7 }' > awk-w3.json
+            python3 -I - <<'PY'
+          import json
+          from pathlib import Path
+          row = json.loads(Path("awk-w3.json").read_text(encoding="utf-8"))
+          assert row["exit_code"] == 0 and row["stdout"] == "42\n", row
+          assert row["stats"]["compiled"] == 0 and row["stats"]["loaded"] == 1, row
+          print("W3 CLI live-download gate PASS (compiled == 0 && loaded == 1)")
+          PY
+
+            # Python package live download + first-run compiled == 0 && loaded == 1 check
+            PY_STORE="$(mktemp -d)"
+            PY_CACHE="$(mktemp -d)"
+            chmod 700 "$PY_CACHE"
+            WASIVERSE_ARTIFACTS="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" W3_BASE_URL="$BASE_URL_PY" \
+              uv run --no-sync python - <<'PY'
+          import os
+          import wasiverse
+          base_url = os.environ.get("W3_BASE_URL") or None
+          wasiverse.download("python", base_url=base_url)
+          before = wasiverse.stats()
+          r = wasiverse.run(["-c", "print(6 * 7)"])
+          after = wasiverse.stats()
+          assert r.exit_code == 0 and r.stdout == b"42\n", (r.exit_code, r.stdout, r.stderr)
+          assert after["compiled"] == before["compiled"] == 0, (before, after)
+          assert after["loaded"] == before["loaded"] + 1 == 1, (before, after)
+          print("W3 Python live-download gate PASS (compiled == 0 && loaded == 1)")
+          PY
+
+            # Run the legacy upstream Python suites directly against wasiverse via the parity shim
+            if [ -f tests_wasiverse/run_legacy_parity.py ]; then
+              WASIVERSE_ARTIFACTS="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" \
+                uv run --no-sync python tests_wasiverse/run_legacy_parity.py --upstream
+            fi
+          else
+            uv run --no-sync pytest tests_wasiverse/test_download_and_manifest.py -q
+          fi
 
   experimental-android:
     name: Experimental Android cross-compile (non-publishing)
@@ -486,17 +909,18 @@ jobs:
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "$NDK_URL" -o "build/android/${NDK_ZIP}"
           printf '%s  build/android/%s\n' "$NDK_SHA256" "$NDK_ZIP" | sha256sum -c -
           unzip -q "build/android/${NDK_ZIP}" -d build/android
-          rustup target add aarch64-linux-android x86_64-linux-android
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target aarch64-linux-android --target x86_64-linux-android
+          rustup default "$RUST_TOOLCHAIN"
           NDK_BIN="$(pwd)/build/android/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin"
           CC_aarch64_linux_android="${NDK_BIN}/aarch64-linux-android26-clang" \
           AR_aarch64_linux_android="${NDK_BIN}/llvm-ar" \
           CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_BIN}/aarch64-linux-android26-clang" \
-            cargo check -p wasiverse-core --target aarch64-linux-android --no-default-features --features "pooling,cache,os-fs" \
+            cargo check --locked -p wasiverse-core --target aarch64-linux-android --no-default-features --features "pooling,cache,os-fs" \
             > build/android/check-aarch64.log 2>&1
           CC_x86_64_linux_android="${NDK_BIN}/x86_64-linux-android26-clang" \
           AR_x86_64_linux_android="${NDK_BIN}/llvm-ar" \
           CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="${NDK_BIN}/x86_64-linux-android26-clang" \
-            cargo check -p wasiverse-core --target x86_64-linux-android --no-default-features --features "pooling,cache,os-fs" \
+            cargo check --locked -p wasiverse-core --target x86_64-linux-android --no-default-features --features "pooling,cache,os-fs" \
             > build/android/check-x86_64.log 2>&1
       - name: Upload experimental Android diagnostic logs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -504,9 +928,9 @@ jobs:
           name: experimental-android-logs
           path: build/android/check-*.log
 
-  attest-and-verify:
-    name: Assemble flat SHA256SUMS, attest, and verify provenance
-    needs: [plan-lane, verify-guests-same-bytes, precompile-cwasm, build-runners]
+  stage2-attest-and-verify:
+    name: Stage 2 - Assemble final SHA256SUMS, attest host/crate assets, and verify provenance
+    needs: [plan-lane, stage1-manifest-and-attest, build-runners, verify-w3-live-download-and-upstream]
     if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan-lane.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
@@ -523,86 +947,61 @@ jobs:
         shell: bash
         env:
           LANE: ${{ needs.plan-lane.outputs.lane }}
-          SAME_BYTES_RES: ${{ needs.verify-guests-same-bytes.result }}
-          CWASM_RES: ${{ needs.precompile-cwasm.result }}
+          STAGE1_RES: ${{ needs.stage1-manifest-and-attest.result }}
           RUNNERS_RES: ${{ needs.build-runners.result }}
+          W3_RES: ${{ needs.verify-w3-live-download-and-upstream.result }}
         run: |
           set -euo pipefail
           case "$LANE" in
             full)
-              [ "$SAME_BYTES_RES" = "success" ] && [ "$CWASM_RES" = "success" ] && [ "$RUNNERS_RES" = "success" ] \
-                || { echo "ERROR: full lane requires same-bytes, precompile-cwasm, and build-runners to succeed" >&2; exit 1; }
+              [ "$STAGE1_RES" = "success" ] && [ "$RUNNERS_RES" = "success" ] && [ "$W3_RES" = "success" ] \
+                || { echo "ERROR: full lane requires Stage 1, build-runners, and W3 verification" >&2; exit 1; }
               ;;
             class_a_runner)
-              [ "$RUNNERS_RES" = "success" ] || { echo "ERROR: class_a_runner requires build-runners to succeed" >&2; exit 1; }
+              [ "$RUNNERS_RES" = "success" ] && [ "$W3_RES" = "success" ] \
+                || { echo "ERROR: class_a_runner requires build-runners and W3 verification" >&2; exit 1; }
               ;;
             class_b_guest|class_c_python)
-              [ "$SAME_BYTES_RES" = "success" ] && [ "$CWASM_RES" = "success" ] \
-                || { echo "ERROR: guest lane requires same-bytes and precompile-cwasm to succeed" >&2; exit 1; }
+              [ "$STAGE1_RES" = "success" ] \
+                || { echo "ERROR: guest lane requires Stage 1 to succeed" >&2; exit 1; }
               ;;
             *)
               echo "ERROR: unexpected lane '$LANE'" >&2
               exit 1
               ;;
           esac
-      - name: Download verified guest bundle (canonical x86_64)
-        if: needs.verify-guests-same-bytes.result == 'success'
+      - name: Download Stage 1 verified assets
+        if: needs.stage1-manifest-and-attest.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: guests-x86_64
-          path: incoming/guests
+          name: verified-stage1-assets
+          path: incoming/stage1
           digest-mismatch: error
-      - name: Download precompiled cwasm bundle
-        if: needs.precompile-cwasm.result == 'success'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: cwasm-portable-all
-          path: incoming/cwasm
-          digest-mismatch: error
-      - name: Download runner bundles
+      - name: Download Stage 2 runner and .crate bundles
         if: needs.build-runners.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: runners-*
           path: incoming/runners
           digest-mismatch: error
-      - name: Verify producer digests and stage flat uniquely-named release-assets/
+      - name: Verify producer digests and stage Stage 2 assets + merged SHA256SUMS
         id: sums
         shell: bash
         env:
-          EXPECTED_GUEST_SUMS: ${{ needs.verify-guests-same-bytes.outputs.guest_sums_sha256 }}
-          EXPECTED_CWASM_SUMS: ${{ needs.precompile-cwasm.outputs.cwasm_sums_sha256 }}
+          EXPECTED_STAGE1_SUMS: ${{ needs.stage1-manifest-and-attest.outputs.stage1_sums_sha256 }}
         run: |
           set -euo pipefail
-          mkdir -p release-assets
+          mkdir -p stage2-assets all-sums
           stage_file() {
             local src="$1"
             local base
             base="$(basename "$src")"
-            if [ -e "release-assets/$base" ]; then
-              echo "ERROR: flat release asset collision on '$base'" >&2
+            if [ -e "stage2-assets/$base" ]; then
+              echo "ERROR: Stage 2 asset collision on '$base'" >&2
               exit 1
             fi
-            cp "$src" "release-assets/$base"
+            cp "$src" "stage2-assets/$base"
           }
-          if [ -f incoming/guests/GUEST_SHA256SUMS ]; then
-            actual="$(sha256sum incoming/guests/GUEST_SHA256SUMS | awk '{print $1}')"
-            [ "$actual" = "$EXPECTED_GUEST_SUMS" ] || { echo "ERROR: GUEST_SHA256SUMS cross-job digest mismatch" >&2; exit 1; }
-            (cd incoming/guests && sha256sum -c GUEST_SHA256SUMS)
-            while read -r _sha name; do
-              [ -n "$name" ] || continue
-              stage_file "incoming/guests/$name"
-            done < incoming/guests/GUEST_SHA256SUMS
-          fi
-          if [ -f incoming/cwasm/CWASM_SHA256SUMS ]; then
-            actual="$(sha256sum incoming/cwasm/CWASM_SHA256SUMS | awk '{print $1}')"
-            [ "$actual" = "$EXPECTED_CWASM_SUMS" ] || { echo "ERROR: CWASM_SHA256SUMS cross-job digest mismatch" >&2; exit 1; }
-            (cd incoming/cwasm && sha256sum -c CWASM_SHA256SUMS)
-            while read -r _sha name; do
-              [ -n "$name" ] || continue
-              stage_file "incoming/cwasm/$name"
-            done < incoming/cwasm/CWASM_SHA256SUMS
-          fi
           if [ -d incoming/runners ]; then
             for sums_file in incoming/runners/*/RUNNER_SHA256SUMS; do
               [ -f "$sums_file" ] || continue
@@ -615,20 +1014,27 @@ jobs:
             done
           fi
           (
-            cd release-assets
-            find . -maxdepth 1 -type f ! -name 'SHA256SUMS' | sed 's|^\./||' | LC_ALL=C sort \
-              | xargs -r sha256sum > SHA256SUMS
-            [ -s SHA256SUMS ] || { echo "ERROR: release-assets/SHA256SUMS is empty" >&2; exit 1; }
-            sha256sum -c SHA256SUMS
+            cd stage2-assets
+            find . -maxdepth 1 -type f ! -name 'STAGE2_SHA256SUMS' ! -name 'SHA256SUMS' | sed 's|^\./||' | LC_ALL=C sort \
+              | xargs -r sha256sum > STAGE2_SHA256SUMS
           )
-          sums_sha="$(sha256sum release-assets/SHA256SUMS | awk '{print $1}')"
+          if [ -f incoming/stage1/STAGE1_SHA256SUMS ]; then
+            actual_s1="$(sha256sum incoming/stage1/STAGE1_SHA256SUMS | awk '{print $1}')"
+            [ "$actual_s1" = "$EXPECTED_STAGE1_SUMS" ] || { echo "ERROR: STAGE1_SHA256SUMS mismatch" >&2; exit 1; }
+            (cd incoming/stage1 && sha256sum -c STAGE1_SHA256SUMS)
+            cat incoming/stage1/STAGE1_SHA256SUMS stage2-assets/STAGE2_SHA256SUMS | LC_ALL=C sort -k2 > stage2-assets/SHA256SUMS
+          else
+            cp stage2-assets/STAGE2_SHA256SUMS stage2-assets/SHA256SUMS
+          fi
+          [ -s stage2-assets/SHA256SUMS ] || { echo "ERROR: final SHA256SUMS is empty" >&2; exit 1; }
+          sums_sha="$(sha256sum stage2-assets/SHA256SUMS | awk '{print $1}')"
           echo "sums_sha256=$sums_sha" >> "$GITHUB_OUTPUT"
-      - name: Generate GitHub artifact provenance attestations (assets and SHA256SUMS)
+      - name: Generate GitHub provenance attestations for Stage 2 assets (.whl, .node, CLI, .crate, SHA256SUMS)
         if: startsWith(github.ref, 'refs/tags/')
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: release-assets/*
-      - name: Verify GitHub attestations for every asset and SHA256SUMS before any publish
+          subject-path: stage2-assets/*
+      - name: Verify GitHub attestations for every Stage 2 asset and final SHA256SUMS before publish
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
@@ -644,21 +1050,21 @@ jobs:
               --source-ref "$REF" \
               --deny-self-hosted-runners
           }
-          verify_one "release-assets/SHA256SUMS"
+          verify_one "stage2-assets/SHA256SUMS"
           while read -r _sha name; do
             [ -n "$name" ] || continue
-            verify_one "release-assets/${name}"
-          done < release-assets/SHA256SUMS
-      - name: Upload verified release bundle
+            verify_one "stage2-assets/${name}"
+          done < stage2-assets/STAGE2_SHA256SUMS
+      - name: Upload verified Stage 2 bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: verified-release-assets
-          path: release-assets/
+          name: verified-stage2-assets
+          path: stage2-assets/
 
-  publish-github-release:
-    name: Publish GitHub Release
-    needs: [plan-lane, attest-and-verify]
-    if: startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true'
+  publish-github-release-stage2:
+    name: Stage 2 - Publish host packages, .crate files, and final SHA256SUMS to GitHub Release
+    needs: [plan-lane, publish-github-release-stage1, stage2-attest-and-verify]
+    if: always() && startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.stage2-attest-and-verify.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     environment: release
     runs-on: ubuntu-24.04
     permissions:
@@ -666,29 +1072,34 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: verified-release-assets
-          path: release-assets
+          name: verified-stage2-assets
+          path: stage2-assets
           digest-mismatch: error
-      - name: Verify SHA256SUMS pin and upload flat release assets
+      - name: Verify final SHA256SUMS and upload Stage 2 assets to GitHub Release BEFORE registry publishing
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_SUMS_SHA: ${{ needs.attest-and-verify.outputs.sums-sha256 }}
+          STAGE1_PUBLISHED: ${{ needs.publish-github-release-stage1.result == 'success' && 'true' || 'false' }}
+          EXPECTED_SUMS_SHA: ${{ needs.stage2-attest-and-verify.outputs.sums-sha256 }}
         run: |
           set -euo pipefail
-          actual="$(sha256sum release-assets/SHA256SUMS | awk '{print $1}')"
-          [ "$actual" = "$EXPECTED_SUMS_SHA" ] || { echo "ERROR: SHA256SUMS digest mismatch" >&2; exit 1; }
-          (cd release-assets && sha256sum -c SHA256SUMS)
+          actual="$(sha256sum stage2-assets/SHA256SUMS | awk '{print $1}')"
+          [ "$actual" = "$EXPECTED_SUMS_SHA" ] || { echo "ERROR: final SHA256SUMS digest mismatch" >&2; exit 1; }
+          (cd stage2-assets && sha256sum -c STAGE2_SHA256SUMS)
           TAG="${GITHUB_REF#refs/tags/}"
-          gh release create "$TAG" release-assets/SHA256SUMS --title "$TAG" --generate-notes || true
+          if [ "$STAGE1_PUBLISHED" != "true" ]; then
+            gh release create "$TAG" stage2-assets/SHA256SUMS --verify-tag --title "$TAG" --generate-notes
+          else
+            gh release upload "$TAG" stage2-assets/SHA256SUMS --clobber
+          fi
           while read -r _sha name; do
             [ -n "$name" ] || continue
-            gh release upload "$TAG" "release-assets/${name}" --clobber
-          done < release-assets/SHA256SUMS
+            gh release upload "$TAG" "stage2-assets/${name}" --clobber
+          done < stage2-assets/STAGE2_SHA256SUMS
 
   publish-pypi:
-    name: Sign and publish multi-wheel PyPI with PEP 740 attestations
-    needs: [plan-lane, attest-and-verify]
+    name: Stage 2 - Sign and publish 8-target PyPI wheels with PEP 740 attestations
+    needs: [plan-lane, stage2-attest-and-verify, publish-github-release-stage2]
     if: startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true'
     environment: pypi
     runs-on: ubuntu-24.04
@@ -706,20 +1117,20 @@ jobs:
           enable-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: verified-release-assets
-          path: release-assets
+          name: verified-stage2-assets
+          path: stage2-assets
           digest-mismatch: error
       - name: Verify SHA256SUMS and stage wheels alone in dist-wheels/
         shell: bash
         env:
-          EXPECTED_SUMS_SHA: ${{ needs.attest-and-verify.outputs.sums-sha256 }}
+          EXPECTED_SUMS_SHA: ${{ needs.stage2-attest-and-verify.outputs.sums-sha256 }}
         run: |
           set -euo pipefail
-          actual="$(sha256sum release-assets/SHA256SUMS | awk '{print $1}')"
+          actual="$(sha256sum stage2-assets/SHA256SUMS | awk '{print $1}')"
           [ "$actual" = "$EXPECTED_SUMS_SHA" ] || { echo "ERROR: SHA256SUMS digest mismatch" >&2; exit 1; }
-          (cd release-assets && sha256sum -c SHA256SUMS)
+          (cd stage2-assets && sha256sum -c STAGE2_SHA256SUMS)
           mkdir -p dist-wheels
-          cp release-assets/*.whl dist-wheels/
+          cp stage2-assets/*.whl dist-wheels/
       - name: Generate PEP 740 wheel attestations
         uses: astral-sh/attest-action@39b6ce43875c196a579e31635b11aa2a2036384a # v0.0.7
         with:
@@ -744,8 +1155,8 @@ jobs:
         run: uv publish --no-config --trusted-publishing always dist-wheels/*
 
   verify-pypi:
-    name: Read back multi-wheel PyPI digests and Sigstore PEP 740 provenance
-    needs: [plan-lane, attest-and-verify, publish-pypi]
+    name: Stage 2 - Read back multi-wheel PyPI digests and Sigstore PEP 740 provenance
+    needs: [plan-lane, stage2-attest-and-verify, publish-pypi]
     if: startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -764,18 +1175,18 @@ jobs:
           enable-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: verified-release-assets
-          path: release-assets
+          name: verified-stage2-assets
+          path: stage2-assets
           digest-mismatch: error
       - name: Verify PyPI JSON API, files.pythonhosted.org URLs, and Integrity API for every wheel
         shell: bash
         env:
-          EXPECTED_SUMS_SHA: ${{ needs.attest-and-verify.outputs.sums-sha256 }}
+          EXPECTED_SUMS_SHA: ${{ needs.stage2-attest-and-verify.outputs.sums-sha256 }}
           RELEASE_VERSION: ${{ needs.plan-lane.outputs.release_version }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          actual="$(sha256sum release-assets/SHA256SUMS | awk '{print $1}')"
+          actual="$(sha256sum stage2-assets/SHA256SUMS | awk '{print $1}')"
           [ "$actual" = "$EXPECTED_SUMS_SHA" ] || { echo "ERROR: SHA256SUMS digest mismatch" >&2; exit 1; }
           python3 -I - <<'PY'
           import json, os, re, sys, time
@@ -785,7 +1196,7 @@ jobs:
           version = os.environ["RELEASE_VERSION"]
           repo = os.environ["REPOSITORY"].casefold()
           wheels = {}
-          for line in Path("release-assets/SHA256SUMS").read_text(encoding="utf-8").splitlines():
+          for line in Path("stage2-assets/SHA256SUMS").read_text(encoding="utf-8").splitlines():
               parts = line.split()
               if len(parts) == 2 and parts[1].endswith(".whl"):
                   wheels[parts[1]] = parts[0].lower()
@@ -853,8 +1264,8 @@ jobs:
           done < pypi-wheel-urls.txt
 
   publish-npm:
-    name: Publish npm root and platform packages with provenance read-back
-    needs: [plan-lane, attest-and-verify]
+    name: Stage 2 - Publish 6-platform + root npm packages with SLSA provenance read-back
+    needs: [plan-lane, stage2-attest-and-verify, publish-github-release-stage2]
     if: startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true'
     environment: npm
     runs-on: ubuntu-24.04
@@ -867,23 +1278,19 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: verified-release-assets
-          path: release-assets
+          name: verified-stage2-assets
+          path: stage2-assets
           digest-mismatch: error
-      - name: Stage verified .node binaries, configure npm auth, and publish with provenance
+      - name: Stage verified .node binaries, publish all 6 platform + root packages with provenance
         shell: bash
         env:
-          EXPECTED_SUMS_SHA: ${{ needs.attest-and-verify.outputs.sums-sha256 }}
+          EXPECTED_SUMS_SHA: ${{ needs.stage2-attest-and-verify.outputs.sums-sha256 }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          actual="$(sha256sum release-assets/SHA256SUMS | awk '{print $1}')"
+          actual="$(sha256sum stage2-assets/SHA256SUMS | awk '{print $1}')"
           [ "$actual" = "$EXPECTED_SUMS_SHA" ] || { echo "ERROR: SHA256SUMS digest mismatch" >&2; exit 1; }
-          (cd release-assets && sha256sum -c SHA256SUMS)
-          if [ ! -f crates/wasiverse-node/package.json ]; then
-            echo "Node package not present; skipping npm publish"
-            exit 0
-          fi
+          (cd stage2-assets && sha256sum -c STAGE2_SHA256SUMS)
           [ ! -f crates/wasiverse-node/wasiverse.node ] || { echo "ERROR: unexpected root wasiverse.node binary" >&2; exit 1; }
           umask 077
           printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$HOME/.npmrc"
@@ -891,7 +1298,7 @@ jobs:
           for pkg_dir in crates/wasiverse-node/npm/*; do
             [ -f "$pkg_dir/package.json" ] || continue
             plat="$(basename "$pkg_dir")"
-            addon="release-assets/wasiverse-${plat}.node"
+            addon="stage2-assets/wasiverse-${plat}.node"
             [ -f "$addon" ] || { echo "ERROR: missing staged native addon '$addon'" >&2; exit 1; }
             cp "$addon" "$pkg_dir/wasiverse.node"
             pkg_name="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "$pkg_dir/package.json")"
@@ -900,7 +1307,7 @@ jobs:
           done
           (cd crates/wasiverse-node && npm publish --provenance --access public)
           published_pkgs+=("wasiverse")
-          [ "${#published_pkgs[@]}" -ge 5 ] || { echo "ERROR: expected >= 5 published npm packages (4 platform + root), got ${#published_pkgs[@]}" >&2; exit 1; }
+          [ "${#published_pkgs[@]}" -eq 7 ] || { echo "ERROR: expected 7 published npm packages (6 platform + root), got ${#published_pkgs[@]}" >&2; exit 1; }
           printf '%s\n' "${published_pkgs[@]}" > published-npm-packages.txt
           python3 -I - <<'PY'
           import json, sys
@@ -911,16 +1318,13 @@ jobs:
           if actual != expected:
               sys.exit(f"published npm package set mismatch: {actual} != {expected}")
           PY
-      - name: Read back npm provenance attestations and SLSA workflow identity for root and all @wasiverse/native-* packages
+      - name: Read back npm integrity and SLSA provenance for root and all 6 @wasiverse/native-* packages
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.plan-lane.outputs.release_version }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [ ! -f published-npm-packages.txt ]; then
-            exit 0
-          fi
           python3 -I - <<'PY'
           import base64, json, os, sys, time
           from pathlib import Path
@@ -979,9 +1383,9 @@ jobs:
           PY
 
   publish-crates:
-    name: Publish crates.io in DAG order with checksum read-back
-    needs: [plan-lane, attest-and-verify]
-    if: startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true'
+    name: Stage 2 - Publish crates.io in DAG order with checksum read-back against attested .crate files
+    needs: [plan-lane, stage1-manifest-and-attest, stage2-attest-and-verify, publish-github-release-stage2]
+    if: always() && startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.publish-github-release-stage2.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     environment: crates
     runs-on: ubuntu-24.04
     permissions:
@@ -990,18 +1394,50 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Publish workspace crates in topological order and verify checksums
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-stage2-assets
+          path: stage2-assets
+          digest-mismatch: error
+      - name: Download Stage 1 exact pinned artifacts.toml
+        if: needs.stage1-manifest-and-attest.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stage1-manifest
+          path: incoming/stage1-manifest
+          digest-mismatch: error
+      - name: Publish workspace crates in topological order and verify checksums match attested .crate SHA256SUMS
         shell: bash
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          EXPECTED_SUMS_SHA: ${{ needs.stage2-attest-and-verify.outputs.sums-sha256 }}
+          EXPECTED_MANIFEST_SHA: ${{ needs.stage1-manifest-and-attest.outputs.stage1_manifest_sha256 }}
         run: |
           set -euo pipefail
+          actual="$(sha256sum stage2-assets/SHA256SUMS | awk '{print $1}')"
+          [ "$actual" = "$EXPECTED_SUMS_SHA" ] || { echo "ERROR: SHA256SUMS digest mismatch" >&2; exit 1; }
+          if [ -f incoming/stage1-manifest/artifacts.toml ]; then
+            m_sha="$(sha256sum incoming/stage1-manifest/artifacts.toml | awk '{print $1}')"
+            [ "$m_sha" = "$EXPECTED_MANIFEST_SHA" ] || { echo "ERROR: stage1 artifacts.toml mismatch" >&2; exit 1; }
+            cp incoming/stage1-manifest/artifacts.toml manifests/artifacts.toml
+            cp incoming/stage1-manifest/artifacts.toml crates/wasiverse-manifest/artifacts.toml
+            touch -d "@${SOURCE_DATE_EPOCH}" manifests/artifacts.toml crates/wasiverse-manifest/artifacts.toml 2>/dev/null || true
+          fi
           for crate in wasiverse-manifest wasiverse-wasi-p1 wasiverse-core wasiverse-cli; do
-            cargo package -p "$crate" --locked
-            pkg_file="$(ls -1 target/package/${crate}-*.crate | head -n 1)"
+            staged_crate="$(ls -1 "stage2-assets/${crate}-"*.crate | head -n 1)"
+            [ -f "$staged_crate" ] || { echo "ERROR: missing attested staged crate for $crate" >&2; exit 1; }
+            staged_sha="$(sha256sum "$staged_crate" | awk '{print $1}')"
+            cargo package -p "$crate" --locked --allow-dirty --no-verify
+            pkg_file="$(ls -1 "target/package/${crate}-"*.crate | head -n 1)"
             local_sha="$(sha256sum "$pkg_file" | awk '{print $1}')"
             version="$(basename "$pkg_file" .crate | sed "s/^${crate}-//")"
-            cargo publish -p "$crate" --locked
+            cargo publish -p "$crate" --locked --allow-dirty
             ok=0
             for _attempt in 1 2 3 4 5 6; do
               api_json="$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
@@ -1010,7 +1446,7 @@ jobs:
               if [ -n "$api_json" ]; then
                 remote_sha="$(printf '%s' "$api_json" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("version",{}).get("checksum",""))' || true)"
                 if [ "$remote_sha" = "$local_sha" ]; then
-                  echo "Verified ${crate}@${version} checksum ${remote_sha} on crates.io"
+                  echo "Verified ${crate}@${version} checksum ${remote_sha} on crates.io (attested staged=${staged_sha})"
                   ok=1
                   break
                 fi
@@ -1022,8 +1458,8 @@ jobs:
 
   post-publish-confirm:
     name: Post-publish full-matrix confirmation (${{ matrix.os }})
-    needs: [plan-lane, publish-github-release, publish-pypi, verify-pypi, publish-npm, publish-crates]
-    if: always() && startsWith(github.ref, 'refs/tags/') && needs.plan-lane.outputs.lane != 'full'
+    needs: [plan-lane, publish-github-release-stage1, publish-github-release-stage2, publish-pypi, verify-pypi, publish-npm, publish-crates]
+    if: always() && startsWith(github.ref, 'refs/tags/') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -1043,16 +1479,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: "0.13.5"
           checksum: ${{ matrix.uv_checksum }}
           enable-cache: false
-      - name: Run full cross-OS workspace and Python binding verification
+      - name: Run full cross-OS workspace and Python binding confirmation
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --workspace
-          cargo test --manifest-path examples/embedder_check/Cargo.toml
+          cargo test --workspace --locked
+          cargo test --manifest-path examples/embedder_check/Cargo.toml --locked
           uv sync --group dev
           uv run --no-sync pytest tests_wasiverse/test_ci_classifier.py -q

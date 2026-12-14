@@ -536,11 +536,12 @@ def _configure_root_and_home(
     mounts: tuple[Mount | HandleMount, ...],
     memory_bytes: int | None,
     fixed_home: str | None,
+    inject_home: bool = True,
 ) -> tuple[list[tuple[str, str, bool]], list[dict[str, Any]], str, _PrivateRoot | None]:
     """Configure `/` and `$HOME` without mutating caller host paths before grant judging.
 
     A call with `root=False` and no writable `/tmp` grant gets nothing writable: only an empty
-    read-only `MemFs` at `$HOME` and no `/tmp` mount.
+    read-only `MemFs` at `$HOME` (when `inject_home=True`) and no `/tmp` mount.
     """
     native_grants: list[tuple[str, str, bool]] = []
     inline_mounts: list[dict[str, Any]] = []
@@ -556,12 +557,12 @@ def _configure_root_and_home(
     if root is None:
         private_root = _PrivateRoot()
         native_grants.append((str(private_root.path), "/", True))
-        if not has_tmp_grant_or_mount and guest_home.startswith("/tmp/"):
+        if inject_home and not has_tmp_grant_or_mount and guest_home.startswith("/tmp/"):
             rel_home = guest_home[len("/tmp/") :]
             (private_root.path / "tmp" / rel_home).mkdir(parents=True, exist_ok=True)
     elif isinstance(root, str):
         native_grants.append((str(Path(root)), "/", True))
-        if not has_tmp_grant_or_mount:
+        if inject_home and not has_tmp_grant_or_mount:
             inline_mounts.append(
                 {
                     "kind": "mem",
@@ -570,7 +571,7 @@ def _configure_root_and_home(
                     "max_bytes": min(memory_bytes or 64 * 1024 * 1024, 64 * 1024 * 1024),
                 }
             )
-    elif not has_root_mount:
+    elif inject_home and not has_root_mount:
         if has_writable_tmp:
             if fixed_home is None:
                 guest_home = "/tmp"
@@ -597,6 +598,7 @@ def _prepare_filesystem_layout(
     memory_bytes: int | None,
     fixed_home: str | None = None,
     perl_stdlib_zip: Path | None = None,
+    inject_home: bool = True,
 ) -> tuple[
     list[tuple[str, str, bool]],
     list[dict[str, Any]],
@@ -611,6 +613,7 @@ def _prepare_filesystem_layout(
         mounts=mounts,
         memory_bytes=memory_bytes,
         fixed_home=fixed_home,
+        inject_home=inject_home,
     )
     for g in grants:
         native_grants.append((str(g.host), g.guest, g.writable))

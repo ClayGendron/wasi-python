@@ -14,12 +14,15 @@ import sys
 from collections.abc import Sequence
 from typing import Any
 
-from wasiverse import _packages
+from wasiverse import _download, _packages
 from wasiverse._types import Grant, OutputChunk
 
 USAGE = "wasiverse-py run [OPTIONS] [--] ARG..."
 PACKAGES_USAGE = "wasiverse-py packages [--json]"
-COMMANDS = f"usage: {USAGE}\n       {PACKAGES_USAGE}"
+DOWNLOAD_USAGE = (
+    "wasiverse-py download [--programs CSV | --all] [--dir PATH] [--cache-dir PATH] [--json]"
+)
+COMMANDS = f"usage: {USAGE}\n       {PACKAGES_USAGE}\n       {DOWNLOAD_USAGE}"
 VALUED = {
     "--program",
     "--env",
@@ -265,6 +268,57 @@ def _run_main(args: list[str]) -> int:
     return 0
 
 
+def _download_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="wasiverse-py download",
+        usage=DOWNLOAD_USAGE,
+        allow_abbrev=False,
+    )
+    p.add_argument("--programs", default=None, metavar="CSV")
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--dir", default=None, metavar="PATH")
+    p.add_argument("--cache-dir", default=None, metavar="PATH")
+    p.add_argument("--cpu-profile", choices=("portable", "native"), default="portable")
+    p.add_argument("--base-url", default=None, metavar="URL")
+    p.add_argument("--manifest", default=None, metavar="PATH")
+    p.add_argument("--allow-unattested-test-manifest", action="store_true")
+    p.add_argument("--json", action="store_true")
+    return p
+
+
+def _download_main(args: list[str]) -> int:
+    try:
+        ns = _download_parser().parse_args(args)
+    except SystemExit as e:
+        return int(e.code or 0)
+    if ns.all and ns.programs:
+        print("wasiverse-py download: specify --programs or --all, not both", file=sys.stderr)
+        return 2
+    target = "all" if ns.all else (ns.programs or "python")
+    try:
+        files = _download.download(
+            target,
+            dir=ns.dir,
+            cache_dir=ns.cache_dir,
+            cpu_profile=ns.cpu_profile,
+            base_url=ns.base_url,
+            manifest=ns.manifest,
+            allow_unattested_test_manifest=ns.allow_unattested_test_manifest,
+        )
+    except Exception as e:
+        if ns.json:
+            _write({"error": str(e), "kind": type(e).__name__})
+        else:
+            print(f"wasiverse-py download: {e}", file=sys.stderr)
+        return 1
+    if ns.json:
+        _write({"files": files})
+    else:
+        for row in files:
+            print(f"{row['program']} ({row['role']}): {row['path']}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     _raise_nofile_soft_limit()
     args = list(sys.argv[1:] if argv is None else argv)
@@ -276,5 +330,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_main(rest)
     if cmd == "packages":
         return _packages_main(rest)
+    if cmd == "download":
+        return _download_main(rest)
     print(f"wasiverse-py: unknown command {cmd!r}\n{COMMANDS}", file=sys.stderr)
     return 2

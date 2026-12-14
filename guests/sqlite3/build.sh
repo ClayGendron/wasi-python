@@ -19,6 +19,7 @@ build_one() {
   rm -rf "$workdir"
   mkdir -p "$workdir"
   tar -C "$workdir" --strip-components=1 -xzf "$TARBALL"
+  python3 -I "$REPO_ROOT/guests/verify_patches.py" --tree sqlite3 "$workdir"
   (
     cd "$workdir"
     local cflags=(

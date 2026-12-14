@@ -1,0 +1,35 @@
+# Security Model
+
+Wasiverse treats every guest program and its inputs as untrusted. Isolation is enforced in `wasiverse-core` and `wasiverse-wasi-p1` before and during every call.
+
+## Two-channel import sealing
+
+Before a WebAssembly module is instantiated, `wasiverse-core` validates every import it declares. Only two namespaces are ever linked:
+
+1. `wasi_snapshot_preview1` — the 46 WASI preview1 functions implemented by `wasiverse-wasi-p1`. Socket syscalls (`sock_accept`, `sock_recv`, `sock_send`, `sock_shutdown`) and `proc_raise` always refuse with `ENOSYS` or `ENOTSUP`.
+2. `wasiverse_host` — an optional two-function Host Door (`host_call` and `host_alloc`), linked only when the caller explicitly enables it and the guest declares it.
+
+Any module importing an unknown namespace or function is refused before instantiation.
+
+## Capability-based filesystem isolation
+
+Guests see no host files by default.
+
+- **Explicit grants.** Host directories are mounted only through `Grant(host_path, guest_path, writable=False)`. Every host directory grant is opened via capability-scoped directory handles (`cap-std`) after walking the path without following symlinks at the granted leaf.
+- **No symlink escapes.** Absolute symlink targets (`/...`) are refused with `EPERM` on both in-memory and host directory mounts, and relative paths resolving outside a granted root are rejected. Special files such as FIFOs and device nodes are refused on open.
+- **Virtual mounts and rollback.** Writable virtual mounts buffer changes until the call exits cleanly; a trap, cancellation, or fuel exhaustion discards uncommitted writes.
+- **No overlapping grants or mounts.** Duplicate or overlapping guest mount paths, and grants targeting the runtime's own artifact directories, are refused before execution starts.
+
+## Resource limits and deterministic execution
+
+Every call runs under explicit bounds enforced inside Rust:
+
+- **Fuel and deadlines.** Wasmtime instruction fuel stops infinite loops deterministically, and a cooperative ticker enforces `deadline_s` even across sleeps and host calls. Modules carrying a WebAssembly `start` section have fuel armed before instantiation.
+- **Memory, output, and descriptors.** Linear memory growth is capped per instance by a strict resource limiter (`memory_bytes`). Captured stdout and stderr are bounded (`output_bytes`, `head` or `tail`), and WASI calls (`max_file_calls`) and open file descriptors (`max_open_files`) are strictly counted.
+- **Deterministic replay.** Setting `DeterminismConfig` replaces host entropy and clocks with a seeded ChaCha20 stream, virtual monotonic and wall clocks, sorted directory reads, normalized timestamps, and optional NaN canonicalization.
+
+## Artifact and cache integrity
+
+- **Pinned digests.** Every release asset is pinned by SHA-256 in the embedded `artifacts.toml` manifest and verified before moving into the store.
+- **Private `.cwasm` cache.** Precompiled native modules are loaded only from a private, owner-only directory verified not to be a symlink or world-writable path. Untrusted custom manifests cannot write into the default system cache, and arbitrary modules passed to `run_wasm` are compiled strictly into an in-memory cache and never written to disk.
+- **Release provenance.** Release workflows build guest binaries twice to verify bit-for-bit reproducibility, attest every artifact via GitHub build provenance, and verify published digests back from PyPI (PEP 740), npm (SLSA provenance), and crates.io (exact `.crate` checksum).

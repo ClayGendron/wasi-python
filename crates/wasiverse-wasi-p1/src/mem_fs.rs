@@ -1084,6 +1084,9 @@ impl HandleFs for MemFs {
         if !self.writable {
             return Err(FsError::errno(Errno::Perm));
         }
+        if target.starts_with('/') {
+            return Err(FsError::errno(Errno::Perm));
+        }
         if link_path.is_empty() {
             return Err(FsError::errno(Errno::Exist));
         }

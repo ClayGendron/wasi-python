@@ -70,8 +70,8 @@ jobs:
       - name: Python lint and format checks
         run: |
           set -euo pipefail
-          uv run ruff check release/ci_classifier.py python/ tests_wasiverse/ guests/
-          uv run ruff format --check release/ci_classifier.py python/ tests_wasiverse/ guests/
+          uv run ruff check release/ci_classifier.py release/generate_wasiverse_manifest.py python/ tests_wasiverse/ guests/
+          uv run ruff format --check release/ci_classifier.py release/generate_wasiverse_manifest.py python/ tests_wasiverse/ guests/
           uv run pytest tests/lint -q
           uv run pytest tests_wasiverse/test_ci_classifier.py -q
       - name: Rust formatting and repository hygiene
@@ -79,6 +79,7 @@ jobs:
           set -euo pipefail
           cargo fmt --all -- --check
           cargo fmt --manifest-path crates/wasiverse-node/Cargo.toml -- --check
+          cargo fmt --manifest-path fuzz/Cargo.toml -- --check
           cargo fmt --manifest-path guests/utils/Cargo.toml -- --check
           cargo fmt --manifest-path guests/js/Cargo.toml -- --check
           cargo test -p wasiverse-core --test repo_hygiene
@@ -109,13 +110,48 @@ jobs:
           key: wasiverse-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             wasiverse-cargo-${{ runner.os }}-
-      - name: Clippy, packaging, and workspace tests
+      - name: Stage pinned Python guest artifacts for zero-skip tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          if python3 -c "import sys" >/dev/null 2>&1; then
+            PY=python3
+          else
+            PY=python
+          fi
+          "$PY" -I - <<'PY'
+          import hashlib, pathlib, tarfile, urllib.request
+          url = "https://github.com/ClayGendron/wasi-python/releases/download/v0.1.8/wasi-python-0.1.8-wasm32-wasip1.tar.xz"
+          want = "643b8c25f532ddfdeb078aba2f23082a8d26847ec0f0852e14e8188296f3a332"
+          out_dir = pathlib.Path("build/artifacts")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          tb = pathlib.Path("build/wasi-python-0.1.8-wasm32-wasip1.tar.xz")
+          urllib.request.urlretrieve(url, tb)
+          got = hashlib.sha256(tb.read_bytes()).hexdigest()
+          assert got == want, f"SHA-256 mismatch: got {got}, want {want}"
+          with tarfile.open(tb, "r:xz") as tf:
+              for m in tf.getmembers():
+                  parts = pathlib.Path(m.name).parts
+                  if len(parts) <= 1 or m.isdir():
+                      continue
+                  rel = pathlib.Path(*parts[1:])
+                  dest = out_dir / rel
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  f = tf.extractfile(m)
+                  if f is not None:
+                      dest.write_bytes(f.read())
+          tb.unlink()
+          assert (out_dir / "python-snapshot.wasm").is_file()
+          assert (out_dir / "python-stdlib.zip").is_file()
+          PY
+      - name: Clippy, packaging, workspace tests, and fuzz corpus
         shell: bash
         run: |
           set -euo pipefail
           cargo clippy -p wasiverse-core --no-default-features --all-targets -- -D warnings
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
+          cargo test --manifest-path fuzz/Cargo.toml
           cargo package -p wasiverse-manifest --locked
       - name: Embedder single-engine integration check
         shell: bash
@@ -185,6 +221,35 @@ jobs:
           version: "0.13.5"
           checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
           enable-cache: false
+      - name: Stage pinned Python guest artifacts for zero-skip tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, pathlib, tarfile, urllib.request
+          url = "https://github.com/ClayGendron/wasi-python/releases/download/v0.1.8/wasi-python-0.1.8-wasm32-wasip1.tar.xz"
+          want = "643b8c25f532ddfdeb078aba2f23082a8d26847ec0f0852e14e8188296f3a332"
+          out_dir = pathlib.Path("build/artifacts")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          tb = pathlib.Path("build/wasi-python-0.1.8-wasm32-wasip1.tar.xz")
+          urllib.request.urlretrieve(url, tb)
+          got = hashlib.sha256(tb.read_bytes()).hexdigest()
+          assert got == want, f"SHA-256 mismatch: got {got}, want {want}"
+          with tarfile.open(tb, "r:xz") as tf:
+              for m in tf.getmembers():
+                  parts = pathlib.Path(m.name).parts
+                  if len(parts) <= 1 or m.isdir():
+                      continue
+                  rel = pathlib.Path(*parts[1:])
+                  dest = out_dir / rel
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  f = tf.extractfile(m)
+                  if f is not None:
+                      dest.write_bytes(f.read())
+          tb.unlink()
+          assert (out_dir / "python-snapshot.wasm").is_file()
+          assert (out_dir / "python-stdlib.zip").is_file()
+          PY
       - name: Build cp311-abi3 wheel and verify Python package
         shell: bash
         run: |
@@ -293,7 +358,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Verify 28-step Python layer script, guest clippy, licences, and patches
+      - name: Verify 28-step Python layer script, guest clippy, real wasm32-wasip1 build, licences, and patches
         shell: bash
         run: |
           set -euo pipefail
@@ -304,6 +369,11 @@ jobs:
           rustup target add wasm32-wasip1
           cargo clippy --manifest-path guests/utils/Cargo.toml --target wasm32-wasip1 --locked -- -D warnings
           cargo clippy --manifest-path guests/js/Cargo.toml --target wasm32-wasip1 --locked -- -D warnings
+          cargo build --manifest-path guests/utils/Cargo.toml --target wasm32-wasip1 --release --locked
+          UTILS_WASM="guests/utils/target/wasm32-wasip1/release/wasiverse-utils.wasm"
+          cargo run -p wasiverse-core --example guest_tool -- inspect "$UTILS_WASM" false
+          out="$(printf 'abc' | cargo run -p wasiverse-cli -- run --wasm "$UTILS_WASM" -- sha256sum)"
+          printf '%s\n' "$out" | grep -q "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
           if [ -f guests/check_licenses.py ]; then
             python3 -I guests/check_licenses.py --static-only
           fi

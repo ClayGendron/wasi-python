@@ -82,7 +82,7 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
         assert q.exit_code == 3
         assert q.stdout.strip() == b"bye"
         assert s2.ended == "quit"
-        assert s2.shutdown_outcome == "clean"
+        assert s2.shutdown_outcome == "finished"
     finally:
         s2.close()
 

@@ -1,0 +1,341 @@
+"""Run unmodified legacy `tests/checks/` tests directly against the `wasiverse` engine.
+
+Injects a `wasi_python` compatibility shim backed by `wasiverse` and routes `harness.guest.run`
+through `wasiverse`'s Rust `SandboxEngine` (without editing a single byte in `src/` or `tests/`).
+
+Usage:
+    uv run --no-sync python tests_wasiverse/run_legacy_parity.py --fast
+    uv run --no-sync python tests_wasiverse/run_legacy_parity.py --upstream
+    uv run --no-sync python tests_wasiverse/run_legacy_parity.py tests/checks/test_v1_4_results.py
+"""
+
+from __future__ import annotations
+
+import itertools
+import os
+import shutil
+import sys
+import types
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TESTS_DIR = REPO_ROOT / "tests"
+
+# Curated cross-section of real unmodified legacy `tests/checks/` node IDs spanning sealed
+# isolation, hostile-guest containment, data stack, matplotlib, zip directory reader, end-of-call
+# teardown, embedding, results, sessions, checkpointing, and starting-image snapshots.
+FAST_LEGACY_NODES: tuple[str, ...] = (
+    "tests/checks/test_v1_2_portable_and_sealed.py::test_guest_runs_here[snapshot]",
+    "tests/checks/test_v1_2_hostile_guest.py::test_a_read_only_grant_refuses_every_write[snapshot]",
+    "tests/checks/test_v1_2_hostile_guest.py::test_nothing_is_writable_by_default[snapshot]",
+    "tests/checks/test_v1_2_hostile_guest.py::test_a_call_that_raises_writes_nothing_back",
+    "tests/checks/test_v1_3_data_stack.py::test_numpy_and_pandas_are_builtin_at_manifest_versions[snapshot]",
+    "tests/checks/test_v1_3_matplotlib.py::test_matplotlib_finds_its_data_through_the_runner",
+    "tests/checks/test_v1_3_the_zips_directory.py::test_the_zip_reader_is_ours_from_the_first_import[snapshot]",
+    "tests/checks/test_v1_3_the_zips_directory.py::test_resources_read_as_zipfile_reads_them[snapshot]",
+    "tests/checks/test_v1_4_the_end_of_a_call.py::test_a_failed_new_in_teardown_ends_as_native[snapshot]",
+    "tests/checks/test_v1_4_embedding.py::test_door_without_a_host_says_so[snapshot]",
+    "tests/checks/test_v1_4_embedding.py::test_door_round_trips_bytes_through_a_host[snapshot]",
+    "tests/checks/test_v1_4_embedding.py::test_run_returns_the_exit_code[snapshot]",
+    "tests/checks/test_v1_4_embedding.py::test_run_reads_argv_and_environment_each_call[snapshot]",
+    "tests/checks/test_v1_4_embedding.py::test_main_starts_as_native[snapshot]",
+    "tests/checks/test_v1_4_embedding.py::test_uncaught_errors_print_as_native[snapshot]",
+    "tests/checks/test_v1_4_embedding.py::test_runner_runs_a_program_in_one_call",
+    "tests/checks/test_v1_4_embedding.py::test_runner_binds_a_host",
+    "tests/checks/test_v1_4_embedding.py::test_runner_stops_a_runaway_guest_by_fuel",
+    "tests/checks/test_v1_4_embedding.py::test_runner_caps_memory",
+    "tests/checks/test_v1_4_results.py::test_a_c_programs_last_expression_is_its_value",
+    "tests/checks/test_v1_4_results.py::test_a_display_falls_between_two_prints",
+    "tests/checks/test_v1_4_results.py::test_figures_are_sent_at_show_and_at_the_end_of_a_cell",
+    "tests/checks/test_v1_4_results.py::test_without_results_stdout_is_todays",
+    "tests/checks/test_v1_4_sessions.py::test_state_crosses_turns",
+    "tests/checks/test_v1_4_sessions.py::test_the_last_expression_is_echoed",
+    "tests/checks/test_v1_4_sessions.py::test_an_exception_or_an_exit_keeps_the_session",
+    "tests/checks/test_v1_4_sessions.py::test_os_exit_and_a_trap_end_the_session",
+    "tests/checks/test_v1_4_sessions.py::test_sessions_share_nothing",
+    "tests/checks/test_v1_4_sessions.py::test_per_turn_limits_are_per_turn",
+    "tests/checks/test_v1_4_sessions.py::test_close_runs_python_shutdown",
+    "tests/checks/test_v1_4_checkpoint.py::test_names_a_frame_and_a_model_carry_to_every_start",
+    "tests/checks/test_v1_4_checkpoint.py::test_an_open_file_is_refused_and_the_session_goes_on",
+    "tests/checks/test_v1_4_starting_image.py::test_a_snapshot_saved_and_loaded_runs",
+    "tests/checks/test_v1_4_starting_image.py::test_a_session_starts_from_a_snapshot",
+)
+
+_RUN_IDS = itertools.count()
+_SHA_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def install_wasi_python_shim() -> None:
+    """Bind `wasi_python` and submodules in `sys.modules` directly onto `wasiverse`."""
+    import wasiverse
+    import wasiverse._process as wv_process
+    import wasiverse.tools as wv_tools
+
+    shim = types.ModuleType("wasi_python")
+    shim.__doc__ = "Compatibility shim routing legacy `wasi_python` calls onto `wasiverse`."
+    shim.__path__ = []
+    shim.__all__ = list(wasiverse.__all__)
+    for name in wasiverse.__all__:
+        setattr(shim, name, getattr(wasiverse, name))
+    shim.tools = wv_tools  # type: ignore[attr-defined]
+    shim._process = wv_process  # type: ignore[attr-defined]
+    sys.modules["wasi_python"] = shim
+    sys.modules["wasi_python.tools"] = wv_tools
+    sys.modules["wasi_python._process"] = wv_process
+
+
+def install_guest_driver_shim() -> None:
+    """Route `harness.guest.run` through `wasiverse`'s Rust SandboxEngine."""
+    if str(TESTS_DIR) not in sys.path:
+        sys.path.insert(0, str(TESTS_DIR))
+    import wasiverse
+    from wasiverse import _artifacts, _runner
+    from wasiverse._process import process
+
+    from harness import guest as legacy_guest
+
+    def _wasiverse_guest_run(
+        wasm: Path,
+        argv: list[str],
+        *,
+        workdir: Path,
+        python_version: str | None = None,
+        stdlib: Path | None = None,
+        files: Mapping[str, bytes | str] | None = None,
+        env: Mapping[str, str] | None = None,
+        host: Callable[[bytes], bytes] | None = None,
+        fuel: int = legacy_guest.DEFAULT_FUEL,
+        preopens: list[tuple[str, Path, bool]] | None = None,
+        preopens_first: bool = False,
+        mpl_data: bool = False,
+        own: Any = None,
+        measured: bool = True,
+        host_roots: Sequence[Path] = (),
+        clock_step_ns: int = legacy_guest.CLOCK_STEP_NS,
+        root_writable: bool = True,
+        image: bytes | None = None,
+        memory_limit: int | None = None,
+    ) -> Any:
+        del own, measured, host_roots, preopens_first
+        base = workdir / f"wv-run-{next(_RUN_IDS)}"
+        root = base / "root"
+        root.mkdir(parents=True, exist_ok=True)
+        for guest_path, content in (files or {}).items():
+            dest = root / guest_path.lstrip("/")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(content.encode() if isinstance(content, str) else content)
+
+        grants: list[wasiverse.Grant] = []
+        if stdlib is not None:
+            if python_version is None:
+                raise ValueError("a stdlib needs the python version that names it")
+            (root / "usr" / "local" / "lib").mkdir(parents=True, exist_ok=True)
+            lib_dir = base / "lib"
+            lib_dir.mkdir(parents=True, exist_ok=True)
+            dest_name = legacy_guest.stdlib_name(python_version, stdlib)
+            if stdlib.is_dir():
+                shutil.copytree(stdlib, lib_dir / dest_name)
+            else:
+                try:
+                    os.link(stdlib, lib_dir / dest_name)
+                except OSError:
+                    shutil.copyfile(stdlib, lib_dir / dest_name)
+            grants.append(wasiverse.Grant(str(lib_dir), "/usr/local/lib", writable=False))
+            if mpl_data and stdlib.is_file():
+                mpl_dir = legacy_guest.mpl_data_dir(stdlib, workdir)
+                grants.append(
+                    wasiverse.Grant(
+                        str(mpl_dir),
+                        f"/usr/local/lib/{dest_name}/matplotlib/mpl-data",
+                        writable=False,
+                    )
+                )
+
+        for guest_path, host_dir, writable in preopens or ():
+            grants.append(wasiverse.Grant(str(host_dir), guest_path, writable=writable))
+
+        det = wasiverse.DeterminismConfig(
+            seed=b"\x00" * 32,
+            realtime_start_ns=legacy_guest.REALTIME_START_NS,
+            monotonic_start_ns=0,
+            tick_per_call_ns=clock_step_ns,
+            sort_readdir=True,
+            normalize_filestat=True,
+        )
+
+        # Use the guarded NativeEngine directly so python.wasm/python-snapshot.wasm stay cached
+        # across calls and optional starting `image` bytes are restored into linear memory.
+        import hashlib
+
+        wasm_path = Path(wasm).resolve()
+        st = wasm_path.stat()
+        sha_key = (str(wasm_path), st.st_size, st.st_mtime_ns)
+        expected_sha = _SHA_CACHE.get(sha_key)
+        if expected_sha is None:
+            h = hashlib.sha256()
+            with wasm_path.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            expected_sha = h.hexdigest()
+            _SHA_CACHE[sha_key] = expected_sha
+        proc_state = process()
+        mem_cap = memory_limit if memory_limit is not None else 1024 * 1024 * 1024
+        eng = proc_state.run_engine(
+            cache_dir=None,
+            disable_cache=False,
+            canonicalize_nans=False,
+            memory_bytes=mem_cap,
+        )
+        pre = proc_state.load_pre_module(
+            eng, str(wasm_path), expected_sha256=expected_sha, allow_host_door=True
+        )
+        native_snap = None
+        if image is not None:
+            native_snap = proc_state.load_native().NativeSnapshot.from_raw_bytes(bytes(image))
+        target = _runner._RunTarget(
+            engine=eng,
+            pre=pre,
+            guest_args=[legacy_guest.ARGV0, *argv],
+            entrypoint="reactor",
+            stdlib_zip=None,
+            ver_tag=None,
+            native_snap=native_snap,
+            image_sha=None,
+            artifact_dirs=_artifacts.best_effort_artifact_dirs(),
+            inject_python_env=False,
+        )
+        checked_grants = _runner._check_grants(grants, reserve_stdlib=False)
+        fs_layout = _runner._prepare_filesystem_layout(
+            root=str(root) if root_writable else False,
+            grants=checked_grants,
+            mounts=(),
+            python_stdlib_zip=None,
+            python_version_tag=None,
+            memory_bytes=mem_cap,
+        )
+        if not root_writable:
+            native_grants, inline_mounts, dispatcher, guest_home, private_root = fs_layout
+            native_grants = [
+                {"host_path": str(root), "guest_path": "/", "writable": False},
+                *native_grants,
+            ]
+            fs_layout = (native_grants, inline_mounts, dispatcher, guest_home, private_root)
+        limits = _runner._CheckedLimits(
+            fuel=fuel,
+            deadline_s=None,
+            memory_bytes=mem_cap,
+            output_bytes=None,
+            file_calls=None,
+            tool_calls=None,
+            host_request_bytes=16 * 1024 * 1024,
+            tool_request_bytes=16 * 1024 * 1024,
+            open_files=4096,
+        )
+        ctx = _runner._start_prepared_run(
+            target=target,
+            fs_layout=fs_layout,
+            checked_env=dict(sorted((env or {}).items())),
+            checked_stdin=b"",
+            checked_on_output=None,
+            checked_keep="head",
+            host=host,
+            tools=None,
+            gate=None,
+            results_mode=None,
+            limits=limits,
+            determinism=det,
+            cancel=None,
+            loop=None,
+        )
+        machine = ctx["machine"]
+        try:
+            done = _runner._drive_step_machine_sync(
+                machine,
+                dispatcher=ctx["dispatcher"],
+                router=ctx["router"],
+                relay=ctx["relay"],
+                cancel=ctx["cancel"],
+                deadline_s=ctx["deadline_s"],
+            )
+            out = done["output"]
+        finally:
+            machine.close()
+            ctx["router"].close()
+            if ctx["private_root"] is not None:
+                ctx["private_root"].cleanup()
+
+        trapped = out.get("trapped")
+        exit_code = out.get("exit_code")
+        if trapped == "out of fuel":
+            exit_code = None
+        return legacy_guest.Result(
+            exit_code=exit_code,
+            stdout=bytes(out.get("stdout", b"")),
+            stderr=bytes(out.get("stderr", b"")),
+            trapped=trapped,
+            fuel=int(out.get("fuel_used") or 0),
+            root=root,
+            trap_cause=trapped,
+            memory_size=int(out.get("peak_memory_bytes") or 0),
+        )
+
+    legacy_guest.run = _wasiverse_guest_run  # type: ignore[assignment]
+
+
+def run_pytest_on_wasiverse(pytest_args: list[str]) -> int:
+    """Install both shims and execute pytest on the requested legacy test nodes."""
+    import pytest
+    from wasiverse._process import process
+
+    os.environ.setdefault("WASIVERSE_ARTIFACTS", str(REPO_ROOT / "build" / "artifacts"))
+    os.environ.setdefault("WASI_PYTHON_ARTIFACTS", str(REPO_ROOT / "build" / "artifacts"))
+    if "WASIVERSE_CACHE" not in os.environ:
+        default_cache = (
+            process()
+            .run_engine(cache_dir=None, disable_cache=False, canonicalize_nans=False)
+            .cache_dir()
+        )
+        if default_cache:
+            os.environ["WASIVERSE_CACHE"] = default_cache
+    install_wasi_python_shim()
+    install_guest_driver_shim()
+    # Disable the legacy scoreboard/ratchet plugin so running a targeted parity slice does not
+    # touch progress ledgers or fail on missing full-run ratchet state.
+    full_args = ["-o", "addopts=", "-p", "no:faulthandler", "--no-header", *pytest_args]
+    return int(pytest.main(full_args))
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if any(tok in ("-h", "--help") for tok in raw):
+        print("Usage: run_legacy_parity.py [--fast | --upstream] [pytest_args...]")
+        return 0
+    fast = False
+    upstream = False
+    rest: list[str] = []
+    for tok in raw:
+        if tok == "--fast":
+            fast = True
+        elif tok == "--upstream":
+            upstream = True
+        else:
+            rest.append(tok)
+    if fast and upstream:
+        print("error: pass only one of --fast or --upstream", file=sys.stderr)
+        return 2
+    targets: list[str] = []
+    if fast:
+        targets.extend(FAST_LEGACY_NODES)
+    elif upstream:
+        targets.append("tests/checks/test_v1_3_upstream_suites.py")
+    targets.extend(rest)
+    if not targets:
+        print("error: pass --fast, --upstream, or explicit pytest targets", file=sys.stderr)
+        return 2
+    return run_pytest_on_wasiverse(targets)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -104,12 +104,14 @@ pub struct SessionMachine {
 
 impl SessionMachine {
     /// Instantiate a reactor module and open a persistent session.
+    #[allow(clippy::too_many_arguments)]
     pub fn open<F>(
         engine: Arc<Engine>,
         pre: InstancePre<StoreState>,
         ticker: EpochTicker,
         ticker_reg: Arc<TickerRegistration>,
         max_table_elements: usize,
+        is_start_free: bool,
         config: SessionConfig,
         mut host_handler: F,
     ) -> Result<Self, CoreError>
@@ -163,9 +165,13 @@ impl SessionMachine {
         let live = poll_sync_future(
             &slot_for_poll,
             Box::pin(async move {
-                // Arm the session's fuel budget BEFORE instantiation so module `start` functions
-                // and `_initialize` both pay from the configured fuel limit.
-                let _ = arm_guest_fuel(&mut store, init_fuel_limit, init_fuel_slice)?;
+                if is_start_free {
+                    store.set_fuel(SETUP_FUEL_BUDGET).map_err(|e| {
+                        CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}"))
+                    })?;
+                } else {
+                    let _ = arm_guest_fuel(&mut store, init_fuel_limit, init_fuel_slice)?;
+                }
                 let instance = pre.instantiate_async(&mut store).await.map_err(|e| {
                     if is_pool_exhausted_error(&e) {
                         CoreError::PoolExhausted
@@ -183,6 +189,9 @@ impl SessionMachine {
                         .stats
                         .snapshots_restored
                         .fetch_add(1, Ordering::Relaxed);
+                }
+                if is_start_free {
+                    let _ = arm_guest_fuel(&mut store, init_fuel_limit, init_fuel_slice)?;
                 }
                 if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "_initialize") {
                     init.call_async(&mut store, ()).await.map_err(|e| {
@@ -478,6 +487,10 @@ impl SessionMachine {
         let Some(mut live) = self.live.take() else {
             return ShutdownOutcome::Skipped;
         };
+        if self.shutdown_timeout.is_zero() {
+            live.store.data_mut().wasi.close_all_inline_handles(false);
+            return ShutdownOutcome::Skipped;
+        }
         self.cancel.clear();
         arm_store_epoch(&mut live.store, Some(self.shutdown_timeout));
         let slot = Arc::clone(&self.slot);
@@ -915,6 +928,7 @@ pub fn prepare_snapshot<F>(
     ticker: EpochTicker,
     ticker_reg: Arc<TickerRegistration>,
     max_table_elements: usize,
+    is_start_free: bool,
     config: SessionConfig,
     prelude_code: &str,
     snapshot_sha256: String,
@@ -969,15 +983,25 @@ where
     let (image, used_fuel) = poll_sync_future(
         &slot,
         Box::pin(async move {
-            // Arm real fuel limit BEFORE instantiation, host_alloc, and prepare.
-            let budget = arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?;
+            let pre_budget = if is_start_free {
+                store
+                    .set_fuel(SETUP_FUEL_BUDGET)
+                    .map_err(|e| CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}")))?;
+                None
+            } else {
+                Some(arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?)
+            };
             let instance = pre.instantiate_async(&mut store).await.map_err(|e| {
                 if is_pool_exhausted_error(&e) {
                     CoreError::PoolExhausted
                 } else {
                     let mem_hit = store.data().limiter.memory_limit_hit();
-                    let rem = store.get_fuel().unwrap_or(0);
-                    let used = budget.saturating_sub(rem);
+                    let used = if let Some(b) = pre_budget {
+                        let rem = store.get_fuel().unwrap_or(0);
+                        b.saturating_sub(rem)
+                    } else {
+                        0
+                    };
                     let (term, _) = classify_error(&e, mem_hit, used);
                     CoreError::SnapshotFailed {
                         reason: term
@@ -987,6 +1011,10 @@ where
                     }
                 }
             })?;
+            let budget = match pre_budget {
+                Some(b) => b,
+                None => arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?,
+            };
             let host_alloc = instance
                 .get_typed_func::<i32, i32>(&mut store, "host_alloc")
                 .map_err(|_| CoreError::MissingExport("host_alloc".to_string()))?;

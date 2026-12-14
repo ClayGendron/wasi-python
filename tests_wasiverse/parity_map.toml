@@ -27,8 +27,9 @@ targets = [
   "tests_wasiverse/test_runner_and_limits.py",
   "tests_wasiverse/test_grants_and_mounts.py",
   "tests_wasiverse/test_tools_results_output.py",
+  "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "Hostile-guest containment, pool reuse after traps, over-cap door refusal, grant overlap refusal, and mount fault isolation."
+reason = "Hostile-guest containment, pool reuse after traps, over-cap door refusal, grant overlap refusal, mount fault isolation, and direct execution of unmodified legacy hostile-guest checks on wasiverse."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_2_portable_and_sealed.py::"
@@ -37,8 +38,9 @@ targets = [
   "crates/wasiverse-core/tests/crash_and_security.rs",
   "tests_wasiverse/test_runner_and_limits.py",
   "tests_wasiverse/test_grants_and_mounts.py",
+  "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "Two-channel import sealing, portable CPU profile, and default sealed filesystem without root."
+reason = "Two-channel import sealing, portable CPU profile, default sealed filesystem without root, and direct execution of unmodified legacy sealed-guest checks on wasiverse."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_3_data_stack.py::"
@@ -46,8 +48,9 @@ category = "ported"
 targets = [
   "tests_wasiverse/test_runner_and_limits.py",
   "tests_wasiverse/test_tools_results_output.py",
+  "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "NumPy, pandas, and matplotlib execution and fuel parity against the pinned python-snapshot.wasm runtime."
+reason = "NumPy, pandas, and matplotlib execution and direct execution of unmodified legacy data-stack checks on the pinned python-snapshot.wasm runtime."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_3_default_profile.py::"
@@ -70,8 +73,9 @@ category = "ported"
 targets = [
   "crates/wasiverse-core/tests/python_snapshot_e2e.rs",
   "tests_wasiverse/test_tools_results_output.py",
+  "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "Matplotlib mpl-data inner ZipFs mounting and figures=True PNG rendering."
+reason = "Matplotlib mpl-data inner ZipFs mounting, figures=True PNG rendering, and direct execution of unmodified legacy matplotlib checks on wasiverse."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_3_regex.py::"
@@ -90,13 +94,16 @@ reason = "SciPy release-tier numerical checks run in the release workflow agains
 
 [[mappings]]
 prefix = "tests/checks/test_v1_3_the_zips_directory.py::"
-category = "legacy_runner_internal"
-reason = "Legacy runner extracted python-stdlib.zip into a host directory on disk; wasiverse-wasi-p1 serves python315.zip via zero-copy ReadOnlyHostFile MemFs and inner-member ZipFs directly."
+category = "ported"
+targets = [
+  "tests_wasiverse/test_legacy_parity.py",
+]
+reason = "In-guest _zip_directory reader and stdlib zip resource checks execute directly on wasiverse via run_legacy_parity.py and test_legacy_parity.py."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_3_upstream_suites.py::"
 category = "upstream_release_tier"
-reason = "Upstream package test shards (1,230 groups) run in the release workflow."
+reason = "All 1,399 upstream Python package test groups run directly on wasiverse in the Stage 2 release workflow via run_legacy_parity.py --upstream."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_checkpoint.py::"
@@ -104,8 +111,9 @@ category = "ported"
 targets = [
   "crates/wasiverse-core/tests/python_snapshot_e2e.rs",
   "tests_wasiverse/test_sessions_snapshots_wasm_cli.py",
+  "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "Live Session.checkpoint() capture, open-FD refusal, save/load, and state restoration."
+reason = "Live Session.checkpoint() capture, open-FD refusal, save/load, state restoration, and direct execution of unmodified legacy checkpoint checks on wasiverse."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_embedding.py::"
@@ -115,8 +123,9 @@ targets = [
   "tests_wasiverse/test_grants_and_mounts.py",
   "tests_wasiverse/test_tools_results_output.py",
   "tests_wasiverse/test_sessions_snapshots_wasm_cli.py",
+  "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "Embedding API parity: run, run_async, grants, mounts, tools, gate, streaming output, limits, stats, and CLI."
+reason = "Embedding API parity: run, run_async, grants, mounts, tools, gate, streaming output, limits, stats, CLI, and direct execution of unmodified legacy embedding checks on wasiverse."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_prepare.py::"
@@ -133,15 +142,16 @@ category = "ported"
 targets = [
   "tests_wasiverse/test_parity_map.py",
 ]
-reason = "Public API surface snapshot, Defaults fields, Errno values, stats keys, tools module, and CLI contract."
+reason = "Full public API surface, callable signature, dataclass field, Defaults, Errno, stats keys, tools module, and CLI contract snapshot."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_results.py::"
 category = "ported"
 targets = [
   "tests_wasiverse/test_tools_results_output.py",
+  "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "results=True / figures=True Display capture, live stdout_at/stderr_at offsets, room truncation, and tool coexistence."
+reason = "results=True / figures=True Display capture, live stdout_at/stderr_at offsets, room truncation, tool coexistence, and direct execution of unmodified legacy results checks on wasiverse."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_sessions.py::"
@@ -149,23 +159,29 @@ category = "ported"
 targets = [
   "crates/wasiverse-core/tests/python_snapshot_e2e.rs",
   "tests_wasiverse/test_sessions_snapshots_wasm_cli.py",
+  "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "Session multi-turn execution, run_async, quit/close/shutdown_outcome, SessionEnded, and injectable-clock idle/lifetime reaping."
+reason = "Session multi-turn execution, run_async, quit/close/shutdown_outcome, SessionEnded, injectable-clock idle/lifetime reaping, and direct execution of unmodified legacy session checks on wasiverse."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_starting_image.py::"
 category = "ported"
 targets = [
   "tests_wasiverse/test_sessions_snapshots_wasm_cli.py",
+  "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "Starting image Snapshot save/load/check, image_sha256 reporting, and mismatch/tamper rejection."
+reason = "Starting image Snapshot save/load/check, image_sha256 reporting, mismatch/tamper rejection, and direct execution of unmodified legacy starting-image checks on wasiverse."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_the_end_of_a_call.py::"
-category = "legacy_runner_internal"
-reason = "Legacy runner used a Python guest thread, home mailbox, and pipe-reader thread teardown; wasiverse-core executes deterministically via StepMachine with immediate RAII store/guard release tested in crash_and_security.rs and test_runner_and_limits.py."
+category = "ported"
+targets = [
+  "crates/wasiverse-core/tests/crash_and_security.rs",
+  "tests_wasiverse/test_legacy_parity.py",
+]
+reason = "In-guest Py_FinalizeEx teardown and allocator-hook behavior execute directly on wasiverse via test_legacy_parity.py alongside deterministic StepMachine teardown checks in crash_and_security.rs."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_5_rebuild_from_pins.py::"
 category = "build_recipe_only"
-reason = "Legacy CPython/wheel pin-rebuild harness stays on the untouched legacy pipeline; wasiverse guest pins and patch verification are covered in the guest catalog."
+reason = "Legacy CPython/wheel pin-rebuild harness stays on the untouched legacy pipeline; wasiverse guest pins and whole-tree patch verification are covered by guests/verify_patches.py and guests/verify_all.py."

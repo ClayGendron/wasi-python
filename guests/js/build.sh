@@ -27,6 +27,8 @@ build_one() {
   mkdir -p "$workdir/qjs" "$workdir/sqlite" "$workdir/obj" "$workdir/rust-target"
   tar -C "$workdir/qjs" --strip-components=1 -xzf "$QJS_TARBALL"
   tar -C "$workdir/sqlite" --strip-components=1 -xzf "$SQLITE_TARBALL"
+  python3 -I "$REPO_ROOT/guests/verify_patches.py" --tree js "$workdir/qjs"
+  python3 -I "$REPO_ROOT/guests/verify_patches.py" --tree sqlite3 "$workdir/sqlite"
 
   # Embed bootstrap.js as a deterministic C byte array
   uv run --no-sync python -c "

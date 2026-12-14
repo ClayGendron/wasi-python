@@ -927,6 +927,7 @@ fn host_mount_closes_uncommitted_on_trap_and_cancel_preserves_stdout() {
     let cancel = machine.cancel_handle();
     let mut reply: Option<HostReply> = None;
     let mut close_commits = Vec::new();
+    let mut saw_open = false;
     let mut saw_yield_after_open = false;
 
     let out = loop {
@@ -938,6 +939,7 @@ fn host_mount_closes_uncommitted_on_trap_and_cancel_preserves_stdout() {
                 ..
             } => match fs_req {
                 FsRequest::Open { .. } => {
+                    saw_open = true;
                     assert!(
                         fuel_used > 0,
                         "NeedsHost must report exact non-zero fuel_used"
@@ -976,7 +978,7 @@ fn host_mount_closes_uncommitted_on_trap_and_cancel_preserves_stdout() {
                 reply = Some(HostReply::Slept { seq });
             }
             Step::Yielded { .. } => {
-                if !saw_yield_after_open {
+                if saw_open && !saw_yield_after_open {
                     saw_yield_after_open = true;
                     cancel.cancel();
                 }
@@ -985,6 +987,7 @@ fn host_mount_closes_uncommitted_on_trap_and_cancel_preserves_stdout() {
         }
     };
 
+    assert!(saw_open, "guest must open host handle before cancellation");
     assert_eq!(out.termination, Termination::Cancelled);
     assert_eq!(
         out.stdout, b"hello",
@@ -996,6 +999,23 @@ fn host_mount_closes_uncommitted_on_trap_and_cancel_preserves_stdout() {
         "open host handle must be closed with commit = false on cancellation"
     );
     verify_slot_reusable(&sandbox);
+}
+
+#[test]
+fn wasm_start_section_detector_is_exact_and_fail_closed() {
+    let no_start = wat::parse_str(
+        r#"(module (memory (export "memory") 1) (data (i32.const 0) "abc") (func (export "_start")))"#,
+    )
+    .unwrap();
+    let with_start =
+        wat::parse_str(r#"(module (func $s) (start $s) (func (export "_start")))"#).unwrap();
+    assert!(!wasiverse_core::imports::wasm_has_start_section(&no_start));
+    assert!(wasiverse_core::imports::wasm_has_start_section(&with_start));
+    // Malformed / truncated binaries fail closed (true).
+    assert!(wasiverse_core::imports::wasm_has_start_section(b"notwasm"));
+    assert!(wasiverse_core::imports::wasm_has_start_section(
+        &no_start[..no_start.len() - 1]
+    ));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Engine } from "../crates/wasiverse-node/index.mjs";
+import { Engine, Mount } from "../crates/wasiverse-node/index.mjs";
 
 const args = process.argv.slice(2);
 let wasmDir = "";
@@ -12,6 +12,62 @@ for (let i = 0; i < args.length; i += 1) {
 if (!wasmDir || !casesPath) {
   console.error("Usage: node_driver.mjs --wasm-dir <dir> --cases <cases.json>");
   process.exit(2);
+}
+
+function makeWritableMount(initFiles) {
+  const store = new Map();
+  for (const [rel, b64] of Object.entries(initFiles || {})) {
+    store.set(rel.replace(/^\/+/, ""), Buffer.from(b64, "base64"));
+  }
+  const mount = new Mount({
+    writable: true,
+    stat(p) {
+      const k = p.replace(/^\/+/, "");
+      if (k === "") return { fileType: "directory", size: 0 };
+      const b = store.get(k);
+      if (!b) {
+        const e = new Error("not found");
+        e.code = "ENOENT";
+        throw e;
+      }
+      return { fileType: "regular", size: b.length };
+    },
+    list(p) {
+      const k = p.replace(/^\/+/, "");
+      if (k !== "") {
+        const e = new Error("not found");
+        e.code = "ENOENT";
+        throw e;
+      }
+      return Array.from(store.keys()).sort();
+    },
+    read(p) {
+      const k = p.replace(/^\/+/, "");
+      const b = store.get(k);
+      if (!b) {
+        const e = new Error("not found");
+        e.code = "ENOENT";
+        throw e;
+      }
+      return b;
+    },
+    write(p, data) {
+      const k = p.replace(/^\/+/, "");
+      store.set(k, Buffer.from(data));
+    },
+  });
+  return { mount, store };
+}
+
+function snapshotDirB64(dir) {
+  const out = {};
+  for (const name of fs.readdirSync(dir).sort()) {
+    const full = path.join(dir, name);
+    if (fs.statSync(full).isFile()) {
+      out[name] = fs.readFileSync(full).toString("base64");
+    }
+  }
+  return out;
 }
 
 const suite = JSON.parse(fs.readFileSync(casesPath, "utf8"));
@@ -27,6 +83,11 @@ for (const c of suite.cases) {
     stdin: c.stdin_b64 ? Buffer.from(c.stdin_b64, "base64") : Buffer.alloc(0),
     fuelLimit: c.fuel_limit !== undefined ? c.fuel_limit : null,
   };
+  if (c.memory_bytes !== undefined) opts.memoryBytes = c.memory_bytes;
+  if (c.output_bytes !== undefined) opts.outputBytes = c.output_bytes;
+  if (c.output_keep !== undefined) opts.outputKeep = c.output_keep;
+  if (c.max_file_calls !== undefined) opts.maxFileCalls = c.max_file_calls;
+
   if (c.determinism) {
     opts.determinism = {
       seedHex: c.determinism.seed_hex,
@@ -36,16 +97,45 @@ for (const c of suite.cases) {
       tickPerCallNs: c.determinism.tick_per_call_ns,
     };
   }
+
+  let writableStore = null;
   if (c.mounts && c.mounts.length > 0) {
     opts.mounts = {};
     for (const m of c.mounts) {
-      const files = {};
-      for (const [rel, b64] of Object.entries(m.files || {})) {
-        files[rel] = Buffer.from(b64, "base64");
+      if (m.writable) {
+        const { mount, store } = makeWritableMount(m.files);
+        if (!writableStore) writableStore = store;
+        opts.mounts[m.guest_path] = mount;
+      } else {
+        const files = {};
+        for (const [rel, b64] of Object.entries(m.files || {})) {
+          files[rel] = Buffer.from(b64, "base64");
+        }
+        opts.mounts[m.guest_path] = { writable: false, files };
       }
-      opts.mounts[m.guest_path] = { writable: Boolean(m.writable), files };
     }
   }
+
+  const grantDirs = [];
+  if (c.grants && c.grants.length > 0) {
+    opts.grants = [];
+    for (let idx = 0; idx < c.grants.length; idx += 1) {
+      const g = c.grants[idx];
+      const tag = typeof Bun !== "undefined" ? "bun" : "node";
+      const gdir = path.join(wasmDir, `${tag}-grant-${c.id}-${idx}`);
+      fs.mkdirSync(gdir, { recursive: true });
+      for (const [rel, b64] of Object.entries(g.files || {})) {
+        fs.writeFileSync(path.join(gdir, rel), Buffer.from(b64, "base64"));
+      }
+      opts.grants.push({
+        hostPath: gdir,
+        guestPath: g.guest_path,
+        writable: Boolean(g.writable),
+      });
+      grantDirs.push(gdir);
+    }
+  }
+
   if (c.host_door && c.host_door.enabled) {
     opts.hostDoorEnabled = true;
     opts.host =
@@ -59,6 +149,16 @@ for (const c of suite.cases) {
     opts.signal = ac.signal;
   }
   const res = await engine.runWasmAsync(wasm, opts);
+
+  let fsAfter = {};
+  if (grantDirs.length > 0) {
+    fsAfter = snapshotDirB64(grantDirs[0]);
+  } else if (writableStore) {
+    for (const k of Array.from(writableStore.keys()).sort()) {
+      fsAfter[k] = writableStore.get(k).toString("base64");
+    }
+  }
+
   results.push({
     id: c.id,
     exit_code: res.exitCode,
@@ -66,6 +166,8 @@ for (const c of suite.cases) {
     stdout_b64: res.stdout.toString("base64"),
     stderr_b64: res.stderr.toString("base64"),
     fuel_used: res.fuelUsed,
+    output_truncated: Boolean(res.stdoutTruncated || res.stderrTruncated),
+    fs_after: fsAfter,
   });
 }
 

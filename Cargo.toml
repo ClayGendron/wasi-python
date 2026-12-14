@@ -11,6 +11,7 @@ members = [
 exclude = [
     "crates/wasiverse-node",
     "guests/*",
+    "fuzz",
 ]
 
 [workspace.package]

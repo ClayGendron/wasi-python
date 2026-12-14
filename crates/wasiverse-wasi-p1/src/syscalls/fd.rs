@@ -1147,10 +1147,10 @@ fn resolve_write_dest(
                 return Err(Errno::IsDir);
             }
             let m = &state.mounts[*mount_idx];
-            if !m.writable {
-                WriteLookup::MountRofs(*mount_idx, rel_path.clone())
-            } else if (*rights_base & rights::FD_WRITE) == 0 {
+            if (*rights_base & rights::FD_WRITE) == 0 {
                 return Err(Errno::Badf);
+            } else if !m.writable {
+                WriteLookup::MountRofs(*mount_idx, rel_path.clone())
             } else {
                 let target = match explicit_offset {
                     Some(off) => WriteTarget::At(off),
