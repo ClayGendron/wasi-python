@@ -88,19 +88,21 @@ function toBuffer(input) {
   throw err;
 }
 
-function normalizeFuelLimit(val) {
+const SLEEP_SAB = new Int32Array(new SharedArrayBuffer(4));
+
+function normalizeU64Opt(val, name) {
   if (val === undefined) return undefined;
   if (val === null) return null;
   if (typeof val === "bigint") {
-    if (val < 0n || val > BigInt(Number.MAX_SAFE_INTEGER)) {
-      const err = new RangeError("fuelLimit out of safe integer range");
+    if (val < 0n || val > 0xffffffffffffffffn) {
+      const err = new RangeError(`${name} out of u64 range`);
       err.code = ERROR_CODES.RUNTIME;
       throw err;
     }
-    return Number(val);
+    return val <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(val) : val.toString();
   }
   if (typeof val !== "number" || !Number.isInteger(val) || val < 0) {
-    const err = new RangeError("fuelLimit must be a non-negative integer, bigint, or null");
+    const err = new RangeError(`${name} must be a non-negative integer, bigint, or null`);
     err.code = ERROR_CODES.RUNTIME;
     throw err;
   }
@@ -142,11 +144,20 @@ function mapJsErrno(err) {
   return map[code] || "Io";
 }
 
-function makeStat(info) {
+function pathIno(pathKey) {
+  let h = 2166136261n;
+  for (let i = 0; i < pathKey.length; i += 1) {
+    h ^= BigInt(pathKey.charCodeAt(i));
+    h = (h * 16777619n) & 0x7fffffffn;
+  }
+  return Number(h | 1n);
+}
+
+function makeStat(info, pathKey) {
   const isDir = info && info.fileType === "directory";
   return {
     dev: 1,
-    ino: Number((info && info.inode) || 1),
+    ino: Number((info && info.inode) || (pathKey ? pathIno(pathKey) : 1)),
     file_type: isDir ? "Directory" : "RegularFile",
     nlink: Number((info && info.nlink) || 1),
     size: Number((info && info.size) || 0),
@@ -156,12 +167,15 @@ function makeStat(info) {
   };
 }
 
-function buildDirPage(items, cursor, maxEntries) {
-  const entries = (items || []).map((entry, idx) => ({
-    name: entry.name,
-    file_type: entry.fileType === "directory" ? "Directory" : "RegularFile",
-    ino: idx + 2,
-  }));
+function buildDirPage(dirPath, items, cursor, maxEntries) {
+  const entries = (items || []).map((entry) => {
+    const childPath = dirPath === "/" ? `/${entry.name}` : `${dirPath}/${entry.name}`;
+    return {
+      name: entry.name,
+      file_type: entry.fileType === "directory" ? "Directory" : "RegularFile",
+      ino: pathIno(childPath),
+    };
+  });
   const start = cursor ? Number(cursor) || 0 : 0;
   const page = entries.slice(start, start + maxEntries);
   const next = start + page.length < entries.length ? String(start + page.length) : null;
@@ -177,12 +191,36 @@ function fsErr(message, code) {
   return Object.assign(new Error(message), { code });
 }
 
+class StagingBudget {
+  constructor(limitBytes) {
+    this.limitBytes = limitBytes;
+    this.usedBytes = 0;
+  }
+
+  tryAdjust(oldHeld, newHeld) {
+    if (!Number.isSafeInteger(newHeld) || newHeld < 0) return false;
+    if (newHeld <= oldHeld) {
+      this.usedBytes = Math.max(0, this.usedBytes - (oldHeld - newHeld));
+      return true;
+    }
+    const delta = newHeld - oldHeld;
+    if (this.usedBytes + delta > this.limitBytes) return false;
+    this.usedBytes += delta;
+    return true;
+  }
+
+  release(held) {
+    if (held > 0) this.usedBytes = Math.max(0, this.usedBytes - held);
+  }
+}
+
 class PathMountAdapter {
-  constructor(handlers, writable) {
+  constructor(handlers, writable, sharedBudget) {
     this.h = handlers;
     this.writable = Boolean(writable);
     const cap = Number(handlers && handlers.maxStagedBytes);
-    this.maxStagedBytes = Number.isFinite(cap) && cap > 0 ? cap : DEFAULT_MAX_STAGED_BYTES;
+    this.mountCap = Number.isFinite(cap) && cap > 0 ? cap : DEFAULT_MAX_STAGED_BYTES;
+    this.budget = sharedBudget || new StagingBudget(this.mountCap);
     this.nextHandle = 1;
     this.handles = new Map();
   }
@@ -193,59 +231,91 @@ class PathMountAdapter {
     return h;
   }
 
-  _registerOpened(pathKey, st, buf, openFlags, created) {
+  _reserveHandleBytes(oldHeld, newHeld) {
+    if (newHeld > this.mountCap) throw fsErr("staged size exceeds mount limit", "EFBIG");
+    if (!this.budget.tryAdjust(oldHeld, newHeld)) {
+      throw fsErr("staged size exceeds run-wide limit", "EFBIG");
+    }
+  }
+
+  _registerOpened(pathKey, st, buf, openFlags, fdFlags, created, wantWrite) {
     const isDir = Boolean(st && st.fileType === "directory");
     if (openFlags && openFlags.directory && !isDir) {
       throw fsErr("not a directory", "ENOTDIR");
     }
+    if (isDir && wantWrite) {
+      throw fsErr("is a directory", "EISDIR");
+    }
+    this._reserveHandleBytes(0, buf.length);
     const id = this.nextHandle++;
     const dirty = Boolean(created || (openFlags && openFlags.truncate));
-    const statObj = makeStat({ ...st, size: buf.length });
-    this.handles.set(id, { path: pathKey, isDir, buf, dirty, stat: statObj });
+    const statObj = makeStat({ ...st, size: isDir ? 0 : buf.length }, pathKey);
+    this.handles.set(id, {
+      path: pathKey,
+      isDir,
+      writable: Boolean(wantWrite && this.writable),
+      append: Boolean(fdFlags && fdFlags.append),
+      buf,
+      held: buf.length,
+      dirty,
+      stat: statObj,
+      dirEntries: null,
+    });
     return { Opened: { handle: id, stat: statObj } };
   }
 
   _dispatchLocal(kind, p) {
     if (kind === "ReadAt") {
       const h = this._requireHandle(p.handle);
+      if (h.isDir) throw fsErr("is a directory", "EISDIR");
       const start = Math.min(Number(p.offset) || 0, h.buf.length);
       const end = Math.min(start + Number(p.max_bytes || 0), h.buf.length);
       return { Bytes: Array.from(h.buf.subarray(start, end)) };
     }
     if (kind === "Write") {
       const h = this._requireHandle(p.handle);
-      if (!this.writable) throw fsErr("read-only", "EROFS");
+      if (!this.writable || !h.writable) throw fsErr("read-only", "EPERM");
       const chunk = Buffer.from(p.data);
-      const offset =
-        p.target === "Append" ? h.buf.length : Number(p.target && p.target.At !== undefined ? p.target.At : 0);
-      if (!Number.isSafeInteger(offset) || offset < 0 || offset + chunk.length > this.maxStagedBytes) {
-        throw fsErr("write exceeds staged file size limit", "EFBIG");
+      const isAppend = p.target === "Append" || h.append;
+      const offset = isAppend
+        ? h.buf.length
+        : Number(p.target && p.target.At !== undefined ? p.target.At : 0);
+      if (!Number.isSafeInteger(offset) || offset < 0) {
+        throw fsErr("invalid write offset", "EINVAL");
       }
       const nextLen = Math.max(h.buf.length, offset + chunk.length);
+      this._reserveHandleBytes(h.held, nextLen);
       const nextBuf = Buffer.alloc(nextLen);
       h.buf.copy(nextBuf, 0);
       chunk.copy(nextBuf, offset);
       h.buf = nextBuf;
+      h.held = nextLen;
       h.dirty = true;
       h.stat.size = h.buf.length;
       return { Written: chunk.length };
     }
     if (kind === "SetSize") {
       const h = this._requireHandle(p.handle);
-      if (!this.writable) throw fsErr("read-only", "EROFS");
+      if (!this.writable || !h.writable) throw fsErr("read-only", "EPERM");
       const nextSize = Number(p.size);
-      if (!Number.isSafeInteger(nextSize) || nextSize < 0 || nextSize > this.maxStagedBytes) {
-        throw fsErr("file size exceeds staged limit", "EFBIG");
+      if (!Number.isSafeInteger(nextSize) || nextSize < 0) {
+        throw fsErr("invalid file size", "EINVAL");
       }
+      this._reserveHandleBytes(h.held, nextSize);
       const nextBuf = Buffer.alloc(nextSize);
       h.buf.copy(nextBuf, 0, 0, Math.min(h.buf.length, nextSize));
       h.buf = nextBuf;
+      h.held = nextSize;
       h.dirty = true;
       h.stat.size = nextSize;
       return "Unit";
     }
+    if (kind === "SetFlags") {
+      const h = this._requireHandle(p.handle);
+      h.append = Boolean(p.fd_flags && p.fd_flags.append);
+      return "Unit";
+    }
     if (kind === "StatHandle") return { Stat: this._requireHandle(p.handle).stat };
-    if (kind === "Sync") return "Unit";
     return null;
   }
 
@@ -254,48 +324,82 @@ class PathMountAdapter {
     const p = req[kind];
     const local = this._dispatchLocal(kind, p);
     if (local !== null) return local;
-    if (kind === "StatPath") return { Stat: makeStat(this.h.stat(normMountPath(p.path))) };
+    if (kind === "StatPath") {
+      const pathKey = normMountPath(p.path);
+      return { Stat: makeStat(this.h.stat(pathKey), pathKey) };
+    }
     if (kind === "Open") {
       const pathKey = normMountPath(p.path);
       const flags = p.open_flags || {};
+      const wantDir = Boolean(p.folder_only || flags.directory);
+      const wantWrite =
+        p.access === "WriteOnly" ||
+        p.access === "ReadWrite" ||
+        Boolean(flags.create) ||
+        Boolean(flags.truncate);
+      if (wantWrite && !this.writable) throw fsErr("read-only", "EPERM");
       let st;
       let created = false;
       try {
         st = this.h.stat(pathKey);
         if (flags.create && flags.exclusive) throw fsErr("file exists", "EEXIST");
       } catch (err) {
-        if (err && err.code === "EEXIST") throw err;
-        if (!flags.create) throw err;
-        if (!this.writable || !this.h.write) throw fsErr("read-only", "EROFS");
+        if (mapJsErrno(err) !== "NoEnt" || !flags.create || wantDir) throw err;
+        if (!this.writable || !this.h.write) throw fsErr("read-only", "EPERM");
         st = { fileType: "file", size: 0 };
         created = true;
       }
       const isDir = Boolean(st && st.fileType === "directory");
+      if (wantDir && !isDir) throw fsErr("not a directory", "ENOTDIR");
       const buf = !isDir && !created && !flags.truncate ? toBuffer(this.h.read(pathKey)) : Buffer.alloc(0);
-      return this._registerOpened(pathKey, st, buf, flags, created);
+      return this._registerOpened(pathKey, st, buf, flags, p.fd_flags, created, wantWrite);
+    }
+    if (kind === "Sync") {
+      const h = this._requireHandle(p.handle);
+      if (h.dirty && this.writable && this.h.write) {
+        this.h.write(h.path, h.buf);
+        h.dirty = false;
+      }
+      return "Unit";
     }
     if (kind === "Close") {
       const h = this.handles.get(p.handle);
       this.handles.delete(p.handle);
-      if (h && h.dirty && p.commit && this.writable && this.h.write) this.h.write(h.path, h.buf);
+      if (h) {
+        try {
+          if (h.dirty && p.commit && this.writable && this.h.write) this.h.write(h.path, h.buf);
+        } finally {
+          this.budget.release(h.held);
+          h.held = 0;
+        }
+      }
       return "Unit";
     }
     if (kind === "ReaddirPage") {
-      return buildDirPage(this.h.list(this._requireHandle(p.handle).path), p.cursor, p.max_entries);
+      const h = this._requireHandle(p.handle);
+      if (!h.isDir) throw fsErr("not a directory", "ENOTDIR");
+      if (!p.cursor || h.dirEntries === null) {
+        h.dirEntries = this.h.list(h.path) || [];
+      }
+      return buildDirPage(h.path, h.dirEntries, p.cursor, p.max_entries);
     }
-    if (kind === "Mkdir" && this.h.mkdir) {
+    if (kind === "Mkdir") {
+      if (!this.writable || !this.h.mkdir) throw fsErr("read-only", "EPERM");
       this.h.mkdir(normMountPath(p.path));
       return "Unit";
     }
-    if (kind === "Unlink" && this.h.remove) {
+    if (kind === "Unlink") {
+      if (!this.writable || !this.h.remove) throw fsErr("read-only", "EPERM");
       this.h.remove(normMountPath(p.path));
       return "Unit";
     }
-    if (kind === "Rmdir" && this.h.rmdir) {
+    if (kind === "Rmdir") {
+      if (!this.writable || !this.h.rmdir) throw fsErr("read-only", "EPERM");
       this.h.rmdir(normMountPath(p.path));
       return "Unit";
     }
-    if (kind === "Rename" && this.h.rename) {
+    if (kind === "Rename") {
+      if (!this.writable || !this.h.rename) throw fsErr("read-only", "EPERM");
       this.h.rename(normMountPath(p.old_path), normMountPath(p.new_path));
       return "Unit";
     }
@@ -307,51 +411,85 @@ class PathMountAdapter {
     const p = req[kind];
     const local = this._dispatchLocal(kind, p);
     if (local !== null) return local;
-    if (kind === "StatPath") return { Stat: makeStat(await this.h.stat(normMountPath(p.path))) };
+    if (kind === "StatPath") {
+      const pathKey = normMountPath(p.path);
+      return { Stat: makeStat(await this.h.stat(pathKey), pathKey) };
+    }
     if (kind === "Open") {
       const pathKey = normMountPath(p.path);
       const flags = p.open_flags || {};
+      const wantDir = Boolean(p.folder_only || flags.directory);
+      const wantWrite =
+        p.access === "WriteOnly" ||
+        p.access === "ReadWrite" ||
+        Boolean(flags.create) ||
+        Boolean(flags.truncate);
+      if (wantWrite && !this.writable) throw fsErr("read-only", "EPERM");
       let st;
       let created = false;
       try {
         st = await this.h.stat(pathKey);
         if (flags.create && flags.exclusive) throw fsErr("file exists", "EEXIST");
       } catch (err) {
-        if (err && err.code === "EEXIST") throw err;
-        if (!flags.create) throw err;
-        if (!this.writable || !this.h.write) throw fsErr("read-only", "EROFS");
+        if (mapJsErrno(err) !== "NoEnt" || !flags.create || wantDir) throw err;
+        if (!this.writable || !this.h.write) throw fsErr("read-only", "EPERM");
         st = { fileType: "file", size: 0 };
         created = true;
       }
       const isDir = Boolean(st && st.fileType === "directory");
+      if (wantDir && !isDir) throw fsErr("not a directory", "ENOTDIR");
       const buf =
         !isDir && !created && !flags.truncate ? toBuffer(await this.h.read(pathKey)) : Buffer.alloc(0);
-      return this._registerOpened(pathKey, st, buf, flags, created);
+      return this._registerOpened(pathKey, st, buf, flags, p.fd_flags, created, wantWrite);
+    }
+    if (kind === "Sync") {
+      const h = this._requireHandle(p.handle);
+      if (h.dirty && this.writable && this.h.write) {
+        await this.h.write(h.path, h.buf);
+        h.dirty = false;
+      }
+      return "Unit";
     }
     if (kind === "Close") {
       const h = this.handles.get(p.handle);
       this.handles.delete(p.handle);
-      if (h && h.dirty && p.commit && this.writable && this.h.write) {
-        await this.h.write(h.path, h.buf);
+      if (h) {
+        try {
+          if (h.dirty && p.commit && this.writable && this.h.write) {
+            await this.h.write(h.path, h.buf);
+          }
+        } finally {
+          this.budget.release(h.held);
+          h.held = 0;
+        }
       }
       return "Unit";
     }
     if (kind === "ReaddirPage") {
-      return buildDirPage(await this.h.list(this._requireHandle(p.handle).path), p.cursor, p.max_entries);
+      const h = this._requireHandle(p.handle);
+      if (!h.isDir) throw fsErr("not a directory", "ENOTDIR");
+      if (!p.cursor || h.dirEntries === null) {
+        h.dirEntries = (await this.h.list(h.path)) || [];
+      }
+      return buildDirPage(h.path, h.dirEntries, p.cursor, p.max_entries);
     }
-    if (kind === "Mkdir" && this.h.mkdir) {
+    if (kind === "Mkdir") {
+      if (!this.writable || !this.h.mkdir) throw fsErr("read-only", "EPERM");
       await this.h.mkdir(normMountPath(p.path));
       return "Unit";
     }
-    if (kind === "Unlink" && this.h.remove) {
+    if (kind === "Unlink") {
+      if (!this.writable || !this.h.remove) throw fsErr("read-only", "EPERM");
       await this.h.remove(normMountPath(p.path));
       return "Unit";
     }
-    if (kind === "Rmdir" && this.h.rmdir) {
+    if (kind === "Rmdir") {
+      if (!this.writable || !this.h.rmdir) throw fsErr("read-only", "EPERM");
       await this.h.rmdir(normMountPath(p.path));
       return "Unit";
     }
-    if (kind === "Rename" && this.h.rename) {
+    if (kind === "Rename") {
+      if (!this.writable || !this.h.rename) throw fsErr("read-only", "EPERM");
       await this.h.rename(normMountPath(p.old_path), normMountPath(p.new_path));
       return "Unit";
     }
@@ -364,12 +502,17 @@ function prepareRunPayload(options) {
   const mountTable = new Map();
   let nextMountId = 1;
   const nativeMounts = [];
+  const memNum = typeof opts.memoryBytes === "number" && Number.isFinite(opts.memoryBytes)
+    ? opts.memoryBytes
+    : DEFAULT_MAX_STAGED_BYTES;
+  const runBudget = new StagingBudget(Math.min(memNum, DEFAULT_MAX_STAGED_BYTES));
   if (opts.mounts) {
     for (const [guestPath, spec] of Object.entries(opts.mounts)) {
       if (spec instanceof Mount || spec instanceof HandleMount) {
         const id = nextMountId++;
         const writable = Boolean(spec.handlers && spec.handlers.writable);
-        const adapter = spec instanceof Mount ? new PathMountAdapter(spec.handlers, writable) : spec;
+        const adapter =
+          spec instanceof Mount ? new PathMountAdapter(spec.handlers, writable, runBudget) : spec;
         mountTable.set(id, adapter);
         nativeMounts.push({ kind: "host_yield", guestPath, writable, mountId: id });
       } else if (spec && typeof spec === "object" && spec.files && typeof spec.files === "object") {
@@ -408,27 +551,88 @@ function prepareRunPayload(options) {
     env: opts.env,
     stdinB64: opts.stdin !== undefined ? toBuffer(opts.stdin).toString("base64") : undefined,
     entrypoint: opts.entrypoint,
-    memoryBytes: opts.memoryBytes,
+    memoryBytes: normalizeU64Opt(opts.memoryBytes, "memoryBytes"),
     deadlineMs: opts.deadlineMs,
-    fuelLimit: normalizeFuelLimit(opts.fuelLimit),
-    fuelSlice: opts.fuelSlice,
-    outputBytes: opts.outputBytes,
+    fuelLimit: normalizeU64Opt(opts.fuelLimit, "fuelLimit"),
+    fuelSlice: normalizeU64Opt(opts.fuelSlice, "fuelSlice"),
+    outputBytes: normalizeU64Opt(opts.outputBytes, "outputBytes"),
     outputKeep: opts.outputKeep,
     streamOutput: Boolean(opts.onStdout || opts.onStderr || opts.streamOutput),
-    maxFileCalls: opts.maxFileCalls,
-    maxOpenFiles: opts.maxOpenFiles,
-    maxHostRequestBytes: opts.maxHostRequestBytes,
+    maxFileCalls: normalizeU64Opt(opts.maxFileCalls, "maxFileCalls"),
+    maxOpenFiles: normalizeU64Opt(opts.maxOpenFiles, "maxOpenFiles"),
+    maxHostRequestBytes: normalizeU64Opt(opts.maxHostRequestBytes, "maxHostRequestBytes"),
     hostDoorEnabled: Boolean(opts.host || opts.hostDoorEnabled),
     yieldOversizeDoor: Boolean(opts.yieldOversizeDoor),
     determinism,
     grants: opts.grants || [],
     mounts: nativeMounts,
     artifactsDirs: opts.artifactsDirs || [],
+    addonDir: __dirname,
   };
   return { nativeOpts, mountTable };
 }
 
-function handleHostRequestSync(req, opts, mountTable) {
+function sleepSyncBounded(durationNs, deadlineAt, cancelHandle) {
+  const durMs = Math.ceil(Number(durationNs || 0) / 1e6);
+  if (durMs <= 0 || (cancelHandle && cancelHandle.isCancelled)) return;
+  let target = Date.now() + durMs;
+  if (deadlineAt !== null && deadlineAt < target) target = deadlineAt;
+  while (!(cancelHandle && cancelHandle.isCancelled)) {
+    const rem = target - Date.now();
+    if (rem <= 0) break;
+    Atomics.wait(SLEEP_SAB, 0, 0, Math.min(rem, 20));
+  }
+}
+
+function sleepAsyncBounded(durationNs, deadlineAt, signal) {
+  const durMs = Math.ceil(Number(durationNs || 0) / 1e6);
+  if (durMs <= 0 || (signal && signal.aborted)) return Promise.resolve();
+  let waitMs = durMs;
+  if (deadlineAt !== null) {
+    waitMs = Math.min(waitMs, Math.max(0, deadlineAt - Date.now()));
+  }
+  if (waitMs <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, waitMs);
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function raceWithAbortAndDeadline(promise, signal, deadlineAt) {
+  const racers = [promise];
+  let timer = null;
+  let onAbort = null;
+  if (signal) {
+    if (signal.aborted) return Promise.resolve({ interrupted: true });
+    racers.push(
+      new Promise((resolve) => {
+        onAbort = () => resolve({ interrupted: true });
+        signal.addEventListener("abort", onAbort, { once: true });
+      })
+    );
+  }
+  if (deadlineAt !== null) {
+    const rem = Math.max(0, deadlineAt - Date.now());
+    racers.push(
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ interrupted: true }), rem);
+      })
+    );
+  }
+  return Promise.race(racers).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+  });
+}
+
+function handleHostRequestSync(req, opts, mountTable, deadlineAt, cancelHandle) {
   const seq = req.seq;
   if (req.kind === "fs") {
     const opKey = Object.keys(req.request)[0];
@@ -469,13 +673,16 @@ function handleHostRequestSync(req, opts, mountTable) {
       return { kind: "output_flushed", seq, brokenPipe: true };
     }
   }
-  if (req.kind === "sleep") return { kind: "slept", seq };
+  if (req.kind === "sleep") {
+    sleepSyncBounded(req.durationNs, deadlineAt, cancelHandle);
+    return { kind: "slept", seq };
+  }
   if (req.kind === "clock_time_get") return { kind: "clock_time", seq, ns: null };
   if (req.kind === "random_get") return { kind: "random_bytes", seq, bytesB64: null };
   return { kind: "slept", seq };
 }
 
-async function handleHostRequestAsync(req, opts, mountTable) {
+async function handleHostRequestAsync(req, opts, mountTable, deadlineAt, signal) {
   const seq = req.seq;
   if (req.kind === "fs") {
     const opKey = Object.keys(req.request)[0];
@@ -485,11 +692,20 @@ async function handleHostRequestAsync(req, opts, mountTable) {
       return { kind: "fs", seq, error: { errno: "NoSys", message: "missing mount", is_fault: true } };
     }
     try {
-      const reply =
+      const work = Promise.resolve().then(() =>
         target instanceof HandleMount
-          ? await target.handlers.handle(req.request)
-          : await target.dispatchAsync(req.request);
-      return { kind: "fs", seq, reply };
+          ? target.handlers.handle(req.request)
+          : target.dispatchAsync(req.request)
+      );
+      const outcome = await raceWithAbortAndDeadline(
+        work.then((reply) => ({ interrupted: false, reply })),
+        signal,
+        deadlineAt
+      );
+      if (outcome.interrupted) {
+        return { kind: "fs", seq, error: { errno: "Canceled", message: "interrupted", is_fault: false } };
+      }
+      return { kind: "fs", seq, reply: outcome.reply };
     } catch (err) {
       const errno = mapJsErrno(err);
       const isFault = errno === "Io" || !(err && typeof err === "object" && err.code);
@@ -500,9 +716,16 @@ async function handleHostRequestAsync(req, opts, mountTable) {
     if (!opts.host) return { kind: "tool_call", seq, responseB64: null };
     try {
       const frame = Buffer.from(req.frameB64, "base64");
-      const out = await opts.host(frame);
-      if (out === null || out === undefined) return { kind: "tool_call", seq, responseB64: null };
-      return { kind: "tool_call", seq, responseB64: toBuffer(out).toString("base64") };
+      const work = Promise.resolve().then(() => opts.host(frame));
+      const outcome = await raceWithAbortAndDeadline(
+        work.then((out) => ({ interrupted: false, out })),
+        signal,
+        deadlineAt
+      );
+      if (outcome.interrupted || outcome.out === null || outcome.out === undefined) {
+        return { kind: "tool_call", seq, responseB64: null };
+      }
+      return { kind: "tool_call", seq, responseB64: toBuffer(outcome.out).toString("base64") };
     } catch {
       return { kind: "tool_call", seq, responseB64: null };
     }
@@ -518,7 +741,10 @@ async function handleHostRequestAsync(req, opts, mountTable) {
       return { kind: "output_flushed", seq, brokenPipe: true };
     }
   }
-  if (req.kind === "sleep") return { kind: "slept", seq };
+  if (req.kind === "sleep") {
+    await sleepAsyncBounded(req.durationNs, deadlineAt, signal);
+    return { kind: "slept", seq };
+  }
   if (req.kind === "clock_time_get") return { kind: "clock_time", seq, ns: null };
   if (req.kind === "random_get") return { kind: "random_bytes", seq, bytesB64: null };
   return { kind: "slept", seq };
@@ -587,7 +813,17 @@ if (typeof Symbol.dispose === "symbol") {
   };
 }
 
+function resolveDeadlineAt(opts) {
+  if (opts.deadlineMs === null) return null;
+  if (typeof opts.deadlineMs === "number" && Number.isFinite(opts.deadlineMs) && opts.deadlineMs > 0) {
+    return Date.now() + opts.deadlineMs;
+  }
+  return Date.now() + 30000;
+}
+
 function driveSyncMachine(machine, opts, mountTable) {
+  const deadlineAt = resolveDeadlineAt(opts);
+  const cancelHandle = machine.cancelHandle();
   let reply = null;
   try {
     for (;;) {
@@ -597,7 +833,7 @@ function driveSyncMachine(machine, opts, mountTable) {
         reply = null;
         continue;
       }
-      reply = handleHostRequestSync(step.request, opts, mountTable);
+      reply = handleHostRequestSync(step.request, opts, mountTable, deadlineAt, cancelHandle);
     }
   } catch (err) {
     throw normalizeError(err);
@@ -608,6 +844,7 @@ function driveSyncMachine(machine, opts, mountTable) {
 
 async function driveAsyncMachine(machine, opts, mountTable) {
   const signal = opts.signal;
+  const deadlineAt = resolveDeadlineAt(opts);
   const cancelHandle = machine.cancelHandle();
   const onAbort = () => cancelHandle.cancel();
   if (signal) {
@@ -626,7 +863,7 @@ async function driveAsyncMachine(machine, opts, mountTable) {
         reply = null;
         continue;
       }
-      reply = await handleHostRequestAsync(step.request, opts, mountTable);
+      reply = await handleHostRequestAsync(step.request, opts, mountTable, deadlineAt, signal);
     }
   } catch (err) {
     throw normalizeError(err);
@@ -640,9 +877,9 @@ function buildTurnPayload(opts) {
   return {
     stdinB64: opts.stdin !== undefined ? toBuffer(opts.stdin).toString("base64") : undefined,
     deadlineMs: opts.deadlineMs,
-    fuelLimit: normalizeFuelLimit(opts.fuelLimit),
-    fuelSlice: opts.fuelSlice,
-    outputBytes: opts.outputBytes,
+    fuelLimit: normalizeU64Opt(opts.fuelLimit, "fuelLimit"),
+    fuelSlice: normalizeU64Opt(opts.fuelSlice, "fuelSlice"),
+    outputBytes: normalizeU64Opt(opts.outputBytes, "outputBytes"),
     outputKeep: opts.outputKeep,
     streamOutput: Boolean(opts.onStdout || opts.onStderr || opts.streamOutput),
   };

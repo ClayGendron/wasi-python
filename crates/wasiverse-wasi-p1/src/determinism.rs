@@ -61,11 +61,62 @@ impl DeterminismConfig {
     }
 }
 
+/// Bytes emitted from one ChaCha20 key/nonce pair before deriving a fresh key.
+/// Kept well below ChaCha20's 256 GiB (`u32::MAX * 64`) block-counter ceiling.
+const CHACHA_REKEY_INTERVAL_BYTES: u64 = 1u64 << 30;
+
+/// ChaCha20 stream generator that transparently rekeys before the 32-bit block counter wraps.
+struct RekeyingChaCha20 {
+    cipher: ChaCha20,
+    bytes_in_epoch: u64,
+    rekey_interval: u64,
+    epoch: u64,
+}
+
+impl RekeyingChaCha20 {
+    fn new(seed: [u8; 32]) -> Self {
+        Self::with_rekey_interval(seed, CHACHA_REKEY_INTERVAL_BYTES)
+    }
+
+    fn with_rekey_interval(seed: [u8; 32], rekey_interval: u64) -> Self {
+        Self {
+            cipher: ChaCha20::new(&seed.into(), &[0u8; 12].into()),
+            bytes_in_epoch: 0,
+            rekey_interval: rekey_interval.max(64),
+            epoch: 0,
+        }
+    }
+
+    fn rekey(&mut self) {
+        let mut next_key = [0u8; 32];
+        self.cipher.apply_keystream(&mut next_key);
+        self.epoch = self.epoch.wrapping_add(1);
+        let mut nonce = [0u8; 12];
+        nonce[..8].copy_from_slice(&self.epoch.to_le_bytes());
+        self.cipher = ChaCha20::new(&next_key.into(), &nonce.into());
+        self.bytes_in_epoch = 0;
+    }
+
+    fn fill(&mut self, mut buf: &mut [u8]) {
+        while !buf.is_empty() {
+            if self.bytes_in_epoch >= self.rekey_interval {
+                self.rekey();
+            }
+            let remaining = (self.rekey_interval - self.bytes_in_epoch) as usize;
+            let take = buf.len().min(remaining);
+            let (head, tail) = buf.split_at_mut(take);
+            head.fill(0);
+            self.cipher.apply_keystream(head);
+            self.bytes_in_epoch += take as u64;
+            buf = tail;
+        }
+    }
+}
+
 /// Runtime state implementing `DeterminismConfig` for a single guest store.
 pub struct DeterminismState {
     config: DeterminismConfig,
-    rng: Option<ChaCha20>,
-    host_rng_fallback: ChaCha20,
+    rng: Option<RekeyingChaCha20>,
     monotonic_origin: Instant,
     virtual_realtime_ns: u64,
     virtual_monotonic_ns: u64,
@@ -76,7 +127,7 @@ pub struct DeterminismState {
 impl DeterminismState {
     pub fn new(config: DeterminismConfig) -> Self {
         let rng = match config.random {
-            RandomMode::Seeded(seed) => Some(ChaCha20::new(&seed.into(), &[0u8; 12].into())),
+            RandomMode::Seeded(seed) => Some(RekeyingChaCha20::new(seed)),
             _ => None,
         };
         let (virtual_realtime_ns, virtual_monotonic_ns, tick_per_call_ns, advance_on_poll_sleep) =
@@ -94,12 +145,9 @@ impl DeterminismState {
                 ),
                 _ => (0, 0, 0, false),
             };
-        let host_seed = host_entropy_seed();
-        let host_rng_fallback = ChaCha20::new(&host_seed.into(), &[0u8; 12].into());
         Self {
             config,
             rng,
-            host_rng_fallback,
             monotonic_origin: Instant::now(),
             virtual_realtime_ns,
             virtual_monotonic_ns,
@@ -120,26 +168,18 @@ impl DeterminismState {
         self.config.normalize_filestat
     }
 
-    /// Fill `buf` synchronously if `RandomMode` is `Host` or `Seeded`; return `false` if `YieldToHost`.
+    /// Fill `buf` synchronously if `RandomMode` is `Host` or `Seeded`; return `false` if
+    /// `YieldToHost` or OS entropy is unavailable.
     pub fn try_fill_random(&mut self, buf: &mut [u8]) -> bool {
         match self.config.random {
             RandomMode::YieldToHost => false,
             RandomMode::Seeded(_) => {
-                buf.fill(0);
-                if let Some(ref mut cipher) = self.rng {
-                    cipher.apply_keystream(buf);
+                if let Some(ref mut rng) = self.rng {
+                    rng.fill(buf);
                 }
                 true
             }
-            RandomMode::Host => {
-                if fill_os_random(buf) {
-                    true
-                } else {
-                    buf.fill(0);
-                    self.host_rng_fallback.apply_keystream(buf);
-                    true
-                }
-            }
+            RandomMode::Host => getrandom::fill(buf).is_ok(),
         }
     }
 
@@ -222,41 +262,36 @@ impl DeterminismState {
     }
 }
 
-fn fill_os_random(buf: &mut [u8]) -> bool {
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom")
-            && f.read_exact(buf).is_ok()
-        {
-            return true;
-        }
-        false
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = buf;
-        false
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn host_entropy_seed() -> [u8; 32] {
-    let mut seed = [0u8; 32];
-    if fill_os_random(&mut seed) {
-        return seed;
+    #[test]
+    fn rekeying_chacha20_is_deterministic_across_epoch_boundaries() {
+        let seed = [0x5Au8; 32];
+        let mut a = RekeyingChaCha20::with_rekey_interval(seed, 128);
+        let mut b = RekeyingChaCha20::with_rekey_interval(seed, 128);
+        let mut buf_a = vec![0u8; 640];
+        a.fill(&mut buf_a);
+
+        // Fill in irregular chunk sizes crossing multiple rekey boundaries.
+        let mut buf_b = Vec::new();
+        for chunk_len in [17, 111, 1, 200, 311] {
+            let mut part = vec![0u8; chunk_len];
+            b.fill(&mut part);
+            buf_b.extend_from_slice(&part);
+        }
+        assert_eq!(buf_a, buf_b);
+        assert!(a.epoch >= 4);
     }
-    // Pure-Rust fallback seed mixing RandomState hashers and clock nanoseconds.
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    for chunk in seed.as_chunks_mut::<8>().0 {
-        let mut h = RandomState::new().build_hasher();
-        h.write_u128(now);
-        let val = h.finish().to_le_bytes();
-        chunk.copy_from_slice(&val);
+
+    #[test]
+    fn host_random_uses_os_entropy() {
+        let mut st = DeterminismState::new(DeterminismConfig::default());
+        let mut a = [0u8; 32];
+        let mut b = [0u8; 32];
+        assert!(st.try_fill_random(&mut a));
+        assert!(st.try_fill_random(&mut b));
+        assert_ne!(a, b);
     }
-    seed
 }

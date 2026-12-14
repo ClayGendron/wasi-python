@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
@@ -373,6 +374,169 @@ pub trait WasiHostAccess: Send {
         &self,
         req: WasiHostRequest,
     ) -> Pin<Box<dyn Future<Output = WasiHostReply> + Send>>;
+
+    /// Check whether the enclosing run has been cancelled or reached its deadline right after a
+    /// host wait completes. Returning an error aborts the syscall immediately before guest code
+    /// can exit cleanly.
+    fn check_interrupted(&self) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+/// Run-wide shared byte budget enforcing a hard ceiling on live in-memory staged buffers
+/// across all virtual filesystems, ZIP decompression buffers, and host path adapters.
+#[derive(Debug, Clone)]
+pub struct StagedByteBudget {
+    limit: usize,
+    used: Arc<AtomicUsize>,
+}
+
+impl StagedByteBudget {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            used: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::Acquire)
+    }
+
+    pub fn remaining(&self) -> usize {
+        self.limit.saturating_sub(self.used())
+    }
+
+    /// Reserve `bytes` against the shared budget, returning `false` if doing so would exceed `limit`.
+    pub fn try_reserve(&self, bytes: usize) -> bool {
+        if bytes == 0 {
+            return true;
+        }
+        let mut cur = self.used.load(Ordering::Acquire);
+        loop {
+            let Some(next) = cur.checked_add(bytes) else {
+                return false;
+            };
+            if next > self.limit {
+                return false;
+            }
+            match self
+                .used
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return true,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Release `bytes` back to the shared budget.
+    pub fn release(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        let mut cur = self.used.load(Ordering::Acquire);
+        loop {
+            let next = cur.saturating_sub(bytes);
+            match self
+                .used
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Reserve bytes unconditionally (used only for caller-supplied initial fixtures).
+    pub(crate) fn force_add(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        let mut cur = self.used.load(Ordering::Acquire);
+        loop {
+            let next = cur.saturating_add(bytes);
+            match self
+                .used
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
+/// Grow a staged `Vec<u8>` to `new_len` while keeping `buf.capacity()` strictly accounted for
+/// inside `budget`. Returns `Errno::Fbig` before allocating if `new_len` would exceed `budget`.
+pub(crate) fn grow_staged_vec(
+    buf: &mut Vec<u8>,
+    new_len: usize,
+    budget: &StagedByteBudget,
+) -> Result<(), FsError> {
+    let old_cap = buf.capacity();
+    if new_len <= old_cap {
+        if new_len > buf.len() {
+            buf.resize(new_len, 0);
+        }
+        return Ok(());
+    }
+
+    let min_extra = new_len - old_cap;
+    let remaining = budget.remaining();
+    if min_extra > remaining {
+        return Err(FsError::errno(Errno::Fbig));
+    }
+
+    // Use amortized doubling while headroom permits, tightening to exact fit near the ceiling.
+    let desired_cap = old_cap
+        .saturating_mul(2)
+        .max(new_len)
+        .max(64)
+        .min(old_cap.saturating_add(remaining))
+        .max(new_len);
+    let desired_extra = desired_cap - old_cap;
+    let reserved = if budget.try_reserve(desired_extra) {
+        desired_extra
+    } else if budget.try_reserve(min_extra) {
+        min_extra
+    } else {
+        return Err(FsError::errno(Errno::Fbig));
+    };
+
+    let target_cap = old_cap + reserved;
+    let additional = target_cap.saturating_sub(buf.len());
+    if buf.try_reserve_exact(additional).is_err() {
+        budget.release(reserved);
+        return Err(FsError::errno(Errno::NoMem));
+    }
+    buf.resize(new_len, 0);
+
+    let actual_cap = buf.capacity();
+    let expected_cap = old_cap + reserved;
+    if actual_cap > expected_cap {
+        budget.force_add(actual_cap - expected_cap);
+    } else if actual_cap < expected_cap {
+        budget.release(expected_cap - actual_cap);
+    }
+    Ok(())
+}
+
+/// Shrink a staged `Vec<u8>` to `new_len`, releasing freed capacity back to `budget`.
+pub(crate) fn shrink_staged_vec(buf: &mut Vec<u8>, new_len: usize, budget: &StagedByteBudget) {
+    let old_cap = buf.capacity();
+    if new_len == 0 {
+        *buf = Vec::new();
+    } else {
+        buf.truncate(new_len);
+        buf.shrink_to_fit();
+    }
+    let new_cap = buf.capacity();
+    budget.release(old_cap.saturating_sub(new_cap));
 }
 
 /// Simple 3-method read-only path provider trait for standalone ergonomics.
@@ -382,19 +546,19 @@ pub trait SimplePathFs: Send + Sync {
     fn read(&self, path: &str) -> Result<Vec<u8>, FsError>;
 
     fn write(&self, _path: &str, _data: &[u8]) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Rofs))
+        Err(FsError::errno(Errno::Perm))
     }
     fn mkdir(&self, _path: &str) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Rofs))
+        Err(FsError::errno(Errno::Perm))
     }
     fn remove(&self, _path: &str) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Rofs))
+        Err(FsError::errno(Errno::Perm))
     }
     fn rmdir(&self, _path: &str) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Rofs))
+        Err(FsError::errno(Errno::Perm))
     }
     fn rename(&self, _src: &str, _dst: &str) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Rofs))
+        Err(FsError::errno(Errno::Perm))
     }
 }
 
@@ -413,26 +577,38 @@ struct AdaptedHandle {
 pub struct PathFsAdapter<P: SimplePathFs> {
     provider: P,
     writable: bool,
-    max_staged_bytes: usize,
+    budget: StagedByteBudget,
     inner: Mutex<AdapterState>,
 }
 
 #[derive(Default)]
 struct AdapterState {
     next_handle: FsHandle,
-    staged_bytes: usize,
     handles: BTreeMap<FsHandle, AdaptedHandle>,
+}
+
+impl<P: SimplePathFs> Drop for PathFsAdapter<P> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            for (_, h) in std::mem::take(&mut guard.handles) {
+                self.budget.release(h.buffer.capacity());
+            }
+        }
+    }
 }
 
 impl<P: SimplePathFs> PathFsAdapter<P> {
     pub fn new(provider: P, writable: bool, max_staged_bytes: usize) -> Self {
+        Self::with_budget(provider, writable, StagedByteBudget::new(max_staged_bytes))
+    }
+
+    pub fn with_budget(provider: P, writable: bool, budget: StagedByteBudget) -> Self {
         Self {
             provider,
             writable,
-            max_staged_bytes,
+            budget,
             inner: Mutex::new(AdapterState {
                 next_handle: 1,
-                staged_bytes: 0,
                 handles: BTreeMap::new(),
             }),
         }
@@ -468,7 +644,7 @@ impl<P: SimplePathFs> HandleFs for PathFsAdapter<P> {
         let needs_write =
             access.allows_write() || open_flags.create || open_flags.truncate || fd_flags.append;
         if needs_write && !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
 
         let existing = match self.provider.stat(path) {
@@ -496,7 +672,11 @@ impl<P: SimplePathFs> HandleFs for PathFsAdapter<P> {
                         new_st.size = 0;
                         (false, new_st, Vec::new(), true)
                     } else if access.allows_read() || needs_write {
-                        let data = self.provider.read(path)?;
+                        if st.size > self.budget.remaining() as u64 {
+                            return Err(FsError::errno(Errno::Fbig));
+                        }
+                        let mut data = self.provider.read(path)?;
+                        data.shrink_to_fit();
                         let mut new_st = st;
                         new_st.size = data.len() as u64;
                         (false, new_st, data, false)
@@ -518,11 +698,11 @@ impl<P: SimplePathFs> HandleFs for PathFsAdapter<P> {
             }
         };
 
-        let mut guard = self.inner.lock().unwrap();
-        if guard.staged_bytes.saturating_add(buffer.len()) > self.max_staged_bytes {
+        let cap = buffer.capacity();
+        if !self.budget.try_reserve(cap) {
             return Err(FsError::errno(Errno::Fbig));
         }
-        guard.staged_bytes += buffer.len();
+        let mut guard = self.inner.lock().unwrap();
         let handle = guard.next_handle;
         guard.next_handle += 1;
         guard.handles.insert(
@@ -558,33 +738,22 @@ impl<P: SimplePathFs> HandleFs for PathFsAdapter<P> {
 
     fn write(&self, handle: FsHandle, target: WriteTarget, data: &[u8]) -> Result<u64, FsError> {
         let mut guard = self.inner.lock().unwrap();
-        let (old_len, new_len, start) = {
-            let entry = guard.handles.get(&handle).ok_or(Errno::Badf)?;
-            if entry.is_dir {
-                return Err(FsError::errno(Errno::IsDir));
-            }
-            if !entry.writable {
-                return Err(FsError::errno(Errno::Badf));
-            }
-            let pos = match target {
-                WriteTarget::Append => entry.buffer.len(),
-                WriteTarget::At(off) if entry.append => {
-                    let _ = off;
-                    entry.buffer.len()
-                }
-                WriteTarget::At(off) => usize::try_from(off).map_err(|_| Errno::Fbig)?,
-            };
-            let end = pos.checked_add(data.len()).ok_or(Errno::Fbig)?;
-            (entry.buffer.len(), end.max(entry.buffer.len()), pos)
-        };
-        let growth = new_len.saturating_sub(old_len);
-        if guard.staged_bytes.saturating_add(growth) > self.max_staged_bytes {
-            return Err(FsError::errno(Errno::Fbig));
-        }
-        guard.staged_bytes += growth;
         let entry = guard.handles.get_mut(&handle).ok_or(Errno::Badf)?;
+        if entry.is_dir {
+            return Err(FsError::errno(Errno::IsDir));
+        }
+        if !entry.writable {
+            return Err(FsError::errno(Errno::Badf));
+        }
+        let start = match target {
+            WriteTarget::Append => entry.buffer.len(),
+            WriteTarget::At(_) if entry.append => entry.buffer.len(),
+            WriteTarget::At(off) => usize::try_from(off).map_err(|_| Errno::Fbig)?,
+        };
+        let end = start.checked_add(data.len()).ok_or(Errno::Fbig)?;
+        let new_len = end.max(entry.buffer.len());
         if new_len > entry.buffer.len() {
-            entry.buffer.resize(new_len, 0);
+            grow_staged_vec(&mut entry.buffer, new_len, &self.budget)?;
         }
         entry.buffer[start..start + data.len()].copy_from_slice(data);
         entry.stat.size = entry.buffer.len() as u64;
@@ -595,27 +764,18 @@ impl<P: SimplePathFs> HandleFs for PathFsAdapter<P> {
     fn set_size(&self, handle: FsHandle, size: u64) -> Result<(), FsError> {
         let new_len = usize::try_from(size).map_err(|_| Errno::Fbig)?;
         let mut guard = self.inner.lock().unwrap();
-        let old_len = {
-            let entry = guard.handles.get(&handle).ok_or(Errno::Badf)?;
-            if entry.is_dir {
-                return Err(FsError::errno(Errno::IsDir));
-            }
-            if !entry.writable {
-                return Err(FsError::errno(Errno::Badf));
-            }
-            entry.buffer.len()
-        };
-        if new_len > old_len {
-            let growth = new_len - old_len;
-            if guard.staged_bytes.saturating_add(growth) > self.max_staged_bytes {
-                return Err(FsError::errno(Errno::Fbig));
-            }
-            guard.staged_bytes += growth;
-        } else {
-            guard.staged_bytes = guard.staged_bytes.saturating_sub(old_len - new_len);
-        }
         let entry = guard.handles.get_mut(&handle).ok_or(Errno::Badf)?;
-        entry.buffer.resize(new_len, 0);
+        if entry.is_dir {
+            return Err(FsError::errno(Errno::IsDir));
+        }
+        if !entry.writable {
+            return Err(FsError::errno(Errno::Badf));
+        }
+        if new_len > entry.buffer.len() {
+            grow_staged_vec(&mut entry.buffer, new_len, &self.budget)?;
+        } else if new_len < entry.buffer.len() {
+            shrink_staged_vec(&mut entry.buffer, new_len, &self.budget);
+        }
         entry.stat.size = size;
         entry.dirty = true;
         Ok(())
@@ -657,14 +817,17 @@ impl<P: SimplePathFs> HandleFs for PathFsAdapter<P> {
     fn close(&self, handle: FsHandle, commit: bool) -> Result<(), FsError> {
         let removed = {
             let mut guard = self.inner.lock().unwrap();
-            let entry = guard.handles.remove(&handle).ok_or(Errno::Badf)?;
-            guard.staged_bytes = guard.staged_bytes.saturating_sub(entry.buffer.len());
-            entry
+            guard.handles.remove(&handle).ok_or(Errno::Badf)?
         };
-        if commit && removed.dirty && removed.writable {
-            self.provider.write(&removed.path, &removed.buffer)?;
-        }
-        Ok(())
+        let cap = removed.buffer.capacity();
+        let res = if commit && removed.dirty && removed.writable {
+            self.provider.write(&removed.path, &removed.buffer)
+        } else {
+            Ok(())
+        };
+        drop(removed);
+        self.budget.release(cap);
+        res
     }
 
     fn readdir_page(
@@ -724,28 +887,28 @@ impl<P: SimplePathFs> HandleFs for PathFsAdapter<P> {
 
     fn mkdir(&self, path: &str) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         self.provider.mkdir(path)
     }
 
     fn unlink(&self, path: &str) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         self.provider.remove(path)
     }
 
     fn rmdir(&self, path: &str) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         self.provider.rmdir(path)
     }
 
     fn rename(&self, old_path: &str, new_path: &str) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         self.provider.rename(old_path, new_path)
     }

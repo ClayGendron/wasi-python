@@ -2,7 +2,7 @@
 //! Unified WASI preview1 descriptor table, mount registry, directory pagination state, and I/O buffers.
 
 use crate::determinism::{DeterminismConfig, DeterminismState};
-use crate::fs::{FdFlags, FsError, FsHandle, HandleFs, MountId};
+use crate::fs::{FdFlags, FsError, FsHandle, HandleFs, MountId, StagedByteBudget};
 use crate::output::{DEFAULT_OUTPUT_BYTES, OutputBuffer, OutputKeep};
 use crate::path::{compute_nested_mounts, normalize_guest_mount_path};
 use crate::types::{
@@ -42,6 +42,31 @@ pub struct MountSpec {
     pub guest_path: String,
     pub writable: bool,
     pub backend: MountBackend,
+    /// Whether operations on this mount spend the per-run `max_file_calls` budget.
+    /// Set to `false` for built-in read-only runtime mounts (stdlib, `/dev`, read-only home).
+    pub count_calls: bool,
+}
+
+impl MountSpec {
+    /// Construct a user-facing mount whose operations count against `max_file_calls`.
+    pub fn new(guest_path: impl Into<String>, writable: bool, backend: MountBackend) -> Self {
+        Self {
+            guest_path: guest_path.into(),
+            writable,
+            backend,
+            count_calls: true,
+        }
+    }
+
+    /// Construct a read-only built-in runtime mount excluded from `max_file_calls`.
+    pub fn builtin(guest_path: impl Into<String>, backend: MountBackend) -> Self {
+        Self {
+            guest_path: guest_path.into(),
+            writable: false,
+            backend,
+            count_calls: false,
+        }
+    }
 }
 
 /// Complete WASI preview1 configuration for one guest store.
@@ -93,6 +118,7 @@ pub(crate) struct MountEntry {
     pub mount_id: MountId,
     pub guest_path: String,
     pub writable: bool,
+    pub count_calls: bool,
     pub backend: MountBackend,
     pub nested_mounts: Vec<String>,
 }
@@ -111,7 +137,7 @@ pub(crate) struct DirStreamState {
     cookie_to_cursor: BTreeMap<u64, Option<String>>,
     /// Starting cookie of `cached_entries`.
     cached_start_cookie: u64,
-    /// Currently cached page of real directory entries.
+    /// Currently cached page (or full sorted listing) of real directory entries.
     cached_entries: Vec<DirEntry>,
     /// First cookie at or past end-of-directory, once known.
     eof_cookie: Option<u64>,
@@ -184,6 +210,16 @@ impl DirStreamState {
             }
         }
     }
+
+    /// Replace the cache with a complete, fully sorted directory listing starting at cookie 2.
+    pub fn store_complete_listing(&mut self, entries: Vec<DirEntry>) {
+        let count = entries.len() as u64;
+        self.cookie_to_cursor.clear();
+        self.cookie_to_cursor.insert(2, None);
+        self.cached_start_cookie = 2;
+        self.cached_entries = entries;
+        self.eof_cookie = Some(2u64.saturating_add(count));
+    }
 }
 
 pub(crate) enum FdEntry {
@@ -235,7 +271,7 @@ pub struct WasiState {
     max_open_files: Option<usize>,
     max_file_calls: Option<u64>,
     file_calls_used: u64,
-    max_staged_bytes: usize,
+    staged_budget: StagedByteBudget,
     determinism: DeterminismState,
     file_record: FileRecord,
     pub(crate) mounts: Vec<MountEntry>,
@@ -247,7 +283,7 @@ impl WasiState {
     /// Construct a validated WASI state from `config`, normalizing mount paths and assigning
     /// deterministic preopen descriptors starting at fd 3.
     pub fn new(config: WasiConfig) -> Result<Self, Errno> {
-        let mut normalized: Vec<(String, bool, MountBackend)> =
+        let mut normalized: Vec<(String, bool, bool, MountBackend)> =
             Vec::with_capacity(config.mounts.len());
         let mut seen_paths: BTreeSet<String> = BTreeSet::new();
         let mut used_host_ids: BTreeSet<MountId> = BTreeSet::new();
@@ -260,17 +296,17 @@ impl WasiState {
             if let MountBackend::Host { mount_id } = spec.backend {
                 used_host_ids.insert(mount_id);
             }
-            normalized.push((guest_path, spec.writable, spec.backend));
+            normalized.push((guest_path, spec.writable, spec.count_calls, spec.backend));
         }
 
         // Sort preopens deterministically by normalized guest path.
         normalized.sort_by(|a, b| a.0.cmp(&b.0));
 
-        let all_paths: Vec<String> = normalized.iter().map(|(p, _, _)| p.clone()).collect();
+        let all_paths: Vec<String> = normalized.iter().map(|(p, _, _, _)| p.clone()).collect();
         let mut mounts = Vec::with_capacity(normalized.len());
         let mut next_inline_id: MountId = 1;
 
-        for (guest_path, writable, backend) in normalized {
+        for (guest_path, writable, count_calls, backend) in normalized {
             let mount_id = match backend {
                 MountBackend::Host { mount_id } => mount_id,
                 MountBackend::Inline(_) => {
@@ -288,6 +324,7 @@ impl WasiState {
                 mount_id,
                 guest_path,
                 writable,
+                count_calls,
                 backend,
                 nested_mounts,
             });
@@ -367,7 +404,7 @@ impl WasiState {
             max_open_files: config.max_open_files,
             max_file_calls: config.max_file_calls,
             file_calls_used: 0,
-            max_staged_bytes: config.max_staged_bytes,
+            staged_budget: StagedByteBudget::new(config.max_staged_bytes),
             determinism: DeterminismState::new(config.determinism),
             file_record: FileRecord::default(),
             mounts,
@@ -393,7 +430,11 @@ impl WasiState {
     }
 
     pub fn max_staged_bytes(&self) -> usize {
-        self.max_staged_bytes
+        self.staged_budget.limit()
+    }
+
+    pub fn staged_budget(&self) -> StagedByteBudget {
+        self.staged_budget.clone()
     }
 
     pub fn determinism(&self) -> &DeterminismState {

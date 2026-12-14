@@ -120,14 +120,25 @@ fn check_writable_walked(
 /// Validate host grants and register writable grant identities for the lifetime of the returned guard.
 ///
 /// Even when `ctx.explicit_cache_dir` is `None`, EVERY cache directory computable by this user's
-/// processes (`$WASIVERSE_CACHE`, platform defaults, and passwd-database homes) is judged so a
-/// guest given a writable grant cannot plant a `.cwasm` file loaded by a subsequent process.
-/// Any missing writable root directory (`guest_path == "/"`) is created ONLY after every grant
-/// passes validation, then re-walked and re-checked before registering its identity.
+/// processes (`$WASIVERSE_CACHE`, platform defaults, system cache, and passwd-database homes) is
+/// judged so a guest given a writable grant cannot plant a `.cwasm` file loaded by a subsequent
+/// process. Any missing writable root directory (`guest_path == "/"`) is created ONLY after every
+/// grant passes validation, then re-walked and re-checked before registering its identity.
 pub fn judge_host_grants(
     grants: &[HostGrant],
     ctx: &GrantJudgeContext,
 ) -> Result<ActiveGrantGuard, CoreError> {
+    let (guard, _) = judge_host_grants_with_identities(grants, ctx)?;
+    Ok(guard)
+}
+
+/// Validate host grants, register active writable grant identities, and return the exact verified
+/// OS `FileIdentity` for each grant (in input order) so callers can verify the opened directory
+/// handle matches the judged identity without a check-to-open race.
+pub fn judge_host_grants_with_identities(
+    grants: &[HostGrant],
+    ctx: &GrantJudgeContext,
+) -> Result<(ActiveGrantGuard, Vec<FileIdentity>), CoreError> {
     let protected = collect_protected_dirs(ctx)?;
     let active_snapshot_chains: Vec<(FileIdentity, Vec<FileIdentity>)> = process()
         .live_dirs
@@ -157,14 +168,10 @@ pub fn judge_host_grants(
         walked_entries.push((grant, walked));
     }
 
-    let mut writable_ids = Vec::new();
+    // Create missing writable roots only after every grant passes validation, then re-walk.
+    let mut final_entries: Vec<(&HostGrant, WalkedPath)> = Vec::with_capacity(walked_entries.len());
     for (grant, walked) in walked_entries {
-        if !grant.writable {
-            continue;
-        }
-        let final_walked = if walked.missing.is_empty() {
-            walked
-        } else {
+        let final_walked = if grant.writable && !walked.missing.is_empty() {
             std::fs::create_dir_all(&grant.host_path).map_err(|e| {
                 CoreError::InvalidGrant(format!(
                     "failed creating root directory '{}': {e}",
@@ -180,8 +187,44 @@ pub fn judge_host_grants(
             })?;
             check_writable_walked(grant, &created, &protected, &active_snapshot_chains)?;
             created
+        } else {
+            walked
         };
-        writable_ids.push(final_walked.chain[0]);
+        final_entries.push((grant, final_walked));
+    }
+
+    // Refuse any read-only grant whose directory is identical to or sits inside a writable grant,
+    // because the guest could mutate the supposedly read-only files through the writable parent.
+    for (ro_grant, ro_walked) in &final_entries {
+        if ro_grant.writable {
+            continue;
+        }
+        for (rw_grant, rw_walked) in &final_entries {
+            if !rw_grant.writable {
+                continue;
+            }
+            if let Some(&rw_id) = rw_walked.chain.first()
+                && ro_walked.chain.contains(&rw_id)
+            {
+                return Err(CoreError::InvalidGrant(format!(
+                    "read-only grant '{}' ('{}') is inside writable grant '{}' ('{}'); a guest would change it through that grant",
+                    ro_grant.guest_path,
+                    ro_grant.host_path.display(),
+                    rw_grant.guest_path,
+                    rw_grant.host_path.display(),
+                )));
+            }
+        }
+    }
+
+    let mut writable_ids = Vec::new();
+    let mut all_ids = Vec::with_capacity(final_entries.len());
+    for (grant, walked) in &final_entries {
+        let id = walked.chain[0];
+        if grant.writable {
+            writable_ids.push(id);
+        }
+        all_ids.push(id);
     }
 
     if let Ok(mut reg) = process().live_dirs.lock() {
@@ -190,7 +233,7 @@ pub fn judge_host_grants(
         }
     }
 
-    Ok(ActiveGrantGuard { writable_ids })
+    Ok((ActiveGrantGuard { writable_ids }, all_ids))
 }
 
 /// Judge a single snapshot directory against active writable grants and register it while active.

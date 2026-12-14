@@ -375,44 +375,50 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
     assert_eq!(v["stats"]["compiled"], 0, "expected 0 compiles: {v}");
     assert_eq!(v["stats"]["loaded"], 1, "expected 1 cached load: {v}");
 
-    // Read-only 0555 fast-path must perform ZERO HTTP requests and ZERO writes.
+    // Second download against an already-staged store must perform ZERO HTTP requests
+    // (and on Unix, succeed with the store directories marked 0555 read-only).
+    #[cfg(unix)]
+    let tag_dir = store_tmp.path().join("v0.1.0-test");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let tag_dir = store_tmp.path().join("v0.1.0-test");
         std::fs::set_permissions(&tag_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         std::fs::set_permissions(store_tmp.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-        server.reset_hits();
-        let ro_dl = Command::new(cli_bin())
-            .args([
-                "download",
-                "--programs",
-                "demo",
-                "--manifest",
-                fx.manifest_path.to_str().unwrap(),
-                "--allow-unattested-test-manifest",
-                "--dir",
-                store_tmp.path().to_str().unwrap(),
-                "--cache-dir",
-                cache_dir.to_str().unwrap(),
-                "--base-url",
-                &server.base_url,
-            ])
-            .output()
-            .unwrap();
+    }
+    server.reset_hits();
+    let ro_dl = Command::new(cli_bin())
+        .args([
+            "download",
+            "--programs",
+            "demo",
+            "--manifest",
+            fx.manifest_path.to_str().unwrap(),
+            "--allow-unattested-test-manifest",
+            "--dir",
+            store_tmp.path().to_str().unwrap(),
+            "--cache-dir",
+            cache_dir.to_str().unwrap(),
+            "--base-url",
+            &server.base_url,
+        ])
+        .output()
+        .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(store_tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(&tag_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            ro_dl.status.success(),
-            "0555 readonly download failed: {}",
-            String::from_utf8_lossy(&ro_dl.stderr)
-        );
-        assert_eq!(
-            server.hit_count(),
-            0,
-            "0555 fast-path must make 0 HTTP calls"
-        );
     }
+    assert!(
+        ro_dl.status.success(),
+        "readonly fast-path download failed: {}",
+        String::from_utf8_lossy(&ro_dl.stderr)
+    );
+    assert_eq!(
+        server.hit_count(),
+        0,
+        "already-staged fast-path must make 0 HTTP calls"
+    );
 
     // Verify clean cache exits 0; corrupting a byte in cached .cwasm makes verify --cache exit 1.
     let v_ok = Command::new(cli_bin())

@@ -103,11 +103,11 @@ pub(crate) fn record_mount_rofs(
         &mount_path,
         method,
         paths,
-        Errno::Rofs,
+        Errno::Perm,
         "mount",
         "read-only mount",
     );
-    Errno::Rofs
+    Errno::Perm
 }
 
 pub(crate) fn exec_inline(fs: &Arc<dyn HandleFs>, req: &FsRequest) -> Result<FsReply, FsError> {
@@ -214,10 +214,19 @@ pub(crate) async fn dispatch_fs<T: WasiHostAccess>(
     is_write: bool,
 ) -> WasmtimeResult<Result<FsReply, Errno>> {
     let method = req.method_name();
-    if let Err(exit) = caller.data_mut().wasi_mut().charge_file_call(method) {
+    let count_calls = caller.data().wasi().mounts[mount_idx].count_calls;
+    if count_calls && let Err(exit) = caller.data_mut().wasi_mut().charge_file_call(method) {
         return Err(WasmtimeError::new(exit));
     }
-    match dispatch_raw(caller, mount_idx, req).await {
+    let is_host_mount = matches!(
+        caller.data().wasi().mounts[mount_idx].backend,
+        MountBackend::Host { .. }
+    );
+    let raw = dispatch_raw(caller, mount_idx, req).await;
+    if is_host_mount {
+        caller.data().check_interrupted()?;
+    }
+    match raw {
         Ok(reply) => Ok(Ok(reply)),
         Err(fs_err) => {
             let mount_path = caller.data().wasi().mounts[mount_idx].guest_path.clone();

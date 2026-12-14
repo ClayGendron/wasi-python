@@ -86,8 +86,9 @@ pub struct VerifiedCompiledBytes {
 
 impl VerifiedCompiledBytes {
     /// Construct a verified token by checking downloaded `.cwasm` bytes against the exact SHA-256
-    /// pinned in the installed catalog manifest.
-    pub fn from_pinned_download(
+    /// pinned in the installed catalog manifest. Restricted to crate-internal verified artifact
+    /// ingestion so callers outside `wasiverse-core` cannot supply arbitrary hashes.
+    pub(crate) fn from_pinned_download(
         cwasm_bytes: Vec<u8>,
         expected_cwasm_sha256: &str,
         guest_sha256: String,
@@ -250,7 +251,7 @@ impl ModuleCache {
     }
 
     /// Store a pinned, SHA-256-verified `.cwasm` artifact atomically into the guarded cache.
-    pub fn install_verified_cwasm(
+    pub(crate) fn install_verified_cwasm(
         &self,
         verified: &VerifiedCompiledBytes,
     ) -> Result<PathBuf, CoreError> {

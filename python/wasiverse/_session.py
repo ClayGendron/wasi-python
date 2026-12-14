@@ -13,6 +13,7 @@ import datetime
 import enum
 import os
 import threading
+import weakref
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -59,6 +60,10 @@ _TRANSITIONS: dict[_SessionPhase, frozenset[_SessionPhase]] = {
     _SessionPhase.STOPPING: frozenset({_SessionPhase.ENDED}),
     _SessionPhase.ENDED: frozenset({_SessionPhase.ENDED}),
 }
+
+
+def _cleanup_private_root(root: _runner._PrivateRoot) -> None:
+    root.cleanup()
 
 
 class Session:
@@ -109,6 +114,7 @@ class Session:
         self._shutdown_outcome: str | None = None
         self._native: Any = None
         self._private_root: _runner._PrivateRoot | None = None
+        self._root_finalizer: weakref.finalize[Any, Any] | None = None
         self._tool_bounded: Any = None
         self._tool_loop: Any = None
 
@@ -301,6 +307,8 @@ class Session:
         eff_life: float | None,
     ) -> None:
         self._private_root = private_root
+        if private_root is not None:
+            self._root_finalizer = weakref.finalize(self, _cleanup_private_root, private_root)
         self._dispatcher = dispatcher
         self._guest_home = guest_home
         self._guest_paths = tuple(
@@ -444,6 +452,9 @@ class Session:
         if self._tool_loop is not None:
             self._tool_loop.close()
             self._tool_loop = None
+        if self._root_finalizer is not None:
+            self._root_finalizer.detach()
+            self._root_finalizer = None
         if self._private_root is not None:
             self._private_root.cleanup()
             self._private_root = None
@@ -705,6 +716,7 @@ class Session:
                 router=ctx["router"],
                 relay=ctx["relay"],
                 cancel=cancel,
+                deadline_s=ctx["deadline_s"],
             )
             res = self._finish_turn_state(native, done["finished"], ctx["router"])
             completed_turn = True

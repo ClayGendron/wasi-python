@@ -14,7 +14,7 @@ use crate::convert::{
     parse_engine_options, parse_run_options, parse_session_options, parse_turn_options,
     run_output_to_json, shutdown_outcome_str, turn_output_to_json,
 };
-use crate::process::{acquire_worker_pool, install_warning_callback};
+use crate::process::{acquire_worker_pool, begin_env_task, install_warning_callback};
 use crate::worker::WorkerPool;
 use napi::bindgen_prelude::Buffer;
 use napi::{Env, JsFunction, JsObject, Result};
@@ -73,12 +73,27 @@ impl NativeStepMachine {
     }
 
     #[napi]
-    pub fn set_max_host_request_bytes(&self, cap: Option<u32>) {
+    pub fn set_max_host_request_bytes(&self, cap: Option<f64>) -> Result<()> {
+        let parsed = match cap {
+            None => None,
+            Some(v)
+                if v.is_finite() && v >= 0.0 && v.fract() == 0.0 && v <= (usize::MAX as f64) =>
+            {
+                Some(v as usize)
+            }
+            Some(_) => {
+                return Err(coded_error(
+                    "ERR_WASIVERSE_RUNTIME",
+                    "maxHostRequestBytes must be a non-negative integer",
+                ));
+            }
+        };
         if let Ok(guard) = self.inner.lock()
             && let Some(ref m) = *guard
         {
-            m.set_max_host_request_bytes(cap.map(|c| c as usize));
+            m.set_max_host_request_bytes(parsed);
         }
+        Ok(())
     }
 
     #[napi]
@@ -97,7 +112,7 @@ impl NativeStepMachine {
     }
 
     #[napi]
-    pub fn step_async(&self, env: Env, reply: Option<Value>) -> Result<JsObject> {
+    pub fn step_async(&self, mut env: Env, reply: Option<Value>) -> Result<JsObject> {
         let parsed = parse_optional_reply(reply)?;
         if self.closed.load(Ordering::Acquire) {
             return Err(coded_error(
@@ -106,9 +121,17 @@ impl NativeStepMachine {
             ));
         }
         acquire_in_flight(&self.in_flight)?;
+        let task_guard = match begin_env_task(&mut env, self.cancel.clone()) {
+            Ok(g) => g,
+            Err(err) => {
+                self.in_flight.store(false, Ordering::Release);
+                return Err(err);
+            }
+        };
         let ticket = match self.pool.reserve() {
             Ok(t) => t,
             Err(reason) => {
+                drop(task_guard);
                 self.in_flight.store(false, Ordering::Release);
                 return Err(coded_error("ERR_WASIVERSE_RUNTIME", reason));
             }
@@ -116,6 +139,7 @@ impl NativeStepMachine {
         let (deferred, promise) = match env.create_deferred::<Value, _>() {
             Ok(pair) => pair,
             Err(err) => {
+                drop(task_guard);
                 self.in_flight.store(false, Ordering::Release);
                 return Err(err);
             }
@@ -133,10 +157,18 @@ impl NativeStepMachine {
                     )),
                 };
             in_flight.store(false, Ordering::Release);
-            match outcome {
-                Ok(v) => deferred.resolve(move |_env| Ok(v)),
-                Err(e) => deferred.reject(e),
+            if !task_guard.is_env_alive() {
+                deferred.reject(coded_error(
+                    "ERR_WASIVERSE_RUNTIME",
+                    "Node environment closed during step",
+                ));
+            } else {
+                match outcome {
+                    Ok(v) => deferred.resolve(move |_env| Ok(v)),
+                    Err(e) => deferred.reject(e),
+                }
             }
+            drop(task_guard);
         });
         Ok(promise)
     }
@@ -263,7 +295,7 @@ impl NativeTurnStepMachine {
     }
 
     #[napi]
-    pub fn step_async(&self, env: Env, reply: Option<Value>) -> Result<JsObject> {
+    pub fn step_async(&self, mut env: Env, reply: Option<Value>) -> Result<JsObject> {
         let parsed = parse_optional_reply(reply)?;
         if self.closed.load(Ordering::Acquire) {
             return Err(coded_error(
@@ -272,9 +304,17 @@ impl NativeTurnStepMachine {
             ));
         }
         acquire_in_flight(&self.in_flight)?;
+        let task_guard = match begin_env_task(&mut env, self.cancel.clone()) {
+            Ok(g) => g,
+            Err(err) => {
+                self.in_flight.store(false, Ordering::Release);
+                return Err(err);
+            }
+        };
         let ticket = match self.pool.reserve() {
             Ok(t) => t,
             Err(reason) => {
+                drop(task_guard);
                 self.in_flight.store(false, Ordering::Release);
                 return Err(coded_error("ERR_WASIVERSE_RUNTIME", reason));
             }
@@ -282,6 +322,7 @@ impl NativeTurnStepMachine {
         let (deferred, promise) = match env.create_deferred::<Value, _>() {
             Ok(pair) => pair,
             Err(err) => {
+                drop(task_guard);
                 self.in_flight.store(false, Ordering::Release);
                 return Err(err);
             }
@@ -306,10 +347,18 @@ impl NativeTurnStepMachine {
                 }
             };
             in_flight.store(false, Ordering::Release);
-            match outcome {
-                Ok(v) => deferred.resolve(move |_env| Ok(v)),
-                Err(e) => deferred.reject(e),
+            if !task_guard.is_env_alive() {
+                deferred.reject(coded_error(
+                    "ERR_WASIVERSE_RUNTIME",
+                    "Node environment closed during turn step",
+                ));
+            } else {
+                match outcome {
+                    Ok(v) => deferred.resolve(move |_env| Ok(v)),
+                    Err(e) => deferred.reject(e),
+                }
             }
+            drop(task_guard);
         });
         Ok(promise)
     }

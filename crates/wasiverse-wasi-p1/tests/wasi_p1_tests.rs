@@ -9,10 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use wasiverse_wasi_p1::types::{clockid, eventtype, fdflags, oflags, rights, whence};
 use wasiverse_wasi_p1::{
-    ALL_WASI_P1_FUNCTIONS, ClockMode, DeterminismConfig, Errno, FsError, FsReply, FsRequest,
-    HandleFs, MAX_IOVECS, MemFs, MountBackend, MountSpec, OutputKeep, OutputStream,
-    PREAD_CHUNK_BYTES, PathFsAdapter, RandomMode, SimplePathFs, WasiConfig, WasiExit,
-    WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState, ZipFs, register_wasi_p1,
+    ALL_WASI_P1_FUNCTIONS, AccessMode, ClockMode, DeterminismConfig, DirEntry, DirPage, Errno,
+    FdFlags, FileStat, FileType, FsError, FsHandle, FsReply, FsRequest, HandleFs, MAX_IOVECS,
+    MemFs, MountBackend, MountSpec, OpenFlags, OpenedHandle, OutputKeep, OutputStream,
+    PREAD_CHUNK_BYTES, PathFsAdapter, RandomMode, SimplePathFs, StagedByteBudget, TimeSpec,
+    WasiConfig, WasiExit, WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState, WriteTarget,
+    ZipFs, register_wasi_p1,
 };
 use wasmtime::{Config, Engine, Linker, Module, Store};
 use zip::CompressionMethod;
@@ -424,6 +426,7 @@ fn mem_fs_full_operations_and_readonly_host_file() {
             guest_path: "/work".to_string(),
             writable: true,
             backend: MountBackend::Inline(mem_fs.into_arc()),
+            count_calls: true,
         }],
         ..WasiConfig::default()
     };
@@ -534,7 +537,7 @@ fn mem_fs_full_operations_and_readonly_host_file() {
     assert_eq!(read_u32_le(&mem, 4), 0);
     assert_eq!(read_u32_le(&mem, 104), 6);
     assert_eq!(&mem[2048..2054], b"ABCDEF");
-    assert_eq!(read_u32_le(&mem, 8), Errno::Rofs.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 8), Errno::Perm.as_u16() as u32);
     assert_eq!(read_u32_le(&mem, 12), 0);
     assert_eq!(read_u32_le(&mem, 16), Errno::Exist.as_u16() as u32);
     assert_eq!(read_u64_le(&mem, 128), 8);
@@ -586,6 +589,7 @@ fn zip_fs_reads_inner_member_and_rejects_malicious_archives() {
             guest_path: "/lib".to_string(),
             writable: false,
             backend: MountBackend::Inline(zfs.into_arc()),
+            count_calls: true,
         }],
         ..WasiConfig::default()
     };
@@ -637,7 +641,7 @@ fn zip_fs_reads_inner_member_and_rejects_malicious_archives() {
     assert_eq!(&mem[2048..2055], b"x = 42\n");
     assert_eq!(read_u32_le(&mem, 108), 11);
     assert_eq!(&mem[2128..2139], b"stored-data");
-    assert_eq!(read_u32_le(&mem, 0), Errno::Rofs.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 0), Errno::Perm.as_u16() as u32);
     assert_eq!(state.file_record().refused_total, 1);
 
     // Reject path traversal, leading slash, backslash, colon, and case-folded duplicates.
@@ -743,6 +747,7 @@ fn path_fs_adapter_commits_on_close() {
             guest_path: "/data".into(),
             writable: true,
             backend: MountBackend::Inline(adapter),
+            count_calls: true,
         }],
         ..WasiConfig::default()
     };
@@ -809,6 +814,7 @@ fn host_dir_fs_and_unix_fifo_enxio() {
             guest_path: "/host".into(),
             writable: true,
             backend: MountBackend::Inline(host_fs),
+            count_calls: true,
         }],
         ..WasiConfig::default()
     };
@@ -894,6 +900,7 @@ fn host_mount_yields_fs_requests_across_fiber_suspend_resume() {
             guest_path: "/remote".into(),
             writable: true,
             backend: MountBackend::Host { mount_id: 7 },
+            count_calls: true,
         }],
         ..WasiConfig::default()
     };
@@ -1023,6 +1030,7 @@ fn fd_renumber_stdio_and_files() {
             guest_path: "/work".into(),
             writable: true,
             backend: MountBackend::Inline(Arc::clone(&fs_arc)),
+            count_calls: true,
         }],
         ..WasiConfig::default()
     };
@@ -1113,6 +1121,7 @@ fn fd_readdir_pagination_across_small_buffers() {
             guest_path: "/dir".into(),
             writable: false,
             backend: MountBackend::Inline(mem_fs.into_arc()),
+            count_calls: true,
         }],
         determinism: DeterminismConfig {
             sort_readdir: true,
@@ -1224,16 +1233,19 @@ fn hostile_guest_paths_rename_guards_and_poll_limit() {
                 guest_path: "/".into(),
                 writable: true,
                 backend: MountBackend::Inline(root_fs.into_arc()),
+                count_calls: true,
             },
             MountSpec {
                 guest_path: "/other".into(),
                 writable: true,
                 backend: MountBackend::Inline(other_fs.into_arc()),
+                count_calls: true,
             },
             MountSpec {
                 guest_path: "/secret".into(),
                 writable: true,
                 backend: MountBackend::Inline(secret_fs.into_arc()),
+                count_calls: true,
             },
         ],
         ..WasiConfig::default()
@@ -1317,7 +1329,7 @@ fn hostile_guest_paths_rename_guards_and_poll_limit() {
     assert_eq!(read_u32_le(&mem, 4), Errno::Perm.as_u16() as u32);
     assert_eq!(read_u32_le(&mem, 8), Errno::Inval.as_u16() as u32);
     assert_eq!(read_u32_le(&mem, 12), Errno::Inval.as_u16() as u32);
-    assert_eq!(read_u32_le(&mem, 16), Errno::Inval.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 16), Errno::NoEnt.as_u16() as u32);
     assert_eq!(read_u32_le(&mem, 20), Errno::NameTooLong.as_u16() as u32);
     assert_eq!(read_u32_le(&mem, 24), Errno::Xdev.as_u16() as u32);
     assert_eq!(read_u32_le(&mem, 28), Errno::NotDir.as_u16() as u32);
@@ -1339,6 +1351,7 @@ fn emfile_checked_before_provider_and_max_file_calls_and_proc_exit_and_abi() {
             guest_path: "/m".into(),
             writable: false,
             backend: MountBackend::Host { mount_id: 1 },
+            count_calls: true,
         }],
         ..WasiConfig::default()
     };
@@ -1402,6 +1415,7 @@ fn emfile_checked_before_provider_and_max_file_calls_and_proc_exit_and_abi() {
             guest_path: "/m".into(),
             writable: false,
             backend: MountBackend::Inline(mem_fs2.into_arc()),
+            count_calls: true,
         }],
         ..WasiConfig::default()
     };
@@ -1551,6 +1565,7 @@ fn remaining_fd_and_path_syscalls_and_normalized_filestat() {
             guest_path: "/work".into(),
             writable: true,
             backend: MountBackend::Inline(mem_fs.into_arc()),
+            count_calls: true,
         }],
         determinism: DeterminismConfig {
             normalize_filestat: true,
@@ -1776,11 +1791,13 @@ fn overlapping_iovecs_capped_invalid_fd_rejected_and_excess_iovecs_refused() {
                 guest_path: "/rw".into(),
                 writable: true,
                 backend: MountBackend::Inline(mem_fs.into_arc()),
+                count_calls: true,
             },
             MountSpec {
                 guest_path: "/ro".into(),
                 writable: false,
                 backend: MountBackend::Inline(ro_fs.into_arc()),
+                count_calls: true,
             },
         ],
         ..WasiConfig::default()
@@ -1879,7 +1896,7 @@ fn overlapping_iovecs_capped_invalid_fd_rejected_and_excess_iovecs_refused() {
     assert_eq!(read_u32_le(&mem, 20), 0);
     assert_eq!(read_u32_le(&mem, 124) as usize, PREAD_CHUNK_BYTES);
     assert_eq!(read_u64_le(&mem, 256 + 32), PREAD_CHUNK_BYTES as u64);
-    assert_eq!(read_u32_le(&mem, 24), Errno::Rofs.as_u16() as u32);
+    assert_eq!(read_u32_le(&mem, 24), Errno::Perm.as_u16() as u32);
 }
 
 #[test]
@@ -1987,6 +2004,7 @@ fn host_dir_fs_rejects_symlink_pointing_outside_granted_root() {
             guest_path: "/grant".into(),
             writable: true,
             backend: MountBackend::Inline(host_fs.into_arc()),
+            count_calls: true,
         }],
         ..WasiConfig::default()
     };
@@ -2098,6 +2116,7 @@ fn path_rename_updates_open_directory_descriptor_rel_path() {
             guest_path: "/work".into(),
             writable: true,
             backend: MountBackend::Inline(mem_fs.into_arc()),
+            count_calls: true,
         }],
         ..WasiConfig::default()
     };
@@ -2216,6 +2235,7 @@ fn o_append_write_updates_fd_tell_to_post_append_eof() {
             guest_path: "/work".into(),
             writable: true,
             backend: MountBackend::Inline(mem_fs.into_arc()),
+            count_calls: true,
         }],
         ..WasiConfig::default()
     };
@@ -2431,4 +2451,459 @@ fn stdio_fds_report_unknown_filetype_not_tty() {
     assert_eq!(mem[128 + 16], 0);
     assert_eq!(mem[200 + 16], 0);
     assert_eq!(mem[272 + 16], 0);
+}
+
+#[test]
+fn mem_fs_grow_then_truncate_reclaims_capacity_within_staged_budget() {
+    let budget = StagedByteBudget::new(16 * 1024);
+    let mem_fs = MemFs::with_budget(true, budget.clone());
+    let create_rw = OpenFlags {
+        create: true,
+        ..OpenFlags::default()
+    };
+
+    // Grow a file near the cap, then truncate to 0 repeatedly; capacity must be reclaimed each time
+    // and live staged bytes must never exceed the configured cap.
+    for i in 0..8 {
+        let name = format!("f{i}.bin");
+        let h = mem_fs
+            .open(
+                &name,
+                false,
+                true,
+                create_rw,
+                AccessMode::ReadWrite,
+                FdFlags::default(),
+            )
+            .unwrap()
+            .handle;
+        mem_fs.set_size(h, 12 * 1024).unwrap();
+        assert!(budget.used() <= budget.limit());
+        assert!(budget.used() >= 12 * 1024);
+        // Attempting to exceed the cap in a second file must fail with EFBIG.
+        let h2 = mem_fs
+            .open(
+                "overflow.bin",
+                false,
+                true,
+                create_rw,
+                AccessMode::ReadWrite,
+                FdFlags::default(),
+            )
+            .unwrap()
+            .handle;
+        assert_eq!(
+            mem_fs.set_size(h2, 8 * 1024).unwrap_err().errno,
+            Errno::Fbig
+        );
+        mem_fs.close(h2, true).unwrap();
+        mem_fs.unlink("overflow.bin").unwrap();
+
+        // Truncating back to 0 shrinks the underlying buffer and returns capacity to the budget.
+        mem_fs.set_size(h, 0).unwrap();
+        assert_eq!(budget.used(), 0);
+        mem_fs.close(h, true).unwrap();
+    }
+}
+
+#[test]
+fn zip_fs_decompressed_buffers_respect_shared_staged_budget() {
+    let payload = vec![b'A'; 32 * 1024];
+    let archive = build_zip_bytes(&[
+        ("a.txt", &payload, CompressionMethod::Deflated),
+        ("b.txt", &payload, CompressionMethod::Deflated),
+    ]);
+    // Budget fits one 32 KiB decompressed file, not two simultaneously.
+    let budget = StagedByteBudget::new(40 * 1024);
+    let zfs = ZipFs::from_bytes_with_budget(archive, budget.clone()).unwrap();
+
+    let h1 = zfs
+        .open(
+            "a.txt",
+            false,
+            true,
+            OpenFlags::default(),
+            AccessMode::ReadOnly,
+            FdFlags::default(),
+        )
+        .unwrap()
+        .handle;
+    assert!(budget.used() >= 32 * 1024 && budget.used() <= 40 * 1024);
+
+    // Opening a second deflated file simultaneously must fail with EFBIG.
+    let err = zfs
+        .open(
+            "b.txt",
+            false,
+            true,
+            OpenFlags::default(),
+            AccessMode::ReadOnly,
+            FdFlags::default(),
+        )
+        .unwrap_err();
+    assert_eq!(err.errno, Errno::Fbig);
+
+    // Closing the first handle releases its buffer so the second file can now open.
+    zfs.close(h1, false).unwrap();
+    assert_eq!(budget.used(), 0);
+    let h2 = zfs
+        .open(
+            "b.txt",
+            false,
+            true,
+            OpenFlags::default(),
+            AccessMode::ReadOnly,
+            FdFlags::default(),
+        )
+        .unwrap()
+        .handle;
+    assert_eq!(zfs.read_at(h2, 0, 16).unwrap(), vec![b'A'; 16]);
+    zfs.close(h2, false).unwrap();
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn sort_readdir_sorts_across_multiple_pages_from_unsorted_provider() {
+    struct UnsortedPagedFs {
+        names: Vec<String>,
+    }
+
+    impl HandleFs for UnsortedPagedFs {
+        fn open(
+            &self,
+            path: &str,
+            _folder_only: bool,
+            _follow_symlinks: bool,
+            _open_flags: OpenFlags,
+            _access: AccessMode,
+            _fd_flags: FdFlags,
+        ) -> Result<OpenedHandle, FsError> {
+            if path.is_empty() {
+                Ok(OpenedHandle {
+                    handle: 1,
+                    stat: FileStat::directory(1, 0),
+                })
+            } else {
+                Err(FsError::errno(Errno::NoEnt))
+            }
+        }
+
+        fn read_at(&self, _: FsHandle, _: u64, _: usize) -> Result<Vec<u8>, FsError> {
+            Err(FsError::errno(Errno::IsDir))
+        }
+        fn write(&self, _: FsHandle, _: WriteTarget, _: &[u8]) -> Result<u64, FsError> {
+            Err(FsError::errno(Errno::Perm))
+        }
+        fn set_size(&self, _: FsHandle, _: u64) -> Result<(), FsError> {
+            Err(FsError::errno(Errno::Perm))
+        }
+        fn set_flags(&self, _: FsHandle, _: FdFlags) -> Result<(), FsError> {
+            Ok(())
+        }
+        fn stat_handle(&self, _: FsHandle) -> Result<FileStat, FsError> {
+            Ok(FileStat::directory(1, 0))
+        }
+        fn sync(&self, _: FsHandle, _: bool) -> Result<(), FsError> {
+            Ok(())
+        }
+        fn close(&self, _: FsHandle, _: bool) -> Result<(), FsError> {
+            Ok(())
+        }
+        fn readdir_page(
+            &self,
+            _handle: FsHandle,
+            cursor: Option<&str>,
+            max_entries: usize,
+        ) -> Result<DirPage, FsError> {
+            let start = cursor.and_then(|c| c.parse::<usize>().ok()).unwrap_or(0);
+            let end = (start + max_entries.min(64)).min(self.names.len());
+            let entries = self.names[start..end]
+                .iter()
+                .enumerate()
+                .map(|(i, n)| DirEntry {
+                    name: n.clone(),
+                    file_type: FileType::RegularFile,
+                    ino: (start + i + 10) as u64,
+                })
+                .collect();
+            let next_cursor = if end < self.names.len() {
+                Some(end.to_string())
+            } else {
+                None
+            };
+            Ok(DirPage {
+                entries,
+                next_cursor,
+            })
+        }
+        fn stat_path(&self, _: &str, _: bool) -> Result<FileStat, FsError> {
+            Ok(FileStat::directory(1, 0))
+        }
+        fn mkdir(&self, _: &str) -> Result<(), FsError> {
+            Err(FsError::errno(Errno::Perm))
+        }
+        fn unlink(&self, _: &str) -> Result<(), FsError> {
+            Err(FsError::errno(Errno::Perm))
+        }
+        fn rmdir(&self, _: &str) -> Result<(), FsError> {
+            Err(FsError::errno(Errno::Perm))
+        }
+        fn rename(&self, _: &str, _: &str) -> Result<(), FsError> {
+            Err(FsError::errno(Errno::Perm))
+        }
+    }
+
+    // 320 entries in reverse order spanning 5 provider pages (64 entries each).
+    let names: Vec<String> = (0..320).rev().map(|i| format!("entry_{i:04}")).collect();
+    let provider = Arc::new(UnsortedPagedFs { names });
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec::new(
+            "/dir",
+            false,
+            MountBackend::Inline(provider),
+        )],
+        determinism: DeterminismConfig {
+            sort_readdir: true,
+            ..DeterminismConfig::default()
+        },
+        ..WasiConfig::default()
+    };
+
+    let wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "fd_readdir" (func $fd_readdir (param i32 i32 i32 i64 i32) (result i32)))
+      (memory (export "memory") 2)
+      (func (export "_start")
+        (i32.store (i32.const 0) (call $fd_readdir (i32.const 3) (i32.const 1024) (i32.const 65536) (i64.const 0) (i32.const 4)))
+      )
+    )
+    "#;
+    let (res, _, mem) = run_wat(wat, cfg);
+    res.unwrap();
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    let bufused = read_u32_le(&mem, 4) as usize;
+    let mut pos = 1024usize;
+    let end = 1024 + bufused;
+    let mut seen = Vec::new();
+    while pos + 24 <= end {
+        let name_len = read_u32_le(&mem, pos + 16) as usize;
+        pos += 24;
+        if pos + name_len > end {
+            break;
+        }
+        let name = String::from_utf8(mem[pos..pos + name_len].to_vec()).unwrap();
+        pos += name_len;
+        if name != "." && name != ".." {
+            seen.push(name);
+        }
+    }
+    assert_eq!(seen.len(), 320);
+    let expected: Vec<String> = (0..320).map(|i| format!("entry_{i:04}")).collect();
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn builtin_mounts_do_not_consume_max_file_calls_budget() {
+    let stdlib = MemFs::new(false, 4096);
+    stdlib.add_file_bytes("mod.py", b"x = 1".to_vec());
+    let user = MemFs::new(false, 4096);
+    user.add_file_bytes("a.txt", b"hi".to_vec());
+
+    let cfg = WasiConfig {
+        max_file_calls: Some(2),
+        mounts: vec![
+            MountSpec::builtin("/lib", MountBackend::Inline(stdlib.into_arc())),
+            MountSpec::new("/work", false, MountBackend::Inline(user.into_arc())),
+        ],
+        ..WasiConfig::default()
+    };
+
+    // Preopens sort alphabetically: fd 3 = /lib (builtin), fd 4 = /work (counted).
+    // Stat /lib/mod.py 5 times (uncharged), then stat /work/a.txt 2 times (allowed),
+    // then a 3rd stat on /work/a.txt must trap with OutOfFileCalls.
+    let wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_filestat_get" (func $stat (param i32 i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 100) "mod.py")
+      (data (i32.const 120) "a.txt")
+      (func (export "_start")
+        (local $i i32)
+        (loop $l
+          (drop (call $stat (i32.const 3) (i32.const 0) (i32.const 100) (i32.const 6) (i32.const 256)))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br_if $l (i32.lt_u (local.get $i) (i32.const 5)))
+        )
+        (i32.store (i32.const 0) (call $stat (i32.const 4) (i32.const 0) (i32.const 120) (i32.const 5) (i32.const 256)))
+        (i32.store (i32.const 4) (call $stat (i32.const 4) (i32.const 0) (i32.const 120) (i32.const 5) (i32.const 256)))
+        (i32.store (i32.const 8) (call $stat (i32.const 4) (i32.const 0) (i32.const 120) (i32.const 5) (i32.const 256)))
+      )
+    )
+    "#;
+    let (res, state, mem) = run_wat(wat, cfg);
+    let err = res.expect_err("3rd call on counted user mount must hit max_file_calls");
+    assert!(matches!(
+        err.downcast_ref::<WasiExit>(),
+        Some(WasiExit::OutOfFileCalls)
+    ));
+    assert_eq!(read_u32_le(&mem, 0), 0);
+    assert_eq!(read_u32_le(&mem, 4), 0);
+    let total_calls: u64 = state.file_record().calls.values().sum();
+    assert_eq!(total_calls, 2);
+}
+
+#[test]
+fn readonly_mount_refuses_every_mutating_syscall_with_eperm_and_nested_mount_blocked() {
+    let ro = MemFs::new(false, 4096);
+    ro.add_file_bytes("keep.txt", b"safe".to_vec());
+    ro.add_dir("sub");
+    let rw_root = MemFs::new(true, 4096);
+    rw_root.add_file_bytes("top.txt", b"ok".to_vec());
+    let nested = MemFs::new(true, 4096);
+    nested.add_file_bytes("secret.txt", b"hidden".to_vec());
+
+    let cfg = WasiConfig {
+        mounts: vec![
+            // Sorted: fd 3 = "/", fd 4 = "/ro", fd 5 = "/secret"
+            MountSpec::new("/", true, MountBackend::Inline(rw_root.into_arc())),
+            MountSpec::new("/ro", false, MountBackend::Inline(ro.into_arc())),
+            MountSpec::new("/secret", true, MountBackend::Inline(nested.into_arc())),
+        ],
+        ..WasiConfig::default()
+    };
+
+    let wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_create_directory" (func $mkdir (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_unlink_file" (func $unlink (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_remove_directory" (func $rmdir (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_rename" (func $rename (param i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_symlink" (func $symlink (param i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_link" (func $link (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_filestat_set_times" (func $set_times (param i32 i32 i32 i32 i64 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_filestat_get" (func $stat (param i32 i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 100) "newdir")
+      (data (i32.const 120) "keep.txt")
+      (data (i32.const 140) "sub")
+      (data (i32.const 160) "moved.txt")
+      (data (i32.const 180) "link.txt")
+      (data (i32.const 200) "secret/secret.txt")
+      (data (i32.const 240) "2026-12-14T10:00.log")
+      (func (export "_start")
+        ;; Every mutation on /ro (fd 4) must return EPERM (63)
+        (i32.store (i32.const 0) (call $mkdir (i32.const 4) (i32.const 100) (i32.const 6)))
+        (i32.store (i32.const 4) (call $unlink (i32.const 4) (i32.const 120) (i32.const 8)))
+        (i32.store (i32.const 8) (call $rmdir (i32.const 4) (i32.const 140) (i32.const 3)))
+        (i32.store (i32.const 12) (call $rename (i32.const 4) (i32.const 120) (i32.const 8) (i32.const 4) (i32.const 160) (i32.const 9)))
+        (i32.store (i32.const 16) (call $symlink (i32.const 120) (i32.const 8) (i32.const 4) (i32.const 180) (i32.const 8)))
+        (i32.store (i32.const 20) (call $link (i32.const 4) (i32.const 0) (i32.const 120) (i32.const 8) (i32.const 4) (i32.const 180) (i32.const 8)))
+        (i32.store (i32.const 24) (call $set_times (i32.const 4) (i32.const 0) (i32.const 120) (i32.const 8) (i64.const 1000) (i64.const 1000) (i32.const 5)))
+        ;; Crossing from / (fd 3) into nested mount /secret must return EPERM (63)
+        (i32.store (i32.const 28) (call $stat (i32.const 3) (i32.const 0) (i32.const 200) (i32.const 17) (i32.const 512)))
+        ;; Creating a directory with a colon in its name on / (fd 3) must succeed
+        (i32.store (i32.const 32) (call $mkdir (i32.const 3) (i32.const 240) (i32.const 20)))
+      )
+    )
+    "#;
+    let (res, state, mem) = run_wat(wat, cfg);
+    res.unwrap();
+    let eperm = Errno::Perm.as_u16() as u32;
+    for off in [0, 4, 8, 12, 16, 20, 24, 28] {
+        assert_eq!(
+            read_u32_le(&mem, off),
+            eperm,
+            "expected EPERM at offset {off}"
+        );
+    }
+    assert_eq!(read_u32_le(&mem, 32), 0);
+    assert_eq!(state.file_record().refused_total, 7);
+}
+
+#[cfg(feature = "os-fs")]
+#[test]
+fn host_dir_fs_supports_dir_set_times_link_follow_and_colon_on_unix() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("subdir")).unwrap();
+    std::fs::write(tmp.path().join("target.txt"), b"hello").unwrap();
+    let host = HostDirFs::open_ambient(tmp.path(), true).unwrap();
+
+    // Directory set_times works on both path and open directory handle.
+    let target_ns = 1_700_000_000_000_000_000u64;
+    host.set_times(
+        Some("subdir"),
+        None,
+        true,
+        TimeSpec::TimestampNs(target_ns),
+        TimeSpec::TimestampNs(target_ns),
+    )
+    .unwrap();
+    let st = host.stat_path("subdir", true).unwrap();
+    assert_eq!(st.mtim_ns / 1_000_000_000, target_ns / 1_000_000_000);
+
+    let dir_h = host
+        .open(
+            "subdir",
+            true,
+            true,
+            OpenFlags {
+                directory: true,
+                ..OpenFlags::default()
+            },
+            AccessMode::ReadOnly,
+            FdFlags::default(),
+        )
+        .unwrap()
+        .handle;
+    let target_ns2 = 1_710_000_000_000_000_000u64;
+    host.set_times(
+        None,
+        Some(dir_h),
+        true,
+        TimeSpec::TimestampNs(target_ns2),
+        TimeSpec::TimestampNs(target_ns2),
+    )
+    .unwrap();
+    let st2 = host.stat_handle(dir_h).unwrap();
+    assert_eq!(st2.mtim_ns / 1_000_000_000, target_ns2 / 1_000_000_000);
+    host.close(dir_h, false).unwrap();
+
+    // Absolute symlink target must be refused with EPERM.
+    assert_eq!(
+        host.symlink("/etc/passwd", "bad_abs").unwrap_err().errno,
+        Errno::Perm
+    );
+
+    // Relative symlink + hard link with follow_symlinks=true links the target regular file.
+    host.symlink("target.txt", "sym_to_target").unwrap();
+    host.link("sym_to_target", "hard_to_target", true).unwrap();
+    let hard_meta = host.stat_path("hard_to_target", false).unwrap();
+    let target_meta = host.stat_path("target.txt", false).unwrap();
+    assert_eq!(hard_meta.file_type, FileType::RegularFile);
+    assert_eq!(hard_meta.ino, target_meta.ino);
+
+    #[cfg(unix)]
+    {
+        // Colons are plain filename characters on POSIX host mounts.
+        let fh = host
+            .open(
+                "2026-12-14T10:00.log",
+                false,
+                true,
+                OpenFlags {
+                    create: true,
+                    ..OpenFlags::default()
+                },
+                AccessMode::ReadWrite,
+                FdFlags::default(),
+            )
+            .unwrap()
+            .handle;
+        host.write(fh, WriteTarget::At(0), b"ok").unwrap();
+        host.close(fh, true).unwrap();
+        assert_eq!(
+            std::fs::read(tmp.path().join("2026-12-14T10:00.log")).unwrap(),
+            b"ok"
+        );
+    }
 }

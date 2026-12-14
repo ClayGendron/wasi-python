@@ -33,10 +33,12 @@ chacha20 = "0.9"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 cap-std = "3"
+cap-primitives = "3"
+getrandom = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 zstd = "0.13"
 libc = "0.2"
-windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading", "Win32_Security", "Win32_Security_Authorization"] }
 wat = "1"
 tempfile = "3"
 

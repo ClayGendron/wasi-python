@@ -4,7 +4,7 @@
 
 use crate::config::{Entrypoint, RunConfig};
 use crate::door::{DoorHostAccess, DoorState};
-use crate::epoch::EpochTicker;
+use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::{CoreError, Termination};
 use crate::grants::ActiveGrantGuard;
 use crate::limiter::WasiverseLimiter;
@@ -13,6 +13,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use wasiverse_wasi_p1::{
     FileRecord, FsError, FsReply, FsRequest, OutputStream, WasiConfig, WasiExit, WasiHostAccess,
@@ -20,8 +21,8 @@ use wasiverse_wasi_p1::{
 };
 use wasmtime::{Engine, Instance, InstancePre, Store, Trap, UpdateDeadline};
 
-/// Internal fuel budget used exclusively for instantiation and snapshot restore so guest fuel
-/// accounting starts identically at zero across CoW and non-CoW platforms.
+/// Internal fuel budget used exclusively for non-turn host-managed shutdown/checkpoint hooks
+/// when no explicit guest fuel limit is configured.
 pub(crate) const SETUP_FUEL_BUDGET: u64 = u64::MAX / 4;
 
 /// Default unthrottled guest fuel budget when `fuel_limit` is `None`.
@@ -58,6 +59,10 @@ impl CancelHandle {
 
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn clear(&self) {
+        self.cancelled.store(false, Ordering::Release);
     }
 
     pub(crate) fn flag(&self) -> Arc<AtomicBool> {
@@ -245,6 +250,7 @@ pub struct StoreState {
     pub(crate) cancelled: Arc<AtomicBool>,
     pub(crate) ticker: EpochTicker,
     pub(crate) deadline_tick: Option<u64>,
+    pub(crate) deadline_instant: Option<Instant>,
     pub(crate) fuel_budget: Arc<AtomicU64>,
     pub(crate) fuel_remaining: Arc<AtomicU64>,
 }
@@ -258,7 +264,6 @@ impl StoreState {
         slot: SharedStepSlot,
         cancelled: Arc<AtomicBool>,
         ticker: EpochTicker,
-        deadline_tick: Option<u64>,
     ) -> Self {
         Self {
             wasi,
@@ -268,7 +273,8 @@ impl StoreState {
             next_seq: Arc::new(AtomicU64::new(1)),
             cancelled,
             ticker,
-            deadline_tick,
+            deadline_tick: None,
+            deadline_instant: None,
             fuel_budget: Arc::new(AtomicU64::new(0)),
             fuel_remaining: Arc::new(AtomicU64::new(0)),
         }
@@ -339,6 +345,23 @@ impl WasiHostAccess for StoreState {
             }
         })
     }
+
+    fn check_interrupted(&self) -> wasmtime::Result<()> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(wasmtime::Error::new(EpochStop::Cancelled));
+        }
+        if let Some(target) = self.deadline_tick
+            && self.ticker.current_tick() >= target
+        {
+            return Err(wasmtime::Error::new(EpochStop::Deadline));
+        }
+        if let Some(at) = self.deadline_instant
+            && Instant::now() >= at
+        {
+            return Err(wasmtime::Error::new(EpochStop::Deadline));
+        }
+        Ok(())
+    }
 }
 
 impl DoorHostAccess for StoreState {
@@ -376,12 +399,57 @@ impl DoorHostAccess for StoreState {
             }
         })
     }
+
+    fn check_interrupted(&self) -> wasmtime::Result<()> {
+        WasiHostAccess::check_interrupted(self)
+    }
+}
+
+/// Sleep up to `duration_ns` on a synchronous host driver, stopping early when `deadline_at` is
+/// reached or `cancel` is triggered.
+pub fn sleep_bounded(duration_ns: u64, deadline_at: Option<Instant>, cancel: &CancelHandle) {
+    if duration_ns == 0 || cancel.is_cancelled() {
+        return;
+    }
+    let requested = Duration::from_nanos(duration_ns);
+    let now = Instant::now();
+    let mut target = now
+        .checked_add(requested)
+        .unwrap_or(now + Duration::from_secs(3600));
+    if let Some(dl) = deadline_at
+        && dl < target
+    {
+        target = dl;
+    }
+    const SLICE: Duration = Duration::from_millis(20);
+    while !cancel.is_cancelled() {
+        let cur = Instant::now();
+        if cur >= target {
+            break;
+        }
+        std::thread::sleep((target - cur).min(SLICE));
+    }
 }
 
 /// Configure `store`'s epoch callback and initial deadline so cancellation and deadlines
 /// interrupt only this store cleanly.
-pub(crate) fn arm_store_epoch(store: &mut Store<StoreState>, deadline_tick: Option<u64>) {
+pub(crate) fn arm_store_epoch(store: &mut Store<StoreState>, deadline: Option<Duration>) {
+    let ticker = store.data().ticker.clone();
+    if !ticker.is_manual() {
+        ticker.ensure_thread_running();
+    }
+    let deadline_tick = deadline.map(|d| {
+        ticker
+            .current_tick()
+            .saturating_add(ticker.ticks_for_duration(d))
+    });
+    let deadline_instant = if ticker.is_manual() {
+        None
+    } else {
+        deadline.and_then(|d| Instant::now().checked_add(d))
+    };
     store.data_mut().deadline_tick = deadline_tick;
+    store.data_mut().deadline_instant = deadline_instant;
     store.set_epoch_deadline(1);
     store.epoch_deadline_callback(|store| {
         if store.data().cancelled.load(Ordering::Acquire) {
@@ -389,6 +457,11 @@ pub(crate) fn arm_store_epoch(store: &mut Store<StoreState>, deadline_tick: Opti
         }
         if let Some(target) = store.data().deadline_tick
             && store.data().ticker.current_tick() >= target
+        {
+            return Err(wasmtime::Error::new(EpochStop::Deadline));
+        }
+        if let Some(at) = store.data().deadline_instant
+            && Instant::now() >= at
         {
             return Err(wasmtime::Error::new(EpochStop::Deadline));
         }
@@ -576,6 +649,7 @@ pub struct StepMachine {
     phase: StepPhase,
     slot: SharedStepSlot,
     cancel: CancelHandle,
+    _ticker_reg: Arc<TickerRegistration>,
     door_max_request_bytes: Arc<AtomicUsize>,
     fuel_budget: Arc<AtomicU64>,
     fuel_remaining: Arc<AtomicU64>,
@@ -591,6 +665,7 @@ impl StepMachine {
         engine: Arc<Engine>,
         pre: InstancePre<StoreState>,
         ticker: EpochTicker,
+        ticker_reg: Arc<TickerRegistration>,
         max_table_elements: usize,
         config: RunConfig,
     ) -> Result<Self, CoreError> {
@@ -620,11 +695,6 @@ impl StepMachine {
         );
         let door_max_request_bytes = door.cap_handle();
         let limiter = WasiverseLimiter::new(config.memory_bytes, max_table_elements);
-        let deadline_tick = config.deadline.map(|d| {
-            ticker
-                .current_tick()
-                .saturating_add(ticker.ticks_for_duration(d))
-        });
 
         let state = StoreState::new(
             wasi,
@@ -633,14 +703,13 @@ impl StepMachine {
             Arc::clone(&slot),
             cancel.flag(),
             ticker,
-            deadline_tick,
         );
         let fuel_budget = Arc::clone(&state.fuel_budget);
         let fuel_remaining = Arc::clone(&state.fuel_remaining);
 
         let mut store = Store::new(&engine, state);
         store.limiter(|s| &mut s.limiter);
-        arm_store_epoch(&mut store, deadline_tick);
+        arm_store_epoch(&mut store, config.deadline);
 
         let entrypoint = config.entrypoint;
         let fuel_limit = config.fuel_limit;
@@ -666,18 +735,20 @@ impl StepMachine {
                 });
             }
 
-            // Phase 1: instantiation and optional snapshot restore run on the setup budget.
-            store
-                .set_fuel(SETUP_FUEL_BUDGET)
-                .map_err(|e| CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}")))?;
+            // Arm the real guest fuel budget and yield interval BEFORE instantiation so module
+            // `start` functions cannot bypass `fuel_limit` or run unyielded.
+            let budget = arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?;
             let instance = match pre.instantiate_async(&mut store).await {
                 Ok(inst) => inst,
                 Err(e) => {
                     if is_pool_exhausted_error(&e) {
                         return Err(CoreError::PoolExhausted);
                     }
+                    let rem = store.get_fuel().unwrap_or(0);
+                    store.data().fuel_remaining.store(rem, Ordering::Release);
+                    let used = budget.saturating_sub(rem);
                     let mem_hit = store.data().limiter.memory_limit_hit();
-                    let (term, _) = classify_error(&e, mem_hit, 0);
+                    let (term, fuel_opt) = classify_error(&e, mem_hit, used);
                     finish_open_handles(&mut store, false).await;
                     return Ok(RunOutput {
                         termination: term,
@@ -687,7 +758,7 @@ impl StepMachine {
                         stderr_truncated: store.data().wasi.stderr_truncated(),
                         stdout_dropped_bytes: store.data().wasi.stdout_dropped_bytes(),
                         stderr_dropped_bytes: store.data().wasi.stderr_dropped_bytes(),
-                        fuel_used: Some(0),
+                        fuel_used: fuel_opt,
                         peak_memory_bytes: store.data().limiter.peak_memory_bytes(),
                         file_record: store.data_mut().wasi.take_file_record(),
                     });
@@ -704,9 +775,6 @@ impl StepMachine {
                     .snapshots_restored
                     .fetch_add(1, Ordering::Relaxed);
             }
-
-            // Phase 2: arm guest fuel budget BEFORE running optional `_initialize` and entrypoint.
-            let budget = arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?;
 
             let exec_res: wasmtime::Result<u8> = match entrypoint {
                 Entrypoint::Command => {
@@ -795,6 +863,7 @@ impl StepMachine {
             phase: StepPhase::Ready,
             slot,
             cancel,
+            _ticker_reg: ticker_reg,
             door_max_request_bytes,
             fuel_budget,
             fuel_remaining,

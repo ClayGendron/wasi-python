@@ -37,24 +37,22 @@ fn python_mounts(stdlib_zip: &Path) -> Vec<MountSpec> {
 
     let tmp_fs = MemFs::new(true, 64 * 1024 * 1024);
     let mut mounts = vec![
-        MountSpec {
-            guest_path: "/tmp".to_string(),
-            writable: true,
-            backend: MountBackend::Inline(tmp_fs.into_arc()),
-        },
-        MountSpec {
-            guest_path: "/usr/local/lib".to_string(),
-            writable: false,
-            backend: MountBackend::Inline(lib_fs.into_arc()),
-        },
+        MountSpec::new(
+            "/tmp".to_string(),
+            true,
+            MountBackend::Inline(tmp_fs.into_arc()),
+        ),
+        MountSpec::builtin(
+            "/usr/local/lib".to_string(),
+            MountBackend::Inline(lib_fs.into_arc()),
+        ),
     ];
 
     if let Ok(mpl_fs) = ZipFs::from_inner_member(stdlib_zip, "matplotlib/mpl-data.zip") {
-        mounts.push(MountSpec {
-            guest_path: "/usr/local/lib/python315.zip/matplotlib/mpl-data".to_string(),
-            writable: false,
-            backend: MountBackend::Inline(mpl_fs.into_arc()),
-        });
+        mounts.push(MountSpec::builtin(
+            "/usr/local/lib/python315.zip/matplotlib/mpl-data".to_string(),
+            MountBackend::Inline(mpl_fs.into_arc()),
+        ));
     }
     mounts
 }

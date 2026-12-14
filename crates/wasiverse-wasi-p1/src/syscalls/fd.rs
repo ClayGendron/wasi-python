@@ -1508,6 +1508,44 @@ async fn next_readdir_entry<T: WasiHostAccess>(
     if let Some(entry_opt) = cached {
         return Ok(Ok(entry_opt));
     }
+    if sort_readdir {
+        let mut all_entries: Vec<DirEntry> = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let req = FsRequest::ReaddirPage {
+                mount_id: dir.mount_id,
+                handle: dir.handle,
+                cursor: cursor.clone(),
+                max_entries: READDIR_PAGE_SIZE,
+            };
+            let page = match dispatch_fs(
+                caller,
+                dir.mount_idx,
+                req,
+                vec![dir.rel_path.clone()],
+                false,
+            )
+            .await?
+            {
+                Ok(FsReply::DirPage(p)) => p,
+                Ok(_) => return Ok(Err(Errno::Io)),
+                Err(e) => return Ok(Err(e)),
+            };
+            let page_empty = page.entries.is_empty();
+            all_entries.extend(page.entries);
+            match page.next_cursor {
+                Some(next) if !page_empty => cursor = Some(next),
+                _ => break,
+            }
+        }
+        all_entries.sort_by(|a, b| a.name.cmp(&b.name));
+        if let Some(stream) = dir_stream_mut(caller.data_mut().wasi_mut(), fd) {
+            stream.store_complete_listing(all_entries);
+        }
+        return Ok(Ok(
+            dir_stream_ref(caller.data().wasi(), fd).and_then(|s| s.cached_entry(cookie).cloned())
+        ));
+    }
     let fetch_plan =
         dir_stream_ref(caller.data().wasi(), fd).and_then(|s| s.cursor_for_fetch(cookie));
     let Some((start_cookie, cursor)) = fetch_plan else {
@@ -1519,7 +1557,7 @@ async fn next_readdir_entry<T: WasiHostAccess>(
         cursor,
         max_entries: READDIR_PAGE_SIZE,
     };
-    let mut page = match dispatch_fs(
+    let page = match dispatch_fs(
         caller,
         dir.mount_idx,
         req,
@@ -1532,9 +1570,6 @@ async fn next_readdir_entry<T: WasiHostAccess>(
         Ok(_) => return Ok(Err(Errno::Io)),
         Err(e) => return Ok(Err(e)),
     };
-    if sort_readdir {
-        page.entries.sort_by(|a, b| a.name.cmp(&b.name));
-    }
     if let Some(stream) = dir_stream_mut(caller.data_mut().wasi_mut(), fd) {
         stream.store_page(start_cookie, page.entries, page.next_cursor);
     }

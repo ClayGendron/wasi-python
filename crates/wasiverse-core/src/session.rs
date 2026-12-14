@@ -4,7 +4,7 @@
 
 use crate::config::{OutputConfig, SessionConfig};
 use crate::door::DoorState;
-use crate::epoch::EpochTicker;
+use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::{CoreError, Termination};
 use crate::grants::ActiveGrantGuard;
 use crate::limiter::WasiverseLimiter;
@@ -82,7 +82,7 @@ pub struct SessionMachine {
     ended_reason: Option<String>,
     shutdown_outcome: Option<ShutdownOutcome>,
     engine: Arc<Engine>,
-    ticker: EpochTicker,
+    ticker_reg: Arc<TickerRegistration>,
     slot: SharedStepSlot,
     cancel: CancelHandle,
     door_max_request_bytes: Arc<AtomicUsize>,
@@ -108,6 +108,7 @@ impl SessionMachine {
         engine: Arc<Engine>,
         pre: InstancePre<StoreState>,
         ticker: EpochTicker,
+        ticker_reg: Arc<TickerRegistration>,
         max_table_elements: usize,
         config: SessionConfig,
         mut host_handler: F,
@@ -141,11 +142,6 @@ impl SessionMachine {
         );
         let door_max_request_bytes = door.cap_handle();
         let limiter = WasiverseLimiter::new(config.memory_bytes, max_table_elements);
-        let init_deadline_tick = config.default_deadline.map(|d| {
-            ticker
-                .current_tick()
-                .saturating_add(ticker.ticks_for_duration(d))
-        });
         let state = StoreState::new(
             wasi,
             door,
@@ -153,11 +149,10 @@ impl SessionMachine {
             Arc::clone(&slot),
             cancel.flag(),
             ticker.clone(),
-            init_deadline_tick,
         );
         let mut store = Store::new(&engine, state);
         store.limiter(|s| &mut s.limiter);
-        arm_store_epoch(&mut store, init_deadline_tick);
+        arm_store_epoch(&mut store, config.default_deadline);
 
         let memory_limit = config.memory_bytes;
         let snapshot_image = config.snapshot_image;
@@ -168,9 +163,9 @@ impl SessionMachine {
         let live = poll_sync_future(
             &slot_for_poll,
             Box::pin(async move {
-                store
-                    .set_fuel(SETUP_FUEL_BUDGET)
-                    .map_err(|e| CoreError::Wasmtime(format!("set_fuel failed: {e:#}")))?;
+                // Arm the session's fuel budget BEFORE instantiation so module `start` functions
+                // and `_initialize` both pay from the configured fuel limit.
+                let _ = arm_guest_fuel(&mut store, init_fuel_limit, init_fuel_slice)?;
                 let instance = pre.instantiate_async(&mut store).await.map_err(|e| {
                     if is_pool_exhausted_error(&e) {
                         CoreError::PoolExhausted
@@ -190,7 +185,6 @@ impl SessionMachine {
                         .fetch_add(1, Ordering::Relaxed);
                 }
                 if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "_initialize") {
-                    let _ = arm_guest_fuel(&mut store, init_fuel_limit, init_fuel_slice)?;
                     init.call_async(&mut store, ()).await.map_err(|e| {
                         CoreError::Wasmtime(format!("session _initialize failed: {e:#}"))
                     })?;
@@ -214,7 +208,7 @@ impl SessionMachine {
             ended_reason: None,
             shutdown_outcome: None,
             engine,
-            ticker,
+            ticker_reg,
             slot,
             cancel,
             door_max_request_bytes,
@@ -237,6 +231,10 @@ impl SessionMachine {
 
     pub fn phase(&self) -> SessionPhase {
         self.phase
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.phase == SessionPhase::Open
     }
 
     pub fn ended(&self) -> Option<&str> {
@@ -309,8 +307,9 @@ impl SessionMachine {
 
     /// Capture a checkpoint `Snapshot` of this live session's memory.
     ///
-    /// Refuses if any guest file or directory descriptor remains open (`SnapshotFailed { reason: "open file" }`)
-    /// and guarantees `checkpoint(0)` is called even if capture fails.
+    /// Refuses if any guest file or directory descriptor remains open (`SnapshotFailed { reason: "open file" }`),
+    /// keeps the session open if the module lacks a `checkpoint` export, re-arms a fresh epoch
+    /// deadline for the checkpoint call, and guarantees `checkpoint(0)` runs even if capture fails.
     #[allow(clippy::too_many_arguments)]
     pub fn checkpoint(
         &mut self,
@@ -342,37 +341,45 @@ impl SessionMachine {
             });
         }
 
+        // Verify the `checkpoint` export exists BEFORE taking `self.live` so a missing export
+        // leaves the session open and usable.
+        let _ = live
+            .instance
+            .get_typed_func::<i32, i32>(&mut live.store, "checkpoint")
+            .map_err(|_| CoreError::MissingExport("checkpoint".to_string()))?;
+
+        // Re-arm a fresh epoch deadline and clear any stale between-turn cancel before calling into
+        // guest `checkpoint(1)` / `checkpoint(0)` so checkpoints work after arbitrarily long idle gaps.
+        self.cancel.clear();
+        let checkpoint_deadline = self.default_deadline;
+        let checkpoint_fuel = self.default_fuel_limit;
+        let checkpoint_slice = self.fuel_slice;
+
         let slot = Arc::clone(&self.slot);
         let mut live_owned = self.live.take().unwrap();
+        arm_store_epoch(&mut live_owned.store, checkpoint_deadline);
         let mut noop_host = |seq: u64, req: HostRequest| default_noop_reply(seq, req);
 
         let poll_res = poll_sync_future(
             &slot,
             Box::pin(async move {
-                // checkpoint runs unthrottled on setup fuel budget.
-                live_owned
-                    .store
-                    .set_fuel(SETUP_FUEL_BUDGET)
-                    .map_err(|e| CoreError::Wasmtime(format!("set_fuel failed: {e:#}")))?;
-                live_owned
-                    .store
-                    .fuel_async_yield_interval(None)
-                    .map_err(|e| CoreError::Wasmtime(format!("yield interval failed: {e:#}")))?;
-
+                let _ = arm_guest_fuel(&mut live_owned.store, checkpoint_fuel, checkpoint_slice)?;
                 let checkpoint_fn = live_owned
                     .instance
                     .get_typed_func::<i32, i32>(&mut live_owned.store, "checkpoint")
                     .map_err(|_| CoreError::MissingExport("checkpoint".to_string()))?;
 
-                let rc = checkpoint_fn
-                    .call_async(&mut live_owned.store, 1)
-                    .await
-                    .map_err(|e| CoreError::SnapshotFailed {
-                        reason: "trapped".to_string(),
-                        message: format!("checkpoint(1) trapped: {e:#}"),
-                    })?;
+                let rc = match checkpoint_fn.call_async(&mut live_owned.store, 1).await {
+                    Ok(code) => code,
+                    Err(e) => {
+                        return Err(CoreError::SnapshotFailed {
+                            reason: "trapped".to_string(),
+                            message: format!("checkpoint(1) trapped: {e:#}"),
+                        });
+                    }
+                };
                 if rc != 0 {
-                    // Restore checkpoint mode before returning error.
+                    // Restore checkpoint mode before returning error so the session stays usable.
                     let _ = checkpoint_fn.call_async(&mut live_owned.store, 0).await;
                     return Ok((
                         live_owned,
@@ -383,22 +390,20 @@ impl SessionMachine {
                     ));
                 }
 
-                // Capture linear memory and ALWAYS call checkpoint(0) afterwards.
+                // Capture linear memory and ALWAYS call checkpoint(0) afterwards (matching RAII restore).
                 let captured = live_owned
                     .instance
                     .get_memory(&mut live_owned.store, "memory")
                     .ok_or_else(|| CoreError::MissingExport("memory".to_string()))
                     .map(|mem| mem.data(&live_owned.store).to_vec());
 
+                // Refresh fuel/epoch briefly if needed so checkpoint(0) always completes cleanup.
                 let restore_rc = checkpoint_fn.call_async(&mut live_owned.store, 0).await;
                 if let Err(e) = restore_rc {
-                    return Ok((
-                        live_owned,
-                        Err(CoreError::SnapshotFailed {
-                            reason: "trapped".to_string(),
-                            message: format!("checkpoint(0) trapped: {e:#}"),
-                        }),
-                    ));
+                    return Err(CoreError::SnapshotFailed {
+                        reason: "trapped".to_string(),
+                        message: format!("checkpoint(0) trapped: {e:#}"),
+                    });
                 }
 
                 Ok((live_owned, captured))
@@ -414,6 +419,7 @@ impl SessionMachine {
         };
 
         self.live = Some(live_back);
+        self.last_activity = Instant::now();
         let image = capture_res?;
         let image_sha256 = sha256_hex(&image);
         let origin = SnapshotOrigin {
@@ -472,9 +478,8 @@ impl SessionMachine {
         let Some(mut live) = self.live.take() else {
             return ShutdownOutcome::Skipped;
         };
-        let ticks = self.ticker.ticks_for_duration(self.shutdown_timeout);
-        let deadline_tick = Some(self.ticker.current_tick().saturating_add(ticks));
-        arm_store_epoch(&mut live.store, deadline_tick);
+        self.cancel.clear();
+        arm_store_epoch(&mut live.store, Some(self.shutdown_timeout));
         let slot = Arc::clone(&self.slot);
         let res = poll_sync_future(
             &slot,
@@ -557,6 +562,9 @@ impl SessionMachine {
                 "turn code or stdin exceeds i32::MAX bytes".to_string(),
             ));
         }
+        // Clear any cancel signal that arrived while the session was idle between turns so
+        // between-turn cancellation is never sticky.
+        self.cancel.clear();
         self.phase = SessionPhase::InTurn;
         let mut live = self.live.take().ok_or_else(|| CoreError::SessionEnded {
             reason: "closed".to_string(),
@@ -569,11 +577,6 @@ impl SessionMachine {
             self.fuel_slice
         };
         let deadline = turn.deadline.or(self.default_deadline);
-        let deadline_tick = deadline.map(|d| {
-            self.ticker
-                .current_tick()
-                .saturating_add(self.ticker.ticks_for_duration(d))
-        });
 
         live.store.data_mut().wasi.reset_turn_io(
             turn.stdin.clone(),
@@ -583,10 +586,11 @@ impl SessionMachine {
             turn.output.stream_to_host,
         );
         live.store.data_mut().limiter.reset_turn_hit();
-        arm_store_epoch(&mut live.store, deadline_tick);
+        arm_store_epoch(&mut live.store, deadline);
 
         let slot = Arc::clone(&self.slot);
         let cancel = self.cancel.clone();
+        let ticker_reg = Arc::clone(&self.ticker_reg);
         let code = turn.code;
         let stdin_bytes = turn.stdin;
 
@@ -612,44 +616,46 @@ impl SessionMachine {
                 });
             }
 
-            live.store
-                .set_fuel(SETUP_FUEL_BUDGET)
-                .map_err(|e| CoreError::Wasmtime(format!("set_fuel failed: {e:#}")))?;
+            // Arm the turn's real fuel limit and yield interval BEFORE calling ANY guest export
+            // (`host_alloc`, `turn_input`, or `turn`) so guest helpers cannot bypass `fuel_limit`.
+            let budget = arm_guest_fuel(&mut live.store, fuel_limit, fuel_slice)?;
 
             let host_alloc = live
                 .instance
                 .get_typed_func::<i32, i32>(&mut live.store, "host_alloc")
                 .map_err(|_| CoreError::MissingExport("host_alloc".to_string()))?;
-
-            if let Ok(turn_input) = live
-                .instance
-                .get_typed_func::<(i32, i32), i32>(&mut live.store, "turn_input")
-            {
-                let in_ptr = alloc_guest_input(
-                    &mut live.store,
-                    &live.instance,
-                    &host_alloc,
-                    &stdin_bytes,
-                    "stdin",
-                )
-                .await?;
-                let _ = turn_input
-                    .call_async(&mut live.store, (in_ptr, stdin_bytes.len() as i32))
-                    .await;
-            }
-
-            let code_ptr =
-                alloc_guest_input(&mut live.store, &live.instance, &host_alloc, &code, "code")
-                    .await?;
-
-            let budget = arm_guest_fuel(&mut live.store, fuel_limit, fuel_slice)?;
             let turn_fn = live
                 .instance
                 .get_typed_func::<(i32, i32), i32>(&mut live.store, "turn")
                 .map_err(|_| CoreError::MissingExport("turn".to_string()))?;
-            let raw_res = turn_fn
-                .call_async(&mut live.store, (code_ptr, code.len() as i32))
-                .await;
+            let turn_input_fn = live
+                .instance
+                .get_typed_func::<(i32, i32), i32>(&mut live.store, "turn_input")
+                .ok();
+
+            let raw_res: Result<i32, TurnGuestError> = async {
+                if let Some(turn_input) = turn_input_fn {
+                    let in_ptr = alloc_guest_input_raw(
+                        &mut live.store,
+                        &live.instance,
+                        &host_alloc,
+                        &stdin_bytes,
+                    )
+                    .await?;
+                    turn_input
+                        .call_async(&mut live.store, (in_ptr, stdin_bytes.len() as i32))
+                        .await
+                        .map_err(TurnGuestError::Wasm)?;
+                }
+                let code_ptr =
+                    alloc_guest_input_raw(&mut live.store, &live.instance, &host_alloc, &code)
+                        .await?;
+                turn_fn
+                    .call_async(&mut live.store, (code_ptr, code.len() as i32))
+                    .await
+                    .map_err(TurnGuestError::Wasm)
+            }
+            .await;
 
             let rem = live.store.get_fuel().unwrap_or(0);
             let used = budget.saturating_sub(rem);
@@ -668,7 +674,8 @@ impl SessionMachine {
                         (Termination::Exited(code), Some(used), None)
                     }
                 }
-                Err(e) => {
+                Err(TurnGuestError::Core(err)) => return Err(err),
+                Err(TurnGuestError::Wasm(e)) => {
                     let mem_hit = live.store.data().limiter.memory_limit_hit();
                     let (term, fuel_opt) = classify_error(&e, mem_hit, used);
                     let reason = match &term {
@@ -709,6 +716,7 @@ impl SessionMachine {
             phase: StepPhase::Ready,
             slot,
             cancel,
+            _ticker_reg: ticker_reg,
             door_max_request_bytes: Arc::clone(&self.door_max_request_bytes),
             fut: Some(fut),
         })
@@ -760,6 +768,11 @@ impl SessionMachine {
     }
 }
 
+enum TurnGuestError {
+    Wasm(wasmtime::Error),
+    Core(CoreError),
+}
+
 /// Completed payload returned by `TurnStep::Done` and handed back to `SessionMachine::finish_turn_step`.
 pub struct TurnStepFinished {
     live: LiveInstance,
@@ -786,6 +799,7 @@ pub struct TurnStepMachine {
     phase: StepPhase,
     slot: SharedStepSlot,
     cancel: CancelHandle,
+    _ticker_reg: Arc<TickerRegistration>,
     door_max_request_bytes: Arc<AtomicUsize>,
     fut: Option<TurnStepFuture>,
 }
@@ -899,6 +913,7 @@ pub fn prepare_snapshot<F>(
     engine: Arc<Engine>,
     pre: InstancePre<StoreState>,
     ticker: EpochTicker,
+    ticker_reg: Arc<TickerRegistration>,
     max_table_elements: usize,
     config: SessionConfig,
     prelude_code: &str,
@@ -913,6 +928,7 @@ pub fn prepare_snapshot<F>(
 where
     F: FnMut(u64, HostRequest) -> HostReply,
 {
+    let _keep_ticker = ticker_reg;
     let cancel = CancelHandle::new(Arc::clone(&engine));
     let slot: SharedStepSlot = Arc::default();
     let max_staged = config.memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024);
@@ -934,11 +950,6 @@ where
     let wasi = WasiState::new(wasi_cfg).map_err(CoreError::WasiSetup)?;
     let door = DoorState::new(config.host_door_enabled, config.max_host_request_bytes);
     let limiter = WasiverseLimiter::new(config.memory_bytes, max_table_elements);
-    let deadline_tick = config.default_deadline.map(|d| {
-        ticker
-            .current_tick()
-            .saturating_add(ticker.ticks_for_duration(d))
-    });
     let state = StoreState::new(
         wasi,
         door,
@@ -946,11 +957,10 @@ where
         Arc::clone(&slot),
         cancel.flag(),
         ticker,
-        deadline_tick,
     );
     let mut store = Store::new(&engine, state);
     store.limiter(|s| &mut s.limiter);
-    arm_store_epoch(&mut store, deadline_tick);
+    arm_store_epoch(&mut store, config.default_deadline);
 
     let prelude_bytes = prelude_code.as_bytes().to_vec();
     let fuel_limit = config.default_fuel_limit;
@@ -959,14 +969,22 @@ where
     let (image, used_fuel) = poll_sync_future(
         &slot,
         Box::pin(async move {
-            store
-                .set_fuel(SETUP_FUEL_BUDGET)
-                .map_err(|e| CoreError::Wasmtime(format!("set_fuel failed: {e:#}")))?;
+            // Arm real fuel limit BEFORE instantiation, host_alloc, and prepare.
+            let budget = arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?;
             let instance = pre.instantiate_async(&mut store).await.map_err(|e| {
                 if is_pool_exhausted_error(&e) {
                     CoreError::PoolExhausted
                 } else {
-                    CoreError::Wasmtime(format!("prepare instantiate failed: {e:#}"))
+                    let mem_hit = store.data().limiter.memory_limit_hit();
+                    let rem = store.get_fuel().unwrap_or(0);
+                    let used = budget.saturating_sub(rem);
+                    let (term, _) = classify_error(&e, mem_hit, used);
+                    CoreError::SnapshotFailed {
+                        reason: term
+                            .trapped_string()
+                            .unwrap_or_else(|| "trapped".to_string()),
+                        message: format!("prepare instantiate failed: {e:#}"),
+                    }
                 }
             })?;
             let host_alloc = instance
@@ -983,7 +1001,16 @@ where
                     .call_async(&mut store, prelude_bytes.len() as i32)
                     .await
                     .map_err(|e| {
-                        CoreError::Wasmtime(format!("host_alloc(prepare) failed: {e:#}"))
+                        let mem_hit = store.data().limiter.memory_limit_hit();
+                        let rem = store.get_fuel().unwrap_or(0);
+                        let used = budget.saturating_sub(rem);
+                        let (term, _) = classify_error(&e, mem_hit, used);
+                        CoreError::SnapshotFailed {
+                            reason: term
+                                .trapped_string()
+                                .unwrap_or_else(|| "trapped".to_string()),
+                            message: format!("host_alloc(prepare) failed: {e:#}"),
+                        }
                     })?;
                 if p == 0 {
                     return Err(CoreError::SnapshotFailed {
@@ -995,7 +1022,6 @@ where
                 p
             };
 
-            let budget = arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?;
             let rc = prepare_fn
                 .call_async(&mut store, (ptr, prelude_bytes.len() as i32))
                 .await
@@ -1081,25 +1107,24 @@ where
     Snapshot::from_raw(image, origin)
 }
 
-async fn alloc_guest_input(
+async fn alloc_guest_input_raw(
     store: &mut Store<StoreState>,
     instance: &Instance,
     host_alloc: &wasmtime::TypedFunc<i32, i32>,
     bytes: &[u8],
-    label: &str,
-) -> Result<i32, CoreError> {
+) -> Result<i32, TurnGuestError> {
     if bytes.is_empty() {
         return Ok(0);
     }
     let p = host_alloc
         .call_async(&mut *store, bytes.len() as i32)
         .await
-        .map_err(|e| CoreError::Wasmtime(format!("host_alloc({label}) failed: {e:#}")))?;
+        .map_err(TurnGuestError::Wasm)?;
     if p == 0 {
         // Return null pointer without overwriting guest address 0 so the guest raises MemoryError.
         return Ok(0);
     }
-    write_guest_bytes(store, instance, p as u32, bytes)?;
+    write_guest_bytes(store, instance, p as u32, bytes).map_err(TurnGuestError::Core)?;
     Ok(p)
 }
 

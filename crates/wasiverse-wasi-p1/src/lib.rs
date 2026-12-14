@@ -17,8 +17,8 @@ pub mod zip_fs;
 pub use determinism::{ClockMode, DeterminismConfig, DeterminismState, RandomMode};
 pub use fs::{
     AccessMode, FdFlags, FsError, FsHandle, FsReply, FsRequest, HandleFs, MountId, OpenFlags,
-    OpenedHandle, OutputStream, PathFsAdapter, SimplePathFs, TimeSpec, WasiHostAccess,
-    WasiHostReply, WasiHostRequest, WriteTarget,
+    OpenedHandle, OutputStream, PathFsAdapter, SimplePathFs, StagedByteBudget, TimeSpec,
+    WasiHostAccess, WasiHostReply, WasiHostRequest, WriteTarget,
 };
 pub use mem_fs::MemFs;
 #[cfg(feature = "os-fs")]

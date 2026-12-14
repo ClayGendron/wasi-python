@@ -2,13 +2,14 @@
 //! In-memory handle-based filesystem with byte staging budgets and direct read-only host file backing.
 
 use crate::fs::{
-    AccessMode, FdFlags, FsError, FsHandle, HandleFs, OpenFlags, OpenedHandle, TimeSpec,
-    WriteTarget,
+    AccessMode, FdFlags, FsError, FsHandle, HandleFs, OpenFlags, OpenedHandle, StagedByteBudget,
+    TimeSpec, WriteTarget, grow_staged_vec, shrink_staged_vec,
 };
 use crate::types::{DirEntry, DirPage, Errno, FileStat, FileType};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::ops::Bound;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,6 +31,7 @@ enum NodeKind {
 
 struct Inode {
     id: u64,
+    parent: Option<u64>,
     kind: NodeKind,
     nlink: u64,
     open_handles: usize,
@@ -79,19 +81,30 @@ struct OpenMemHandle {
 struct MemFsInner {
     next_ino: u64,
     next_handle: FsHandle,
-    staged_bytes: usize,
+    budget: StagedByteBudget,
     inodes: BTreeMap<u64, Inode>,
     handles: BTreeMap<FsHandle, OpenMemHandle>,
 }
 
+impl Drop for MemFsInner {
+    fn drop(&mut self) {
+        for (_, node) in std::mem::take(&mut self.inodes) {
+            if let NodeKind::MemoryFile(buf) = node.kind {
+                self.budget.release(buf.capacity());
+            }
+        }
+    }
+}
+
 impl MemFsInner {
-    fn new() -> Self {
+    fn new(budget: StagedByteBudget) -> Self {
         let now = now_ns();
         let mut inodes = BTreeMap::new();
         inodes.insert(
             ROOT_INO,
             Inode {
                 id: ROOT_INO,
+                parent: None,
                 kind: NodeKind::Dir(BTreeMap::new()),
                 nlink: 1,
                 open_handles: 0,
@@ -103,19 +116,29 @@ impl MemFsInner {
         Self {
             next_ino: ROOT_INO + 1,
             next_handle: 1,
-            staged_bytes: 0,
+            budget,
             inodes,
             handles: BTreeMap::new(),
         }
     }
 
     fn alloc_inode(&mut self, kind: NodeKind, mtim_ns: u64) -> u64 {
+        self.alloc_inode_with_parent(kind, None, mtim_ns)
+    }
+
+    fn alloc_inode_with_parent(
+        &mut self,
+        kind: NodeKind,
+        parent: Option<u64>,
+        mtim_ns: u64,
+    ) -> u64 {
         let id = self.next_ino;
         self.next_ino += 1;
         self.inodes.insert(
             id,
             Inode {
                 id,
+                parent,
                 kind,
                 nlink: 1,
                 open_handles: 0,
@@ -138,7 +161,7 @@ impl MemFsInner {
             && let Some(removed) = self.inodes.remove(&ino)
             && let NodeKind::MemoryFile(buf) = removed.kind
         {
-            self.staged_bytes = self.staged_bytes.saturating_sub(buf.len());
+            self.budget.release(buf.capacity());
         }
     }
 
@@ -153,7 +176,7 @@ impl MemFsInner {
             && let Some(removed) = self.inodes.remove(&ino)
             && let NodeKind::MemoryFile(buf) = removed.kind
         {
-            self.staged_bytes = self.staged_bytes.saturating_sub(buf.len());
+            self.budget.release(buf.capacity());
         }
     }
 
@@ -178,7 +201,8 @@ impl MemFsInner {
                 }
                 self.release_link(child_ino);
             }
-            let dir_ino = self.alloc_inode(NodeKind::Dir(BTreeMap::new()), now);
+            let dir_ino =
+                self.alloc_inode_with_parent(NodeKind::Dir(BTreeMap::new()), Some(cur), now);
             if let Some(Inode {
                 kind: NodeKind::Dir(children),
                 ..
@@ -390,32 +414,21 @@ impl MemFsInner {
     }
 
     fn is_ancestor_of(&self, ancestor_ino: u64, mut candidate_ino: u64) -> bool {
-        if ancestor_ino == candidate_ino {
-            return true;
-        }
-        let mut stack = vec![ancestor_ino];
-        while let Some(dir_ino) = stack.pop() {
-            if let Some(Inode {
-                kind: NodeKind::Dir(children),
-                ..
-            }) = self.inodes.get(&dir_ino)
-            {
-                for &child in children.values() {
-                    if child == candidate_ino {
-                        candidate_ino = ancestor_ino;
-                        let _ = candidate_ino;
-                        return true;
-                    }
-                    if matches!(
-                        self.inodes.get(&child).map(|n| &n.kind),
-                        Some(NodeKind::Dir(_))
-                    ) {
-                        stack.push(child);
-                    }
-                }
+        let mut steps = 0usize;
+        let max_steps = self.inodes.len();
+        loop {
+            if candidate_ino == ancestor_ino {
+                return true;
+            }
+            if steps >= max_steps {
+                return false;
+            }
+            steps += 1;
+            match self.inodes.get(&candidate_ino).and_then(|n| n.parent) {
+                Some(parent) => candidate_ino = parent,
+                None => return false,
             }
         }
-        false
     }
 }
 
@@ -423,16 +436,18 @@ impl MemFsInner {
 /// staging byte limits, and zero-copy read-only host file backing.
 pub struct MemFs {
     writable: bool,
-    max_staged_bytes: usize,
     inner: Mutex<MemFsInner>,
 }
 
 impl MemFs {
     pub fn new(writable: bool, max_staged_bytes: usize) -> Self {
+        Self::with_budget(writable, StagedByteBudget::new(max_staged_bytes))
+    }
+
+    pub fn with_budget(writable: bool, budget: StagedByteBudget) -> Self {
         Self {
             writable,
-            max_staged_bytes,
-            inner: Mutex::new(MemFsInner::new()),
+            inner: Mutex::new(MemFsInner::new(budget)),
         }
     }
 
@@ -444,11 +459,13 @@ impl MemFs {
     }
 
     /// Insert or replace an in-memory regular file and create any missing parent directories.
-    pub fn add_file_bytes(&self, path: &str, data: Vec<u8>) {
+    pub fn add_file_bytes(&self, path: &str, mut data: Vec<u8>) {
         let segs = clean_segments(path);
         let Some((leaf, parent_segs)) = segs.split_last() else {
             return;
         };
+        data.shrink_to_fit();
+        let data_cap = data.capacity();
         let mut guard = self.inner.lock().unwrap();
         let parent_ino = guard.ensure_dir_chain(parent_segs);
         let existing = match guard.inodes.get(&parent_ino) {
@@ -461,10 +478,9 @@ impl MemFs {
         if let Some(old_ino) = existing {
             guard.release_link(old_ino);
         }
-        let data_len = data.len();
         let now = now_ns();
         let file_ino = guard.alloc_inode(NodeKind::MemoryFile(data), now);
-        guard.staged_bytes = guard.staged_bytes.saturating_add(data_len);
+        guard.budget.force_add(data_cap);
         if let Some(Inode {
             kind: NodeKind::Dir(children),
             ..
@@ -538,7 +554,7 @@ impl HandleFs for MemFs {
         let needs_write =
             access.allows_write() || open_flags.create || open_flags.truncate || fd_flags.append;
         if needs_write && !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
 
         let mut guard = self.inner.lock().unwrap();
@@ -559,7 +575,7 @@ impl HandleFs for MemFs {
                         return Err(FsError::errno(Errno::NotDir));
                     }
                     if access.allows_write() || open_flags.truncate || fd_flags.append {
-                        return Err(FsError::errno(Errno::Rofs));
+                        return Err(FsError::errno(Errno::Perm));
                     }
                     false
                 }
@@ -574,23 +590,19 @@ impl HandleFs for MemFs {
         };
 
         if open_flags.truncate {
-            let freed = if let Some(Inode {
+            let budget = guard.budget.clone();
+            if let Some(Inode {
                 kind: NodeKind::MemoryFile(buf),
                 mtim_ns,
                 ctim_ns,
                 ..
             }) = guard.inodes.get_mut(&ino)
             {
-                let old_len = buf.len();
-                buf.clear();
+                shrink_staged_vec(buf, 0, &budget);
                 let now = now_ns();
                 *mtim_ns = now;
                 *ctim_ns = now;
-                old_len
-            } else {
-                0
-            };
-            guard.staged_bytes = guard.staged_bytes.saturating_sub(freed);
+            }
         }
 
         let stat = {
@@ -658,7 +670,7 @@ impl HandleFs for MemFs {
 
     fn write(&self, handle: FsHandle, target: WriteTarget, data: &[u8]) -> Result<u64, FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         let mut guard = self.inner.lock().unwrap();
         let (ino, append) = {
@@ -669,51 +681,35 @@ impl HandleFs for MemFs {
             (open.inode, open.append)
         };
 
-        let (start, old_len, new_len) = {
-            let node = guard.inodes.get(&ino).ok_or(Errno::Badf)?;
-            match &node.kind {
-                NodeKind::Dir(_) => return Err(FsError::errno(Errno::IsDir)),
-                NodeKind::ReadOnlyHostFile(_) => return Err(FsError::errno(Errno::Rofs)),
-                NodeKind::Symlink(_) => return Err(FsError::errno(Errno::Badf)),
-                NodeKind::MemoryFile(buf) => {
-                    let pos = match target {
-                        WriteTarget::Append => buf.len(),
-                        WriteTarget::At(_) if append => buf.len(),
-                        WriteTarget::At(off) => usize::try_from(off).map_err(|_| Errno::Fbig)?,
-                    };
-                    let end = pos.checked_add(data.len()).ok_or(Errno::Fbig)?;
-                    (pos, buf.len(), end.max(buf.len()))
-                }
-            }
-        };
-
-        let growth = new_len.saturating_sub(old_len);
-        if guard.staged_bytes.saturating_add(growth) > self.max_staged_bytes {
-            return Err(FsError::errno(Errno::Fbig));
-        }
-        guard.staged_bytes += growth;
-
+        let budget = guard.budget.clone();
         let now = now_ns();
-        if let Some(Inode {
-            kind: NodeKind::MemoryFile(buf),
-            mtim_ns,
-            ctim_ns,
-            ..
-        }) = guard.inodes.get_mut(&ino)
-        {
-            if new_len > buf.len() {
-                buf.resize(new_len, 0);
+        let node = guard.inodes.get_mut(&ino).ok_or(Errno::Badf)?;
+        match &mut node.kind {
+            NodeKind::Dir(_) => return Err(FsError::errno(Errno::IsDir)),
+            NodeKind::ReadOnlyHostFile(_) => return Err(FsError::errno(Errno::Perm)),
+            NodeKind::Symlink(_) => return Err(FsError::errno(Errno::Badf)),
+            NodeKind::MemoryFile(buf) => {
+                let start = match target {
+                    WriteTarget::Append => buf.len(),
+                    WriteTarget::At(_) if append => buf.len(),
+                    WriteTarget::At(off) => usize::try_from(off).map_err(|_| Errno::Fbig)?,
+                };
+                let end = start.checked_add(data.len()).ok_or(Errno::Fbig)?;
+                let new_len = end.max(buf.len());
+                if new_len > buf.len() {
+                    grow_staged_vec(buf, new_len, &budget)?;
+                }
+                buf[start..start + data.len()].copy_from_slice(data);
+                node.mtim_ns = now;
+                node.ctim_ns = now;
             }
-            buf[start..start + data.len()].copy_from_slice(data);
-            *mtim_ns = now;
-            *ctim_ns = now;
         }
         Ok(data.len() as u64)
     }
 
     fn set_size(&self, handle: FsHandle, size: u64) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         let new_len = usize::try_from(size).map_err(|_| Errno::Fbig)?;
         let mut guard = self.inner.lock().unwrap();
@@ -724,45 +720,24 @@ impl HandleFs for MemFs {
             }
             open.inode
         };
-        let old_len = match guard.inodes.get(&ino) {
-            Some(Inode {
-                kind: NodeKind::MemoryFile(buf),
-                ..
-            }) => buf.len(),
-            Some(Inode {
-                kind: NodeKind::Dir(_),
-                ..
-            }) => return Err(FsError::errno(Errno::IsDir)),
-            Some(Inode {
-                kind: NodeKind::ReadOnlyHostFile(_),
-                ..
-            }) => return Err(FsError::errno(Errno::Rofs)),
-            _ => return Err(FsError::errno(Errno::Badf)),
-        };
-
-        if new_len > old_len {
-            let growth = new_len - old_len;
-            if guard.staged_bytes.saturating_add(growth) > self.max_staged_bytes {
-                return Err(FsError::errno(Errno::Fbig));
-            }
-            guard.staged_bytes += growth;
-        } else {
-            guard.staged_bytes = guard.staged_bytes.saturating_sub(old_len - new_len);
-        }
-
+        let budget = guard.budget.clone();
         let now = now_ns();
-        if let Some(Inode {
-            kind: NodeKind::MemoryFile(buf),
-            mtim_ns,
-            ctim_ns,
-            ..
-        }) = guard.inodes.get_mut(&ino)
-        {
-            buf.resize(new_len, 0);
-            *mtim_ns = now;
-            *ctim_ns = now;
+        let node = guard.inodes.get_mut(&ino).ok_or(Errno::Badf)?;
+        match &mut node.kind {
+            NodeKind::MemoryFile(buf) => {
+                if new_len > buf.len() {
+                    grow_staged_vec(buf, new_len, &budget)?;
+                } else if new_len < buf.len() {
+                    shrink_staged_vec(buf, new_len, &budget);
+                }
+                node.mtim_ns = now;
+                node.ctim_ns = now;
+                Ok(())
+            }
+            NodeKind::Dir(_) => Err(FsError::errno(Errno::IsDir)),
+            NodeKind::ReadOnlyHostFile(_) => Err(FsError::errno(Errno::Perm)),
+            NodeKind::Symlink(_) => Err(FsError::errno(Errno::Badf)),
         }
-        Ok(())
     }
 
     fn set_flags(&self, handle: FsHandle, fd_flags: FdFlags) -> Result<(), FsError> {
@@ -810,10 +785,10 @@ impl HandleFs for MemFs {
         };
 
         let take = max_entries.max(1);
-        let mut iter = children.iter().filter(|(name, _)| match cursor {
-            None => true,
-            Some(c) => name.as_str() > c,
-        });
+        let mut iter: Box<dyn Iterator<Item = (&String, &u64)> + '_> = match cursor {
+            None => Box::new(children.iter()),
+            Some(c) => Box::new(children.range::<str, _>((Bound::Excluded(c), Bound::Unbounded))),
+        };
 
         let mut entries = Vec::with_capacity(take.min(children.len()));
         for (name, &child_ino) in iter.by_ref().take(take) {
@@ -845,7 +820,7 @@ impl HandleFs for MemFs {
 
     fn mkdir(&self, path: &str) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         if path.is_empty() {
             return Err(FsError::errno(Errno::Exist));
@@ -861,7 +836,8 @@ impl HandleFs for MemFs {
             return Err(FsError::errno(Errno::Exist));
         }
         let now = now_ns();
-        let dir_ino = guard.alloc_inode(NodeKind::Dir(BTreeMap::new()), now);
+        let dir_ino =
+            guard.alloc_inode_with_parent(NodeKind::Dir(BTreeMap::new()), Some(parent_ino), now);
         if let Some(Inode {
             kind: NodeKind::Dir(children),
             mtim_ns,
@@ -878,7 +854,7 @@ impl HandleFs for MemFs {
 
     fn unlink(&self, path: &str) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         if path.is_empty() {
             return Err(FsError::errno(Errno::IsDir));
@@ -916,7 +892,7 @@ impl HandleFs for MemFs {
 
     fn rmdir(&self, path: &str) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         if path.is_empty() {
             return Err(FsError::errno(Errno::Busy));
@@ -960,7 +936,7 @@ impl HandleFs for MemFs {
 
     fn rename(&self, old_path: &str, new_path: &str) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         if old_path.is_empty() || new_path.is_empty() {
             return Err(FsError::errno(Errno::Busy));
@@ -1043,6 +1019,10 @@ impl HandleFs for MemFs {
             *mtim_ns = now;
             *ctim_ns = now;
         }
+        if old_is_dir && let Some(moved) = guard.inodes.get_mut(&old_ino) {
+            moved.parent = Some(new_parent);
+            moved.ctim_ns = now;
+        }
         if let Some(replaced_ino) = existing_new {
             guard.release_link(replaced_ino);
         }
@@ -1058,7 +1038,7 @@ impl HandleFs for MemFs {
         mtim: TimeSpec,
     ) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         let mut guard = self.inner.lock().unwrap();
         let ino = if let Some(h) = handle {
@@ -1071,7 +1051,7 @@ impl HandleFs for MemFs {
         let now = now_ns();
         let node = guard.inodes.get_mut(&ino).ok_or(Errno::NoEnt)?;
         if matches!(node.kind, NodeKind::ReadOnlyHostFile(_)) {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         match atim {
             TimeSpec::Omit => {}
@@ -1102,7 +1082,7 @@ impl HandleFs for MemFs {
 
     fn symlink(&self, target: &str, link_path: &str) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         if link_path.is_empty() {
             return Err(FsError::errno(Errno::Exist));
@@ -1135,7 +1115,7 @@ impl HandleFs for MemFs {
 
     fn link(&self, old_path: &str, new_path: &str, follow_symlinks: bool) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         let mut guard = self.inner.lock().unwrap();
         let target_ino = guard.resolve_inode(old_path, follow_symlinks)?;

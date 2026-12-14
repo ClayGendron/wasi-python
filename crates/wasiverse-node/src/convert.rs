@@ -16,8 +16,8 @@ use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_core::session::{ShutdownOutcome, TurnConfig, TurnOutput};
 use wasiverse_core::step::{HostReply, HostRequest, RunOutput};
 use wasiverse_wasi_p1::{
-    ClockMode, DeterminismConfig, Errno, FsError, FsReply, MemFs, MountBackend, MountSpec,
-    OutputKeep, OutputStream, RandomMode,
+    ClockMode, DEFAULT_MAX_STAGED_BYTES, DeterminismConfig, Errno, FsError, FsReply, MemFs,
+    MountBackend, MountSpec, OutputKeep, OutputStream, RandomMode, StagedByteBudget,
 };
 
 /// Maximum exact JS IEEE-754 safe integer (`2^53 - 1`).
@@ -243,6 +243,34 @@ fn parse_u64_flex(val: Option<Value>, default: u64, field: &str) -> napi::Result
     }
 }
 
+fn parse_opt_u64_flex(
+    val: Option<Option<Value>>,
+    default: Option<u64>,
+    field: &str,
+) -> napi::Result<Option<u64>> {
+    match val {
+        None => Ok(default),
+        Some(None) | Some(Some(Value::Null)) => Ok(None),
+        Some(Some(v)) => parse_u64_flex(Some(v), 0, field).map(Some),
+    }
+}
+
+fn parse_opt_usize_flex(
+    val: Option<Option<Value>>,
+    default: Option<usize>,
+    field: &str,
+) -> napi::Result<Option<usize>> {
+    match parse_opt_u64_flex(val, default.map(|x| x as u64), field)? {
+        None => Ok(None),
+        Some(u) => usize::try_from(u).map(Some).map_err(|_| {
+            coded_error(
+                "ERR_WASIVERSE_RUNTIME",
+                format!("{field} value {u} exceeds platform usize::MAX"),
+            )
+        }),
+    }
+}
+
 fn deserialize_double_option<'de, T, D>(
     deserializer: D,
 ) -> std::result::Result<Option<Option<T>>, D::Error>
@@ -261,22 +289,22 @@ struct JsRunOptions {
     stdin_b64: Option<String>,
     entrypoint: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    memory_bytes: Option<Option<usize>>,
+    memory_bytes: Option<Option<Value>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     deadline_ms: Option<Option<f64>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    fuel_limit: Option<Option<u64>>,
-    fuel_slice: Option<u64>,
+    fuel_limit: Option<Option<Value>>,
+    fuel_slice: Option<Value>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    output_bytes: Option<Option<usize>>,
+    output_bytes: Option<Option<Value>>,
     output_keep: Option<String>,
     stream_output: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    max_file_calls: Option<Option<u64>>,
+    max_file_calls: Option<Option<Value>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    max_open_files: Option<Option<usize>>,
+    max_open_files: Option<Option<Value>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    max_host_request_bytes: Option<Option<usize>>,
+    max_host_request_bytes: Option<Option<Value>>,
     host_door_enabled: Option<bool>,
     yield_oversize_door: Option<bool>,
     determinism: Option<JsDeterminism>,
@@ -286,6 +314,7 @@ struct JsRunOptions {
     mounts: Vec<JsMountSpec>,
     #[serde(default)]
     artifacts_dirs: Vec<String>,
+    addon_dir: Option<String>,
 }
 
 fn parse_seed_hex(hex: &str) -> napi::Result<[u8; 32]> {
@@ -351,11 +380,20 @@ fn parse_determinism(opt: Option<JsDeterminism>) -> napi::Result<DeterminismConf
 }
 
 fn parse_mounts(raw_mounts: Vec<JsMountSpec>) -> napi::Result<Vec<MountSpec>> {
+    let mut run_limit = DEFAULT_MAX_STAGED_BYTES;
+    for m in &raw_mounts {
+        if m.writable
+            && let Some(cap) = m.max_bytes
+        {
+            run_limit = run_limit.min(cap);
+        }
+    }
+    let shared_budget = StagedByteBudget::new(run_limit);
     let mut out = Vec::with_capacity(raw_mounts.len());
     for m in raw_mounts {
         let backend = match m.kind.as_str() {
             "mem" => {
-                let mem = MemFs::new(m.writable, m.max_bytes.unwrap_or(64 * 1024 * 1024));
+                let mem = MemFs::with_budget(m.writable, shared_budget.clone());
                 for dir in m.dirs {
                     mem.add_dir(&dir);
                 }
@@ -380,11 +418,7 @@ fn parse_mounts(raw_mounts: Vec<JsMountSpec>) -> napi::Result<Vec<MountSpec>> {
                 ));
             }
         };
-        out.push(MountSpec {
-            guest_path: m.guest_path,
-            writable: m.writable,
-            backend,
-        });
+        out.push(MountSpec::new(m.guest_path, m.writable, backend));
     }
     Ok(out)
 }
@@ -434,6 +468,18 @@ pub fn parse_run_options(
         "reactor" => Entrypoint::ReactorRun,
         other => Entrypoint::NamedExport(other.to_string()),
     };
+    let memory_bytes = parse_opt_usize_flex(opts.memory_bytes, d.memory_bytes, "memoryBytes")?;
+    let fuel_limit = parse_opt_u64_flex(opts.fuel_limit, d.fuel_limit, "fuelLimit")?;
+    let fuel_slice = parse_u64_flex(opts.fuel_slice, d.fuel_slice, "fuelSlice")?;
+    let output_bytes = parse_opt_usize_flex(opts.output_bytes, d.output_bytes, "outputBytes")?;
+    let max_file_calls = parse_opt_u64_flex(opts.max_file_calls, d.max_file_calls, "maxFileCalls")?;
+    let max_open_files =
+        parse_opt_usize_flex(opts.max_open_files, d.max_open_files, "maxOpenFiles")?;
+    let max_host_request_bytes = parse_opt_usize_flex(
+        opts.max_host_request_bytes,
+        d.max_host_request_bytes,
+        "maxHostRequestBytes",
+    )?;
     let cfg = RunConfig {
         args: opts.args.unwrap_or_else(|| vec!["guest.wasm".to_string()]),
         env: opts.env.unwrap_or_default(),
@@ -442,20 +488,18 @@ pub fn parse_run_options(
             None => Vec::new(),
         },
         entrypoint,
-        memory_bytes: opts.memory_bytes.unwrap_or(d.memory_bytes),
+        memory_bytes,
         deadline,
-        fuel_limit: opts.fuel_limit.unwrap_or(d.fuel_limit),
-        fuel_slice: opts.fuel_slice.unwrap_or(d.fuel_slice),
+        fuel_limit,
+        fuel_slice,
         output: OutputConfig {
-            limit_bytes: opts.output_bytes.unwrap_or(d.output_bytes),
+            limit_bytes: output_bytes,
             keep,
             stream_to_host: opts.stream_output.unwrap_or(false),
         },
-        max_file_calls: opts.max_file_calls.unwrap_or(d.max_file_calls),
-        max_open_files: opts.max_open_files.unwrap_or(d.max_open_files),
-        max_host_request_bytes: opts
-            .max_host_request_bytes
-            .unwrap_or(d.max_host_request_bytes),
+        max_file_calls,
+        max_open_files,
+        max_host_request_bytes,
         host_door_enabled: opts.host_door_enabled.unwrap_or(false),
         yield_oversize_door: opts.yield_oversize_door.unwrap_or(false),
         determinism: parse_determinism(opts.determinism)?,
@@ -471,8 +515,20 @@ pub fn parse_run_options(
             writable: g.writable,
         })
         .collect();
+    let mut artifacts_dirs: Vec<PathBuf> =
+        opts.artifacts_dirs.into_iter().map(PathBuf::from).collect();
+    if let Some(default_art) = wasiverse_core::platform::default_artifacts_dir()
+        && !artifacts_dirs.contains(&default_art)
+    {
+        artifacts_dirs.push(default_art);
+    }
+    let mut extra_protected_dirs = Vec::new();
+    if let Some(addon_dir) = opts.addon_dir {
+        extra_protected_dirs.push(("node addon".to_string(), PathBuf::from(addon_dir)));
+    }
     let judge_ctx = GrantJudgeContext {
-        artifacts_dirs: opts.artifacts_dirs.into_iter().map(PathBuf::from).collect(),
+        artifacts_dirs,
+        extra_protected_dirs,
         ..GrantJudgeContext::default()
     };
     Ok((cfg, grants, judge_ctx))
@@ -509,10 +565,10 @@ struct JsTurnOptions {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     deadline_ms: Option<Option<f64>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    fuel_limit: Option<Option<u64>>,
-    fuel_slice: Option<u64>,
+    fuel_limit: Option<Option<Value>>,
+    fuel_slice: Option<Value>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    output_bytes: Option<Option<usize>>,
+    output_bytes: Option<Option<Value>>,
     output_keep: Option<String>,
     stream_output: Option<bool>,
 }
@@ -530,17 +586,20 @@ pub fn parse_turn_options(code: String, val: Option<Value>) -> napi::Result<Turn
     let d = Defaults::default();
     let deadline = parse_deadline_ms(opts.deadline_ms, d.deadline_s)?;
     let keep = parse_output_keep(opts.output_keep.as_deref())?;
+    let fuel_limit = parse_opt_u64_flex(opts.fuel_limit, d.fuel_limit, "fuelLimit")?;
+    let fuel_slice = parse_u64_flex(opts.fuel_slice, d.fuel_slice, "fuelSlice")?;
+    let output_bytes = parse_opt_usize_flex(opts.output_bytes, d.output_bytes, "outputBytes")?;
     Ok(TurnConfig {
         code: code.into_bytes(),
         stdin: match opts.stdin_b64 {
             Some(s) => b64_decode(&s)?,
             None => Vec::new(),
         },
-        fuel_limit: opts.fuel_limit.unwrap_or(d.fuel_limit),
-        fuel_slice: opts.fuel_slice.unwrap_or(d.fuel_slice),
+        fuel_limit,
+        fuel_slice,
         deadline,
         output: OutputConfig {
-            limit_bytes: opts.output_bytes.unwrap_or(d.output_bytes),
+            limit_bytes: output_bytes,
             keep,
             stream_to_host: opts.stream_output.unwrap_or(false),
         },

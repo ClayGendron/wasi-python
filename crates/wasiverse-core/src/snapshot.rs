@@ -159,6 +159,15 @@ impl Snapshot {
     /// Load and verify a saved `.wpsnap` file after enforcing private file permissions (`0600`),
     /// non-overlap with active writable grants, bounded header/image decompression, and SHA-256.
     pub fn load(path: &Path) -> Result<Self, CoreError> {
+        Self::load_with_max_bytes(path, None)
+    }
+
+    /// Load and verify a saved `.wpsnap` file while rejecting any declared uncompressed image size
+    /// exceeding `max_image_bytes` BEFORE inflating the compressed payload.
+    pub fn load_with_max_bytes(
+        path: &Path,
+        max_image_bytes: Option<usize>,
+    ) -> Result<Self, CoreError> {
         let parent = path.parent().ok_or_else(|| {
             CoreError::SnapshotMismatch("snapshot load path has no parent directory".to_string())
         })?;
@@ -198,15 +207,18 @@ impl Snapshot {
                 header.codec
             )));
         }
+        let cap = max_image_bytes
+            .unwrap_or(MAX_SNAPSHOT_IMAGE_BYTES)
+            .min(MAX_SNAPSHOT_IMAGE_BYTES);
         if header.origin.image_bytes == 0
-            || header.origin.image_bytes > MAX_SNAPSHOT_IMAGE_BYTES
+            || header.origin.image_bytes > cap
             || !header
                 .origin
                 .image_bytes
                 .is_multiple_of(SNAPSHOT_PAGE_BYTES)
         {
             return Err(CoreError::SnapshotMismatch(format!(
-                "invalid snapshot declared image size {}",
+                "invalid snapshot declared image size {} (limit {cap})",
                 header.origin.image_bytes
             )));
         }

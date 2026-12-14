@@ -2,12 +2,15 @@
 //! Read-only handle-based virtual directory tree backed by an in-memory ZIP archive.
 
 use crate::fs::{
-    AccessMode, FdFlags, FsError, FsHandle, HandleFs, OpenFlags, OpenedHandle, WriteTarget,
+    AccessMode, FdFlags, FsError, FsHandle, HandleFs, OpenFlags, OpenedHandle, StagedByteBudget,
+    WriteTarget,
 };
+use crate::state::DEFAULT_MAX_STAGED_BYTES;
 use crate::types::{DirEntry, DirPage, Errno, FileStat, FileType, MAX_NAME_BYTES, MAX_PATH_BYTES};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Cursor, Read};
+use std::ops::Bound;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use zip::CompressionMethod;
@@ -80,7 +83,20 @@ struct ZipHandleTable {
 pub struct ZipFs {
     archive_bytes: Arc<Vec<u8>>,
     nodes: BTreeMap<String, ZipNode>,
+    budget: StagedByteBudget,
     handles: Mutex<ZipHandleTable>,
+}
+
+impl Drop for ZipFs {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.handles.lock() {
+            for (_, h) in std::mem::take(&mut guard.handles) {
+                if let OpenZipHandle::BufferedFile { data, .. } = h {
+                    self.budget.release(data.capacity());
+                }
+            }
+        }
+    }
 }
 
 impl ZipFs {
@@ -89,6 +105,15 @@ impl ZipFs {
     /// Rejects path traversal (`..`), leading `/`, `\0`, `\`, `:`, overly long names or paths,
     /// symbolic link entries, and case-folded duplicate paths.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, FsError> {
+        Self::from_bytes_with_budget(bytes, StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES))
+    }
+
+    /// Parse and validate a ZIP archive using a shared `StagedByteBudget` to cap decompressed
+    /// open-file buffers across the run.
+    pub fn from_bytes_with_budget(
+        bytes: Vec<u8>,
+        budget: StagedByteBudget,
+    ) -> Result<Self, FsError> {
         let mut archive =
             ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(zip_error_to_fs)?;
         let mut nodes: BTreeMap<String, ZipNode> = BTreeMap::new();
@@ -237,6 +262,7 @@ impl ZipFs {
         Ok(Self {
             archive_bytes: Arc::new(bytes),
             nodes,
+            budget,
             handles: Mutex::new(ZipHandleTable {
                 next_handle: 1,
                 handles: BTreeMap::new(),
@@ -246,6 +272,19 @@ impl ZipFs {
 
     /// Read a nested ZIP member from `outer_zip_path` and build a validated `ZipFs`.
     pub fn from_inner_member(outer_zip_path: &Path, member_name: &str) -> Result<Self, FsError> {
+        Self::from_inner_member_with_budget(
+            outer_zip_path,
+            member_name,
+            StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES),
+        )
+    }
+
+    /// Read a nested ZIP member from `outer_zip_path` with a shared `StagedByteBudget`.
+    pub fn from_inner_member_with_budget(
+        outer_zip_path: &Path,
+        member_name: &str,
+        budget: StagedByteBudget,
+    ) -> Result<Self, FsError> {
         let file =
             File::open(outer_zip_path).map_err(|e| FsError::errno(Errno::from_io_error(&e)))?;
         let mut outer = ZipArchive::new(file).map_err(zip_error_to_fs)?;
@@ -254,7 +293,13 @@ impl ZipFs {
         inner_entry
             .read_to_end(&mut inner_bytes)
             .map_err(|e| FsError::errno(Errno::from_io_error(&e)))?;
-        Self::from_bytes(inner_bytes)
+        Self::from_bytes_with_budget(inner_bytes, budget)
+    }
+
+    /// Replace this `ZipFs`'s decompression buffer budget before mounting it into a run.
+    pub fn with_budget(mut self, budget: StagedByteBudget) -> Self {
+        self.budget = budget;
+        self
     }
 
     pub fn into_arc(self) -> Arc<dyn HandleFs> {
@@ -262,13 +307,30 @@ impl ZipFs {
     }
 
     fn decompress_entry(&self, entry_index: usize, expected_size: u64) -> Result<Vec<u8>, FsError> {
+        let remaining = self.budget.remaining();
+        if expected_size > remaining as u64 {
+            return Err(FsError::errno(Errno::Fbig));
+        }
         let mut archive =
             ZipArchive::new(Cursor::new(self.archive_bytes.as_slice())).map_err(zip_error_to_fs)?;
-        let mut entry = archive.by_index(entry_index).map_err(zip_error_to_fs)?;
-        let mut out = Vec::with_capacity(usize::try_from(expected_size).unwrap_or(0));
+        let entry = archive.by_index(entry_index).map_err(zip_error_to_fs)?;
+        let prealloc = usize::try_from(expected_size)
+            .unwrap_or(0)
+            .min(remaining)
+            .min(1024 * 1024);
+        let mut out = Vec::with_capacity(prealloc);
+        let max_read = (remaining as u64).saturating_add(1);
         entry
+            .take(max_read)
             .read_to_end(&mut out)
             .map_err(|e| FsError::errno(Errno::from_io_error(&e)))?;
+        if out.len() > remaining {
+            return Err(FsError::errno(Errno::Fbig));
+        }
+        out.shrink_to_fit();
+        if !self.budget.try_reserve(out.capacity()) {
+            return Err(FsError::errno(Errno::Fbig));
+        }
         Ok(out)
     }
 }
@@ -284,7 +346,7 @@ impl HandleFs for ZipFs {
         fd_flags: FdFlags,
     ) -> Result<OpenedHandle, FsError> {
         if access.allows_write() || open_flags.create || open_flags.truncate || fd_flags.append {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         let node = self.nodes.get(path).ok_or(Errno::NoEnt)?;
         let stat = node.to_stat();
@@ -344,18 +406,18 @@ impl HandleFs for ZipFs {
     }
 
     fn write(&self, _handle: FsHandle, _target: WriteTarget, _data: &[u8]) -> Result<u64, FsError> {
-        Err(FsError::errno(Errno::Rofs))
+        Err(FsError::errno(Errno::Perm))
     }
 
     fn set_size(&self, _handle: FsHandle, _size: u64) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Rofs))
+        Err(FsError::errno(Errno::Perm))
     }
 
     fn set_flags(&self, handle: FsHandle, fd_flags: FdFlags) -> Result<(), FsError> {
         let guard = self.handles.lock().unwrap();
         let _ = guard.handles.get(&handle).ok_or(Errno::Badf)?;
         if fd_flags.append {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         Ok(())
     }
@@ -378,8 +440,15 @@ impl HandleFs for ZipFs {
     }
 
     fn close(&self, handle: FsHandle, _commit: bool) -> Result<(), FsError> {
-        let mut guard = self.handles.lock().unwrap();
-        guard.handles.remove(&handle).ok_or(Errno::Badf)?;
+        let removed = {
+            let mut guard = self.handles.lock().unwrap();
+            guard.handles.remove(&handle).ok_or(Errno::Badf)?
+        };
+        if let OpenZipHandle::BufferedFile { data, .. } = removed {
+            let cap = data.capacity();
+            drop(data);
+            self.budget.release(cap);
+        }
         Ok(())
     }
 
@@ -403,10 +472,10 @@ impl HandleFs for ZipFs {
         };
 
         let take = max_entries.max(1);
-        let mut iter = children.iter().filter(|(name, _)| match cursor {
-            None => true,
-            Some(c) => name.as_str() > c,
-        });
+        let mut iter: Box<dyn Iterator<Item = (&String, &String)> + '_> = match cursor {
+            None => Box::new(children.iter()),
+            Some(c) => Box::new(children.range::<str, _>((Bound::Excluded(c), Bound::Unbounded))),
+        };
         let mut entries = Vec::with_capacity(take.min(children.len()));
         for (name, full_path) in iter.by_ref().take(take) {
             if let Some(child) = self.nodes.get(full_path) {
@@ -434,19 +503,19 @@ impl HandleFs for ZipFs {
     }
 
     fn mkdir(&self, _path: &str) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Rofs))
+        Err(FsError::errno(Errno::Perm))
     }
 
     fn unlink(&self, _path: &str) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Rofs))
+        Err(FsError::errno(Errno::Perm))
     }
 
     fn rmdir(&self, _path: &str) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Rofs))
+        Err(FsError::errno(Errno::Perm))
     }
 
     fn rename(&self, _old_path: &str, _new_path: &str) -> Result<(), FsError> {
-        Err(FsError::errno(Errno::Rofs))
+        Err(FsError::errno(Errno::Perm))
     }
 }
 

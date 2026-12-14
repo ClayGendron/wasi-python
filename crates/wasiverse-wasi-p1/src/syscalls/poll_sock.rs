@@ -146,7 +146,7 @@ async fn handle_poll_oneoff<T: WasiHostAccess>(
 
     let mut events = collect_fd_events(caller.data().wasi(), &subs);
     if events.is_empty() {
-        match poll_clock_events(caller, &subs).await {
+        match poll_clock_events(caller, &subs).await? {
             Ok(clock_events) => events = clock_events,
             Err(e) => return Ok(e.as_i32()),
         }
@@ -226,7 +226,7 @@ fn collect_fd_events(state: &WasiState, subs: &[ParsedSub]) -> Vec<PollEvent> {
 async fn poll_clock_events<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     subs: &[ParsedSub],
-) -> Result<Vec<PollEvent>, Errno> {
+) -> WasmtimeResult<Result<Vec<PollEvent>, Errno>> {
     let mut clock_waits: Vec<(u64, u64)> = Vec::new();
     for sub in subs {
         if let ParsedSub::Clock {
@@ -238,7 +238,10 @@ async fn poll_clock_events<T: WasiHostAccess>(
         } = *sub
         {
             let wait_ns = if abstime {
-                let now = peek_clock_ns(caller, clock_id, precision).await?;
+                let now = match peek_clock_ns(caller, clock_id, precision).await {
+                    Ok(t) => t,
+                    Err(e) => return Ok(Err(e)),
+                };
                 timeout.saturating_sub(now)
             } else {
                 timeout
@@ -263,6 +266,7 @@ async fn poll_clock_events<T: WasiHostAccess>(
                     },
                 )
                 .await;
+                caller.data().check_interrupted()?;
             }
         }
         for (userdata, wait_ns) in clock_waits {
@@ -277,7 +281,7 @@ async fn poll_clock_events<T: WasiHostAccess>(
             }
         }
     }
-    Ok(events)
+    Ok(Ok(events))
 }
 
 fn encode_poll_events(events: &[PollEvent]) -> Vec<u8> {

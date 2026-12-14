@@ -184,11 +184,11 @@ fn build_run_config(case: &Case) -> RunConfig {
         for (rel, b64) in &m.files {
             mem.add_file_bytes(rel, b64_decode(b64));
         }
-        cfg.mounts.push(MountSpec {
-            guest_path: m.guest_path.clone(),
-            writable: m.writable,
-            backend: MountBackend::Inline(mem.into_arc()),
-        });
+        cfg.mounts.push(MountSpec::new(
+            m.guest_path.clone(),
+            m.writable,
+            MountBackend::Inline(mem.into_arc()),
+        ));
     }
     cfg
 }

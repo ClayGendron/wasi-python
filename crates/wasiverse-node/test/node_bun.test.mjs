@@ -497,6 +497,109 @@ testCase("typed_error_codes_step_machine_dispose_and_engine_close", async () => 
   fs.rmSync(cacheDir, { recursive: true, force: true });
 });
 
+testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_propagation", async () => {
+  const sleepWasm = loadWasm("sleep_10s");
+  const syncSleep = runWasm(sleepWasm, { deadlineMs: 80 });
+  assert.equal(syncSleep.exitCode, null);
+  assert.equal(syncSleep.trapped, "deadline");
+
+  const asyncSleep = await runWasmAsync(sleepWasm, { deadlineMs: 80 });
+  assert.equal(asyncSleep.exitCode, null);
+  assert.equal(asyncSleep.trapped, "deadline");
+
+  // Stuck async host callback MUST not hang once AbortSignal fires.
+  const doorWasm = loadWasm("host_door");
+  const ac = new AbortController();
+  const stuckPromise = runWasmAsync(doorWasm, {
+    hostDoorEnabled: true,
+    signal: ac.signal,
+    host: async () => new Promise(() => {}),
+  });
+  setTimeout(() => ac.abort(), 30);
+  const stuckRes = await stuckPromise;
+  assert.equal(stuckRes.exitCode, null);
+  assert.equal(stuckRes.trapped, "cancelled");
+
+  // 64-bit BigInt fuelLimit above u32::MAX must work without truncation or error.
+  const fuelWasm = loadWasm("fuel_loop");
+  const bigFuelRes = runWasm(fuelWasm, { fuelLimit: 10_000_000_000_000n });
+  assert.equal(bigFuelRes.exitCode, 0);
+  assert.equal(bigFuelRes.trapped, null);
+
+  // Writable grant covering the Node addon directory MUST be refused.
+  assert.throws(
+    () =>
+      runWasm(fuelWasm, {
+        grants: [{ hostPath: path.dirname(CJS_PATH), guestPath: "/addon", writable: true }],
+      }),
+    (err) => err instanceof Error && err.code === ERROR_CODES.INVALID_GRANT
+  );
+
+  // Non-ENOENT stat() error during O_CREAT MUST propagate rather than overwriting.
+  let writeCalled = false;
+  const writeWasm = loadWasm("write_and_trap");
+  const eaccesMount = new Mount({
+    writable: true,
+    stat: async (p) => {
+      if (p === "/") return { fileType: "directory", size: 0 };
+      throw Object.assign(new Error("access denied"), { code: "EACCES" });
+    },
+    list: async () => [],
+    read: async () => Buffer.alloc(0),
+    write: async () => {
+      writeCalled = true;
+    },
+  });
+  await runWasmAsync(writeWasm, { args: ["prog"], mounts: { "/": eaccesMount } });
+  assert.equal(writeCalled, false, "O_CREAT must never overwrite when stat() fails with EACCES");
+});
+
+testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async () => {
+  if (process.versions.bun) {
+    // Bun's worker_threads cleanup lifecycle differs from Node-API uv_loop teardown; verify on Node.
+    return;
+  }
+  const { Worker } = await import("node:worker_threads");
+  const spinPath = path.join(tmpWasmDir, "spin_infinite.wasm");
+
+  // 1. Worker running runWasmAsync terminated mid-flight via worker.terminate().
+  const w1 = new Worker(
+    `
+    const fs = require("node:fs");
+    const { parentPort, workerData } = require("node:worker_threads");
+    const wasiverse = require(workerData.cjsPath);
+    const wasm = fs.readFileSync(workerData.spinPath);
+    parentPort.postMessage("started");
+    wasiverse.runWasmAsync(wasm, { fuelSlice: 50000 }).catch(() => {});
+    `,
+    { eval: true, workerData: { cjsPath: CJS_PATH, spinPath } }
+  );
+  await new Promise((resolve) => w1.once("message", resolve));
+  await new Promise((r) => setTimeout(r, 30));
+  await w1.terminate();
+
+  // 2. Worker calling process.exit(0) while runWasmAsync is active.
+  const w2 = new Worker(
+    `
+    const fs = require("node:fs");
+    const { workerData } = require("node:worker_threads");
+    const wasiverse = require(workerData.cjsPath);
+    const wasm = fs.readFileSync(workerData.spinPath);
+    wasiverse.runWasmAsync(wasm, { fuelSlice: 50000 }).catch(() => {});
+    setTimeout(() => process.exit(0), 30);
+    `,
+    { eval: true, workerData: { cjsPath: CJS_PATH, spinPath } }
+  );
+  const code = await new Promise((resolve) => w2.once("exit", resolve));
+  assert.equal(code, 0);
+
+  // Parent process must remain completely healthy and able to execute further runs.
+  const fuelWasm = loadWasm("fuel_loop");
+  const after = await runWasmAsync(fuelWasm, {});
+  assert.equal(after.exitCode, 0);
+  assert.equal(after.stdout.readUInt32LE(0), 19900);
+});
+
 async function main() {
   compileFixtures();
   let passed = 0;

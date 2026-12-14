@@ -166,7 +166,7 @@ impl EpochTicker {
         guard.len()
     }
 
-    fn ensure_thread_running(&self) {
+    pub(crate) fn ensure_thread_running(&self) {
         let pid = current_pid();
         let prev = self.inner.thread_pid.load(Ordering::Acquire);
         if prev == pid {

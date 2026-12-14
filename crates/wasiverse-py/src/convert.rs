@@ -15,9 +15,10 @@ use wasiverse_core::session::{ShutdownOutcome, TurnConfig, TurnOutput};
 use wasiverse_core::snapshot::SnapshotOrigin;
 use wasiverse_core::step::{HostReply, HostRequest, RunOutput};
 use wasiverse_wasi_p1::{
-    AccessMode, ClockMode, DeterminismConfig, DirEntry, DirPage, Errno, FdFlags, FileRecord,
-    FileStat, FileType, FsError, FsReply, FsRequest, MemFs, MountBackend, MountSpec, OpenFlags,
-    OpenedHandle, OutputKeep, OutputStream, RandomMode, TimeSpec, WriteTarget, ZipFs,
+    AccessMode, ClockMode, DEFAULT_MAX_STAGED_BYTES, DeterminismConfig, DirEntry, DirPage, Errno,
+    FdFlags, FileRecord, FileStat, FileType, FsError, FsReply, FsRequest, MemFs, MountBackend,
+    MountSpec, OpenFlags, OpenedHandle, OutputKeep, OutputStream, RandomMode, StagedByteBudget,
+    TimeSpec, WriteTarget, ZipFs,
 };
 
 use crate::{
@@ -97,17 +98,27 @@ pub fn parse_judge_context(dict: Option<&Bound<'_, PyDict>>) -> PyResult<GrantJu
 }
 
 pub fn parse_mounts(obj: &Bound<'_, PyAny>) -> PyResult<Vec<MountSpec>> {
-    let mut out = Vec::new();
-    for item in obj.try_iter()? {
-        let item = item?;
-        let d = item.downcast::<PyDict>()?;
+    let items: Vec<Bound<'_, PyDict>> = obj
+        .try_iter()?
+        .map(|it| it.and_then(|v| v.downcast_into::<PyDict>().map_err(Into::into)))
+        .collect::<PyResult<Vec<_>>>()?;
+    let mut run_limit = DEFAULT_MAX_STAGED_BYTES;
+    for d in &items {
+        let writable: bool = get_opt(d, "writable")?.unwrap_or(false);
+        if writable && let Some(cap) = get_opt::<usize>(d, "max_bytes")? {
+            run_limit = run_limit.min(cap);
+        }
+    }
+    let shared_budget = StagedByteBudget::new(run_limit);
+    let mut out = Vec::with_capacity(items.len());
+    for d in &items {
         let kind: String = req_str(d, "kind")?;
         let guest: String = req_str(d, "guest")?;
+        let count_calls_opt: Option<bool> = get_opt(d, "count_calls")?;
         match kind.as_str() {
             "mem" => {
                 let writable: bool = get_opt(d, "writable")?.unwrap_or(false);
-                let max_bytes: usize = get_opt(d, "max_bytes")?.unwrap_or(64 * 1024 * 1024);
-                let mem = MemFs::new(writable, max_bytes);
+                let mem = MemFs::with_budget(writable, shared_budget.clone());
                 if let Some(dirs_obj) = d.get_item("dirs")?
                     && !dirs_obj.is_none()
                 {
@@ -128,41 +139,49 @@ pub fn parse_mounts(obj: &Bound<'_, PyAny>) -> PyResult<Vec<MountSpec>> {
                     guest_path: guest,
                     writable,
                     backend: MountBackend::Inline(mem.into_arc()),
+                    count_calls: count_calls_opt.unwrap_or(true),
                 });
             }
             "stdlib_lib" => {
                 let zip_name: String = req_str(d, "zip_name")?;
                 let host_zip: String = req_str(d, "host_zip_path")?;
-                let mem = MemFs::new(false, 256 * 1024 * 1024);
+                let mem = MemFs::with_budget(false, shared_budget.clone());
                 mem.add_readonly_host_file(&zip_name, PathBuf::from(host_zip))
                     .map_err(|e| PyValueError::new_err(e.to_string()))?;
                 out.push(MountSpec {
                     guest_path: guest,
                     writable: false,
                     backend: MountBackend::Inline(mem.into_arc()),
+                    count_calls: count_calls_opt.unwrap_or(false),
                 });
             }
             "zip" => {
                 let host_zip: String = req_str(d, "host_zip_path")?;
                 let bytes = std::fs::read(&host_zip)
                     .map_err(|e| PyOSError::new_err(format!("{host_zip}: {e}")))?;
-                let zfs =
-                    ZipFs::from_bytes(bytes).map_err(|e| PyValueError::new_err(e.to_string()))?;
+                let zfs = ZipFs::from_bytes_with_budget(bytes, shared_budget.clone())
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
                 out.push(MountSpec {
                     guest_path: guest,
                     writable: false,
                     backend: MountBackend::Inline(zfs.into_arc()),
+                    count_calls: count_calls_opt.unwrap_or(true),
                 });
             }
             "zip_inner" => {
                 let host_zip: String = req_str(d, "host_zip_path")?;
                 let member: String = req_str(d, "inner_member")?;
                 let optional: bool = get_opt(d, "optional")?.unwrap_or(true);
-                match ZipFs::from_inner_member(&PathBuf::from(host_zip), &member) {
+                match ZipFs::from_inner_member_with_budget(
+                    &PathBuf::from(host_zip),
+                    &member,
+                    shared_budget.clone(),
+                ) {
                     Ok(zfs) => out.push(MountSpec {
                         guest_path: guest,
                         writable: false,
                         backend: MountBackend::Inline(zfs.into_arc()),
+                        count_calls: count_calls_opt.unwrap_or(false),
                     }),
                     Err(_) if optional => {}
                     Err(e) => return Err(PyValueError::new_err(e.to_string())),
@@ -175,6 +194,7 @@ pub fn parse_mounts(obj: &Bound<'_, PyAny>) -> PyResult<Vec<MountSpec>> {
                     guest_path: guest,
                     writable,
                     backend: MountBackend::Host { mount_id },
+                    count_calls: count_calls_opt.unwrap_or(true),
                 });
             }
             other => {

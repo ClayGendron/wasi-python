@@ -169,3 +169,117 @@ def test_python_artifact_dir_discovers_artifact_store_layout(
     monkeypatch.setattr(_artifacts, "_default_store_dir", lambda: store.resolve())
     assert _artifacts.artifact_dir() == py_dir.resolve()
     assert wasiverse.artifacts().manifest == (py_dir / "MANIFEST").resolve()
+
+
+def test_sync_sleep_enforces_deadline() -> None:
+    """Synchronous wasiverse.run() bounds HostRequest::Sleep by deadline_s and reports deadline."""
+    try:
+        wasiverse.artifacts()
+    except wasiverse.ArtifactsMissing:
+        pytest.skip("Python guest artifacts not staged")
+    res = wasiverse.run(
+        ["-c", "from time import sleep as _guest_sleep; _guest_sleep(10)"],
+        deadline_s=0.15,
+    )
+    assert res.exit_code is None
+    assert res.trapped == "deadline"
+
+
+def test_readonly_grant_and_mount_raise_eperm_and_colon_allowed_on_posix(tmp_path: Path) -> None:
+    """Read-only grants and mounts refuse writes with EPERM (PermissionError); POSIX allows ':'."""
+    try:
+        wasiverse.artifacts()
+    except wasiverse.ArtifactsMissing:
+        pytest.skip("Python guest artifacts not staged")
+    import os
+
+    ro_dir = tmp_path / "ro"
+    rw_dir = tmp_path / "rw"
+    ro_dir.mkdir()
+    rw_dir.mkdir()
+    (ro_dir / "note.txt").write_text("hi", encoding="utf-8")
+
+    class _RoProvider:
+        def stat(self, p: str) -> wasiverse.Stat | wasiverse.Errno:
+            if p == "/":
+                return wasiverse.Stat("dir", 0, 0)
+            if p == "/a:b.txt":
+                return wasiverse.Stat("file", 2, 0)
+            return wasiverse.Errno.ENOENT
+
+        def list(self, _p: str) -> list[tuple[str, str]]:
+            return [("a:b.txt", "file")]
+
+        def read(self, p: str) -> bytes | wasiverse.Errno:
+            return b"ok" if p == "/a:b.txt" else wasiverse.Errno.ENOENT
+
+    code = (
+        "import errno\n"
+        "for path in ('/ro/out.txt', '/virt/out.txt'):\n"
+        "    try:\n"
+        "        open(path, 'w').write('x')\n"
+        "        raise SystemExit(10)\n"
+        "    except PermissionError as e:\n"
+        "        assert e.errno == errno.EPERM, (path, e.errno)\n"
+        "assert open('/virt/a:b.txt').read() == 'ok'\n"
+    )
+    if os.name != "nt":
+        code += (
+            "open('/rw/f:1.txt', 'w').write('yes')\nassert open('/rw/f:1.txt').read() == 'yes'\n"
+        )
+    res = wasiverse.run(
+        ["-c", code],
+        grants=[
+            wasiverse.Grant(ro_dir, "/ro", writable=False),
+            wasiverse.Grant(rw_dir, "/rw", writable=True),
+        ],
+        mounts=[wasiverse.Mount(_RoProvider(), "/virt", writable=False)],
+    )
+    assert res.exit_code == 0, res.stderr
+
+
+def test_builtin_stdlib_mounts_excluded_from_max_file_calls(tmp_path: Path) -> None:
+    """Built-in Python stdlib mounts do not consume the caller's max_file_calls budget."""
+    try:
+        wasiverse.artifacts()
+    except wasiverse.ArtifactsMissing:
+        pytest.skip("Python guest artifacts not staged")
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "f.txt").write_text("42", encoding="utf-8")
+
+    # Importing stdlib modules and reading one granted file must fit within a small call budget.
+    ok = wasiverse.run(
+        ["-c", "import json; print(json.loads(open('/data/f.txt').read()))"],
+        grants=[wasiverse.Grant(data, "/data", writable=False)],
+        max_file_calls=10,
+    )
+    assert ok.exit_code == 0 and ok.stdout.strip() == b"42", ok.stderr
+
+    # Exceeding max_file_calls on the user grant must still trap.
+    trapped = wasiverse.run(
+        ["-c", "for _ in range(20): open('/data/f.txt').read()"],
+        grants=[wasiverse.Grant(data, "/data", writable=False)],
+        max_file_calls=5,
+    )
+    assert trapped.exit_code is None
+    assert trapped.trapped == "file calls"
+
+
+def test_unclosed_session_cleans_up_private_root_on_gc() -> None:
+    """An abandoned Session(root=True) removes its temporary root directory on GC."""
+    try:
+        wasiverse.artifacts()
+    except wasiverse.ArtifactsMissing:
+        pytest.skip("Python guest artifacts not staged")
+    import gc
+
+    sess = wasiverse.Session(root=True)
+    assert sess._private_root is not None
+    root_path = sess._private_root.path
+    assert root_path.is_dir()
+    # Unregister from process session table so GC can collect the abandoned reference cleanly.
+    process().unregister_session(sess)
+    del sess
+    gc.collect()
+    assert not root_path.exists()

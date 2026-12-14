@@ -49,7 +49,7 @@ const SUSPENDING_GUEST_WAT: &str = r#"
 )
 "#;
 
-fn main() {
+fn run_embedder_check() {
     let ticker = EpochTicker::manual();
 
     // 1. Secondary non-pooling engine sharing the exact same re-exported wasmtime & EpochTicker.
@@ -144,6 +144,19 @@ fn main() {
     drop(helper_reg);
     drop(helper_engine);
     assert_eq!(ticker.registered_count(), 0);
+}
 
+fn main() {
+    run_embedder_check();
     println!("embedder_check: ok");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_embedder_check;
+
+    #[test]
+    fn embedder_dual_engine_and_replay_check() {
+        run_embedder_check();
+    }
 }

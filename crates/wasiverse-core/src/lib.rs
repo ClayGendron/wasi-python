@@ -48,7 +48,7 @@ use wasmtime::{Enabled, InstanceAllocationStrategy, PoolingAllocationConfig};
 /// file-backed `.cwasm` `ModuleCache`, and a process-private in-memory `ArbitraryWasmCache`.
 pub struct SandboxEngine {
     engine: Arc<Engine>,
-    _ticker_reg: TickerRegistration,
+    ticker_reg: Arc<TickerRegistration>,
     ticker: EpochTicker,
     linker: Arc<Linker<StoreState>>,
     pool_config: PoolConfig,
@@ -90,7 +90,7 @@ impl SandboxEngine {
             Arc::new(Engine::new(&cfg).map_err(|e| {
                 CoreError::EngineConfig(format!("Wasmtime Engine::new failed: {e:#}"))
             })?);
-        let ticker_reg = ticker.register(Arc::clone(&engine));
+        let ticker_reg = Arc::new(ticker.register(Arc::clone(&engine)));
 
         let mut linker = Linker::<StoreState>::new(&engine);
         register_wasi_p1(&mut linker)
@@ -104,7 +104,7 @@ impl SandboxEngine {
 
         Ok(Self {
             engine,
-            _ticker_reg: ticker_reg,
+            ticker_reg,
             ticker,
             linker: Arc::new(linker),
             pool_config,
@@ -195,6 +195,7 @@ impl SandboxEngine {
             Arc::clone(&self.engine),
             pre,
             self.ticker.clone(),
+            Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
             config,
         )
@@ -258,6 +259,7 @@ impl SandboxEngine {
             Arc::clone(&self.engine),
             pre,
             self.ticker.clone(),
+            Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
             config,
             handler,
@@ -287,6 +289,7 @@ impl SandboxEngine {
             Arc::clone(&self.engine),
             pre,
             self.ticker.clone(),
+            Arc::clone(&self.ticker_reg),
             self.pool_config.table_elements as usize,
             config,
             prelude_code,
@@ -301,8 +304,9 @@ impl SandboxEngine {
     }
 
     /// Judge host directory grants against all protected directories (including active caches,
-    /// artifacts, and snapshot directories), open capability-restricted `HostDirFs` mounts, and
-    /// return `(mounts, ActiveGrantGuard)` to attach to a `StepMachine` or `SessionMachine`.
+    /// artifacts, and snapshot directories), open capability-restricted `HostDirFs` mounts, verify
+    /// every opened directory handle matches its judged OS file identity, and return
+    /// `(mounts, ActiveGrantGuard)` to attach to a `StepMachine` or `SessionMachine`.
     #[cfg(feature = "os-fs")]
     pub fn prepare_host_grants(
         &self,
@@ -313,9 +317,10 @@ impl SandboxEngine {
         if effective_ctx.explicit_cache_dir.is_none() {
             effective_ctx.explicit_cache_dir = self.module_cache.cache_dir().map(Path::to_path_buf);
         }
-        let guard = grants::judge_host_grants(grants, &effective_ctx)?;
+        let (guard, judged_ids) =
+            grants::judge_host_grants_with_identities(grants, &effective_ctx)?;
         let mut mounts = Vec::with_capacity(grants.len());
-        for g in grants {
+        for (g, judged_id) in grants.iter().zip(judged_ids.iter()) {
             let dir_fs =
                 wasi_p1::HostDirFs::open_ambient(&g.host_path, g.writable).map_err(|e| {
                     CoreError::InvalidGrant(format!(
@@ -323,11 +328,23 @@ impl SandboxEngine {
                         g.host_path.display()
                     ))
                 })?;
-            mounts.push(wasi_p1::MountSpec {
-                guest_path: g.guest_path.clone(),
-                writable: g.writable,
-                backend: wasi_p1::MountBackend::Inline(dir_fs.into_arc()),
-            });
+            let (opened_dev, opened_ino) = dir_fs.root_identity().map_err(|e| {
+                CoreError::InvalidGrant(format!(
+                    "failed verifying opened host grant '{}': {e}",
+                    g.host_path.display()
+                ))
+            })?;
+            if opened_dev != judged_id.device || opened_ino != judged_id.inode {
+                return Err(CoreError::InvalidGrant(format!(
+                    "host grant '{}' changed between validation and open",
+                    g.host_path.display()
+                )));
+            }
+            mounts.push(wasi_p1::MountSpec::new(
+                g.guest_path.clone(),
+                g.writable,
+                wasi_p1::MountBackend::Inline(dir_fs.into_arc()),
+            ));
         }
         Ok((mounts, guard))
     }

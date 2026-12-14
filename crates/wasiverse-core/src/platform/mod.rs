@@ -103,6 +103,7 @@ pub fn all_computable_cache_dirs(explicit_cache: Option<&Path>) -> Vec<PathBuf> 
     {
         dirs.extend(windows::all_default_cache_dirs());
     }
+    dirs.push(default_system_cache_dir());
     let mut dedup = Vec::new();
     for d in dirs {
         if !dedup.contains(&d) {

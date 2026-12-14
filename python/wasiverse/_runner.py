@@ -581,6 +581,7 @@ def _configure_root_and_home(
                     "guest": guest_home,
                     "writable": False,
                     "max_bytes": 0,
+                    "count_calls": False,
                 }
             )
     return native_grants, inline_mounts, guest_home, private_root
@@ -621,6 +622,7 @@ def _prepare_filesystem_layout(
                 "guest": ZIP_GUEST,
                 "zip_name": zip_name,
                 "host_zip_path": str(python_stdlib_zip),
+                "count_calls": False,
             }
         )
         inline_mounts.append(
@@ -630,6 +632,7 @@ def _prepare_filesystem_layout(
                 "host_zip_path": str(python_stdlib_zip),
                 "inner_member": MPL_DATA_INNER,
                 "optional": True,
+                "count_calls": False,
             }
         )
     if perl_stdlib_zip is not None:
@@ -640,6 +643,7 @@ def _prepare_filesystem_layout(
                     "kind": "zip",
                     "guest": "/usr/local",
                     "host_zip_path": str(perl_stdlib_zip),
+                    "count_calls": False,
                 }
             )
         if "/dev" not in occupied:
@@ -650,6 +654,7 @@ def _prepare_filesystem_layout(
                     "writable": False,
                     "max_bytes": 1024,
                     "files": [("null", b"")],
+                    "count_calls": False,
                 }
             )
     staging_limit = (
@@ -724,6 +729,7 @@ def _handle_sync_step_request(
     router: _DoorRouter,
     relay: _OutputRelay,
     cancel_handle: Any,
+    deadline_at: float | None = None,
 ) -> dict[str, Any]:
     seq = int(step["seq"])
     req = step["request"]
@@ -750,6 +756,8 @@ def _handle_sync_step_request(
     if rkind == "sleep":
         dur_s = int(req["duration_ns"]) / 1e9
         end = time.monotonic() + dur_s
+        if deadline_at is not None and deadline_at < end:
+            end = deadline_at
         while time.monotonic() < end and not cancel_handle.is_cancelled():
             time.sleep(min(_CANCEL_POLL_S, max(0.0, end - time.monotonic())))
         return {"seq": seq, "kind": "slept"}
@@ -768,9 +776,11 @@ def _drive_step_machine_sync(
     router: _DoorRouter,
     relay: _OutputRelay,
     cancel: threading.Event | None,
+    deadline_s: float | None = None,
 ) -> dict[str, Any]:
     """Drive a `NativeStepMachine` or `NativeTurnStepMachine` synchronously with Ctrl-C & cancel."""
     cancel_handle = machine.cancel_handle()
+    deadline_at = None if deadline_s is None else time.monotonic() + deadline_s
     done_ev, watcher = _start_cancel_bridge(cancel, cancel_handle)
     interrupted = False
     prev_sigint: Any = None
@@ -807,6 +817,7 @@ def _drive_step_machine_sync(
                 router=router,
                 relay=relay,
                 cancel_handle=cancel_handle,
+                deadline_at=deadline_at,
             )
     finally:
         done_ev.set()
@@ -1320,6 +1331,7 @@ def _run_sync_impl(params: Mapping[str, Any]) -> Completed:
             router=ctx["router"],
             relay=ctx["relay"],
             cancel=ctx["cancel"],
+            deadline_s=ctx["deadline_s"],
         )
         return _build_completed(
             done["output"],

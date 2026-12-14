@@ -113,6 +113,7 @@ def _run_wasm_impl(p: Mapping[str, Any]) -> Completed:
             router=ctx["router"],
             relay=ctx["relay"],
             cancel=ctx["cancel"],
+            deadline_s=ctx["deadline_s"],
         )
         return _runner._build_completed(
             done["output"], dispatcher=ctx["dispatcher"], router=ctx["router"], image_sha256=None

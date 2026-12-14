@@ -1511,8 +1511,10 @@ dependencies = [
 name = "wasiverse-wasi-p1"
 version = "0.1.0"
 dependencies = [
+ "cap-primitives",
  "cap-std",
  "chacha20",
+ "getrandom 0.4.4",
  "libc",
  "serde",
  "thiserror",

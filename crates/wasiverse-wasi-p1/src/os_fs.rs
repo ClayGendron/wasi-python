@@ -6,8 +6,10 @@ use crate::fs::{
     WriteTarget,
 };
 use crate::types::{DirEntry, DirPage, Errno, FileStat, FileType};
+#[cfg(windows)]
+use cap_primitives::fs::_WindowsByHandle;
 use cap_std::ambient_authority;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use cap_std::fs::OpenOptionsExt;
 use cap_std::fs::{Dir, Metadata, OpenOptions};
 use std::collections::BTreeMap;
@@ -17,15 +19,27 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+const MAX_SYMLINK_DEPTH: usize = 40;
+
+#[cfg(windows)]
+const WIN_FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+#[cfg(windows)]
+const WIN_FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
 struct HostFileHandle {
     file: Mutex<StdFile>,
     writable: bool,
     append: Mutex<bool>,
 }
 
+struct HostDirHandle {
+    dir: Mutex<Dir>,
+    cached_entries: Mutex<Option<Vec<DirEntry>>>,
+}
+
 enum OpenHostHandle {
     File(Arc<HostFileHandle>),
-    Dir(Arc<Mutex<Dir>>),
+    Dir(Arc<HostDirHandle>),
 }
 
 struct HostHandleTable {
@@ -57,6 +71,13 @@ impl HostDirFs {
     pub fn open_ambient(path: &Path, writable: bool) -> Result<Self, FsError> {
         let dir = Dir::open_ambient_dir(path, ambient_authority()).map_err(io_error_to_fs_error)?;
         Ok(Self::from_dir(dir, writable))
+    }
+
+    /// Return the OS file identity `(device, inode)` of the already-opened root directory handle.
+    pub fn root_identity(&self) -> Result<(u64, u64), FsError> {
+        let meta = self.root.dir_metadata().map_err(io_error_to_fs_error)?;
+        let stat = cap_metadata_to_stat(&meta);
+        Ok((stat.dev, stat.ino))
     }
 
     pub fn into_arc(self) -> Arc<dyn HandleFs> {
@@ -91,8 +112,71 @@ impl HostDirFs {
         };
         let meta = dir.dir_metadata().map_err(io_error_to_fs_error)?;
         let stat = cap_metadata_to_stat(&meta);
-        let handle = self.insert_handle(OpenHostHandle::Dir(Arc::new(Mutex::new(dir))));
+        let handle = self.insert_handle(OpenHostHandle::Dir(Arc::new(HostDirHandle {
+            dir: Mutex::new(dir),
+            cached_entries: Mutex::new(None),
+        })));
         Ok(OpenedHandle { handle, stat })
+    }
+
+    /// Resolve a symlink chain confined inside `self.root` so `link(..., follow_symlinks=true)`
+    /// targets the referenced file without leaving the mount.
+    fn resolve_symlink_within_root(&self, path: &str) -> Result<String, FsError> {
+        let mut cur = path.to_string();
+        for _ in 0..MAX_SYMLINK_DEPTH {
+            let meta = self
+                .root
+                .symlink_metadata(&cur)
+                .map_err(io_error_to_fs_error)?;
+            if !meta.is_symlink() {
+                return Ok(cur);
+            }
+            let target = self
+                .root
+                .read_link_contents(&cur)
+                .map_err(io_error_to_fs_error)?;
+            let target_str = target
+                .into_os_string()
+                .into_string()
+                .map_err(|_| FsError::errno(Errno::Ilseq))?;
+            if target_str.starts_with('/') || target_str.contains('\\') {
+                return Err(FsError::errno(Errno::Perm));
+            }
+            cur = join_relative_within_root(&cur, &target_str)?;
+        }
+        Err(FsError::errno(Errno::Loop))
+    }
+
+    fn set_dir_times_on_dir(dir: &Dir, times: FileTimes) -> Result<(), FsError> {
+        #[cfg(unix)]
+        {
+            let mut opts = OpenOptions::new();
+            opts.read(true);
+            opts.custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK);
+            let cap_file = dir.open_with(".", &opts).map_err(io_error_to_fs_error)?;
+            cap_file
+                .into_std()
+                .set_times(times)
+                .map_err(io_error_to_fs_error)
+        }
+        #[cfg(windows)]
+        {
+            set_windows_dir_times(dir, ".", times)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (dir, times);
+            Err(FsError::errno(Errno::NotSup))
+        }
+    }
+
+    fn set_dir_times_by_path(&self, path: &str, times: FileTimes) -> Result<(), FsError> {
+        let dir = if path.is_empty() {
+            self.root.try_clone().map_err(io_error_to_fs_error)?
+        } else {
+            self.root.open_dir(path).map_err(io_error_to_fs_error)?
+        };
+        Self::set_dir_times_on_dir(&dir, times)
     }
 }
 
@@ -106,10 +190,11 @@ impl HandleFs for HostDirFs {
         access: AccessMode,
         fd_flags: FdFlags,
     ) -> Result<OpenedHandle, FsError> {
+        check_host_path(path)?;
         let needs_write =
             access.allows_write() || open_flags.create || open_flags.truncate || fd_flags.append;
         if needs_write && !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
 
         if path.is_empty() {
@@ -198,7 +283,7 @@ impl HandleFs for HostDirFs {
             return Err(FsError::errno(Errno::Nxio));
         }
 
-        let stat = std_metadata_to_stat(&meta);
+        let stat = std_file_to_stat(&std_file, &meta)?;
         let handle = self.insert_handle(OpenHostHandle::File(Arc::new(HostFileHandle {
             file: Mutex::new(std_file),
             writable: handle_writable,
@@ -238,7 +323,7 @@ impl HandleFs for HostDirFs {
 
     fn write(&self, handle: FsHandle, target: WriteTarget, data: &[u8]) -> Result<u64, FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         let fh = {
             let guard = self.handles.lock().unwrap();
@@ -271,7 +356,7 @@ impl HandleFs for HostDirFs {
 
     fn set_size(&self, handle: FsHandle, size: u64) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         let fh = {
             let guard = self.handles.lock().unwrap();
@@ -317,10 +402,10 @@ impl HandleFs for HostDirFs {
             OpenHostHandle::File(f) => {
                 let file = f.file.lock().unwrap();
                 let meta = file.metadata().map_err(io_error_to_fs_error)?;
-                Ok(std_metadata_to_stat(&meta))
+                std_file_to_stat(&file, &meta)
             }
             OpenHostHandle::Dir(d) => {
-                let dir = d.lock().unwrap();
+                let dir = d.dir.lock().unwrap();
                 let meta = dir.dir_metadata().map_err(io_error_to_fs_error)?;
                 Ok(cap_metadata_to_stat(&meta))
             }
@@ -359,7 +444,7 @@ impl HandleFs for HostDirFs {
         cursor: Option<&str>,
         max_entries: usize,
     ) -> Result<DirPage, FsError> {
-        let dir_arc = {
+        let dh = {
             let guard = self.handles.lock().unwrap();
             match guard.handles.get(&handle) {
                 Some(OpenHostHandle::Dir(d)) => Arc::clone(d),
@@ -367,38 +452,41 @@ impl HandleFs for HostDirFs {
                 None => return Err(FsError::errno(Errno::Badf)),
             }
         };
-        let dir = dir_arc.lock().unwrap();
-        let read_dir = dir.entries().map_err(io_error_to_fs_error)?;
-        let mut all: Vec<DirEntry> = Vec::new();
-        for item in read_dir {
-            let entry = item.map_err(io_error_to_fs_error)?;
-            let name_os = entry.file_name();
-            let Some(name) = name_os.to_str() else {
-                continue;
-            };
-            let file_type = match entry.file_type() {
-                Ok(ft) => cap_file_type_to_wasi(&ft),
-                Err(_) => FileType::Unknown,
-            };
-            let ino = entry
-                .metadata()
-                .ok()
-                .map(|m| cap_metadata_ino(&m))
-                .unwrap_or_else(|| fallback_ino(name));
-            all.push(DirEntry {
-                name: name.to_string(),
-                file_type,
-                ino,
-            });
-        }
-        all.sort_by(|a, b| a.name.cmp(&b.name));
 
+        let mut cached = dh.cached_entries.lock().unwrap();
+        if cursor.is_none() || cached.is_none() {
+            let dir = dh.dir.lock().unwrap();
+            let read_dir = dir.entries().map_err(io_error_to_fs_error)?;
+            let mut all: Vec<DirEntry> = Vec::new();
+            for item in read_dir {
+                let entry = item.map_err(io_error_to_fs_error)?;
+                let name_os = entry.file_name();
+                let Some(name) = name_os.to_str() else {
+                    continue;
+                };
+                let file_type = match entry.file_type() {
+                    Ok(ft) => cap_file_type_to_wasi(&ft),
+                    Err(_) => FileType::Unknown,
+                };
+                let ino = entry
+                    .metadata()
+                    .ok()
+                    .map(|m| cap_metadata_ino(&m, name))
+                    .unwrap_or_else(|| fallback_ino(name));
+                all.push(DirEntry {
+                    name: name.to_string(),
+                    file_type,
+                    ino,
+                });
+            }
+            all.sort_by(|a, b| a.name.cmp(&b.name));
+            *cached = Some(all);
+        }
+
+        let all = cached.as_ref().unwrap();
         let start = match cursor {
             None => 0,
-            Some(c) => all
-                .iter()
-                .position(|e| e.name.as_str() > c)
-                .unwrap_or(all.len()),
+            Some(c) => all.partition_point(|e| e.name.as_str() <= c),
         };
         let take = max_entries.max(1);
         let end = all.len().min(start + take);
@@ -414,6 +502,7 @@ impl HandleFs for HostDirFs {
     }
 
     fn stat_path(&self, path: &str, follow_symlinks: bool) -> Result<FileStat, FsError> {
+        check_host_path(path)?;
         let meta = if path.is_empty() {
             self.root.dir_metadata().map_err(io_error_to_fs_error)?
         } else if follow_symlinks {
@@ -427,8 +516,9 @@ impl HandleFs for HostDirFs {
     }
 
     fn mkdir(&self, path: &str) -> Result<(), FsError> {
+        check_host_path(path)?;
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         if path.is_empty() {
             return Err(FsError::errno(Errno::Exist));
@@ -437,8 +527,9 @@ impl HandleFs for HostDirFs {
     }
 
     fn unlink(&self, path: &str) -> Result<(), FsError> {
+        check_host_path(path)?;
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         if path.is_empty() {
             return Err(FsError::errno(Errno::IsDir));
@@ -457,8 +548,9 @@ impl HandleFs for HostDirFs {
     }
 
     fn rmdir(&self, path: &str) -> Result<(), FsError> {
+        check_host_path(path)?;
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         if path.is_empty() {
             return Err(FsError::errno(Errno::Busy));
@@ -467,8 +559,10 @@ impl HandleFs for HostDirFs {
     }
 
     fn rename(&self, old_path: &str, new_path: &str) -> Result<(), FsError> {
+        check_host_path(old_path)?;
+        check_host_path(new_path)?;
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         if old_path.is_empty() || new_path.is_empty() {
             return Err(FsError::errno(Errno::Busy));
@@ -487,7 +581,7 @@ impl HandleFs for HostDirFs {
         mtim: TimeSpec,
     ) -> Result<(), FsError> {
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         let mut times = FileTimes::new();
         match atim {
@@ -510,24 +604,54 @@ impl HandleFs for HostDirFs {
         }
 
         if let Some(h) = handle {
-            let fh = {
+            let entry = {
                 let guard = self.handles.lock().unwrap();
                 match guard.handles.get(&h) {
-                    Some(OpenHostHandle::File(f)) => Arc::clone(f),
-                    Some(OpenHostHandle::Dir(_)) => return Err(FsError::errno(Errno::NotSup)),
+                    Some(OpenHostHandle::File(f)) => OpenHostHandle::File(Arc::clone(f)),
+                    Some(OpenHostHandle::Dir(d)) => OpenHostHandle::Dir(Arc::clone(d)),
                     None => return Err(FsError::errno(Errno::Badf)),
                 }
             };
-            let file = fh.file.lock().unwrap();
-            return file.set_times(times).map_err(io_error_to_fs_error);
+            return match entry {
+                OpenHostHandle::File(fh) => {
+                    let file = fh.file.lock().unwrap();
+                    file.set_times(times).map_err(io_error_to_fs_error)
+                }
+                OpenHostHandle::Dir(dh) => {
+                    let dir = dh.dir.lock().unwrap();
+                    Self::set_dir_times_on_dir(&dir, times)
+                }
+            };
         }
 
         let Some(p) = path else {
             return Err(FsError::errno(Errno::Inval));
         };
+        check_host_path(p)?;
         if p.is_empty() {
-            return Err(FsError::errno(Errno::NotSup));
+            return self.set_dir_times_by_path("", times);
         }
+        let sym_meta = self
+            .root
+            .symlink_metadata(p)
+            .map_err(io_error_to_fs_error)?;
+        if sym_meta.is_symlink() {
+            if !follow_symlinks {
+                return Err(FsError::errno(Errno::Loop));
+            }
+            let target_meta = self.root.metadata(p).map_err(io_error_to_fs_error)?;
+            if target_meta.is_dir() {
+                return self.set_dir_times_by_path(p, times);
+            }
+            if !target_meta.is_file() {
+                return Err(FsError::errno(Errno::Nxio));
+            }
+        } else if sym_meta.is_dir() {
+            return self.set_dir_times_by_path(p, times);
+        } else if !sym_meta.is_file() {
+            return Err(FsError::errno(Errno::Nxio));
+        }
+
         let mut opts = OpenOptions::new();
         opts.write(true);
         #[cfg(unix)]
@@ -551,6 +675,7 @@ impl HandleFs for HostDirFs {
     }
 
     fn readlink(&self, path: &str) -> Result<String, FsError> {
+        check_host_path(path)?;
         if path.is_empty() {
             return Err(FsError::errno(Errno::Inval));
         }
@@ -565,8 +690,10 @@ impl HandleFs for HostDirFs {
     }
 
     fn symlink(&self, target: &str, link_path: &str) -> Result<(), FsError> {
+        check_host_path(link_path)?;
+        check_host_path(target)?;
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         if target.starts_with('/') {
             return Err(FsError::errno(Errno::Perm));
@@ -574,22 +701,88 @@ impl HandleFs for HostDirFs {
         if link_path.is_empty() {
             return Err(FsError::errno(Errno::Exist));
         }
-        self.root
-            .symlink_contents(target, link_path)
-            .map_err(io_error_to_fs_error)
+        #[cfg(not(windows))]
+        {
+            self.root
+                .symlink_contents(target, link_path)
+                .map_err(io_error_to_fs_error)
+        }
+        #[cfg(windows)]
+        {
+            let is_dir_target = join_relative_within_root(link_path, target)
+                .ok()
+                .and_then(|resolved| self.root.metadata(&resolved).ok())
+                .is_some_and(|m| m.is_dir());
+            if is_dir_target {
+                self.root
+                    .symlink_dir(target, link_path)
+                    .map_err(io_error_to_fs_error)
+            } else {
+                self.root
+                    .symlink_file(target, link_path)
+                    .map_err(io_error_to_fs_error)
+            }
+        }
     }
 
-    fn link(&self, old_path: &str, new_path: &str, _follow_symlinks: bool) -> Result<(), FsError> {
+    fn link(&self, old_path: &str, new_path: &str, follow_symlinks: bool) -> Result<(), FsError> {
+        check_host_path(old_path)?;
+        check_host_path(new_path)?;
         if !self.writable {
-            return Err(FsError::errno(Errno::Rofs));
+            return Err(FsError::errno(Errno::Perm));
         }
         if old_path.is_empty() || new_path.is_empty() {
             return Err(FsError::errno(Errno::Perm));
         }
+        let source = if follow_symlinks {
+            self.resolve_symlink_within_root(old_path)?
+        } else {
+            old_path.to_string()
+        };
         self.root
-            .hard_link(old_path, &self.root, new_path)
+            .hard_link(&source, &self.root, new_path)
             .map_err(io_error_to_fs_error)
     }
+}
+
+fn check_host_path(path: &str) -> Result<(), FsError> {
+    #[cfg(windows)]
+    if path.contains(':') {
+        return Err(FsError::errno(Errno::Inval));
+    }
+    let _ = path;
+    Ok(())
+}
+
+fn join_relative_within_root(base_path: &str, target: &str) -> Result<String, FsError> {
+    let mut parts: Vec<&str> = base_path.split('/').filter(|s| !s.is_empty()).collect();
+    parts.pop();
+    for seg in target.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if parts.pop().is_none() {
+                return Err(FsError::errno(Errno::Perm));
+            }
+            continue;
+        }
+        parts.push(seg);
+    }
+    Ok(parts.join("/"))
+}
+
+#[cfg(windows)]
+fn set_windows_dir_times(root: &Dir, path: &str, times: FileTimes) -> Result<(), FsError> {
+    let mut opts = OpenOptions::new();
+    opts.access_mode(WIN_FILE_WRITE_ATTRIBUTES);
+    opts.custom_flags(WIN_FILE_FLAG_BACKUP_SEMANTICS);
+    let target = if path.is_empty() { "." } else { path };
+    let cap_file = root
+        .open_with(target, &opts)
+        .map_err(io_error_to_fs_error)?;
+    let std_file = cap_file.into_std();
+    std_file.set_times(times).map_err(io_error_to_fs_error)
 }
 
 fn io_error_to_fs_error(err: std::io::Error) -> FsError {
@@ -620,6 +813,17 @@ fn io_error_to_fs_error(err: std::io::Error) -> FsError {
         }
     }
     FsError::errno(Errno::from_io_error(&err))
+}
+
+fn std_file_to_stat(file: &StdFile, meta: &std::fs::Metadata) -> Result<FileStat, FsError> {
+    #[cfg(windows)]
+    {
+        if let Ok(cap_meta) = Metadata::from_file(file) {
+            return Ok(cap_metadata_to_stat(&cap_meta));
+        }
+    }
+    let _ = file;
+    Ok(std_metadata_to_stat(meta))
 }
 
 fn std_metadata_to_stat(meta: &std::fs::Metadata) -> FileStat {
@@ -689,7 +893,23 @@ fn cap_metadata_to_stat(meta: &Metadata) -> FileStat {
             ctim_ns,
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let dev = u64::from(_WindowsByHandle::volume_serial_number(meta).unwrap_or(1));
+        let ino = _WindowsByHandle::file_index(meta).unwrap_or(1);
+        let nlink = u64::from(_WindowsByHandle::number_of_links(meta).unwrap_or(1));
+        FileStat {
+            dev,
+            ino,
+            file_type,
+            nlink,
+            size: meta.len(),
+            atim_ns,
+            mtim_ns,
+            ctim_ns,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         FileStat {
             dev: 1,
@@ -704,16 +924,21 @@ fn cap_metadata_to_stat(meta: &Metadata) -> FileStat {
     }
 }
 
-fn cap_metadata_ino(meta: &Metadata) -> u64 {
+fn cap_metadata_ino(meta: &Metadata, fallback_name: &str) -> u64 {
     #[cfg(unix)]
     {
+        let _ = fallback_name;
         use cap_std::fs::MetadataExt;
         meta.ino()
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        _WindowsByHandle::file_index(meta).unwrap_or_else(|| fallback_ino(fallback_name))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = meta;
-        1
+        fallback_ino(fallback_name)
     }
 }
 

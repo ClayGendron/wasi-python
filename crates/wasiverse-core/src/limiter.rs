@@ -1,13 +1,23 @@
 #![forbid(unsafe_code)]
-//! Memory and table resource limiter tracking peak usage without overriding caught OOM exits.
+//! Memory and table resource limiter tracking cumulative memory and table usage without
+//! overriding caught OOM exits.
 
 use wasmtime::ResourceLimiter;
 
-/// Per-store resource limiter enforcing linear memory and table element bounds.
+/// Conservative byte size charged per WebAssembly table element (`funcref`/`externref` slot).
+const TABLE_ELEMENT_BYTES: usize = 8;
+/// Maximum simultaneous memories allowed in a single sandboxed store.
+const MAX_MEMORIES_PER_STORE: usize = 16;
+/// Maximum simultaneous tables allowed in a single sandboxed store.
+const MAX_TABLES_PER_STORE: usize = 64;
+
+/// Per-store resource limiter enforcing cumulative linear memory and table element bounds.
 #[derive(Debug, Clone)]
 pub struct WasiverseLimiter {
     max_memory_bytes: Option<usize>,
     max_table_elements: usize,
+    current_memory_bytes: usize,
+    current_table_bytes: usize,
     peak_memory_bytes: usize,
     memory_limit_hit: bool,
 }
@@ -17,6 +27,8 @@ impl WasiverseLimiter {
         Self {
             max_memory_bytes,
             max_table_elements,
+            current_memory_bytes: 0,
+            current_table_bytes: 0,
             peak_memory_bytes: 0,
             memory_limit_hit: false,
         }
@@ -26,7 +38,7 @@ impl WasiverseLimiter {
         self.peak_memory_bytes
     }
 
-    /// Whether any `memory.grow` request was denied during this store's execution.
+    /// Whether any `memory.grow` or table growth request was denied due to `max_memory_bytes`.
     /// Callers must only treat this as `MemoryLimitExceeded` when the guest actually trapped or
     /// failed instantiation, never when the guest handled `memory.grow == -1` and exited normally.
     pub fn memory_limit_hit(&self) -> bool {
@@ -57,22 +69,31 @@ impl ResourceLimiter for WasiverseLimiter {
             self.memory_limit_hit = true;
             return Ok(false);
         }
+        let delta = desired.saturating_sub(current);
+        let Some(next_mem) = self.current_memory_bytes.checked_add(delta) else {
+            self.memory_limit_hit = true;
+            return Ok(false);
+        };
+        let Some(next_total) = next_mem.checked_add(self.current_table_bytes) else {
+            self.memory_limit_hit = true;
+            return Ok(false);
+        };
         if let Some(limit) = self.max_memory_bytes
-            && desired > limit
+            && next_total > limit
         {
             self.memory_limit_hit = true;
             return Ok(false);
         }
-        let observed = current.max(desired);
-        if observed > self.peak_memory_bytes {
-            self.peak_memory_bytes = observed;
+        self.current_memory_bytes = next_mem;
+        if next_total > self.peak_memory_bytes {
+            self.peak_memory_bytes = next_total;
         }
         Ok(true)
     }
 
     fn table_growing(
         &mut self,
-        _current: usize,
+        current: usize,
         desired: usize,
         maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
@@ -81,6 +102,40 @@ impl ResourceLimiter for WasiverseLimiter {
         {
             return Ok(false);
         }
-        Ok(desired <= self.max_table_elements)
+        if desired > self.max_table_elements {
+            return Ok(false);
+        }
+        let delta_elems = desired.saturating_sub(current);
+        let Some(delta_bytes) = delta_elems.checked_mul(TABLE_ELEMENT_BYTES) else {
+            self.memory_limit_hit = true;
+            return Ok(false);
+        };
+        let Some(next_table) = self.current_table_bytes.checked_add(delta_bytes) else {
+            self.memory_limit_hit = true;
+            return Ok(false);
+        };
+        let Some(next_total) = self.current_memory_bytes.checked_add(next_table) else {
+            self.memory_limit_hit = true;
+            return Ok(false);
+        };
+        if let Some(limit) = self.max_memory_bytes
+            && next_total > limit
+        {
+            self.memory_limit_hit = true;
+            return Ok(false);
+        }
+        self.current_table_bytes = next_table;
+        if next_total > self.peak_memory_bytes {
+            self.peak_memory_bytes = next_total;
+        }
+        Ok(true)
+    }
+
+    fn memories(&self) -> usize {
+        MAX_MEMORIES_PER_STORE
+    }
+
+    fn tables(&self) -> usize {
+        MAX_TABLES_PER_STORE
     }
 }

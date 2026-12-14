@@ -8,14 +8,41 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf};
-use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_READ, GetFileInformationByHandle,
-    OPEN_EXISTING,
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_SUCCESS, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
 };
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::{
+    ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, CreateWellKnownSid,
+    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, GetTokenInformation,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
+    TokenOwner, TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
+    GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, OpenProcessToken,
+};
+
+const ACCESS_ALLOWED_ACE_TYPE_U8: u8 = 0;
+const WIN_INHERIT_ONLY_ACE: u8 = 0x08;
+const WIN_GENERIC_WRITE: u32 = 0x4000_0000;
+const WIN_GENERIC_ALL: u32 = 0x1000_0000;
+const WIN_UNTRUSTED_WRITE_MASK: u32 = FILE_WRITE_DATA
+    | FILE_APPEND_DATA
+    | FILE_WRITE_EA
+    | FILE_WRITE_ATTRIBUTES
+    | DELETE
+    | FILE_DELETE_CHILD
+    | WRITE_DAC
+    | WRITE_OWNER
+    | WIN_GENERIC_WRITE
+    | WIN_GENERIC_ALL;
 
 #[allow(unsafe_code)]
 pub fn current_pid() -> u32 {
@@ -51,6 +78,203 @@ fn wide_null(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
+struct OwnedWinHandle(HANDLE);
+
+impl Drop for OwnedWinHandle {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            // SAFETY: `self.0` is an exclusively owned valid Win32 handle.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+struct OwnedLocalMem(HLOCAL);
+
+impl Drop for OwnedLocalMem {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was allocated by `GetSecurityInfo` on the local heap.
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+fn query_token_info(class: i32) -> io::Result<Vec<u8>> {
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: `GetCurrentProcess()` returns a pseudo-handle; `token` receives an owned handle.
+    let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token_guard = OwnedWinHandle(token);
+    let mut needed: u32 = 0;
+    // SAFETY: Querying required buffer size with null output pointer.
+    unsafe {
+        GetTokenInformation(token_guard.0, class, std::ptr::null_mut(), 0, &mut needed);
+    }
+    if needed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buf = vec![0u8; needed as usize];
+    // SAFETY: `buf` has `needed` writable bytes for `GetTokenInformation`.
+    let ok2 = unsafe {
+        GetTokenInformation(
+            token_guard.0,
+            class,
+            buf.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    };
+    if ok2 == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(buf)
+}
+
+#[allow(unsafe_code)]
+fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Vec<u8>> {
+    let mut size: u32 = 128;
+    let mut buf = vec![0u8; size as usize];
+    // SAFETY: `buf` holds `size` writable bytes for `CreateWellKnownSid`.
+    let ok = unsafe {
+        CreateWellKnownSid(
+            kind,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    buf.truncate(size as usize);
+    Ok(buf)
+}
+
+#[allow(unsafe_code)]
+fn sid_matches_any(candidate: PSID, allowed: &[PSID]) -> bool {
+    if candidate.is_null() {
+        return false;
+    }
+    allowed.iter().any(|&sid| {
+        !sid.is_null()
+            // SAFETY: Both `candidate` and `sid` are valid SID pointers backed by live buffers.
+            && unsafe { EqualSid(candidate, sid) } != 0
+    })
+}
+
+/// Verify an already-opened Win32 handle's owner SID and DACL so no untrusted principal owns
+/// or holds write/modify/ACL-change permissions on a cached module or its parent directory.
+#[allow(unsafe_code)]
+fn verify_handle_security(handle: HANDLE, allow_system_cache: bool) -> io::Result<()> {
+    let user_buf = query_token_info(TokenUser)?;
+    let owner_buf = query_token_info(TokenOwner)?;
+    if user_buf.len() < std::mem::size_of::<TOKEN_USER>()
+        || owner_buf.len() < std::mem::size_of::<TOKEN_OWNER>()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "short process token security buffer",
+        ));
+    }
+    // SAFETY: Buffers were populated by `GetTokenInformation` for `TokenUser` / `TokenOwner`.
+    let user_sid: PSID = unsafe { (*(user_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
+    let token_owner_sid: PSID = unsafe { (*(owner_buf.as_ptr().cast::<TOKEN_OWNER>())).Owner };
+    let mut system_sid_buf = well_known_sid(WinLocalSystemSid)?;
+    let mut admins_sid_buf = well_known_sid(WinBuiltinAdministratorsSid)?;
+    let system_sid: PSID = system_sid_buf.as_mut_ptr().cast();
+    let admins_sid: PSID = admins_sid_buf.as_mut_ptr().cast();
+
+    let mut owner_sid: PSID = std::ptr::null_mut();
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `handle` is an open file/directory handle with `READ_CONTROL`; `sd` is freed by `OwnedLocalMem`.
+    let status = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner_sid,
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    let _sd_guard = OwnedLocalMem(sd);
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+
+    let mut allowed_owners = vec![user_sid, token_owner_sid];
+    if allow_system_cache {
+        allowed_owners.push(system_sid);
+        allowed_owners.push(admins_sid);
+    }
+    if !sid_matches_any(owner_sid, &allowed_owners) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "cache entry owner is not the current user or trusted system administrator",
+        ));
+    }
+
+    if dacl.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "cache entry has a NULL DACL granting unrestricted access",
+        ));
+    }
+
+    let mut acl_info = std::mem::MaybeUninit::<ACL_SIZE_INFORMATION>::zeroed();
+    // SAFETY: `dacl` is a valid non-null ACL inside `sd`; `acl_info` has the exact required size.
+    let ok = unsafe {
+        GetAclInformation(
+            dacl,
+            acl_info.as_mut_ptr().cast(),
+            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `GetAclInformation` succeeded and initialized `acl_info`.
+    let acl_info = unsafe { acl_info.assume_init() };
+    let trusted_writers = [user_sid, token_owner_sid, system_sid, admins_sid];
+
+    for idx in 0..acl_info.AceCount {
+        let mut ace_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `idx < acl_info.AceCount` within valid `dacl`.
+        if unsafe { GetAce(dacl, idx, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: Every ACE starts with `ACE_HEADER`; `ACCESS_ALLOWED_ACE` layout matches when `AceType == 0`.
+        let ace = unsafe { &*(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
+        if ace.Header.AceType == ACCESS_ALLOWED_ACE_TYPE_U8
+            && (ace.Header.AceFlags & WIN_INHERIT_ONLY_ACE) == 0
+            && (ace.Mask & WIN_UNTRUSTED_WRITE_MASK) != 0
+        {
+            let ace_sid: PSID = std::ptr::addr_of!(ace.SidStart) as PSID;
+            if !sid_matches_any(ace_sid, &trusted_writers) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "cache entry DACL grants write permission to an untrusted principal",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[allow(unsafe_code)]
 fn query_handle_info(handle: HANDLE) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
@@ -79,7 +303,7 @@ pub fn path_identity(path: &Path) -> io::Result<FileIdentity> {
         CreateFileW(
             wide.as_ptr(),
             0,
-            FILE_SHARE_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             std::ptr::null(),
             OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -178,9 +402,10 @@ fn check_no_reparse_ancestors(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[allow(unsafe_code)]
 pub fn verify_existing_cache_dir(
     cache_dir: &Path,
-    _allow_system_cache: bool,
+    allow_system_cache: bool,
 ) -> io::Result<PathBuf> {
     let abs = if cache_dir.is_absolute() {
         cache_dir.to_path_buf()
@@ -188,13 +413,35 @@ pub fn verify_existing_cache_dir(
         std::env::current_dir()?.join(cache_dir)
     };
     let walked = walk_host_path(&abs, true, false)?;
-    let meta = std::fs::symlink_metadata(&walked.existing_path)?;
-    if is_reparse_point(&meta) || !meta.is_dir() {
+    let wide = wide_null(&walked.existing_path);
+    // SAFETY: `wide` is NUL-terminated UTF-16; returned handle is validated and wrapped in `OwnedHandle`.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a newly opened valid directory handle.
+    let owned = unsafe { OwnedHandle::from_raw_handle(raw as _) };
+    let handle = owned.as_raw_handle() as HANDLE;
+    let info = query_handle_info(handle)?;
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+    {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "cache directory must be a real directory, not a reparse point",
         ));
     }
+    verify_handle_security(handle, allow_system_cache)?;
     std::fs::canonicalize(&walked.existing_path)
 }
 
@@ -215,12 +462,16 @@ pub fn verify_or_create_cache_dir(
 }
 
 #[allow(unsafe_code)]
-fn open_verified_file_path(full: &Path, for_execute: bool) -> io::Result<File> {
+fn open_verified_file_path(
+    full: &Path,
+    for_execute: bool,
+    allow_system_cache: bool,
+) -> io::Result<File> {
     let wide = wide_null(full);
     let access = if for_execute {
-        FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
+        FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | READ_CONTROL
     } else {
-        FILE_GENERIC_READ
+        FILE_GENERIC_READ | READ_CONTROL
     };
     // SAFETY: `wide` is NUL-terminated UTF-16; returned handle is validated before wrapping.
     let raw = unsafe {
@@ -239,7 +490,8 @@ fn open_verified_file_path(full: &Path, for_execute: bool) -> io::Result<File> {
     }
     // SAFETY: `raw` is a newly opened valid handle owned by us.
     let file = unsafe { File::from_raw_handle(raw as _) };
-    let info = query_handle_info(file.as_raw_handle() as HANDLE)?;
+    let handle = file.as_raw_handle() as HANDLE;
+    let info = query_handle_info(handle)?;
     if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -258,6 +510,7 @@ fn open_verified_file_path(full: &Path, for_execute: bool) -> io::Result<File> {
             "file entry must have exactly one link",
         ));
     }
+    verify_handle_security(handle, allow_system_cache)?;
     Ok(file)
 }
 
@@ -273,7 +526,7 @@ pub fn open_verified_cache_file(
         ));
     }
     let dir = verify_existing_cache_dir(cache_dir, allow_system_cache)?;
-    open_verified_file_path(&dir.join(file_name), true)
+    open_verified_file_path(&dir.join(file_name), true, allow_system_cache)
 }
 
 pub fn open_verified_private_file(path: &Path) -> io::Result<File> {
@@ -281,7 +534,7 @@ pub fn open_verified_private_file(path: &Path) -> io::Result<File> {
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file path has no parent"))?;
     let _ = walk_host_path(parent, true, false)?;
-    open_verified_file_path(path, false)
+    open_verified_file_path(path, false, false)
 }
 
 pub fn write_atomic_cache_file(

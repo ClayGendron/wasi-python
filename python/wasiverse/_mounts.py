@@ -380,7 +380,7 @@ class _PathMountAdapter:
         access: str = req["access"]
         want_write = access in ("wo", "rw") or create or trunc
         if want_write and not self.writable:
-            return _err_reply(seq, Errno.EROFS)
+            return _err_reply(seq, Errno.EPERM)
         ok, res = self._call_sync("stat", path, self.provider.stat, path)
         st, err = self._parse_stat_result(path, ok, res)
         if err == Errno.ENOENT and create and not want_dir:
@@ -452,7 +452,7 @@ class _PathMountAdapter:
         access: str = req["access"]
         want_write = access in ("wo", "rw") or create or trunc
         if want_write and not self.writable:
-            return _err_reply(seq, Errno.EROFS)
+            return _err_reply(seq, Errno.EPERM)
         ok, res = await self._call_async("stat", path, self.provider.stat, path)
         st, err = self._parse_stat_result(path, ok, res)
         if err == Errno.ENOENT and create and not want_dir:
@@ -532,7 +532,7 @@ class _PathMountAdapter:
         if st is None:
             return _err_reply(seq, Errno.EINVAL)
         if not st.writable or not self.writable:
-            return _err_reply(seq, Errno.EROFS)
+            return _err_reply(seq, Errno.EPERM)
         data = bytes(req["data"])
         pos = len(st.buf) if req["append"] or st.append else int(req["offset"])
         if pos < 0:
@@ -554,7 +554,7 @@ class _PathMountAdapter:
         if st is None:
             return _err_reply(seq, Errno.EINVAL)
         if not st.writable or not self.writable:
-            return _err_reply(seq, Errno.EROFS)
+            return _err_reply(seq, Errno.EPERM)
         size = int(req["size"])
         if size < 0:
             return _err_reply(seq, Errno.EINVAL)
@@ -709,7 +709,7 @@ class _PathMountAdapter:
 
     def _path_write_sync(self, seq: int, op: str, req: dict[str, Any]) -> dict[str, Any]:
         if not self.writable:
-            return _err_reply(seq, Errno.EROFS)
+            return _err_reply(seq, Errno.EPERM)
         if op == "rename":
             src = _normalize_mount_path(req["old_path"])
             dst = _normalize_mount_path(req["new_path"])
@@ -728,7 +728,7 @@ class _PathMountAdapter:
 
     async def _path_write_async(self, seq: int, op: str, req: dict[str, Any]) -> dict[str, Any]:
         if not self.writable:
-            return _err_reply(seq, Errno.EROFS)
+            return _err_reply(seq, Errno.EPERM)
         if op == "rename":
             src = _normalize_mount_path(req["old_path"])
             dst = _normalize_mount_path(req["new_path"])

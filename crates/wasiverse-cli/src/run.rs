@@ -7,7 +7,7 @@ use crate::args::{
 use serde_json::json;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::artifacts::{ArtifactStore, VerifiedFile};
 use wasiverse_core::config::{
@@ -16,10 +16,14 @@ use wasiverse_core::config::{
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_core::platform::default_artifacts_dir;
 use wasiverse_core::process::process;
-use wasiverse_core::step::{HostReply, HostRequest, RunOutput};
+use wasiverse_core::step::{CancelHandle, HostReply, HostRequest, RunOutput, Step, sleep_bounded};
 use wasiverse_manifest::{ExecModel, ProgramEntry};
 use wasiverse_wasi_p1::determinism::{ClockMode, DeterminismConfig, RandomMode};
-use wasiverse_wasi_p1::{MemFs, MountBackend, MountSpec, ZipFs};
+use wasiverse_wasi_p1::{
+    DEFAULT_MAX_STAGED_BYTES, MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs,
+};
+
+const DEFAULT_MAX_STDIN_BYTES: usize = 64 * 1024 * 1024;
 
 struct RunOpts {
     program: Option<String>,
@@ -33,6 +37,7 @@ struct RunOpts {
     deadline: Option<Duration>,
     fuel_limit: Option<u64>,
     output_bytes: Option<usize>,
+    max_stdin_bytes: usize,
     max_file_calls: Option<u64>,
     max_open_files: Option<usize>,
     grants: Vec<HostGrant>,
@@ -57,6 +62,7 @@ fn default_run_opts() -> RunOpts {
         deadline: d.deadline_s.map(Duration::from_secs_f64),
         fuel_limit: d.fuel_limit,
         output_bytes: d.output_bytes,
+        max_stdin_bytes: DEFAULT_MAX_STDIN_BYTES,
         max_file_calls: d.max_file_calls,
         max_open_files: d.max_open_files,
         grants: Vec::new(),
@@ -149,6 +155,12 @@ fn apply_limit_flag(
                 .map_err(|_| "--output-bytes must be a non-negative integer")?;
             opts.output_bytes = Some(n);
         }
+        "--max-stdin-bytes" => {
+            let n: usize = next_val(args, idx, "--max-stdin-bytes")?
+                .parse()
+                .map_err(|_| "--max-stdin-bytes must be a non-negative integer")?;
+            opts.max_stdin_bytes = n;
+        }
         "--max-file-calls" => {
             let n: u64 = next_val(args, idx, "--max-file-calls")?
                 .parse()
@@ -230,7 +242,7 @@ pub fn cmd_run(args: &[String]) -> u8 {
     };
     if opts.help {
         eprintln!(
-            "Usage: wasiverse run (--program <name> | --wasm <path>) [--dir <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--memory-mib <N>] [--deadline-s <F>] [--fuel <N>] [--output-bytes <N>] [--max-file-calls <N>] [--max-open-files <N>] [--grant <host:guest>] [--grant-rw <host:guest>] [--seed <hex64>] [--virtual-clock] [--json] [-- <guest-args...>]"
+            "Usage: wasiverse run (--program <name> | --wasm <path>) [--dir <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--memory-mib <N>] [--deadline-s <F>] [--fuel <N>] [--output-bytes <N>] [--max-stdin-bytes <N>] [--max-file-calls <N>] [--max-open-files <N>] [--grant <host:guest>] [--grant-rw <host:guest>] [--seed <hex64>] [--virtual-clock] [--json] [-- <guest-args...>]"
         );
         return 0;
     }
@@ -262,7 +274,29 @@ pub fn cmd_run(args: &[String]) -> u8 {
     }
 }
 
-fn build_run_config(opts: &RunOpts, argv0: String, entrypoint: Entrypoint) -> RunConfig {
+fn read_bounded_stdin(max_bytes: usize) -> Result<Vec<u8>, String> {
+    if std::io::stdin().is_terminal() {
+        return Ok(Vec::new());
+    }
+    let mut buf = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    std::io::stdin()
+        .take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed reading stdin: {e}"))?;
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "stdin exceeds --max-stdin-bytes limit ({max_bytes} bytes)"
+        ));
+    }
+    Ok(buf)
+}
+
+fn build_run_config(
+    opts: &RunOpts,
+    argv0: String,
+    entrypoint: Entrypoint,
+) -> Result<RunConfig, String> {
     let mut cfg = RunConfig {
         entrypoint,
         args: std::iter::once(argv0)
@@ -297,15 +331,16 @@ fn build_run_config(opts: &RunOpts, argv0: String, entrypoint: Entrypoint) -> Ru
         det.normalize_filestat = true;
         cfg.determinism = det;
     }
-    if !std::io::stdin().is_terminal() {
-        let mut buf = Vec::new();
-        let _ = std::io::stdin().read_to_end(&mut buf);
-        cfg.stdin = buf;
-    }
-    cfg
+    cfg.stdin = read_bounded_stdin(opts.max_stdin_bytes)?;
+    Ok(cfg)
 }
 
-fn default_host_reply(seq: u64, req: HostRequest) -> HostReply {
+fn cli_host_reply(
+    seq: u64,
+    req: HostRequest,
+    deadline_at: Option<Instant>,
+    cancel: &CancelHandle,
+) -> HostReply {
     match req {
         HostRequest::OutputFlush { .. } => HostReply::OutputFlushed {
             seq,
@@ -317,7 +352,10 @@ fn default_host_reply(seq: u64, req: HostRequest) -> HostReply {
                 response: None,
             }
         }
-        HostRequest::Sleep { .. } => HostReply::Slept { seq },
+        HostRequest::Sleep { duration_ns } => {
+            sleep_bounded(duration_ns, deadline_at, cancel);
+            HostReply::Slept { seq }
+        }
         HostRequest::ClockTimeGet { .. } => HostReply::ClockTime {
             seq,
             result: Err(wasiverse_wasi_p1::Errno::NoSys),
@@ -332,6 +370,26 @@ fn default_host_reply(seq: u64, req: HostRequest) -> HostReply {
                 wasiverse_wasi_p1::Errno::NoSys,
             )),
         },
+    }
+}
+
+fn run_with_real_sleep(
+    engine: &SandboxEngine,
+    pre: wasiverse_core::wasmtime::InstancePre<wasiverse_core::step::StoreState>,
+    cfg: RunConfig,
+) -> Result<RunOutput, wasiverse_core::error::CoreError> {
+    let deadline_at = cfg.deadline.and_then(|d| Instant::now().checked_add(d));
+    let mut machine = engine.start_step_machine(pre, cfg)?;
+    let cancel = machine.cancel_handle();
+    let mut reply: Option<HostReply> = None;
+    loop {
+        match machine.step(reply.take())? {
+            Step::NeedsHost { seq, request, .. } => {
+                reply = Some(cli_host_reply(seq, request, deadline_at, &cancel));
+            }
+            Step::Yielded { .. } => {}
+            Step::Done(out) => return Ok(out),
+        }
     }
 }
 
@@ -363,9 +421,16 @@ fn run_arbitrary_wasm(engine: &SandboxEngine, opts: &RunOpts, wasm_path: &Path) 
             return 1;
         }
     };
-    let mut cfg = build_run_config(opts, wasm_path.display().to_string(), Entrypoint::Command);
+    let mut cfg = match build_run_config(opts, wasm_path.display().to_string(), Entrypoint::Command)
+    {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
     cfg.mounts.extend(grant_mounts);
-    match engine.run_sync(pre, cfg, default_host_reply) {
+    match run_with_real_sleep(engine, pre, cfg) {
         Ok(out) => emit_run_output(opts, &wasm_path.display().to_string(), out),
         Err(e) => {
             eprintln!("error: {e}");
@@ -444,13 +509,19 @@ fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &st
     } else {
         program_name.to_string()
     };
-    let mut cfg = build_run_config(opts, argv0, ep);
+    let mut cfg = match build_run_config(opts, argv0, ep) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
     if let Err(e) = attach_program_stdlib(&entry, &verified, &opts.grants, &mut cfg) {
         eprintln!("error: mounting stdlib for '{}': {e}", entry.name);
         return 1;
     }
     cfg.mounts.extend(grant_mounts);
-    match engine.run_sync(pre, cfg, default_host_reply) {
+    match run_with_real_sleep(engine, pre, cfg) {
         Ok(out) => emit_run_output(opts, &entry.name, out),
         Err(e) => {
             eprintln!("error: {e}");
@@ -505,24 +576,26 @@ fn attach_program_stdlib(
                 "/tmp"
             } else {
                 let ro_home = MemFs::new(false, 0);
-                cfg.mounts.push(MountSpec {
-                    guest_path: "/tmp/.home-wasiverse".to_string(),
-                    writable: false,
-                    backend: MountBackend::Inline(ro_home.into_arc()),
-                });
+                cfg.mounts.push(MountSpec::builtin(
+                    "/tmp/.home-wasiverse".to_string(),
+                    MountBackend::Inline(ro_home.into_arc()),
+                ));
                 "/tmp/.home-wasiverse"
             };
-            cfg.mounts.push(MountSpec {
-                guest_path: "/usr/local/lib".to_string(),
-                writable: false,
-                backend: MountBackend::Inline(lib_fs.into_arc()),
-            });
-            if let Ok(mpl_fs) = ZipFs::from_inner_member(&stdlib.path, "matplotlib/mpl-data.zip") {
-                cfg.mounts.push(MountSpec {
-                    guest_path: format!("/usr/local/lib/{zip_name}/matplotlib/mpl-data"),
-                    writable: false,
-                    backend: MountBackend::Inline(mpl_fs.into_arc()),
-                });
+            cfg.mounts.push(MountSpec::builtin(
+                "/usr/local/lib".to_string(),
+                MountBackend::Inline(lib_fs.into_arc()),
+            ));
+            let shared_budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
+            if let Ok(mpl_fs) = ZipFs::from_inner_member_with_budget(
+                &stdlib.path,
+                "matplotlib/mpl-data.zip",
+                shared_budget,
+            ) {
+                cfg.mounts.push(MountSpec::builtin(
+                    format!("/usr/local/lib/{zip_name}/matplotlib/mpl-data"),
+                    MountBackend::Inline(mpl_fs.into_arc()),
+                ));
             }
             cfg.env
                 .entry("HOME".to_string())
@@ -533,23 +606,23 @@ fn attach_program_stdlib(
             cfg.env.entry("PYTHONTZPATH".to_string()).or_default();
         }
         "perl" => {
+            let shared_budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
             if !grant_overlaps_mount(grants, "/usr/local") {
                 let zip_bytes = std::fs::read(&stdlib.path).map_err(|e| e.to_string())?;
-                let perl_fs = ZipFs::from_bytes(zip_bytes).map_err(|e| e.message)?;
-                cfg.mounts.push(MountSpec {
-                    guest_path: "/usr/local".to_string(),
-                    writable: false,
-                    backend: MountBackend::Inline(perl_fs.into_arc()),
-                });
+                let perl_fs = ZipFs::from_bytes_with_budget(zip_bytes, shared_budget)
+                    .map_err(|e| e.message)?;
+                cfg.mounts.push(MountSpec::builtin(
+                    "/usr/local".to_string(),
+                    MountBackend::Inline(perl_fs.into_arc()),
+                ));
             }
             if !grant_overlaps_mount(grants, "/dev") {
                 let dev_fs = MemFs::new(false, 1024);
                 dev_fs.add_file_bytes("null", Vec::new());
-                cfg.mounts.push(MountSpec {
-                    guest_path: "/dev".to_string(),
-                    writable: false,
-                    backend: MountBackend::Inline(dev_fs.into_arc()),
-                });
+                cfg.mounts.push(MountSpec::builtin(
+                    "/dev".to_string(),
+                    MountBackend::Inline(dev_fs.into_arc()),
+                ));
             }
         }
         _ => {}

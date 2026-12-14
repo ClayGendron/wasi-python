@@ -9,18 +9,22 @@ description = "Pure-Rust 46-function WASI preview1 layer with handle-based virtu
 
 [features]
 default = []
-os-fs = ["dep:cap-std", "dep:libc"]
+os-fs = ["dep:cap-std", "dep:cap-primitives", "dep:libc"]
 
 [dependencies]
 wasmtime = { version = "51.0", default-features = false, features = ["std", "runtime", "async"] }
 thiserror = { workspace = true }
 serde = { workspace = true }
 chacha20 = { workspace = true }
+getrandom = { workspace = true }
 zip = { workspace = true }
 cap-std = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+cap-primitives = { workspace = true, optional = true }
 
 [dev-dependencies]
 wasmtime = { workspace = true }

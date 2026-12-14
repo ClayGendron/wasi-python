@@ -77,6 +77,10 @@ pub trait DoorHostAccess: Send {
     ) -> Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>> {
         Box::pin(async { None })
     }
+    /// Check whether cancellation or deadline fired while the host handled a door request.
+    fn check_interrupted(&self) -> wasmtime::Result<()> {
+        Ok(())
+    }
 }
 
 /// Register both `wasiverse_host::call` and legacy `host::call` on `linker`.
@@ -154,7 +158,9 @@ async fn handle_door_inner<T: DoorHostAccess>(
             caller.data().record_fuel_remaining(rem);
         }
         let fut = caller.data().yield_door_oversize(len as usize);
-        let Some(resp) = fut.await else {
+        let resp_opt = fut.await;
+        caller.data().check_interrupted()?;
+        let Some(resp) = resp_opt else {
             return Ok(DOOR_HOST_FAULT);
         };
         resp
@@ -164,7 +170,9 @@ async fn handle_door_inner<T: DoorHostAccess>(
             caller.data().record_fuel_remaining(rem);
         }
         let fut = caller.data().yield_door(frame);
-        let Some(resp) = fut.await else {
+        let resp_opt = fut.await;
+        caller.data().check_interrupted()?;
+        let Some(resp) = resp_opt else {
             return Ok(DOOR_HOST_FAULT);
         };
         resp

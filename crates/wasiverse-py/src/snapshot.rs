@@ -40,10 +40,11 @@ impl NativeSnapshot {
     }
 
     #[staticmethod]
-    pub fn load(py: Python<'_>, path: &str) -> PyResult<Self> {
+    #[pyo3(signature = (path, max_bytes=None))]
+    pub fn load(py: Python<'_>, path: &str, max_bytes: Option<usize>) -> PyResult<Self> {
         let target = PathBuf::from(path);
         let snap = py
-            .allow_threads(move || Snapshot::load(&target))
+            .allow_threads(move || Snapshot::load_with_max_bytes(&target, max_bytes))
             .map_err(core_err_to_py)?;
         Ok(Self { inner: snap })
     }

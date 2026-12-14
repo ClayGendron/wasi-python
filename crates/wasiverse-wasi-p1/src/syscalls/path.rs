@@ -787,7 +787,7 @@ async fn handle_path_rename<T: WasiHostAccess>(
     if old_res.rel.is_empty() || new_res.rel.is_empty() {
         return Ok(Errno::Busy.as_i32());
     }
-    if let Err(e) = validate_rename_source(caller, &old_ctx, &old_res, &new_res).await {
+    if let Err(e) = validate_rename_source(caller, &old_ctx, &old_res, &new_res).await? {
         return Ok(e.as_i32());
     }
     let req = FsRequest::Rename {
@@ -854,13 +854,13 @@ async fn validate_rename_source<T: WasiHostAccess>(
     old_ctx: &DirContext,
     old_res: &ResolvedPath,
     new_res: &ResolvedPath,
-) -> Result<(), Errno> {
+) -> WasmtimeResult<Result<(), Errno>> {
     let need_trailing_check = old_res.trailing_slash || new_res.trailing_slash;
     let may_grow = new_res.guest_abs.len() > old_res.guest_abs.len();
     if !need_trailing_check && !may_grow {
-        return Ok(());
+        return Ok(Ok(()));
     }
-    let src_stat = match dispatch_raw(
+    let src_stat = match dispatch_fs(
         caller,
         old_ctx.mount_idx,
         FsRequest::StatPath {
@@ -868,21 +868,23 @@ async fn validate_rename_source<T: WasiHostAccess>(
             path: old_res.rel.clone(),
             follow_symlinks: false,
         },
+        vec![old_res.guest_abs.clone()],
+        false,
     )
-    .await
+    .await?
     {
         Ok(FsReply::Stat(st)) => st,
-        Ok(_) => return Err(Errno::Io),
-        Err(e) => return Err(e.errno),
+        Ok(_) => return Ok(Err(Errno::Io)),
+        Err(e) => return Ok(Err(e)),
     };
     if need_trailing_check && src_stat.file_type != FileType::Directory {
-        return Err(Errno::NotDir);
+        return Ok(Err(Errno::NotDir));
     }
     if may_grow && src_stat.file_type == FileType::Directory {
         if new_res.rel.starts_with(&format!("{}/", old_res.rel)) {
-            return Err(Errno::Inval);
+            return Ok(Err(Errno::Inval));
         }
-        check_rename_tree_lengths(
+        return check_rename_tree_lengths(
             caller,
             old_ctx.mount_idx,
             old_ctx.mount_id,
@@ -890,9 +892,9 @@ async fn validate_rename_source<T: WasiHostAccess>(
             &old_res.rel,
             &new_res.rel,
         )
-        .await?;
+        .await;
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
 async fn check_rename_tree_lengths<T: WasiHostAccess>(
@@ -902,9 +904,10 @@ async fn check_rename_tree_lengths<T: WasiHostAccess>(
     mount_guest_path: &str,
     old_rel: &str,
     new_rel: &str,
-) -> Result<(), Errno> {
+) -> WasmtimeResult<Result<(), Errno>> {
     let mut stack: Vec<(String, usize)> = vec![(old_rel.to_string(), 0usize)];
     while let Some((cur_rel, cur_suffix_len)) = stack.pop() {
+        caller.data().check_interrupted()?;
         let open_req = FsRequest::Open {
             mount_id,
             path: cur_rel.clone(),
@@ -917,11 +920,12 @@ async fn check_rename_tree_lengths<T: WasiHostAccess>(
             access: AccessMode::ReadOnly,
             fd_flags: FdFlags::default(),
         };
-        let opened = match dispatch_raw(caller, mount_idx, open_req).await {
-            Ok(FsReply::Opened(o)) => o,
-            Ok(_) => return Err(Errno::Io),
-            Err(e) => return Err(e.errno),
-        };
+        let opened =
+            match dispatch_fs(caller, mount_idx, open_req, vec![cur_rel.clone()], true).await? {
+                Ok(FsReply::Opened(o)) => o,
+                Ok(_) => return Ok(Err(Errno::Io)),
+                Err(e) => return Ok(Err(e)),
+            };
         let scan_res = scan_rename_dir(
             caller,
             mount_idx,
@@ -935,9 +939,12 @@ async fn check_rename_tree_lengths<T: WasiHostAccess>(
         )
         .await;
         close_abandoned_handle(caller, mount_idx, mount_id, opened.handle).await;
-        scan_res?;
+        match scan_res? {
+            Ok(()) => {}
+            Err(e) => return Ok(Err(e)),
+        }
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -951,30 +958,36 @@ async fn scan_rename_dir<T: WasiHostAccess>(
     new_rel: &str,
     cur_suffix_len: usize,
     stack: &mut Vec<(String, usize)>,
-) -> Result<(), Errno> {
+) -> WasmtimeResult<Result<(), Errno>> {
     let mut cursor: Option<String> = None;
     loop {
+        caller.data().check_interrupted()?;
         let req = FsRequest::ReaddirPage {
             mount_id,
             handle,
             cursor: cursor.clone(),
             max_entries: READDIR_PAGE_SIZE,
         };
-        let page = match dispatch_raw(caller, mount_idx, req).await {
-            Ok(FsReply::DirPage(p)) => p,
-            Ok(_) => return Err(Errno::Io),
-            Err(e) => return Err(e.errno),
-        };
+        let page =
+            match dispatch_fs(caller, mount_idx, req, vec![cur_rel.to_string()], true).await? {
+                Ok(FsReply::DirPage(p)) => p,
+                Ok(_) => return Ok(Err(Errno::Io)),
+                Err(e) => return Ok(Err(e)),
+            };
         for entry in page.entries {
             let child_suffix_len = cur_suffix_len.saturating_add(1 + entry.name.len());
-            check_rename_descendant_length(mount_guest_path, new_rel, child_suffix_len)?;
+            if let Err(e) =
+                check_rename_descendant_length(mount_guest_path, new_rel, child_suffix_len)
+            {
+                return Ok(Err(e));
+            }
             if entry.file_type == FileType::Directory {
                 stack.push((format!("{cur_rel}/{}", entry.name), child_suffix_len));
             }
         }
         match page.next_cursor {
             Some(nc) => cursor = Some(nc),
-            None => return Ok(()),
+            None => return Ok(Ok(())),
         }
     }
 }

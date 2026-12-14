@@ -16,7 +16,7 @@ pub struct ResolvedPath {
 
 /// Normalize a guest preopen path such as `"/"`, `"/work/"`, or `"work"` into canonical form.
 pub fn normalize_guest_mount_path(raw: &str) -> Result<String, Errno> {
-    if raw.is_empty() || raw.contains('\0') || raw.contains('\\') || raw.contains(':') {
+    if raw.is_empty() || raw.contains('\0') || raw.contains('\\') {
         return Err(Errno::Inval);
     }
     let mut parts: Vec<&str> = Vec::new();
@@ -48,10 +48,10 @@ pub fn normalize_guest_mount_path(raw: &str) -> Result<String, Errno> {
 /// Enforces:
 /// - valid UTF-8 (`EILSEQ`)
 /// - length <= `MAX_PATH_BYTES` (`ENAMETOOLONG`)
-/// - no `\0`, `\`, or `:` (`EINVAL`)
+/// - no `\0` or `\` (`EINVAL`); `:` is allowed in guest paths and checked on Windows host directories
 /// - no leading `/` (`EPERM`)
 /// - component length <= `MAX_NAME_BYTES` (`ENAMETOOLONG`)
-/// - no `..` climbing past the mount root (`EPERM`)
+/// - no `..` climbing past the directory descriptor's root (`EPERM`)
 /// - resolved relative and guest-absolute path <= `MAX_PATH_BYTES` (`ENAMETOOLONG`)
 /// - no crossing into a nested child mount (`EPERM`)
 pub fn resolve_guest_path(
@@ -67,7 +67,7 @@ pub fn resolve_guest_path(
     if raw.is_empty() {
         return Err(Errno::NoEnt);
     }
-    if raw.contains('\0') || raw.contains('\\') || raw.contains(':') {
+    if raw.contains('\0') || raw.contains('\\') {
         return Err(Errno::Inval);
     }
     if raw.starts_with('/') {
@@ -80,15 +80,17 @@ pub fn resolve_guest_path(
     } else {
         dir_rel.split('/').filter(|s| !s.is_empty()).collect()
     };
+    let base_depth = parts.len();
 
     for seg in raw.split('/') {
         if seg.is_empty() || seg == "." {
             continue;
         }
         if seg == ".." {
-            if parts.pop().is_none() {
+            if parts.len() <= base_depth {
                 return Err(Errno::Perm);
             }
+            parts.pop();
             continue;
         }
         if seg.len() > MAX_NAME_BYTES {
@@ -195,10 +197,9 @@ mod tests {
             resolve_guest_path("/work", "", b"a\\b", &nested),
             Err(Errno::Inval)
         );
-        assert_eq!(
-            resolve_guest_path("/work", "", b"C:foo", &nested),
-            Err(Errno::Inval)
-        );
+        let with_colon = resolve_guest_path("/work", "", b"2026-12-14T10:00.log", &nested).unwrap();
+        assert_eq!(with_colon.rel, "2026-12-14T10:00.log");
+        assert_eq!(with_colon.guest_abs, "/work/2026-12-14T10:00.log");
         assert_eq!(
             resolve_guest_path("/work", "", b"/etc/passwd", &nested),
             Err(Errno::Perm)
@@ -207,6 +208,12 @@ mod tests {
             resolve_guest_path("/work", "", b"../outside", &nested),
             Err(Errno::Perm)
         );
+        assert_eq!(
+            resolve_guest_path("/work", "sub", b"../sibling", &nested),
+            Err(Errno::Perm)
+        );
+        let inside_sub = resolve_guest_path("/work", "sub", b"a/../b.txt", &nested).unwrap();
+        assert_eq!(inside_sub.rel, "sub/b.txt");
         assert_eq!(
             resolve_guest_path("/work", "", b"secret/key", &nested),
             Err(Errno::Perm)
