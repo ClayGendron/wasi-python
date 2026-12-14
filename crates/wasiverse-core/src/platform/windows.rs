@@ -341,7 +341,10 @@ pub fn walk_host_path(
     for comp in abs.components() {
         match comp {
             Component::Prefix(p) => cur.push(p.as_os_str()),
-            Component::RootDir => cur.push(comp.as_os_str()),
+            Component::RootDir => {
+                cur.push(comp.as_os_str());
+                chain.push(path_identity(&cur)?);
+            }
             Component::CurDir => {}
             Component::ParentDir => {
                 if hit_missing {
@@ -350,7 +353,9 @@ pub fn walk_host_path(
                         "parent traversal inside missing tail",
                     ));
                 }
-                cur.pop();
+                if cur.pop() && chain.len() > 1 {
+                    chain.pop();
+                }
             }
             Component::Normal(seg) => {
                 if hit_missing {
@@ -379,6 +384,12 @@ pub fn walk_host_path(
                 }
             }
         }
+    }
+    if chain.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("cannot resolve root identity for '{}'", path.display()),
+        ));
     }
     chain.reverse();
     Ok(WalkedPath {

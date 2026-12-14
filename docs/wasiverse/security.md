@@ -7,7 +7,7 @@ Wasiverse treats every guest program and its inputs as untrusted. Isolation is e
 Before a WebAssembly module is instantiated, `wasiverse-core` validates every import it declares. Only two namespaces are ever linked:
 
 1. `wasi_snapshot_preview1` — the 46 WASI preview1 functions implemented by `wasiverse-wasi-p1`. Socket syscalls (`sock_accept`, `sock_recv`, `sock_send`, `sock_shutdown`) and `proc_raise` always refuse with `ENOSYS` or `ENOTSUP`.
-2. `wasiverse_host` — an optional two-function Host Door (`host_call` and `host_alloc`), linked only when the caller explicitly enables it and the guest declares it.
+2. `wasiverse_host` — an optional single-function Host Door import (`wasiverse_host::call`, plus legacy alias `host::call`, with signature `(i32, i32, i32, i32) -> i32`), linked only when the caller explicitly enables it and the guest declares it (the guest exports `host_alloc` for response buffer allocation).
 
 Any module importing an unknown namespace or function is refused before instantiation.
 
@@ -32,4 +32,4 @@ Every call runs under explicit bounds enforced inside Rust:
 
 - **Pinned digests.** Every release asset is pinned by SHA-256 in the embedded `artifacts.toml` manifest and verified before moving into the store.
 - **Private `.cwasm` cache.** Precompiled native modules are loaded only from a private, owner-only directory verified not to be a symlink or world-writable path. Untrusted custom manifests cannot write into the default system cache, and arbitrary modules passed to `run_wasm` are compiled strictly into an in-memory cache and never written to disk.
-- **Release provenance.** Release workflows build guest binaries twice to verify bit-for-bit reproducibility, attest every artifact via GitHub build provenance, and verify published digests back from PyPI (PEP 740), npm (SLSA provenance), and crates.io (exact `.crate` checksum).
+- **Release provenance.** Release workflows verify bit-for-bit reproducibility across Linux x86_64 and aarch64 for guest binaries, run pre-publish download and upstream test gates before creating any public release, attest every artifact via GitHub build provenance, and verify published digests back from PyPI (PEP 740), npm (SLSA provenance and SHA-512 integrity), and crates.io (exact `.crate` SHA-256 matching the GitHub-attested tarball).

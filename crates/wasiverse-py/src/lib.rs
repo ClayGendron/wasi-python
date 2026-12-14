@@ -107,10 +107,6 @@ fn native_download_programs(
     use wasiverse_core::artifacts::ArtifactStore;
     use wasiverse_core::cache::CacheConfig;
     use wasiverse_core::config::PoolConfig;
-    use wasiverse_core::grants::paths_overlap;
-    use wasiverse_core::platform::{
-        all_computable_cache_dirs, default_system_cache_dir, walk_host_path,
-    };
     use wasiverse_manifest::CatalogManifest;
 
     if cpu_profile != "portable" && cpu_profile != "native" {
@@ -154,32 +150,8 @@ fn native_download_programs(
                 "allow_unattested_test_manifest requires an explicit non-default cache_dir",
             ));
         };
-        let walked_target = walk_host_path(std::path::Path::new(explicit_cache), true, true)
-            .map_err(|e| {
-                PyValueError::new_err(format!(
-                    "cannot resolve cache_dir '{explicit_cache}' for unattested manifest: {e}"
-                ))
-            })?;
-        let mut protected = all_computable_cache_dirs(None);
-        protected.push(default_system_cache_dir());
-        for prot in protected {
-            let walked_prot = match walk_host_path(&prot, false, true) {
-                Ok(w) => w,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    return Err(PyValueError::new_err(format!(
-                        "cannot verify protected cache directory '{}': {e}",
-                        prot.display()
-                    )));
-                }
-            };
-            if paths_overlap(&walked_target, &walked_prot) {
-                return Err(PyValueError::new_err(format!(
-                    "allow_unattested_test_manifest cannot target or overlap protected cache directory '{}'",
-                    prot.display()
-                )));
-            }
-        }
+        wasiverse_core::grants::check_unattested_cache_dir(std::path::Path::new(explicit_cache))
+            .map_err(|e| PyValueError::new_err(format!("allow_unattested_test_manifest: {e}")))?;
         true
     };
 

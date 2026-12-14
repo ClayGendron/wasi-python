@@ -3,10 +3,9 @@
 
 use std::path::{Path, PathBuf};
 use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::grants::paths_overlap;
+use wasiverse_core::grants::check_unattested_cache_dir;
 use wasiverse_core::platform::{
-    all_computable_cache_dirs, default_artifacts_dir, default_cache_dir, default_system_cache_dir,
-    walk_host_path,
+    default_artifacts_dir, default_cache_dir, default_system_cache_dir,
 };
 use wasiverse_manifest::CatalogManifest;
 
@@ -96,32 +95,8 @@ pub fn custom_manifest_allows_cwasm(
                 .to_string(),
         );
     };
-    let walked_target = walk_host_path(cache_path, true, true).map_err(|e| {
-        format!(
-            "cannot resolve --cache-dir '{}' for unattested manifest: {e}",
-            cache_path.display()
-        )
-    })?;
-    let mut protected = all_computable_cache_dirs(None);
-    protected.push(default_system_cache_dir());
-    for prot in protected {
-        let walked_prot = match walk_host_path(&prot, false, true) {
-            Ok(w) => w,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                return Err(format!(
-                    "cannot verify protected cache directory '{}': {e}",
-                    prot.display()
-                ));
-            }
-        };
-        if paths_overlap(&walked_target, &walked_prot) {
-            return Err(format!(
-                "--allow-unattested-test-manifest cannot target or overlap protected cache directory '{}'",
-                prot.display()
-            ));
-        }
-    }
+    check_unattested_cache_dir(cache_path)
+        .map_err(|e| format!("--allow-unattested-test-manifest refused: {e}"))?;
     Ok(true)
 }
 

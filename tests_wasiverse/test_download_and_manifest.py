@@ -419,6 +419,14 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
     assert "build_layered.sh --verify-parity" in wf
     assert "set_key.py verify" in wf
     assert "cargo package" in wf
+    assert "tests/upstream/fetch.py" in wf
+    assert 'WASI_PYTHON_ARTIFACTS="$PY_SET_DIR"' in wf
+    assert '[ "$local_sha" != "$staged_sha" ]' in wf
+    assert '[ "$remote_sha" = "$staged_sha" ]' in wf
+    assert "needs: [plan-lane, stage1-manifest-and-attest, stage2-attest-and-verify]" in wf
+
+    layered_sh = (REPO_ROOT / "guests" / "python" / "build_layered.sh").read_text(encoding="utf-8")
+    assert "artifacts/LICENSES" in layered_sh
 
     # Publishing and attestation commands must never swallow errors with `|| true`.
     for line in wf.splitlines():

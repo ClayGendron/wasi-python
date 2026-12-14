@@ -27,25 +27,26 @@ Repeated downloads against an already verified store make zero network requests.
 
 ### `wasiverse run`
 
-Runs a verified catalog program (or an explicit `--wasm <path>` module) with no ambient host access.
+Runs a verified catalog program (`--program <name>`) or an explicit module (`--wasm <path>`) with no ambient host access.
 
 ```bash
-wasiverse run jq -- -c '.a + 1' <<< '{"a": 41}'
-wasiverse run python --grant ./data:/data:ro -- -c 'import os; print(os.listdir("/data"))'
-wasiverse run sed --grant ./work:/work:rw -- -i 's/foo/bar/g' /work/notes.txt
+wasiverse run --program jq -- -c '.a + 1' <<< '{"a": 41}'
+wasiverse run --program python --grant ./data:/data -- -c 'import os; print(os.listdir("/data"))'
+wasiverse run --program sed --grant-rw ./work:/work -- -i 's/foo/bar/g' /work/notes.txt
 ```
 
 Key flags:
 
-- `--grant <host>:<guest>[:ro|:rw]` — grants a host directory read-only (`ro`, default) or read-write (`rw`).
-- `--env KEY=VALUE` — sets one guest environment variable.
+- `--program <name>` or `--wasm <path>` — selects a catalog program (or alias) from the local store, or an arbitrary `.wasm` module executed in memory.
+- `--grant <host>:<guest>` and `--grant-rw <host>:<guest>` — grants a host directory read-only or read-write at `<guest>`.
+- `--dir <path>`, `--cache-dir <path>`, `--system-cache`, `--cpu-profile portable|native` — selects the artifact store, private `.cwasm` cache, and CPU profile.
 - `--fuel <n>` — caps WebAssembly instruction fuel.
-- `--deadline-ms <ms>` — caps wall-clock execution time.
-- `--memory-bytes <bytes>` — caps guest linear memory.
-- `--output-bytes <bytes>` and `--output-keep head|tail` — caps combined captured stdout and stderr.
+- `--deadline-s <seconds>` — caps wall-clock execution time.
+- `--memory-mib <MiB>` — caps guest linear memory (1 to 4096 MiB).
+- `--output-bytes <bytes>` and `--max-stdin-bytes <bytes>` — caps combined captured stdout/stderr and piped stdin size.
 - `--max-file-calls <n>` and `--max-open-files <n>` — caps WASI filesystem calls and simultaneously open descriptors.
 - `--seed <64-hex>` and `--virtual-clock` — pins deterministic random bytes and virtual WASI clocks.
-- `--json` — writes structured execution metadata (`exit_code`, `trapped`, `fuel_used`, `peak_memory_bytes`, `compiled`, `loaded`) to stdout.
+- `--json` — writes structured execution metadata (`program`, `exit_code`, `trapped`, `stdout`, `stderr`, `fuel_used`, `peak_memory_bytes`, and nested `stats.{compiled,loaded,written,snapshots_made,snapshots_restored,sessions_open,tool_threads_running}`) to stdout.
 
 ### `wasiverse compile` and `wasiverse verify`
 

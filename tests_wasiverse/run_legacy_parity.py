@@ -284,13 +284,30 @@ def install_guest_driver_shim() -> None:
     legacy_guest.run = _wasiverse_guest_run  # type: ignore[assignment]
 
 
+UPSTREAM_RELEASE_FILES: tuple[str, ...] = (
+    "tests/checks/test_v1_3_upstream_suites.py",
+    "tests/checks/test_v1_3_default_profile.py",
+    "tests/checks/test_v1_3_drawing.py",
+    "tests/checks/test_v1_3_lxml.py",
+    "tests/checks/test_v1_3_regex.py",
+    "tests/checks/test_v1_3_rust.py",
+    "tests/checks/test_v1_3_scipy.py",
+)
+
+
 def run_pytest_on_wasiverse(pytest_args: list[str]) -> int:
     """Install both shims and execute pytest on the requested legacy test nodes."""
     import pytest
+    import wasiverse
     from wasiverse._process import process
 
     os.environ.setdefault("WASIVERSE_ARTIFACTS", str(REPO_ROOT / "build" / "artifacts"))
-    os.environ.setdefault("WASI_PYTHON_ARTIFACTS", str(REPO_ROOT / "build" / "artifacts"))
+    if "WASI_PYTHON_ARTIFACTS" not in os.environ:
+        try:
+            resolved_py_dir = wasiverse.artifact_dir()
+            os.environ["WASI_PYTHON_ARTIFACTS"] = str(resolved_py_dir)
+        except Exception:
+            os.environ["WASI_PYTHON_ARTIFACTS"] = str(REPO_ROOT / "build" / "artifacts")
     if "WASIVERSE_CACHE" not in os.environ:
         default_cache = (
             process()
@@ -329,7 +346,9 @@ def main(argv: list[str] | None = None) -> int:
     if fast:
         targets.extend(FAST_LEGACY_NODES)
     elif upstream:
-        targets.append("tests/checks/test_v1_3_upstream_suites.py")
+        if "--tier" not in rest:
+            targets.extend(["--tier", "release"])
+        targets.extend(UPSTREAM_RELEASE_FILES)
     targets.extend(rest)
     if not targets:
         print("error: pass --fast, --upstream, or explicit pytest targets", file=sys.stderr)

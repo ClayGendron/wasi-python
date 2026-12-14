@@ -86,7 +86,12 @@ fn check_writable_walked(
     protected: &[ProtectedDir],
     active_snapshot_chains: &[(FileIdentity, Vec<FileIdentity>)],
 ) -> Result<(), CoreError> {
-    let grant_id = walked.chain[0];
+    let Some(&grant_id) = walked.chain.first() else {
+        return Err(CoreError::InvalidGrant(format!(
+            "cannot resolve host identity for writable grant '{}'",
+            grant.host_path.display()
+        )));
+    };
     let grant_ancestors: BTreeSet<FileIdentity> = walked.chain.iter().copied().collect();
     let overlaps_snap = if walked.missing.is_empty() {
         active_snapshot_chains
@@ -220,7 +225,12 @@ pub fn judge_host_grants_with_identities(
     let mut writable_ids = Vec::new();
     let mut all_ids = Vec::with_capacity(final_entries.len());
     for (grant, walked) in &final_entries {
-        let id = walked.chain[0];
+        let Some(&id) = walked.chain.first() else {
+            return Err(CoreError::InvalidGrant(format!(
+                "cannot resolve host identity for grant '{}'",
+                grant.host_path.display()
+            )));
+        };
         if grant.writable {
             writable_ids.push(id);
         }
@@ -256,7 +266,12 @@ pub fn check_snapshot_dir_against_writable_grants(
             )));
         }
     }
-    let dir_id = walked.chain[0];
+    let Some(&dir_id) = walked.chain.first() else {
+        return Err(CoreError::SnapshotMismatch(format!(
+            "cannot resolve identity for snapshot directory '{}'",
+            snapshot_dir.display()
+        )));
+    };
     reg.register_snapshot_dir(dir_id, walked.chain);
     Ok(SnapshotDirGuard { dir_id })
 }
@@ -274,14 +289,46 @@ impl Drop for SnapshotDirGuard {
     }
 }
 
+/// Verify that an explicit test cache directory for an unattested custom manifest does not target
+/// or overlap any computable default user cache or the default system guarded `.cwasm` cache.
+pub fn check_unattested_cache_dir(cache_path: &Path) -> Result<(), CoreError> {
+    let walked_target = walk_host_path(cache_path, true, true).map_err(|e| {
+        CoreError::InvalidGrant(format!(
+            "cannot resolve cache_dir '{}' for unattested manifest: {e}",
+            cache_path.display()
+        ))
+    })?;
+    let mut protected = all_computable_cache_dirs(None);
+    protected.push(crate::platform::default_system_cache_dir());
+    for prot in protected {
+        let walked_prot = match walk_host_path(&prot, false, true) {
+            Ok(w) => w,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(CoreError::InvalidGrant(format!(
+                    "cannot verify protected cache directory '{}': {e}",
+                    prot.display()
+                )));
+            }
+        };
+        if paths_overlap(&walked_target, &walked_prot) {
+            return Err(CoreError::InvalidGrant(format!(
+                "unattested manifest cannot target or overlap protected cache directory '{}'",
+                prot.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Determine whether a host path (`grant`, possibly with a missing tail) overlaps a
 /// protected directory (`protected`, possibly with a missing tail).
 pub fn paths_overlap(grant: &WalkedPath, protected: &WalkedPath) -> bool {
     let Some(&grant_leaf) = grant.chain.first() else {
-        return false;
+        return true;
     };
     let Some(&prot_leaf) = protected.chain.first() else {
-        return false;
+        return true;
     };
     match (grant.missing.is_empty(), protected.missing.is_empty()) {
         (true, true) => protected.chain.contains(&grant_leaf) || grant.chain.contains(&prot_leaf),

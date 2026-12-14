@@ -6,7 +6,7 @@ Every guest in the Wasiverse catalog compiles to `wasm32-wasip1` from pinned ups
 
 | Program | Aliases | Upstream version | Licence | Execution model | Host Door |
 |---|---|---|---|---|---|
-| `python` | `python3` | CPython 3.15.2 + scientific stack | PSF-2.0 AND permissive-notices | Reactor (snapshot + plain) | Yes |
+| `python` | `python3` | CPython 3.15.2 + scientific stack | PSF-2.0 + permissive, LGPL-3.0, MPL-1.1/2.0, BSD-4-Clause (`python-notices.zip`) | Reactor (snapshot + plain) | Yes |
 | `awk` | — | onetrueawk 20261106 | Lucent AND MIT | Command | No |
 | `sed` | — | FreeBSD 14.2.0 `sed` | BSD-3-Clause | Command | No |
 | `sqlite3` | — | SQLite 3.54.1 | Public-Domain | Command | No |

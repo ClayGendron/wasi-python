@@ -30,8 +30,8 @@ Both synchronous (`runWasm`) and asynchronous (`runWasmAsync`) methods are expor
 - **`host` and `hostDoorEnabled`** — synchronous or async callback answering Host Door frames from guests that declare the `wasiverse_host` import.
 - **`fuelLimit`, `deadlineMs`, `memoryBytes`, `outputBytes`, `outputKeep`, `maxFileCalls`, `maxOpenFiles`** — per-call resource caps enforced inside `wasiverse-core`.
 - **`signal`** — standard `AbortSignal` cancelling a running guest cooperatively; a cancelled call reports `trapped: "cancelled"` and `fuelUsed: null`.
-- **`onOutput`** — streaming callback receiving `{ stream, data, cut }` chunks as the guest writes stdout or stderr.
-- **`determinism`** — `{ seedHex, virtualClock, realtimeStartNs, monotonicStartNs, tickPerCallNs, sortReaddir, normalizeFilestat, canonicalizeNans }` for byte-identical replay.
+- **`onStdout`, `onStderr`, `streamOutput`** — streaming callbacks receiving `Buffer` chunks as the guest writes stdout or stderr.
+- **`determinism`** — `{ seedHex, virtualClock, realtimeStartNs, monotonicStartNs, tickPerCallNs, sortReaddir, normalizeFilestat }` for byte-identical replay (pass `{ canonicalizeNans: true }` to `new Engine(...)` when cross-architecture NaN canonicalization is required).
 
 ## Persistent sessions
 

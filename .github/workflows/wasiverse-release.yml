@@ -91,15 +91,15 @@ jobs:
                 exit 1
               fi
               VERSION="$TAG_VER"
-              if [ "${PUBLISH_ENABLED:-false}" = "true" ]; then
-                git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
-                  echo "ERROR: publishing tag '$TAG' must be an ancestor of origin/main" >&2
-                  exit 1
-                }
-              fi
             else
               echo "ERROR: unrecognized release tag '$TAG'" >&2
               exit 1
+            fi
+            if [ "${PUBLISH_ENABLED:-false}" = "true" ]; then
+              git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+                echo "ERROR: publishing tag '$TAG' must be an ancestor of origin/main" >&2
+                exit 1
+              }
             fi
           else
             case "$INPUT_LANE" in
@@ -228,17 +228,25 @@ jobs:
             cp build/artifacts/MANIFEST build/release-guests/python-MANIFEST
             cp build/artifacts/SHA256SUMS build/release-guests/python-SHA256SUMS
             python3 -I - <<'PY'
-          import os, zipfile
+          import sys, zipfile
           from pathlib import Path
           lic_dir = Path("build/artifacts/LICENSES")
+          if not lic_dir.is_dir():
+              sys.exit(f"ERROR: missing Python LICENSES directory at {lic_dir}")
+          files = [p for p in sorted(lic_dir.rglob("*")) if p.is_file()]
+          if not files:
+              sys.exit(f"ERROR: Python LICENSES directory {lic_dir} is empty")
           out_zip = Path("build/release-guests/python-notices.zip")
           with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-              for p in sorted(lic_dir.rglob("*")):
-                  if p.is_file():
-                      rel = p.relative_to(lic_dir).as_posix()
-                      zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
-                      zi.external_attr = 0o644 << 16
-                      zf.writestr(zi, p.read_bytes())
+              for p in files:
+                  rel = p.relative_to(lic_dir).as_posix()
+                  zi = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+                  zi.external_attr = 0o644 << 16
+                  zf.writestr(zi, p.read_bytes())
+          names = [p.name for p in files]
+          if not any(n.endswith("-source.whl") for n in names):
+              sys.exit(f"ERROR: python-notices.zip missing required copyleft source archive: {names[:10]}")
+          print(f"Packed {len(files)} Python licence/source files into {out_zip}")
           PY
           fi
 
@@ -545,9 +553,9 @@ jobs:
           path: stage1-assets/
 
   publish-github-release-stage1:
-    name: Stage 1 - Publish guests and .cwasm to GitHub Release
-    needs: [plan-lane, stage1-manifest-and-attest]
-    if: startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && (needs.plan-lane.outputs.build_guests == 'true' || needs.plan-lane.outputs.build_python_guest == 'true')
+    name: Stage 1 - Publish guests and .cwasm to GitHub Release (after Stage 2 & W3 verification)
+    needs: [plan-lane, stage1-manifest-and-attest, stage2-attest-and-verify]
+    if: always() && startsWith(github.ref, 'refs/tags/') && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && (needs.plan-lane.outputs.build_guests == 'true' || needs.plan-lane.outputs.build_python_guest == 'true') && needs.stage1-manifest-and-attest.result == 'success' && needs.stage2-attest-and-verify.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     environment: release
     runs-on: ubuntu-24.04
     permissions:
@@ -578,15 +586,15 @@ jobs:
   # =========================================================================
   # STAGE 2: Build host packages across 6 desktop/server platforms + 2 Linux
   # musl targets embedding Stage 1's exact generated artifacts.toml, run the
-  # W3 live-download gate (compiled == 0 && loaded == 1) and the 1,399
-  # upstream Python package suites against wasiverse, package & attest .crate
-  # tarballs and host binaries, upload Stage 2 to GitHub Release FIRST, then
-  # publish to PyPI, npm, and crates.io with provenance/checksum read-back.
+  # W3 download gate (compiled == 0 && loaded == 1) and all 1,399 upstream
+  # Python suites against wasiverse BEFORE any public release is created,
+  # attest Stage 2 + .crate tarballs, publish Stage 1 + Stage 2 to GitHub
+  # Release FIRST, then publish to PyPI, npm, and crates.io with read-back.
   # =========================================================================
 
   build-runners:
     name: Stage 2 - Build host packages (${{ matrix.platform }})
-    needs: [plan-lane, stage1-manifest-and-attest, publish-github-release-stage1]
+    needs: [plan-lane, stage1-manifest-and-attest]
     if: always() && needs.plan-lane.result == 'success' && needs.plan-lane.outputs.build_runners == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -790,11 +798,11 @@ jobs:
           path: dist/runners/${{ matrix.platform }}/
 
   verify-w3-live-download-and-upstream:
-    name: Stage 2 - W3 live-download gate and 1,399 upstream Python suites
-    needs: [plan-lane, stage1-manifest-and-attest, publish-github-release-stage1, build-runners]
+    name: Stage 2 - W3 download gate and 1,399 upstream Python suites (pre-publish)
+    needs: [plan-lane, stage1-manifest-and-attest, build-runners]
     if: always() && needs.plan-lane.result == 'success' && needs.plan-lane.outputs.build_runners == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 150
     permissions:
       contents: read
     steps:
@@ -818,10 +826,9 @@ jobs:
           name: verified-stage1-assets
           path: incoming/stage1
           digest-mismatch: error
-      - name: Execute W3 live-download gate (compiled == 0 && loaded == 1) and upstream Python suites
+      - name: Execute pre-publish W3 download gate (compiled == 0 && loaded == 1) and all 1,399 upstream Python suites
         shell: bash
         env:
-          STAGE1_PUBLISHED: ${{ needs.publish-github-release-stage1.result == 'success' && 'true' || 'false' }}
           STAGE1_RAN: ${{ needs.stage1-manifest-and-attest.result == 'success' && 'true' || 'false' }}
           RELEASE_TAG: ${{ needs.plan-lane.outputs.release_tag }}
         run: |
@@ -835,23 +842,16 @@ jobs:
             STORE_DIR="$(mktemp -d)"
             CACHE_DIR="$(mktemp -d)"
             chmod 700 "$CACHE_DIR"
-            HTTP_PID=""
-            BASE_URL_ARGS=()
-            BASE_URL_PY=""
-            if [ "$STAGE1_PUBLISHED" != "true" ]; then
-              SERVE_ROOT="$(mktemp -d)"
-              mkdir -p "${SERVE_ROOT}/${RELEASE_TAG}"
-              cp incoming/stage1/* "${SERVE_ROOT}/${RELEASE_TAG}/"
-              python3 -I -m http.server 18941 --bind 127.0.0.1 --directory "$SERVE_ROOT" >/dev/null 2>&1 &
-              HTTP_PID="$!"
-              sleep 1
-              BASE_URL_ARGS=(--base-url "http://127.0.0.1:18941")
-              BASE_URL_PY="http://127.0.0.1:18941"
-            fi
-            trap '[ -n "${HTTP_PID:-}" ] && kill "$HTTP_PID" 2>/dev/null || true' EXIT
+            SERVE_ROOT="$(mktemp -d)"
+            mkdir -p "${SERVE_ROOT}/${RELEASE_TAG}"
+            cp incoming/stage1/* "${SERVE_ROOT}/${RELEASE_TAG}/"
+            python3 -I -m http.server 18941 --bind 127.0.0.1 --directory "$SERVE_ROOT" >/dev/null 2>&1 &
+            HTTP_PID="$!"
+            trap 'kill "$HTTP_PID" 2>/dev/null || true' EXIT
+            sleep 1
 
-            # CLI live download + first-run compiled == 0 && loaded == 1 check
-            incoming/runners/wasiverse-linux-x86_64 download --programs python,awk --dir "$STORE_DIR" --cache-dir "$CACHE_DIR" "${BASE_URL_ARGS[@]}"
+            # CLI pre-publish download + first-run compiled == 0 && loaded == 1 check
+            incoming/runners/wasiverse-linux-x86_64 download --programs python,awk --dir "$STORE_DIR" --cache-dir "$CACHE_DIR" --base-url "http://127.0.0.1:18941"
             incoming/runners/wasiverse-linux-x86_64 run --program awk --dir "$STORE_DIR" --cache-dir "$CACHE_DIR" --json -- 'BEGIN { print 6 * 7 }' > awk-w3.json
             python3 -I - <<'PY'
           import json
@@ -859,33 +859,33 @@ jobs:
           row = json.loads(Path("awk-w3.json").read_text(encoding="utf-8"))
           assert row["exit_code"] == 0 and row["stdout"] == "42\n", row
           assert row["stats"]["compiled"] == 0 and row["stats"]["loaded"] == 1, row
-          print("W3 CLI live-download gate PASS (compiled == 0 && loaded == 1)")
+          print("W3 CLI pre-publish download gate PASS (compiled == 0 && loaded == 1)")
           PY
 
-            # Python package live download + first-run compiled == 0 && loaded == 1 check
+            # Python package pre-publish download + first-run compiled == 0 && loaded == 1 check
             PY_STORE="$(mktemp -d)"
             PY_CACHE="$(mktemp -d)"
             chmod 700 "$PY_CACHE"
-            WASIVERSE_ARTIFACTS="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" W3_BASE_URL="$BASE_URL_PY" \
+            WASIVERSE_ARTIFACTS="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" W3_BASE_URL="http://127.0.0.1:18941" \
               uv run --no-sync python - <<'PY'
           import os
           import wasiverse
-          base_url = os.environ.get("W3_BASE_URL") or None
-          wasiverse.download("python", base_url=base_url)
+          wasiverse.download("python", base_url=os.environ["W3_BASE_URL"])
           before = wasiverse.stats()
           r = wasiverse.run(["-c", "print(6 * 7)"])
           after = wasiverse.stats()
           assert r.exit_code == 0 and r.stdout == b"42\n", (r.exit_code, r.stdout, r.stderr)
           assert after["compiled"] == before["compiled"] == 0, (before, after)
           assert after["loaded"] == before["loaded"] + 1 == 1, (before, after)
-          print("W3 Python live-download gate PASS (compiled == 0 && loaded == 1)")
+          print("W3 Python pre-publish download gate PASS (compiled == 0 && loaded == 1)")
           PY
 
-            # Run the legacy upstream Python suites directly against wasiverse via the parity shim
-            if [ -f tests_wasiverse/run_legacy_parity.py ]; then
-              WASIVERSE_ARTIFACTS="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" \
-                uv run --no-sync python tests_wasiverse/run_legacy_parity.py --upstream
-            fi
+            # Stage pinned upstream test trees & kit, then run all 7 release-tier Python suite files on wasiverse
+            uv run --no-sync python tests/upstream/fetch.py
+            PY_SET_DIR="${PY_STORE}/${RELEASE_TAG}/python"
+            [ -f "${PY_SET_DIR}/MANIFEST" ] || { echo "ERROR: missing downloaded Python set at ${PY_SET_DIR}" >&2; exit 1; }
+            WASIVERSE_ARTIFACTS="$PY_STORE" WASI_PYTHON_ARTIFACTS="$PY_SET_DIR" WASIVERSE_CACHE="$PY_CACHE" \
+              uv run --no-sync python tests_wasiverse/run_legacy_parity.py --upstream
           else
             uv run --no-sync pytest tests_wasiverse/test_download_and_manifest.py -q
           fi
@@ -1323,6 +1323,7 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.plan-lane.outputs.release_version }}
           REPOSITORY: ${{ github.repository }}
+          WANT_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
@@ -1333,6 +1334,7 @@ jobs:
 
           ver = os.environ["RELEASE_VERSION"]
           want_repo = f"https://github.com/{os.environ['REPOSITORY']}".casefold()
+          want_ref = os.environ["WANT_REF"]
           want_wf = ".github/workflows/wasiverse-release.yml"
           pkgs = [p for p in Path("published-npm-packages.txt").read_text(encoding="utf-8").splitlines() if p]
 
@@ -1348,8 +1350,10 @@ jobs:
                   try:
                       doc = get_json(f"https://registry.npmjs.org/{encoded}")
                       dist = doc.get("versions", {}).get(ver, {}).get("dist", {})
-                      if not dist.get("integrity"):
-                          raise RuntimeError(f"missing dist.integrity for {pkg}@{ver}")
+                      integrity = str(dist.get("integrity", ""))
+                      if not integrity.startswith("sha512-"):
+                          raise RuntimeError(f"missing sha512 dist.integrity for {pkg}@{ver}")
+                      want_sha512 = base64.b64decode(integrity.removeprefix("sha512-")).hex().lower()
                       att_meta = dist.get("attestations") or {}
                       att_url = att_meta.get("url")
                       if not att_url:
@@ -1361,17 +1365,23 @@ jobs:
                               continue
                           payload_b64 = ((entry.get("bundle") or {}).get("dsseEnvelope") or {}).get("payload", "")
                           stmt = json.loads(base64.b64decode(payload_b64))
+                          subjects = stmt.get("subject") or []
+                          subj_ok = any(
+                              str((s.get("digest") or {}).get("sha512", "")).lower() == want_sha512
+                              for s in subjects
+                          )
                           wf = (((stmt.get("predicate") or {}).get("buildDefinition") or {}).get("externalParameters") or {}).get("workflow") or {}
                           repo_val = str(wf.get("repository", "")).casefold()
+                          ref_val = str(wf.get("ref", ""))
                           path_val = str(wf.get("path", ""))
-                          if repo_val == want_repo and path_val == want_wf:
+                          if subj_ok and repo_val == want_repo and ref_val == want_ref and path_val == want_wf:
                               matched = True
                               break
                       if not matched:
                           raise RuntimeError(
-                              f"SLSA provenance for {pkg}@{ver} does not match {want_repo} ({want_wf})"
+                              f"SLSA provenance for {pkg}@{ver} does not match {want_repo}@{want_ref} ({want_wf}) and sha512 {want_sha512}"
                           )
-                      print(f"Verified npm integrity and SLSA provenance for {pkg}@{ver}")
+                      print(f"Verified npm integrity ({want_sha512[:16]}...) and SLSA provenance for {pkg}@{ver}")
                       last_err = None
                       break
                   except Exception as exc:
@@ -1436,6 +1446,10 @@ jobs:
             cargo package -p "$crate" --locked --allow-dirty --no-verify
             pkg_file="$(ls -1 "target/package/${crate}-"*.crate | head -n 1)"
             local_sha="$(sha256sum "$pkg_file" | awk '{print $1}')"
+            if [ "$local_sha" != "$staged_sha" ]; then
+              echo "ERROR: repackaged ${crate} SHA-256 ($local_sha) differs from GitHub-attested tarball ($staged_sha)" >&2
+              exit 1
+            fi
             version="$(basename "$pkg_file" .crate | sed "s/^${crate}-//")"
             cargo publish -p "$crate" --locked --allow-dirty
             ok=0
@@ -1445,15 +1459,15 @@ jobs:
                 "https://crates.io/api/v1/crates/${crate}/${version}" || true)"
               if [ -n "$api_json" ]; then
                 remote_sha="$(printf '%s' "$api_json" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("version",{}).get("checksum",""))' || true)"
-                if [ "$remote_sha" = "$local_sha" ]; then
-                  echo "Verified ${crate}@${version} checksum ${remote_sha} on crates.io (attested staged=${staged_sha})"
+                if [ "$remote_sha" = "$staged_sha" ]; then
+                  echo "Verified ${crate}@${version} checksum ${remote_sha} on crates.io matches GitHub-attested tarball"
                   ok=1
                   break
                 fi
               fi
               sleep 15
             done
-            [ "$ok" -eq 1 ] || { echo "ERROR: crates.io checksum read-back failed for ${crate}@${version}" >&2; exit 1; }
+            [ "$ok" -eq 1 ] || { echo "ERROR: crates.io checksum read-back failed for ${crate}@${version} (want ${staged_sha})" >&2; exit 1; }
           done
 
   post-publish-confirm:
@@ -1468,12 +1482,20 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
+            platform: linux-x86_64
+            ext: ""
             uv_checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
           - os: ubuntu-24.04-arm
+            platform: linux-aarch64
+            ext: ""
             uv_checksum: "4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403"
           - os: macos-15
+            platform: macos-aarch64
+            ext: ""
             uv_checksum: "743f85035a1996ecb350659e01cd9faea9709829be09b1b4b03c73eaf3c9cd73"
           - os: windows-2025
+            platform: windows-x86_64
+            ext: ".exe"
             uv_checksum: "a38b8d1902b7cfbc76b423ba1bb456f623f42064cdc72628b6075b89afd1019a"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1490,11 +1512,40 @@ jobs:
           version: "0.13.5"
           checksum: ${{ matrix.uv_checksum }}
           enable-cache: false
-      - name: Run full cross-OS workspace and Python binding confirmation
+      - name: Run full cross-OS workspace, live GitHub Release CLI download, and classifier confirmation
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_ENABLED: ${{ vars.ENABLE_WASIVERSE_PUBLISH }}
+          BUILD_RUNNERS: ${{ needs.plan-lane.outputs.build_runners }}
+          BUILD_GUESTS: ${{ needs.plan-lane.outputs.build_guests }}
+          RELEASE_TAG: ${{ needs.plan-lane.outputs.release_tag }}
+          TARGET_PLATFORM: ${{ matrix.platform }}
+          BIN_EXT: ${{ matrix.ext }}
         run: |
           set -euo pipefail
           cargo test --workspace --locked
           cargo test --manifest-path examples/embedder_check/Cargo.toml --locked
           uv sync --group dev
           uv run --no-sync pytest tests_wasiverse/test_ci_classifier.py -q
+          if [ "${PUBLISH_ENABLED:-false}" = "true" ] && [ "$BUILD_RUNNERS" = "true" ] && [ "$BUILD_GUESTS" = "true" ]; then
+            LIVE_DIR="$(mktemp -d)"
+            LIVE_STORE="${LIVE_DIR}/store"
+            LIVE_CACHE="${LIVE_DIR}/cache"
+            mkdir -p "$LIVE_STORE" "$LIVE_CACHE"
+            chmod 700 "$LIVE_CACHE" 2>/dev/null || true
+            CLI_ASSET="wasiverse-${TARGET_PLATFORM}${BIN_EXT}"
+            gh release download "$RELEASE_TAG" --pattern "$CLI_ASSET" --pattern "SHA256SUMS" --dir "$LIVE_DIR"
+            (cd "$LIVE_DIR" && grep "  ${CLI_ASSET}$" SHA256SUMS | sha256sum -c -)
+            chmod +x "${LIVE_DIR}/${CLI_ASSET}" 2>/dev/null || true
+            "${LIVE_DIR}/${CLI_ASSET}" download --programs awk --dir "$LIVE_STORE" --cache-dir "$LIVE_CACHE"
+            "${LIVE_DIR}/${CLI_ASSET}" run --program awk --dir "$LIVE_STORE" --cache-dir "$LIVE_CACHE" --json -- 'BEGIN { print 6 * 7 }' > "${LIVE_DIR}/live.json"
+            python3 -I - "${LIVE_DIR}/live.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          row = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          assert row["exit_code"] == 0 and row["stdout"] == "42\n", row
+          assert row["stats"]["compiled"] == 0 and row["stats"]["loaded"] == 1, row
+          print("Live GitHub Release download + zero-compile run verified!")
+          PY
+          fi

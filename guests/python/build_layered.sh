@@ -148,7 +148,7 @@ step_output_paths() {
     60_link) echo "out/python.wasm link" ;;
     70_zip) echo "out/python-stdlib.zip" ;;
     80_snapshot) echo "out/python-snapshot.wasm out/wizer-command.txt" ;;
-    90_artifacts) echo "artifacts/python.wasm artifacts/python-stdlib.zip artifacts/python-snapshot.wasm artifacts/MANIFEST artifacts/SHA256SUMS" ;;
+    90_artifacts) echo "artifacts/python.wasm artifacts/python-stdlib.zip artifacts/python-snapshot.wasm artifacts/MANIFEST artifacts/SHA256SUMS artifacts/LICENSES" ;;
     *) echo "" ;;
   esac
 }

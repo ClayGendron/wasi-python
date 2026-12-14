@@ -1632,3 +1632,59 @@ fn sleep_bounded_enforces_deadline_even_when_poll_oneoff_is_last_instruction() {
     };
     assert_eq!(out.termination, Termination::Deadline);
 }
+
+#[test]
+fn walk_host_path_tracks_root_identity_and_pops_parent_dir_for_overlap() {
+    use wasiverse_core::grants::{check_unattested_cache_dir, paths_overlap};
+    use wasiverse_core::platform::{default_cache_dir, walk_host_path};
+
+    let tmp = TempDir::new().unwrap();
+    let sub = tmp.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+
+    // Walking the filesystem root must yield a non-empty identity chain (never panic or fail open).
+    let root_path = tmp
+        .path()
+        .ancestors()
+        .last()
+        .expect("temp dir must have a filesystem root");
+    let walked_root = walk_host_path(root_path, false, false).unwrap();
+    assert!(
+        !walked_root.chain.is_empty(),
+        "root path {} must carry its OS identity",
+        root_path.display()
+    );
+    assert!(
+        check_unattested_cache_dir(root_path).is_err(),
+        "filesystem root overlaps every protected cache and must be refused"
+    );
+
+    // ParentDir (`..`) through an existing sibling into a missing target must pop `sub` from
+    // `chain` so `paths_overlap` detects overlap against `tmp/missing_target`.
+    let direct_missing = tmp.path().join("missing_cache").join("leaf");
+    let dotdot_missing = sub.join("..").join("missing_cache").join("leaf");
+    let walked_direct = walk_host_path(&direct_missing, true, true).unwrap();
+    let walked_dotdot = walk_host_path(&dotdot_missing, true, true).unwrap();
+    assert_eq!(walked_dotdot.chain, walked_direct.chain);
+    assert_eq!(walked_dotdot.missing, walked_direct.missing);
+    assert!(paths_overlap(&walked_dotdot, &walked_direct));
+
+    // ParentDir traversal into the platform default cache must also be refused.
+    if let Some(def_cache) = default_cache_dir()
+        && let Some(parent) = def_cache.parent()
+    {
+        let sibling = parent.join("tmp_sibling_probe");
+        let _ = std::fs::create_dir_all(&sibling);
+        if sibling.is_dir()
+            && let Some(leaf) = def_cache.file_name()
+        {
+            let via_dotdot = sibling.join("..").join(leaf);
+            assert!(
+                check_unattested_cache_dir(&via_dotdot).is_err(),
+                "unattested cache traversal via '..' ({}) must be refused",
+                via_dotdot.display()
+            );
+            let _ = std::fs::remove_dir(&sibling);
+        }
+    }
+}
