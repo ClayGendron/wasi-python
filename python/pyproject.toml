@@ -1,0 +1,21 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "wasiverse"
+version = "0.1.0"
+description = "Sandboxed WebAssembly runtimes backed by a single Rust Wasmtime core with zero Python runtime dependencies."
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Clay Gendron" }]
+dependencies = []
+
+[project.scripts]
+wasiverse-py = "wasiverse.cli:main"
+
+[tool.maturin]
+python-source = "."
+manifest-path = "../crates/wasiverse-py/Cargo.toml"
+module-name = "wasiverse._native"
+features = ["extension-module"]

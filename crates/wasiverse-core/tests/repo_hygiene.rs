@@ -40,7 +40,19 @@ fn collect_source_files(dir: &Path, out: &mut Vec<PathBuf>) {
             collect_source_files(&path, out);
         } else if matches!(
             path.extension().and_then(|e| e.to_str()),
-            Some("rs" | "toml" | "py" | "ts" | "js" | "mjs" | "cjs" | "c" | "h" | "sh" | "patch")
+            Some(
+                "rs" | "toml"
+                    | "py"
+                    | "pyi"
+                    | "ts"
+                    | "js"
+                    | "mjs"
+                    | "cjs"
+                    | "c"
+                    | "h"
+                    | "sh"
+                    | "patch"
+            )
         ) {
             out.push(path);
         }

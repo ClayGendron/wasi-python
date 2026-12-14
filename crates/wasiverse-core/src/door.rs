@@ -9,6 +9,8 @@
 use crate::imports::{HOST_DOOR_FUNC, HOST_DOOR_MODULE, LEGACY_HOST_DOOR_MODULE};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use wasmtime::{Caller, Linker, Memory};
 
 /// Return code when no host door handler is configured for the call.
@@ -18,21 +20,45 @@ pub const DOOR_HOST_FAULT: i32 = -2;
 /// Return code on success.
 pub const DOOR_OK: i32 = 0;
 
-/// Per-store state tracking host door availability, cap, and re-entrancy depth.
+/// Per-store state tracking host door availability, dynamic pre-copy cap, and re-entrancy depth.
 #[derive(Debug, Clone)]
 pub struct DoorState {
     pub enabled: bool,
-    pub max_request_bytes: Option<usize>,
+    max_request_bytes: Arc<AtomicUsize>,
+    pub yield_oversize: bool,
     pub in_door: bool,
 }
 
 impl DoorState {
     pub fn new(enabled: bool, max_request_bytes: Option<usize>) -> Self {
+        Self::with_oversize(enabled, max_request_bytes, false)
+    }
+
+    pub fn with_oversize(
+        enabled: bool,
+        max_request_bytes: Option<usize>,
+        yield_oversize: bool,
+    ) -> Self {
         Self {
             enabled,
-            max_request_bytes,
+            max_request_bytes: Arc::new(AtomicUsize::new(max_request_bytes.unwrap_or(usize::MAX))),
+            yield_oversize,
             in_door: false,
         }
+    }
+
+    pub fn max_request_bytes_cap(&self) -> Option<usize> {
+        let v = self.max_request_bytes.load(Ordering::Acquire);
+        if v == usize::MAX { None } else { Some(v) }
+    }
+
+    pub fn set_max_request_bytes(&self, cap: Option<usize>) {
+        self.max_request_bytes
+            .store(cap.unwrap_or(usize::MAX), Ordering::Release);
+    }
+
+    pub fn cap_handle(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.max_request_bytes)
     }
 }
 
@@ -44,6 +70,13 @@ pub trait DoorHostAccess: Send {
     fn record_fuel_remaining(&self, _remaining: u64) {}
     /// Yield a raw opaque door frame to the host and await `Some(response)` or `None` on fault.
     fn yield_door(&self, frame: Vec<u8>) -> Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>>;
+    /// Yield an over-cap frame length without copying guest bytes so the host can emit `too_large`.
+    fn yield_door_oversize(
+        &self,
+        _len: usize,
+    ) -> Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>> {
+        Box::pin(async { None })
+    }
 }
 
 /// Register both `wasiverse_host::call` and legacy `host::call` on `linker`.
@@ -106,22 +139,35 @@ async fn handle_door_inner<T: DoorHostAccess>(
     if !slot_in_bounds(out_p_addr, 4, mem_len) || !slot_in_bounds(out_l_addr, 4, mem_len) {
         return Ok(DOOR_HOST_FAULT);
     }
-    if let Some(cap) = caller.data().door().max_request_bytes
-        && len > cap as u64
-    {
-        return Ok(DOOR_HOST_FAULT);
-    }
     if !slot_in_bounds(ptr, len, mem_len) {
         return Ok(DOOR_HOST_FAULT);
     }
 
-    let frame = mem.data(&*caller)[ptr as usize..(ptr + len) as usize].to_vec();
-    if let Ok(rem) = caller.get_fuel() {
-        caller.data().record_fuel_remaining(rem);
-    }
-    let fut = caller.data().yield_door(frame);
-    let Some(resp) = fut.await else {
-        return Ok(DOOR_HOST_FAULT);
+    let cap_opt = caller.data().door().max_request_bytes_cap();
+    let resp = if let Some(cap) = cap_opt
+        && len > cap as u64
+    {
+        if !caller.data().door().yield_oversize {
+            return Ok(DOOR_HOST_FAULT);
+        }
+        if let Ok(rem) = caller.get_fuel() {
+            caller.data().record_fuel_remaining(rem);
+        }
+        let fut = caller.data().yield_door_oversize(len as usize);
+        let Some(resp) = fut.await else {
+            return Ok(DOOR_HOST_FAULT);
+        };
+        resp
+    } else {
+        let frame = mem.data(&*caller)[ptr as usize..(ptr + len) as usize].to_vec();
+        if let Ok(rem) = caller.get_fuel() {
+            caller.data().record_fuel_remaining(rem);
+        }
+        let fut = caller.data().yield_door(frame);
+        let Some(resp) = fut.await else {
+            return Ok(DOOR_HOST_FAULT);
+        };
+        resp
     };
 
     if resp.len() > i32::MAX as usize {

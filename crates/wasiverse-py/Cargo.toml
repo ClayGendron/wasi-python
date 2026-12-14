@@ -1,0 +1,21 @@
+[package]
+name = "wasiverse-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "_native"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+pyo3 = { workspace = true }
+wasiverse-core = { path = "../wasiverse-core" }
+wasiverse-manifest = { path = "../wasiverse-manifest" }
+wasiverse-wasi-p1 = { path = "../wasiverse-wasi-p1", features = ["os-fs"] }

@@ -1,0 +1,202 @@
+"""Tests for run, run_async, limits, determinism, cancellation, packages, and fuel parity."""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import dataclasses
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+import wasiverse
+
+from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+
+__all__ = ["_wasiverse_test_env", "artifacts_ready"]
+
+
+def test_lazy_import_does_not_load_native_extension() -> None:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, wasiverse; print('wasiverse._native' in sys.modules)",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.stdout.strip() == "False"
+
+
+def test_artifacts_packages_and_defaults_round_trip(artifacts_ready: Path) -> None:
+    arts = wasiverse.artifacts()
+    assert arts.snapshot == artifacts_ready / "python-snapshot.wasm"
+    assert arts.stdlib_zip == artifacts_ready / "python-stdlib.zip"
+    assert wasiverse.artifact_dir() == artifacts_ready
+
+    pkgs = wasiverse.packages()
+    names = {p.name.lower() for p in pkgs}
+    assert "numpy" in names
+    assert "pandas" in names
+    assert all(str(p) for p in pkgs)
+
+    old = wasiverse.set_defaults(dataclasses.replace(wasiverse.defaults(), async_workers=2))
+    try:
+        assert wasiverse.defaults().async_workers == 2
+    finally:
+        wasiverse.set_defaults(old)
+    assert wasiverse.defaults() == old
+
+    with pytest.raises(TypeError):
+        wasiverse.set_defaults("not-defaults")  # type: ignore[arg-type]
+
+
+def test_run_basic_stdin_env_and_numpy(artifacts_ready: Path) -> None:
+    done = wasiverse.run(
+        [
+            "-c",
+            "import os, sys, numpy as np; "
+            "data = sys.stdin.read().strip(); "
+            "print(os.environ['GREET'], data, int(np.arange(10, dtype=np.int64).sum()))",
+        ],
+        env={"GREET": "hello"},
+        stdin=b"world\n",
+    )
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    assert done.trapped is None
+    assert done.stdout.strip() == b"hello world 45"
+    assert done.fuel_used is not None and done.fuel_used > 0
+
+
+def test_run_limits_fuel_output_keep_and_memory(artifacts_ready: Path) -> None:
+    zero_fuel = wasiverse.run(["-c", "print(1)"], fuel=0)
+    assert zero_fuel.exit_code is None
+    assert zero_fuel.trapped == "out of fuel"
+    assert zero_fuel.fuel_used == 0
+
+    tight_fuel = wasiverse.run(["-c", "while True: pass"], fuel=500_000)
+    assert tight_fuel.exit_code is None
+    assert tight_fuel.trapped == "out of fuel"
+    assert tight_fuel.fuel_used is not None and tight_fuel.fuel_used <= 500_000
+
+    head = wasiverse.run(
+        ["-c", "import sys; sys.stdout.write('A' * 200)"],
+        output_bytes=32,
+        output_keep="head",
+    )
+    assert head.exit_code == 0
+    assert head.stdout == b"A" * 32
+    assert "stdout" in head.truncated
+
+    tail = wasiverse.run(
+        ["-c", "import sys; sys.stdout.write('0123456789' * 20)"],
+        output_bytes=40,
+        output_keep="tail",
+    )
+    assert tail.exit_code == 0
+    assert tail.stdout.startswith(b"[160 bytes cut]\n")
+    assert len(tail.stdout) == 40
+    assert "stdout" in tail.truncated
+
+    mem_cap = wasiverse.run(
+        ["-c", "x = bytearray(200 * 1024 * 1024)"],
+        memory_bytes=128 * 1024 * 1024,
+    )
+    assert mem_cap.exit_code != 0 or mem_cap.trapped is not None
+
+
+def test_determinism_replay_produces_identical_output_and_fuel(artifacts_ready: Path) -> None:
+    det = wasiverse.DeterminismConfig.deterministic(bytes(range(32)))
+    code = "import os, time; print(os.urandom(16).hex(), int(time.time()), time.monotonic_ns())"
+    r1 = wasiverse.run(["-c", code], determinism=det)
+    r2 = wasiverse.run(["-c", code], determinism=det)
+    assert r1.exit_code == 0 and r2.exit_code == 0
+    assert r1.stdout == r2.stdout
+    assert r1.fuel_used == r2.fuel_used
+
+
+def test_cancel_event_pre_set_and_mid_loop(artifacts_ready: Path) -> None:
+    ev = threading.Event()
+    ev.set()
+    pre_cancelled = wasiverse.run(["-c", "print('never')"], cancel=ev)
+    assert pre_cancelled.exit_code is None
+    assert pre_cancelled.trapped == "cancelled"
+
+    mid_ev = threading.Event()
+    started = threading.Event()
+
+    def _host_trigger(frame: bytes) -> bytes:
+        started.set()
+        mid_ev.set()
+        return b"ok"
+
+    mid = wasiverse.run(
+        [
+            "-c",
+            "import _host; _host.call(b'go');\nwhile True:\n    pass\n",
+        ],
+        host=_host_trigger,
+        cancel=mid_ev,
+    )
+    assert started.is_set()
+    assert mid.exit_code is None
+    assert mid.trapped == "cancelled"
+
+
+def test_run_async_concurrency_executor_and_cancelled_error_draining(artifacts_ready: Path) -> None:
+    async def _scenario() -> None:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as custom_pool:
+            results = await asyncio.gather(
+                *[
+                    wasiverse.run_async(["-c", f"print({i} * 10)"], executor=custom_pool)
+                    for i in range(4)
+                ]
+            )
+        assert [r.stdout.strip() for r in results] == [b"0", b"10", b"20", b"30"]
+
+        # Start an infinite loop under run_async, wait until host door signals guest entered loop,
+        # cancel the asyncio task, verify CancelledError drains cleanly and releases the pool slot.
+        entered = threading.Event()
+
+        def _signal_started(_frame: bytes) -> bytes:
+            entered.set()
+            return b"ok"
+
+        task = asyncio.create_task(
+            wasiverse.run_async(
+                ["-c", "import _host; _host.call(b'hi');\nwhile True:\n    pass\n"],
+                host=_signal_started,
+            )
+        )
+        while not entered.is_set():
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # Subsequent run must succeed immediately, proving the slot & guard were released.
+        after = await wasiverse.run_async(["-c", "print('recovered')"])
+        assert after.exit_code == 0
+        assert after.stdout.strip() == b"recovered"
+
+    asyncio.run(_scenario())
+
+
+def test_fuel_parity_within_two_percent_against_wasi_python(artifacts_ready: Path) -> None:
+    import wasi_python
+
+    code = "import numpy as np; print(int(np.arange(10000, dtype=np.int64).sum()))"
+    wv = wasiverse.run(["-c", code], fuel=5_000_000_000)
+    wp = wasi_python.run(["-c", code], fuel=5_000_000_000)
+    assert wv.exit_code == 0, wv.stderr.decode("utf-8", "replace")
+    assert wp.exit_code == 0, wp.stderr.decode("utf-8", "replace")
+    assert wv.stdout == wp.stdout
+    assert wv.fuel_used is not None and wp.fuel_used is not None
+    rel_diff = abs(wv.fuel_used - wp.fuel_used) / wp.fuel_used
+    assert rel_diff <= 0.02, (
+        f"fuel parity drifted {rel_diff:.4%}: wasiverse={wv.fuel_used}, wasi_python={wp.fuel_used}"
+    )

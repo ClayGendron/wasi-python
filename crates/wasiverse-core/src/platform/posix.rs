@@ -401,7 +401,8 @@ fn fd_has_posix_acl(fd: i32) -> bool {
             }
             return true;
         }
-        false
+        // Fail closed when `acl_get_fd_np` fails for any reason other than ENOENT (no extended ACL).
+        io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {

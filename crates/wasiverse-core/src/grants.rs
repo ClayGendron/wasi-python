@@ -43,17 +43,9 @@ pub struct GrantJudgeContext {
     pub extra_protected_dirs: Vec<(String, PathBuf)>,
 }
 
-/// Validate host grants and register writable grant identities for the lifetime of the returned guard.
-///
-/// Even when `ctx.explicit_cache_dir` is `None`, EVERY cache directory computable by this user's
-/// processes (`$WASIVERSE_CACHE`, platform defaults, and passwd-database homes) is judged so a
-/// guest given a writable grant cannot plant a `.cwasm` file loaded by a subsequent process.
-pub fn judge_host_grants(
-    grants: &[HostGrant],
-    ctx: &GrantJudgeContext,
-) -> Result<ActiveGrantGuard, CoreError> {
+/// Collect all protected directories from `ctx` (caches, artifacts, snapshots, extras).
+fn collect_protected_dirs(ctx: &GrantJudgeContext) -> Result<Vec<ProtectedDir>, CoreError> {
     let mut protected: Vec<ProtectedDir> = Vec::new();
-
     let mut push_protected = |label: String, path: PathBuf| -> Result<(), CoreError> {
         match walk_host_path(&path, false, true) {
             Ok(walked) => {
@@ -70,79 +62,126 @@ pub fn judge_host_grants(
             ))),
         }
     };
-
     for cache_path in all_computable_cache_dirs(ctx.explicit_cache_dir.as_deref()) {
         let label = format!("the module cache ({})", cache_path.display());
         push_protected(label, cache_path)?;
     }
-
     for art in &ctx.artifacts_dirs {
         let label = format!("the runtime artifacts directory ({})", art.display());
         push_protected(label, art.clone())?;
     }
-
     for snap in &ctx.snapshot_dirs {
         let label = format!("the snapshot directory ({})", snap.display());
         push_protected(label, snap.clone())?;
     }
-
     for (label, p) in &ctx.extra_protected_dirs {
         push_protected(label.clone(), p.clone())?;
     }
+    Ok(protected)
+}
 
+fn check_writable_walked(
+    grant: &HostGrant,
+    walked: &WalkedPath,
+    protected: &[ProtectedDir],
+    active_snapshot_chains: &[(FileIdentity, Vec<FileIdentity>)],
+) -> Result<(), CoreError> {
+    let grant_id = walked.chain[0];
+    let grant_ancestors: BTreeSet<FileIdentity> = walked.chain.iter().copied().collect();
+    let overlaps_snap = if walked.missing.is_empty() {
+        active_snapshot_chains
+            .iter()
+            .any(|(snap_leaf, snap_chain)| {
+                grant_ancestors.contains(snap_leaf) || snap_chain.contains(&grant_id)
+            })
+    } else {
+        active_snapshot_chains
+            .iter()
+            .any(|(snap_leaf, _)| grant_ancestors.contains(snap_leaf))
+    };
+    if overlaps_snap {
+        return Err(CoreError::InvalidGrant(format!(
+            "writable grant '{}' overlaps an active snapshot directory",
+            grant.host_path.display()
+        )));
+    }
+    for prot in protected {
+        if paths_overlap(walked, &prot.walked) {
+            return Err(CoreError::InvalidGrant(format!(
+                "writable grant '{}' overlaps {}",
+                grant.host_path.display(),
+                prot.label
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validate host grants and register writable grant identities for the lifetime of the returned guard.
+///
+/// Even when `ctx.explicit_cache_dir` is `None`, EVERY cache directory computable by this user's
+/// processes (`$WASIVERSE_CACHE`, platform defaults, and passwd-database homes) is judged so a
+/// guest given a writable grant cannot plant a `.cwasm` file loaded by a subsequent process.
+/// Any missing writable root directory (`guest_path == "/"`) is created ONLY after every grant
+/// passes validation, then re-walked and re-checked before registering its identity.
+pub fn judge_host_grants(
+    grants: &[HostGrant],
+    ctx: &GrantJudgeContext,
+) -> Result<ActiveGrantGuard, CoreError> {
+    let protected = collect_protected_dirs(ctx)?;
     let active_snapshot_chains: Vec<(FileIdentity, Vec<FileIdentity>)> = process()
         .live_dirs
         .lock()
         .map(|reg| reg.active_snapshot_chains())
         .unwrap_or_default();
 
-    let mut writable_ids = Vec::new();
+    let mut walked_entries: Vec<(&HostGrant, WalkedPath)> = Vec::with_capacity(grants.len());
     for grant in grants {
-        let walked = walk_host_path(&grant.host_path, true, false).map_err(|e| {
+        let allow_missing = grant.guest_path == "/" && grant.writable;
+        let walked = walk_host_path(&grant.host_path, true, allow_missing).map_err(|e| {
             CoreError::InvalidGrant(format!(
                 "grant '{}' -> '{}': {e}",
                 grant.host_path.display(),
                 grant.guest_path
             ))
         })?;
-        if !walked.existing_path.is_dir() {
+        if walked.missing.is_empty() && !walked.existing_path.is_dir() {
             return Err(CoreError::InvalidGrant(format!(
                 "grant '{}' is not a directory",
                 grant.host_path.display()
             )));
         }
+        if grant.writable {
+            check_writable_walked(grant, &walked, &protected, &active_snapshot_chains)?;
+        }
+        walked_entries.push((grant, walked));
+    }
+
+    let mut writable_ids = Vec::new();
+    for (grant, walked) in walked_entries {
         if !grant.writable {
             continue;
         }
-
-        let grant_id = walked.chain[0];
-        let grant_ancestors: BTreeSet<FileIdentity> = walked.chain.iter().copied().collect();
-
-        // Overlap in EITHER direction:
-        // - grant is at or inside an active snapshot dir (`grant_ancestors` contains snapshot leaf)
-        // - grant is above an active snapshot dir (`snap_chain` contains `grant_id`)
-        if active_snapshot_chains
-            .iter()
-            .any(|(snap_leaf, snap_chain)| {
-                grant_ancestors.contains(snap_leaf) || snap_chain.contains(&grant_id)
-            })
-        {
-            return Err(CoreError::InvalidGrant(format!(
-                "writable grant '{}' overlaps an active snapshot directory",
-                grant.host_path.display()
-            )));
-        }
-
-        for prot in &protected {
-            if paths_overlap(&walked, &prot.walked) {
-                return Err(CoreError::InvalidGrant(format!(
-                    "writable grant '{}' overlaps {}",
+        let final_walked = if walked.missing.is_empty() {
+            walked
+        } else {
+            std::fs::create_dir_all(&grant.host_path).map_err(|e| {
+                CoreError::InvalidGrant(format!(
+                    "failed creating root directory '{}': {e}",
+                    grant.host_path.display()
+                ))
+            })?;
+            let created = walk_host_path(&grant.host_path, true, false).map_err(|e| {
+                CoreError::InvalidGrant(format!(
+                    "grant '{}' -> '{}': {e}",
                     grant.host_path.display(),
-                    prot.label
-                )));
-            }
-        }
-        writable_ids.push(grant_id);
+                    grant.guest_path
+                ))
+            })?;
+            check_writable_walked(grant, &created, &protected, &active_snapshot_chains)?;
+            created
+        };
+        writable_ids.push(final_walked.chain[0]);
     }
 
     if let Ok(mut reg) = process().live_dirs.lock() {
@@ -192,14 +231,8 @@ impl Drop for SnapshotDirGuard {
     }
 }
 
-/// Determine whether a writable grant (`grant`) overlaps a protected directory (`protected`),
-/// including:
-/// 1. `grant` is the same directory as `protected`, or sits inside `protected` (`protected`'s leaf
-///    identity appears in `grant.chain`), when `protected` exists.
-/// 2. `grant` is an ancestor of `protected` (`grant`'s leaf identity appears in `protected.chain`),
-///    including when `protected` does not yet exist on disk (`protected.missing` non-empty) so a
-///    writable guest could create the missing directory tree.
-/// 3. Case-folded suffix overlap when both share a missing ancestor.
+/// Determine whether a writable grant (`grant`, possibly with a missing root tail) overlaps a
+/// protected directory (`protected`, possibly with a missing tail).
 fn paths_overlap(grant: &WalkedPath, protected: &WalkedPath) -> bool {
     let Some(&grant_leaf) = grant.chain.first() else {
         return false;
@@ -207,27 +240,42 @@ fn paths_overlap(grant: &WalkedPath, protected: &WalkedPath) -> bool {
     let Some(&prot_leaf) = protected.chain.first() else {
         return false;
     };
-
-    // Case 1: grant is at or above protected's deepest existing ancestor (so guest can reach or create protected).
-    if protected.chain.contains(&grant_leaf) {
-        return true;
-    }
-
-    // Case 2: protected exists fully and is an ancestor of grant (grant sits inside protected).
-    if protected.missing.is_empty() && grant.chain.contains(&prot_leaf) {
-        return true;
-    }
-
-    // Case 3: protected has a missing tail; check case-folded prefix match under same existing parent.
-    if !protected.missing.is_empty() && grant.chain.contains(&prot_leaf) {
-        let prot_first = protected.missing[0].to_lowercase();
-        if let Ok(rel) = grant.existing_path.strip_prefix(&protected.existing_path)
-            && let Some(first_comp) = rel.components().next()
-            && first_comp.as_os_str().to_string_lossy().to_lowercase() == prot_first
-        {
-            return true;
+    match (grant.missing.is_empty(), protected.missing.is_empty()) {
+        (true, true) => protected.chain.contains(&grant_leaf) || grant.chain.contains(&prot_leaf),
+        (true, false) => {
+            if protected.chain.contains(&grant_leaf) {
+                return true;
+            }
+            missing_first_matches_existing_child(grant, protected, prot_leaf)
+        }
+        (false, true) => grant.chain.contains(&prot_leaf),
+        (false, false) => {
+            if grant_leaf == prot_leaf {
+                let g_low: Vec<String> = grant.missing.iter().map(|s| s.to_lowercase()).collect();
+                let p_low: Vec<String> =
+                    protected.missing.iter().map(|s| s.to_lowercase()).collect();
+                return g_low.starts_with(&p_low) || p_low.starts_with(&g_low);
+            }
+            missing_first_matches_existing_child(grant, protected, prot_leaf)
         }
     }
+}
 
-    false
+fn missing_first_matches_existing_child(
+    grant: &WalkedPath,
+    protected: &WalkedPath,
+    prot_leaf: FileIdentity,
+) -> bool {
+    grant.chain.contains(&prot_leaf)
+        && protected.missing.first().is_some_and(|prot_first| {
+            grant
+                .existing_path
+                .strip_prefix(&protected.existing_path)
+                .ok()
+                .and_then(|rel| rel.components().next())
+                .is_some_and(|first_comp| {
+                    first_comp.as_os_str().to_string_lossy().to_lowercase()
+                        == prot_first.to_lowercase()
+                })
+        })
 }

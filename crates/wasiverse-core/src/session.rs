@@ -18,7 +18,7 @@ use crate::step::{
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 use wasiverse_manifest::sha256_hex;
@@ -85,6 +85,7 @@ pub struct SessionMachine {
     ticker: EpochTicker,
     slot: SharedStepSlot,
     cancel: CancelHandle,
+    door_max_request_bytes: Arc<AtomicUsize>,
     live: Option<LiveInstance>,
     memory_limit: Option<usize>,
     default_fuel_limit: Option<u64>,
@@ -97,6 +98,7 @@ pub struct SessionMachine {
     opened_at: Instant,
     last_activity: Instant,
     counted_open: bool,
+    close_requested: bool,
     grant_guard: Option<ActiveGrantGuard>,
 }
 
@@ -132,7 +134,12 @@ impl SessionMachine {
             mounts: config.mounts,
         };
         let wasi = WasiState::new(wasi_cfg).map_err(CoreError::WasiSetup)?;
-        let door = DoorState::new(config.host_door_enabled, config.max_host_request_bytes);
+        let door = DoorState::with_oversize(
+            config.host_door_enabled,
+            config.max_host_request_bytes,
+            config.yield_oversize_door,
+        );
+        let door_max_request_bytes = door.cap_handle();
         let limiter = WasiverseLimiter::new(config.memory_bytes, max_table_elements);
         let init_deadline_tick = config.default_deadline.map(|d| {
             ticker
@@ -210,6 +217,7 @@ impl SessionMachine {
             ticker,
             slot,
             cancel,
+            door_max_request_bytes,
             live: Some(live),
             memory_limit,
             default_fuel_limit: config.default_fuel_limit,
@@ -222,6 +230,7 @@ impl SessionMachine {
             opened_at: now,
             last_activity: now,
             counted_open: true,
+            close_requested: false,
             grant_guard: None,
         })
     }
@@ -426,13 +435,32 @@ impl SessionMachine {
         Snapshot::from_raw(image, origin)
     }
 
+    /// Dynamically update the host door's pre-copy request size ceiling without taking any lock.
+    pub fn set_max_host_request_bytes(&self, cap: Option<usize>) {
+        self.door_max_request_bytes
+            .store(cap.unwrap_or(usize::MAX), Ordering::Release);
+    }
+
     /// Close the session cleanly, invoking the guest `shutdown` export within `shutdown_timeout`.
     pub fn close(&mut self) {
+        let mut noop = |seq: u64, req: HostRequest| default_noop_reply(seq, req);
+        self.close_with_handler(&mut noop);
+    }
+
+    /// Close the session cleanly while forwarding any shutdown host requests to `host_handler`.
+    pub fn close_with_handler<F>(&mut self, host_handler: &mut F)
+    where
+        F: FnMut(u64, HostRequest) -> HostReply,
+    {
         if self.phase == SessionPhase::Ended {
             return;
         }
-        let mut noop = |seq: u64, req: HostRequest| default_noop_reply(seq, req);
-        let outcome = self.run_shutdown_internal(&mut noop);
+        if self.phase == SessionPhase::InTurn {
+            self.close_requested = true;
+            self.cancel.cancel();
+            return;
+        }
+        let outcome = self.run_shutdown_internal(host_handler);
         self.mark_ended_and_drop("closed", outcome);
     }
 
@@ -653,6 +681,10 @@ impl SessionMachine {
                 }
             };
 
+            if ended_reason.is_some() && ended_reason.as_deref() != Some("quit") {
+                finish_open_handles(&mut live.store, false).await;
+            }
+
             let output = TurnOutput {
                 termination: term,
                 stdout: live.store.data().wasi.stdout_bytes(),
@@ -677,6 +709,7 @@ impl SessionMachine {
             phase: StepPhase::Ready,
             slot,
             cancel,
+            door_max_request_bytes: Arc::clone(&self.door_max_request_bytes),
             fut: Some(fut),
         })
     }
@@ -688,7 +721,8 @@ impl SessionMachine {
         self.finish_turn_step_with_handler(finished, &mut noop)
     }
 
-    fn finish_turn_step_with_handler<F>(
+    /// Re-attach the returned `(Store, Instance)` while forwarding any shutdown host calls.
+    pub fn finish_turn_step_with_handler<F>(
         &mut self,
         finished: TurnStepFinished,
         host_handler: &mut F,
@@ -696,8 +730,17 @@ impl SessionMachine {
     where
         F: FnMut(u64, HostRequest) -> HostReply,
     {
+        if self.phase == SessionPhase::Ended {
+            drop(finished.live);
+            return finished.output;
+        }
         self.last_activity = Instant::now();
         self.live = Some(finished.live);
+        if self.close_requested {
+            let outcome = self.run_shutdown_internal(host_handler);
+            self.mark_ended_and_drop("closed", outcome);
+            return finished.output;
+        }
         if let Some(reason) = finished.fatal_reason {
             if reason == "quit" {
                 let outcome = self.run_shutdown_internal(host_handler);
@@ -743,6 +786,7 @@ pub struct TurnStepMachine {
     phase: StepPhase,
     slot: SharedStepSlot,
     cancel: CancelHandle,
+    door_max_request_bytes: Arc<AtomicUsize>,
     fut: Option<TurnStepFuture>,
 }
 
@@ -753,6 +797,12 @@ impl TurnStepMachine {
 
     pub fn cancel_handle(&self) -> CancelHandle {
         self.cancel.clone()
+    }
+
+    /// Dynamically update the host door's pre-copy request size ceiling without taking any lock.
+    pub fn set_max_host_request_bytes(&self, cap: Option<usize>) {
+        self.door_max_request_bytes
+            .store(cap.unwrap_or(usize::MAX), Ordering::Release);
     }
 
     pub fn step(&mut self, reply: Option<HostReply>) -> Result<TurnStep, CoreError> {
@@ -949,17 +999,52 @@ where
             let rc = prepare_fn
                 .call_async(&mut store, (ptr, prelude_bytes.len() as i32))
                 .await
-                .map_err(|e| CoreError::SnapshotFailed {
-                    reason: "trapped".to_string(),
-                    message: format!("prepare trapped: {e:#}"),
+                .map_err(|e| {
+                    let mem_hit = store.data().limiter.memory_limit_hit();
+                    let rem = store.get_fuel().unwrap_or(0);
+                    let used = budget.saturating_sub(rem);
+                    let (term, _) = classify_error(&e, mem_hit, used);
+                    let reason = term
+                        .trapped_string()
+                        .unwrap_or_else(|| "trapped".to_string());
+                    let err_bytes = store.data().wasi.stderr_bytes();
+                    let detail = String::from_utf8_lossy(&err_bytes);
+                    let last_line = detail
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("")
+                        .trim();
+                    let msg = if last_line.is_empty() {
+                        format!("prepare failed ({reason}): {e:#}")
+                    } else {
+                        format!("prepare failed ({reason}): {last_line}")
+                    };
+                    CoreError::SnapshotFailed {
+                        reason,
+                        message: msg,
+                    }
                 })?;
             let rem = store.get_fuel().unwrap_or(0);
             let used = budget.saturating_sub(rem);
 
             if rc != 0 {
+                let err_bytes = store.data().wasi.stderr_bytes();
+                let detail = String::from_utf8_lossy(&err_bytes);
+                let last_line = detail
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim();
+                let msg = if last_line.is_empty() {
+                    format!("prepare exited with status {rc}")
+                } else {
+                    format!("prepare exited with status {rc}: {last_line}")
+                };
                 return Err(CoreError::SnapshotFailed {
                     reason: "exit".to_string(),
-                    message: format!("prepare exited with status {rc}"),
+                    message: msg,
                 });
             }
             let open_fds = store.data().wasi.open_guest_fds();
@@ -1072,10 +1157,12 @@ pub(crate) fn default_noop_reply(seq: u64, req: HostRequest) -> HostReply {
                 wasiverse_wasi_p1::Errno::NoSys,
             )),
         },
-        HostRequest::ToolCall { .. } => HostReply::ToolCall {
-            seq,
-            response: None,
-        },
+        HostRequest::ToolCall { .. } | HostRequest::ToolCallOversize { .. } => {
+            HostReply::ToolCall {
+                seq,
+                response: None,
+            }
+        }
         HostRequest::OutputFlush { .. } => HostReply::OutputFlushed {
             seq,
             broken_pipe: false,

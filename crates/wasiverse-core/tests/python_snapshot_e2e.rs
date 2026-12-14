@@ -426,9 +426,10 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
         String::from_utf8_lossy(&pre_out.stderr)
     );
     let out_str = String::from_utf8_lossy(&pre_out.stdout);
-    assert!(
-        out_str.trim().starts_with("99 "),
-        "expected PRELUDE_VAL=99, got {out_str:?}"
+    assert_eq!(
+        out_str.trim(),
+        "99 True",
+        "expected PRELUDE_VAL=99 and matplotlibrc present via ZipFs, got {out_str:?}"
     );
 }
 

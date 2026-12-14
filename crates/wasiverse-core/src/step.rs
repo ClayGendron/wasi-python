@@ -10,7 +10,7 @@ use crate::grants::ActiveGrantGuard;
 use crate::limiter::WasiverseLimiter;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use thiserror::Error;
@@ -72,6 +72,9 @@ pub enum HostRequest {
     ToolCall {
         frame: Vec<u8>,
     },
+    ToolCallOversize {
+        len: usize,
+    },
     OutputFlush {
         stream: OutputStream,
         bytes: Vec<u8>,
@@ -103,7 +106,7 @@ impl HostRequest {
     pub fn expected_reply_kind(&self) -> ExpectedReplyKind {
         match self {
             Self::Fs(_) => ExpectedReplyKind::Fs,
-            Self::ToolCall { .. } => ExpectedReplyKind::ToolCall,
+            Self::ToolCall { .. } | Self::ToolCallOversize { .. } => ExpectedReplyKind::ToolCall,
             Self::OutputFlush { .. } => ExpectedReplyKind::OutputFlush,
             Self::Sleep { .. } => ExpectedReplyKind::Sleep,
             Self::ClockTimeGet { .. } => ExpectedReplyKind::ClockTime,
@@ -360,6 +363,19 @@ impl DoorHostAccess for StoreState {
             }
         })
     }
+
+    fn yield_door_oversize(
+        &self,
+        len: usize,
+    ) -> Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>> {
+        let fut = self.yield_raw(HostRequest::ToolCallOversize { len });
+        Box::pin(async move {
+            match fut.await {
+                HostReply::ToolCall { response, .. } => response,
+                _ => None,
+            }
+        })
+    }
 }
 
 /// Configure `store`'s epoch callback and initial deadline so cancellation and deadlines
@@ -560,6 +576,7 @@ pub struct StepMachine {
     phase: StepPhase,
     slot: SharedStepSlot,
     cancel: CancelHandle,
+    door_max_request_bytes: Arc<AtomicUsize>,
     fuel_budget: Arc<AtomicU64>,
     fuel_remaining: Arc<AtomicU64>,
     fuel_slice: u64,
@@ -596,7 +613,12 @@ impl StepMachine {
             mounts: config.mounts,
         };
         let wasi = WasiState::new(wasi_cfg).map_err(CoreError::WasiSetup)?;
-        let door = DoorState::new(config.host_door_enabled, config.max_host_request_bytes);
+        let door = DoorState::with_oversize(
+            config.host_door_enabled,
+            config.max_host_request_bytes,
+            config.yield_oversize_door,
+        );
+        let door_max_request_bytes = door.cap_handle();
         let limiter = WasiverseLimiter::new(config.memory_bytes, max_table_elements);
         let deadline_tick = config.deadline.map(|d| {
             ticker
@@ -773,6 +795,7 @@ impl StepMachine {
             phase: StepPhase::Ready,
             slot,
             cancel,
+            door_max_request_bytes,
             fuel_budget,
             fuel_remaining,
             fuel_slice,
@@ -781,6 +804,12 @@ impl StepMachine {
             grant_guard: None,
             fut: Some(fut),
         })
+    }
+
+    /// Dynamically update the host door's pre-copy request size ceiling without taking any lock.
+    pub fn set_max_host_request_bytes(&self, cap: Option<usize>) {
+        self.door_max_request_bytes
+            .store(cap.unwrap_or(usize::MAX), Ordering::Release);
     }
 
     /// Attach a validated `ActiveGrantGuard` so writable host grants stay registered for the exact

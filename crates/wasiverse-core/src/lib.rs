@@ -214,6 +214,20 @@ impl SandboxEngine {
         drive_sync(&mut machine, handler)
     }
 
+    /// Compile and pre-link an arbitrary untrusted `.wasm` binary through the process-private
+    /// in-memory LRU cache (never persisted to disk `.cwasm`), enforcing strict import validation.
+    pub fn prepare_arbitrary_wasm(
+        &self,
+        wasm_bytes: &[u8],
+        allow_host_door: bool,
+    ) -> Result<InstancePre<StoreState>, CoreError> {
+        process().check_not_forked()?;
+        let (module, _) = self
+            .arbitrary_cache
+            .compile_or_get(&self.engine, wasm_bytes)?;
+        self.prepare_module(&module, allow_host_door)
+    }
+
     /// Compile and run an arbitrary untrusted `.wasm` binary through the process-private in-memory
     /// LRU cache (never persisted to disk `.cwasm`), enforcing strict import validation.
     pub fn run_wasm<F>(
@@ -225,11 +239,7 @@ impl SandboxEngine {
     where
         F: FnMut(u64, HostRequest) -> HostReply,
     {
-        process().check_not_forked()?;
-        let (module, _) = self
-            .arbitrary_cache
-            .compile_or_get(&self.engine, wasm_bytes)?;
-        let pre = self.prepare_module(&module, config.host_door_enabled)?;
+        let pre = self.prepare_arbitrary_wasm(wasm_bytes, config.host_door_enabled)?;
         self.run_sync(pre, config, handler)
     }
 

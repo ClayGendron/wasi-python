@@ -1,0 +1,94 @@
+module wasiverse
+exports:
+  Artifacts
+  ArtifactsMissing
+  Completed
+  Defaults
+  DeterminismConfig
+  Display
+  Errno
+  FileFault
+  FileProvider
+  FileRecord
+  Grant
+  HandleFileProvider
+  HandleMount
+  Mount
+  OutputChunk
+  OutputFeed
+  Package
+  RefusedWrite
+  Session
+  SessionEnded
+  Snapshot
+  SnapshotFailed
+  SnapshotMismatch
+  SnapshotOrigin
+  Stat
+  WritableFileProvider
+  artifact_dir
+  artifacts
+  defaults
+  make_package_snapshot
+  make_snapshot
+  packages
+  run
+  run_async
+  run_wasm
+  set_defaults
+  stats
+defaults:
+  deadline_s = 60.0
+  file_calls = 10000
+  host_request_bytes = 1048576
+  memory_bytes = 1073741824
+  open_files = 1024
+  output_bytes = 16777216
+  session_idle_s = 900.0
+  session_lifetime_s = 3600.0
+  session_shutdown_s = 5.0
+  tool_calls = 1000
+  tool_request_bytes = 16777216
+stats_keys:
+  compiled
+  loaded
+  sessions_open
+  snapshots_made
+  snapshots_restored
+  tool_threads_running
+  written
+errno_members:
+  EACCES = 2
+  EBUSY = 10
+  ECANCELED = 11
+  EDQUOT = 19
+  EEXIST = 20
+  EFBIG = 22
+  EINVAL = 28
+  EIO = 29
+  EISDIR = 31
+  ENAMETOOLONG = 37
+  ENOENT = 44
+  ENOSPC = 51
+  ENOSYS = 52
+  ENOTDIR = 54
+  ENOTEMPTY = 55
+  ENOTSUP = 58
+  EPERM = 63
+  EROFS = 69
+  ESTALE = 72
+  ETIMEDOUT = 73
+  EXDEV = 75
+module wasiverse.tools
+  PROTOCOL = 1
+  Tool
+  ToolCall
+  ToolDenied
+  ToolError
+  ToolOutcome
+  ToolRecord
+  stubs
+  tool
+command wasiverse-py = wasiverse.cli:main
+  subcommands: run packages
+  exit_codes: 0 1 2 130

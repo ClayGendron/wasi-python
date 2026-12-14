@@ -1,0 +1,809 @@
+"""Persistent sandbox `Session` with explicit lifecycle state machine and injectable-clock reaper.
+
+Runs on an on-demand `NativeEngine` (`PoolConfig::on_demand()`) so idle sessions never starve
+one-shot pooled runs, and drives `NativeTurnStepMachine` so `Session.run_async()` never holds a
+worker thread across async Python mounts, tools, gates, or sleeps.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import datetime
+import enum
+import os
+import threading
+from collections.abc import Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Literal
+
+from wasiverse import _artifacts, _mounts, _results, _runner
+from wasiverse._process import process, translate_native_error
+from wasiverse._types import (
+    _UNSET,
+    Artifacts,
+    ArtifactsMissing,
+    Completed,
+    DeterminismConfig,
+    Grant,
+    HandleMount,
+    Mount,
+    OutputChunk,
+    OutputFeed,
+    SessionEnded,
+    _check_positive_float,
+    _check_positive_int,
+    _check_text,
+)
+
+if TYPE_CHECKING:
+    from wasiverse._snapshot import Snapshot
+    from wasiverse.tools import Tool, ToolCall
+
+
+class _SessionPhase(enum.Enum):
+    OPENING = "opening"
+    OPEN = "open"
+    TURN = "turn"
+    STOPPING = "stopping"
+    ENDED = "ended"
+
+
+_TRANSITIONS: dict[_SessionPhase, frozenset[_SessionPhase]] = {
+    _SessionPhase.OPENING: frozenset({_SessionPhase.OPEN, _SessionPhase.ENDED}),
+    _SessionPhase.OPEN: frozenset(
+        {_SessionPhase.TURN, _SessionPhase.STOPPING, _SessionPhase.ENDED}
+    ),
+    _SessionPhase.TURN: frozenset(
+        {_SessionPhase.OPEN, _SessionPhase.STOPPING, _SessionPhase.ENDED}
+    ),
+    _SessionPhase.STOPPING: frozenset({_SessionPhase.ENDED}),
+    _SessionPhase.ENDED: frozenset({_SessionPhase.ENDED}),
+}
+
+
+class Session:
+    """Persistent sandboxed Python session keeping state across turns with no idle stacks."""
+
+    def __init__(
+        self,
+        *,
+        root: str | os.PathLike[str] | bool | None = False,
+        grants: Iterable[Grant] = (),
+        mounts: Iterable[Mount | HandleMount] = (),
+        import_path: Iterable[str] = (),
+        env: Mapping[str, str] | None = None,
+        host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
+        snapshot: bool | Snapshot = True,
+        fuel: int | None = None,
+        deadline_s: float | None = _UNSET,
+        memory_bytes: int | None = _UNSET,
+        output_bytes: int | None = _UNSET,
+        cache_dir: str | os.PathLike[str] | None | bool = None,
+        artifacts: Artifacts | None = None,
+        max_file_calls: int | None = _UNSET,
+        tools: Iterable[Tool | Callable[..., Any]] | None = None,
+        gate: Callable[[ToolCall], Any] | None = None,
+        max_tool_calls: int | None = _UNSET,
+        max_host_request_bytes: int | None = _UNSET,
+        max_tool_request_bytes: int | None = _UNSET,
+        max_open_files: int | None = _UNSET,
+        idle_s: float | None = _UNSET,
+        lifetime_s: float | None = _UNSET,
+        shutdown_s: float = _UNSET,
+        results: bool = False,
+        figures: bool = False,
+        determinism: DeterminismConfig | None = None,
+    ) -> None:
+        params = dict(locals())
+        params.pop("self")
+        self._init_from_params(params)
+
+    def _init_from_params(self, p: Mapping[str, Any]) -> None:
+        self._lock = threading.Lock()
+        self._phase = _SessionPhase.OPENING
+        self._turn_done = threading.Event()
+        self._turn_done.set()
+        self._closed_event = threading.Event()
+        self._close_requested = False
+        self._ended_reason: str | None = None
+        self._shutdown_outcome: str | None = None
+        self._native: Any = None
+        self._private_root: _runner._PrivateRoot | None = None
+        self._tool_bounded: Any = None
+        self._tool_loop: Any = None
+
+        lim = _runner.defaults()
+        checked_root = _runner._check_root(p["root"])
+        checked_grants = _runner._check_grants(p["grants"])
+        checked_mounts = _runner._check_mounts(p["mounts"], checked_grants, checked_root)
+        checked_import_path = _runner._check_import_path(
+            p["import_path"], checked_grants, checked_mounts
+        )
+        checked_env = _runner._check_env(p["env"])
+        host = _runner._check_sync_host(p["host"])
+        checked_tools, checked_gate = _runner._check_tools(p["tools"], p["gate"], host)
+        results_mode = _results._check_results(p["results"], p["figures"], host, ())
+        cl = _runner._check_limits(p, lim)
+        eff_idle = (
+            lim.session_idle_s
+            if p["idle_s"] is _UNSET
+            else _check_positive_float("idle_s", p["idle_s"])
+        )
+        eff_life = (
+            lim.session_lifetime_s
+            if p["lifetime_s"] is _UNSET
+            else _check_positive_float("lifetime_s", p["lifetime_s"])
+        )
+        eff_shut = (
+            lim.session_shutdown_s
+            if p["shutdown_s"] is _UNSET
+            else _check_positive_float(
+                "shutdown_s", p["shutdown_s"], allow_none=False, allow_zero=True
+            )
+        )
+        assert eff_shut is not None
+        self._init_session_state(
+            checked_root=checked_root,
+            checked_grants=checked_grants,
+            checked_mounts=checked_mounts,
+            checked_import_path=checked_import_path,
+            checked_env=checked_env,
+            host=host,
+            checked_tools=checked_tools,
+            checked_gate=checked_gate,
+            results_mode=results_mode,
+            cl=cl,
+            eff_idle=eff_idle,
+            eff_life=eff_life,
+            eff_shut=eff_shut,
+            snapshot=p["snapshot"],
+            artifacts=p["artifacts"],
+            cache_dir=p["cache_dir"],
+            determinism=p["determinism"],
+        )
+
+    def _resolve_session_artifacts(
+        self,
+        snapshot: bool | Snapshot,
+        artifacts: Artifacts | None,
+        memory_bytes: int | None,
+        tools: tuple[Tool, ...] | None,
+    ) -> tuple[Artifacts, str | None, str | None, bool, Any, str | None]:
+        from wasiverse._snapshot import Snapshot
+
+        if not isinstance(snapshot, (bool, Snapshot)):
+            raise TypeError(f"snapshot must be bool or Snapshot, not {type(snapshot).__name__}")
+        use_snap_bin = True if isinstance(snapshot, Snapshot) else bool(snapshot)
+        if artifacts is not None:
+            if not isinstance(artifacts, Artifacts):
+                raise TypeError(
+                    f"artifacts must be Artifacts or None, not {type(artifacts).__name__}"
+                )
+            found, checked_bin, checked_zip = artifacts, None, None
+        else:
+            found, checked = _artifacts._found_and_checked(use_snap_bin)
+            checked_bin, checked_zip = checked.binary, checked.zip
+        native_snap = None
+        parent_sha: str | None = None
+        if isinstance(snapshot, Snapshot):
+            bin_sha = checked_bin or _artifacts._digest(found.snapshot)
+            zip_sha = checked_zip or _artifacts._digest(found.stdlib_zip)
+            try:
+                snapshot._native.check(bin_sha, zip_sha, memory_bytes)
+            except BaseException as exc:
+                raise translate_native_error(exc) from None
+            native_snap = snapshot._native
+            parent_sha = snapshot.origin.image_sha256
+        if tools is not None and not _artifacts._has_guest_package(found.manifest):
+            raise ArtifactsMissing(
+                f"{found.manifest} has no guest tools package; tools= requires a set built with it"
+            )
+        return found, checked_bin, checked_zip, use_snap_bin, native_snap, parent_sha
+
+    def _init_session_state(
+        self,
+        *,
+        checked_root: str | bool | None,
+        checked_grants: tuple[Grant, ...],
+        checked_mounts: tuple[Mount | HandleMount, ...],
+        checked_import_path: tuple[str, ...],
+        checked_env: dict[str, str],
+        host: Callable[[bytes], bytes | bytearray | memoryview] | None,
+        checked_tools: tuple[Tool, ...] | None,
+        checked_gate: Callable[[ToolCall], Any] | None,
+        results_mode: str | None,
+        cl: _runner._CheckedLimits,
+        eff_idle: float | None,
+        eff_life: float | None,
+        eff_shut: float,
+        snapshot: bool | Snapshot,
+        artifacts: Artifacts | None,
+        cache_dir: str | os.PathLike[str] | None | bool,
+        determinism: DeterminismConfig | None,
+    ) -> None:
+        from wasiverse._snapshot import Snapshot
+
+        found, checked_bin, checked_zip, use_snap_bin, native_snap, parent_sha = (
+            self._resolve_session_artifacts(snapshot, artifacts, cl.memory_bytes, checked_tools)
+        )
+        cache_path, disable_cache = _artifacts.resolve_cache_dir(cache_dir)
+        canon_nans = determinism.canonicalize_nans if determinism is not None else False
+        engine = process().session_engine(
+            cache_dir=cache_path, disable_cache=disable_cache, canonicalize_nans=canon_nans
+        )
+        wasm_file = found.snapshot if use_snap_bin else found.plain
+        pre = process().load_pre_module(
+            engine, str(wasm_file), expected_sha256=checked_bin, allow_host_door=True
+        )
+        ver_tag = _artifacts._version_tag(found.manifest)
+        fixed_home = snapshot.origin.home if isinstance(snapshot, Snapshot) else None
+        native_grants, inline_mounts, dispatcher, guest_home, private_root = (
+            _runner._prepare_filesystem_layout(
+                root=checked_root,
+                grants=checked_grants,
+                mounts=checked_mounts,
+                python_stdlib_zip=found.stdlib_zip,
+                python_version_tag=ver_tag,
+                memory_bytes=cl.memory_bytes,
+                fixed_home=fixed_home,
+            )
+        )
+        self._store_session_fields(
+            private_root=private_root,
+            dispatcher=dispatcher,
+            guest_home=guest_home,
+            checked_grants=checked_grants,
+            checked_mounts=checked_mounts,
+            checked_env=checked_env,
+            snapshot_sha=checked_bin or _artifacts._digest(wasm_file),
+            stdlib_sha=checked_zip or _artifacts._digest(found.stdlib_zip),
+            parent_sha=parent_sha,
+            results_mode=results_mode,
+            host=host,
+            checked_tools=checked_tools,
+            checked_gate=checked_gate,
+            cl=cl,
+            eff_idle=eff_idle,
+            eff_life=eff_life,
+        )
+        self._open_native_session(
+            engine=engine,
+            pre=pre,
+            inline_mounts=inline_mounts,
+            native_grants=native_grants,
+            native_snap=native_snap,
+            checked_env=checked_env,
+            checked_import_path=checked_import_path,
+            cl=cl,
+            eff_shut=eff_shut,
+            determinism=determinism,
+            manifest_dir=str(found.manifest.parent),
+        )
+
+    def _store_session_fields(
+        self,
+        *,
+        private_root: _runner._PrivateRoot | None,
+        dispatcher: _mounts._MountDispatcher,
+        guest_home: str,
+        checked_grants: tuple[Grant, ...],
+        checked_mounts: tuple[Mount | HandleMount, ...],
+        checked_env: dict[str, str],
+        snapshot_sha: str,
+        stdlib_sha: str,
+        parent_sha: str | None,
+        results_mode: str | None,
+        host: Callable[[bytes], bytes | bytearray | memoryview] | None,
+        checked_tools: tuple[Tool, ...] | None,
+        checked_gate: Callable[[ToolCall], Any] | None,
+        cl: _runner._CheckedLimits,
+        eff_idle: float | None,
+        eff_life: float | None,
+    ) -> None:
+        self._private_root = private_root
+        self._dispatcher = dispatcher
+        self._guest_home = guest_home
+        self._guest_paths = tuple(
+            sorted(
+                {
+                    _runner.ZIP_GUEST,
+                    *(g.guest for g in checked_grants),
+                    *(m.guest for m in checked_mounts),
+                }
+            )
+        )
+        self._env_names = tuple(sorted(checked_env.keys()))
+        self._snapshot_sha = snapshot_sha
+        self._stdlib_sha = stdlib_sha
+        self._parent_sha = parent_sha
+        self._results_mode = results_mode
+        self._raw_host = host
+        self._tools = checked_tools
+        self._gate = checked_gate
+        self._max_tool_calls = cl.tool_calls
+        self._max_tool_request_bytes = cl.tool_request_bytes
+        self._max_host_request_bytes = cl.host_request_bytes
+        self._default_fuel = cl.fuel
+        self._default_deadline = cl.deadline_s
+        self._default_output = cl.output_bytes
+        self._idle_s = eff_idle
+        self._lifetime_s = eff_life
+        self._opened_at = process().clock()
+        self._last_activity = self._opened_at
+        if checked_tools is not None:
+            from wasiverse import _tool_host
+
+            self._tool_bounded = _runner._make_tool_bounded(cancel=None, deadline_s=cl.deadline_s)
+            self._tool_loop = _tool_host._ToolLoop(loop=None, count=process().adjust_tool_threads)
+
+    def _open_native_session(
+        self,
+        *,
+        engine: Any,
+        pre: Any,
+        inline_mounts: list[dict[str, Any]],
+        native_grants: list[tuple[str, str, bool]],
+        native_snap: Any,
+        checked_env: dict[str, str],
+        checked_import_path: tuple[str, ...],
+        cl: _runner._CheckedLimits,
+        eff_shut: float,
+        determinism: DeterminismConfig | None,
+        manifest_dir: str,
+    ) -> None:
+        door_enabled = (
+            self._raw_host is not None or self._tools is not None or self._results_mode is not None
+        )
+        yield_oversize = self._tools is not None or self._results_mode is not None
+        init_door_cap = cl.host_request_bytes
+        if self._results_mode is not None and cl.output_bytes is not None:
+            init_door_cap = max(
+                _results.ESCAPE * cl.output_bytes + _results.ENVELOPE,
+                (1 << 20) if self._tools is not None else 0,
+            )
+        elif self._tools is not None:
+            init_door_cap = 1 << 20
+        session_cfg: dict[str, Any] = {
+            "args": [_runner.ARGV0, *_results._flag(self._results_mode)],
+            "env": {**_runner.BASE_ENV, "HOME": self._guest_home, **checked_env},
+            "mounts": inline_mounts,
+            "memory_bytes": cl.memory_bytes,
+            "fuel_limit": cl.fuel,
+            "deadline_s": cl.deadline_s,
+            "output_bytes": cl.output_bytes,
+            "max_file_calls": cl.file_calls,
+            "max_open_files": cl.open_files,
+            "host_door_enabled": door_enabled,
+            "max_host_request_bytes": init_door_cap,
+            "yield_oversize_door": yield_oversize,
+            "determinism": determinism.to_native_dict() if determinism is not None else None,
+            "idle_s": self._idle_s,
+            "lifetime_s": self._lifetime_s,
+            "shutdown_s": eff_shut,
+        }
+        judge_ctx: dict[str, Any] = {"artifacts_dirs": [manifest_dir]}
+        try:
+            self._native = engine.open_session(
+                pre, session_cfg, native_grants, judge_ctx, native_snap, self._sync_fs_callback
+            )
+        except BaseException as exc:
+            self._finish_ended_locked("open failed", "skipped")
+            raise translate_native_error(exc) from None
+        self._transition(_SessionPhase.OPEN)
+        process().register_session(self)
+        if checked_import_path:
+            plain = [str.__str__(e) for e in checked_import_path]
+            self.run(f"__import__('sys').path.extend({plain!r})\n")
+
+    def _transition(self, target: _SessionPhase) -> None:
+        allowed = _TRANSITIONS[self._phase]
+        if target not in allowed:
+            raise SessionEnded(f"invalid session transition {self._phase.value} -> {target.value}")
+        self._phase = target
+
+    def _sync_fs_callback(self, seq: int, req: dict[str, Any]) -> dict[str, Any]:
+        if req.get("kind") == "fs":
+            return self._dispatcher.handle_sync(seq, req)
+        return {"seq": seq, "kind": "slept"}
+
+    def _check_clock_bounds_locked(self, now: float) -> str | None:
+        if self._ended_reason is not None:
+            return self._ended_reason
+        if self._lifetime_s is not None and (now - self._opened_at) >= self._lifetime_s:
+            return "lifetime"
+        if self._idle_s is not None and (now - self._last_activity) >= self._idle_s:
+            return "idle"
+        return None
+
+    def _reap_if_expired(self, now: float) -> bool:
+        with self._lock:
+            if self._phase != _SessionPhase.OPEN:
+                return False
+            reason = self._check_clock_bounds_locked(now)
+            if reason is None:
+                return False
+            self._transition(_SessionPhase.STOPPING)
+            self._ended_reason = reason
+            native = self._native
+        if native is not None:
+            try:
+                native.close(self._sync_fs_callback)
+            except Exception:
+                pass
+        with self._lock:
+            self._finish_ended_locked(reason, "skipped")
+        return True
+
+    def _finish_ended_locked(self, reason: str, outcome: str | None) -> None:
+        if self._ended_reason is None:
+            self._ended_reason = reason
+        if self._shutdown_outcome is None and outcome is not None:
+            self._shutdown_outcome = outcome
+        self._phase = _SessionPhase.ENDED
+        self._native = None
+        if self._tool_loop is not None:
+            self._tool_loop.close()
+            self._tool_loop = None
+        if self._private_root is not None:
+            self._private_root.cleanup()
+            self._private_root = None
+        self._closed_event.set()
+        process().unregister_session(self)
+
+    def _claim_turn_slot(self) -> Any:
+        now = process().clock()
+        with self._lock:
+            if self._phase != _SessionPhase.OPEN:
+                raise SessionEnded(self._ended_reason or f"session is {self._phase.value}")
+            expired = self._check_clock_bounds_locked(now)
+            if expired is not None:
+                native_exp = self._native
+                self._transition(_SessionPhase.STOPPING)
+            else:
+                native = self._native
+                self._transition(_SessionPhase.TURN)
+                self._turn_done.clear()
+        if expired is not None:
+            if native_exp is not None:
+                native_exp.close(self._sync_fs_callback)
+            with self._lock:
+                self._finish_ended_locked(expired, "skipped")
+            raise SessionEnded(expired)
+        return native
+
+    def _release_turn_slot(self, native: Any, ended_now: str | None, shut_out: str | None) -> None:
+        need_close = False
+        with self._lock:
+            if self._phase == _SessionPhase.ENDED:
+                return
+            if ended_now is not None:
+                reason = (
+                    "closed" if self._close_requested and ended_now == "cancelled" else ended_now
+                )
+                self._finish_ended_locked(reason, shut_out)
+                return
+            if self._close_requested:
+                self._transition(_SessionPhase.STOPPING)
+                need_close = True
+            else:
+                self._last_activity = process().clock()
+                self._transition(_SessionPhase.OPEN)
+        if need_close:
+            outcome: str | None = "skipped"
+            try:
+                native.close(self._sync_fs_callback)
+                outcome = native.shutdown_outcome() or "clean"
+            except Exception:
+                outcome = "skipped"
+            with self._lock:
+                self._finish_ended_locked("closed", outcome)
+
+    @property
+    def ended(self) -> str | None:
+        with self._lock:
+            if self._ended_reason is not None:
+                return self._ended_reason
+            if self._native is not None:
+                val: str | None = self._native.ended()
+                return val
+            return None
+
+    @property
+    def shutdown_outcome(self) -> str | None:
+        with self._lock:
+            if self._shutdown_outcome is not None:
+                return self._shutdown_outcome
+            if self._native is not None:
+                val: str | None = self._native.shutdown_outcome()
+                return val
+            return None
+
+    def __enter__(self) -> Session:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def checkpoint(self) -> Snapshot:
+        """Capture a `Snapshot` of this live session's memory."""
+        from wasiverse._snapshot import Snapshot
+
+        native = self._claim_turn_slot()
+        made_at = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        try:
+            native_snap = native.checkpoint(
+                self._snapshot_sha,
+                self._stdlib_sha,
+                self._guest_home,
+                list(self._guest_paths),
+                list(self._env_names),
+                made_at,
+                self._parent_sha,
+            )
+            return Snapshot(native_snap)
+        except BaseException as exc:
+            raise translate_native_error(exc) from None
+        finally:
+            self._release_turn_slot(native, native.ended(), native.shutdown_outcome())
+            self._turn_done.set()
+
+    def _resolve_turn_limits(
+        self, fuel: int | None, deadline_s: float | None, output_bytes: int | None
+    ) -> tuple[int | None, float | None, int | None]:
+        eff_fuel = (
+            self._default_fuel
+            if fuel is _UNSET
+            else _check_positive_int("fuel", fuel, allow_zero=True)
+        )
+        eff_deadline = (
+            self._default_deadline
+            if deadline_s is _UNSET
+            else _check_positive_float("deadline_s", deadline_s)
+        )
+        eff_out = (
+            self._default_output
+            if output_bytes is _UNSET
+            else _check_positive_int("output_bytes", output_bytes, allow_zero=True)
+        )
+        return eff_fuel, eff_deadline, eff_out
+
+    def _begin_turn(
+        self,
+        *,
+        code: str,
+        fuel: int | None,
+        deadline_s: float | None,
+        output_bytes: int | None,
+        stdin: bytes | bytearray | memoryview | None,
+        on_output: Callable[[OutputChunk], object] | None,
+        output_keep: Literal["head", "tail"],
+        cancel: threading.Event | None,
+        asynchronous: bool,
+        loop: asyncio.AbstractEventLoop | None,
+    ) -> dict[str, Any]:
+        checked_code = _check_text("code", code).encode("utf-8")
+        checked_stdin = _runner._check_stdin(stdin)
+        checked_on_output = _runner._check_on_output(on_output, asynchronous=asynchronous)
+        checked_keep = _runner._check_output_keep(output_keep)
+        eff_fuel, eff_deadline, eff_out = self._resolve_turn_limits(fuel, deadline_s, output_bytes)
+        native = self._claim_turn_slot()
+        feed_to_end: OutputFeed | None = None
+        if isinstance(checked_on_output, OutputFeed):
+            checked_on_output._claim()
+            feed_to_end = checked_on_output
+        turn_ref: list[Any] = []
+
+        def _update_cap(new_cap: int | None) -> None:
+            if turn_ref:
+                turn_ref[0].set_max_host_request_bytes(new_cap)
+
+        router = _runner._build_door_router(
+            raw_host=self._raw_host,
+            tools=self._tools,
+            gate=self._gate,
+            results_mode=self._results_mode,
+            max_tool_calls=self._max_tool_calls,
+            max_tool_request_bytes=self._max_tool_request_bytes,
+            max_host_request_bytes=self._max_host_request_bytes,
+            output_bytes=eff_out,
+            cancel=cancel,
+            deadline_s=eff_deadline,
+            loop=loop,
+            on_cap_change=_update_cap,
+            shared_bounded=self._tool_bounded,
+            shared_tool_loop=self._tool_loop,
+        )
+        native.set_max_host_request_bytes(router.initial_cap)
+        turn_cfg: dict[str, Any] = {
+            "code": checked_code,
+            "stdin": checked_stdin,
+            "fuel_limit": eff_fuel,
+            "deadline_s": eff_deadline,
+            "output_bytes": eff_out,
+            "output_keep": checked_keep,
+            "stream_output": checked_on_output is not None,
+        }
+        try:
+            turn_machine = native.start_turn(turn_cfg)
+        except BaseException as exc:
+            router.close()
+            if feed_to_end is not None:
+                feed_to_end._end()
+            self._release_turn_slot(native, native.ended(), native.shutdown_outcome())
+            self._turn_done.set()
+            raise translate_native_error(exc) from None
+        turn_ref.append(turn_machine)
+        return {
+            "native": native,
+            "turn_machine": turn_machine,
+            "router": router,
+            "relay": _runner._OutputRelay(checked_on_output, eff_out),
+            "feed_to_end": feed_to_end,
+            "deadline_s": eff_deadline,
+        }
+
+    def _finish_turn_state(
+        self,
+        native: Any,
+        finished_token: Any,
+        router: _runner._DoorRouter,
+    ) -> Completed:
+        try:
+            out = native.finish_turn(finished_token, self._sync_fs_callback)
+        except BaseException as exc:
+            raise translate_native_error(exc) from None
+        self._release_turn_slot(native, native.ended(), native.shutdown_outcome())
+        return _runner._build_completed(
+            out,
+            dispatcher=self._dispatcher,
+            router=router,
+            image_sha256=self._parent_sha,
+        )
+
+    def _abort_turn_state(self, native: Any, default_reason: str) -> None:
+        with self._lock:
+            reason = "closed" if self._close_requested else default_reason
+        try:
+            native.abort_in_flight_turn(reason)
+        except Exception:
+            pass
+        with self._lock:
+            self._finish_ended_locked(reason, "skipped")
+
+    def run(
+        self,
+        code: str,
+        *,
+        fuel: int | None = _UNSET,
+        deadline_s: float | None = _UNSET,
+        output_bytes: int | None = _UNSET,
+        cancel: threading.Event | None = None,
+        stdin: bytes | bytearray | memoryview | None = None,
+        on_output: Callable[[OutputChunk], object] | None = None,
+        output_keep: Literal["head", "tail"] = "head",
+    ) -> Completed:
+        """Execute one turn synchronously in this persistent session."""
+        ctx = self._begin_turn(
+            code=code,
+            fuel=fuel,
+            deadline_s=deadline_s,
+            output_bytes=output_bytes,
+            stdin=stdin,
+            on_output=on_output,
+            output_keep=output_keep,
+            cancel=cancel,
+            asynchronous=False,
+            loop=None,
+        )
+        turn_machine = ctx["turn_machine"]
+        native = ctx["native"]
+        completed_turn = False
+        try:
+            done = _runner._drive_step_machine_sync(
+                turn_machine,
+                dispatcher=self._dispatcher,
+                router=ctx["router"],
+                relay=ctx["relay"],
+                cancel=cancel,
+            )
+            res = self._finish_turn_state(native, done["finished"], ctx["router"])
+            completed_turn = True
+            return res
+        finally:
+            turn_machine.close()
+            ctx["router"].close()
+            if not completed_turn:
+                self._abort_turn_state(native, "aborted")
+            self._turn_done.set()
+
+    async def run_async(
+        self,
+        code: str,
+        *,
+        fuel: int | None = _UNSET,
+        deadline_s: float | None = _UNSET,
+        output_bytes: int | None = _UNSET,
+        executor: concurrent.futures.Executor | None = None,
+        stdin: bytes | bytearray | memoryview | None = None,
+        on_output: Callable[[OutputChunk], object] | None = None,
+        output_keep: Literal["head", "tail"] = "head",
+    ) -> Completed:
+        """Execute one session turn asynchronously without holding worker threads across awaits."""
+        loop = asyncio.get_running_loop()
+        ctx = self._begin_turn(
+            code=code,
+            fuel=fuel,
+            deadline_s=deadline_s,
+            output_bytes=output_bytes,
+            stdin=stdin,
+            on_output=on_output,
+            output_keep=output_keep,
+            cancel=None,
+            asynchronous=True,
+            loop=loop,
+        )
+        turn_machine = ctx["turn_machine"]
+        native = ctx["native"]
+        completed_turn = False
+        try:
+            done = await _runner._drive_step_machine_async(
+                turn_machine,
+                dispatcher=self._dispatcher,
+                router=ctx["router"],
+                relay=ctx["relay"],
+                executor=executor,
+                deadline_s=ctx["deadline_s"],
+            )
+            res = self._finish_turn_state(native, done["finished"], ctx["router"])
+            completed_turn = True
+            return res
+        finally:
+            turn_machine.close()
+            ctx["router"].close()
+            if ctx["feed_to_end"] is not None:
+                ctx["feed_to_end"]._end()
+            if not completed_turn:
+                self._abort_turn_state(native, "cancelled")
+            self._turn_done.set()
+
+    def close(self) -> None:
+        """Close cleanly; if a turn is active, cancel it and wait before releasing grants/root."""
+        while True:
+            with self._lock:
+                if self._phase == _SessionPhase.ENDED:
+                    return
+                if self._phase == _SessionPhase.STOPPING:
+                    wait_closed = self._closed_event
+                    wait_turn = None
+                    cancel_h = None
+                    native = None
+                elif self._phase == _SessionPhase.TURN:
+                    self._close_requested = True
+                    cancel_h = self._native.cancel_handle() if self._native is not None else None
+                    wait_turn = self._turn_done
+                    wait_closed = None
+                    native = None
+                else:
+                    self._transition(_SessionPhase.STOPPING)
+                    native = self._native
+                    cancel_h = None
+                    wait_turn = None
+                    wait_closed = None
+            if wait_closed is not None:
+                wait_closed.wait()
+                return
+            if wait_turn is not None:
+                if cancel_h is not None:
+                    cancel_h.cancel()
+                wait_turn.wait()
+                continue
+            outcome: str | None = "skipped"
+            if native is not None:
+                try:
+                    native.close(self._sync_fs_callback)
+                    outcome = native.shutdown_outcome() or "clean"
+                except Exception:
+                    outcome = "skipped"
+            with self._lock:
+                self._finish_ended_locked("closed", outcome)
+            return

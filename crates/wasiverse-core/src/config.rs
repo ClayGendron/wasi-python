@@ -196,6 +196,9 @@ pub struct RunConfig {
     pub max_open_files: Option<usize>,
     pub host_door_enabled: bool,
     pub max_host_request_bytes: Option<usize>,
+    /// When true, over-cap door frames copy zero bytes and yield `ToolCallOversize` so the host
+    /// can emit a structured `too_large` reply; when false, they immediately return `-2`.
+    pub yield_oversize_door: bool,
     pub determinism: DeterminismConfig,
     /// Optional raw snapshot linear memory image restored before guest execution.
     pub snapshot_image: Option<Vec<u8>>,
@@ -219,6 +222,7 @@ impl Default for RunConfig {
             max_open_files: d.max_open_files,
             host_door_enabled: false,
             max_host_request_bytes: d.max_host_request_bytes,
+            yield_oversize_door: false,
             determinism: DeterminismConfig::default(),
             snapshot_image: None,
         }
@@ -239,6 +243,7 @@ pub struct SessionConfig {
     pub max_open_files: Option<usize>,
     pub host_door_enabled: bool,
     pub max_host_request_bytes: Option<usize>,
+    pub yield_oversize_door: bool,
     pub determinism: DeterminismConfig,
     pub snapshot_image: Option<Vec<u8>>,
     pub idle_timeout: Option<Duration>,
@@ -262,6 +267,7 @@ impl Default for SessionConfig {
             max_open_files: d.max_open_files,
             host_door_enabled: false,
             max_host_request_bytes: d.max_host_request_bytes,
+            yield_oversize_door: false,
             determinism: DeterminismConfig::default(),
             snapshot_image: None,
             idle_timeout: d.session_idle_s.map(Duration::from_secs_f64),

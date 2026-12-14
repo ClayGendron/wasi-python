@@ -4,6 +4,7 @@ members = [
     "crates/wasiverse-manifest",
     "crates/wasiverse-wasi-p1",
     "crates/wasiverse-core",
+    "crates/wasiverse-py",
     "examples/embedder_check",
 ]
 
@@ -16,6 +17,7 @@ repository = "https://github.com/ClayGendron/wasi-python"
 
 [workspace.dependencies]
 wasmtime = { version = "51.0", default-features = false, features = ["std", "runtime", "cranelift", "pooling-allocator", "parallel-compilation", "gc", "gc-drc", "async"] }
+pyo3 = { version = "0.24", features = ["abi3-py311"] }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

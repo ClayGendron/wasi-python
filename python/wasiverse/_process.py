@@ -1,0 +1,318 @@
+"""Single owner of Python-side process state, locks, engines, executors, sessions, and fork hooks.
+
+Documented lock acquisition order (never acquire out of order):
+1. `_process.lock` (defaults, engine map, executor, live session weakset)
+2. Core locks inside `wasiverse._native` (`live_dirs -> cache -> ticker`)
+
+Warning callbacks from `wasiverse-core` are dispatched after core releases all internal locks and
+never acquire `_process.lock`.
+"""
+
+from __future__ import annotations
+
+import atexit
+import concurrent.futures
+import os
+import threading
+import time
+import warnings
+import weakref
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+from wasiverse._types import (
+    DEFAULT_DEADLINE_S,
+    DEFAULT_MEMORY_BYTES,
+    DEFAULT_OUTPUT_BYTES,
+    ArtifactsMissing,
+    Defaults,
+    SessionEnded,
+    SnapshotFailed,
+    SnapshotMismatch,
+)
+
+if TYPE_CHECKING:
+    from wasiverse import _native
+    from wasiverse._session import Session
+
+_DEFAULT_LIMITS = Defaults(
+    memory_bytes=DEFAULT_MEMORY_BYTES,
+    deadline_s=DEFAULT_DEADLINE_S,
+    output_bytes=DEFAULT_OUTPUT_BYTES,
+)
+
+
+class _Process:
+    """Process-wide singleton state container reset automatically after `os.fork()`."""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.defaults: Defaults = _DEFAULT_LIMITS
+        self._native_mod: Any = None
+        self._run_engines: dict[tuple[str | None, bool, bool], _native.NativeEngine] = {}
+        self._session_engines: dict[tuple[str | None, bool, bool], _native.NativeEngine] = {}
+        self._pre_modules: dict[
+            tuple[int, str, bool], tuple[tuple[int, int, int, int, int], _native.NativePreModule]
+        ] = {}
+        self._executor: concurrent.futures.ThreadPoolExecutor | None = None
+        self._executor_workers: int = 0
+        self._retired_executors: list[concurrent.futures.ThreadPoolExecutor] = []
+        self._sessions: weakref.WeakSet[Session] = weakref.WeakSet()
+        self._reaper_stop = threading.Event()
+        self._reaper_thread: threading.Thread | None = None
+        self.clock: Callable[[], float] = time.monotonic
+        self.digests: dict[tuple[str, int, int, int, int, int], str] = {}
+        self.versions: dict[tuple[str, int, int, int, int, int], str] = {}
+        self.guest_packages: dict[str, tuple[tuple[int, int, int, int, int], bool]] = {}
+        self.packages: dict[tuple[str, int, int, int, int, int], tuple[Any, ...]] = {}
+        self._tool_threads_running: int = 0
+        self._abandoned_tool_threads: int = 0
+        self._warning_installed: bool = False
+
+    def load_native(self) -> Any:
+        """Lazily import `wasiverse._native` and install the lock-free warning bridge once."""
+        if self._native_mod is not None:
+            return self._native_mod
+        from wasiverse import _native as native
+
+        with self.lock:
+            self._native_mod = native
+            if not self._warning_installed:
+                native.native_set_warning_callback(_forward_core_warning)
+                self._warning_installed = True
+            if self._tool_threads_running > 0:
+                native.native_set_tool_threads_delta(self._tool_threads_running)
+        return native
+
+    def get_defaults(self) -> Defaults:
+        with self.lock:
+            return self.defaults
+
+    def set_defaults(self, new: Defaults) -> Defaults:
+        if not isinstance(new, Defaults):
+            raise TypeError(f"set_defaults takes a Defaults; got {type(new).__name__}")
+        with self.lock:
+            old = self.defaults
+            self.defaults = new
+            if self._executor is not None and self._executor_workers != new.async_workers:
+                self._retired_executors.append(self._executor)
+                self._executor = None
+                self._executor_workers = 0
+        return old
+
+    def get_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        """Return the process-owned bounded worker pool sized to `defaults().async_workers`."""
+        with self.lock:
+            want = self.defaults.async_workers
+            if self._executor is None or self._executor_workers != want:
+                if self._executor is not None:
+                    self._retired_executors.append(self._executor)
+                self._executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=want,
+                    thread_name_prefix="wasiverse-worker",
+                )
+                self._executor_workers = want
+            return self._executor
+
+    def run_engine(
+        self,
+        *,
+        cache_dir: str | None,
+        disable_cache: bool,
+        canonicalize_nans: bool = False,
+    ) -> _native.NativeEngine:
+        """Return a pooled `NativeEngine` for one-shot calls matching the cache/NaN key."""
+        native = self.load_native()
+        key = (cache_dir, disable_cache, canonicalize_nans)
+        with self.lock:
+            eng = self._run_engines.get(key)
+            if eng is None:
+                eng = native.NativeEngine(
+                    pooling=True,
+                    max_instances=16,
+                    max_memory_bytes=DEFAULT_MEMORY_BYTES,
+                    cache_dir=cache_dir,
+                    disable_cache=disable_cache,
+                    canonicalize_nans=canonicalize_nans,
+                )
+                self._run_engines[key] = eng
+            return eng
+
+    def session_engine(
+        self,
+        *,
+        cache_dir: str | None,
+        disable_cache: bool,
+        canonicalize_nans: bool = False,
+    ) -> _native.NativeEngine:
+        """Return an on-demand `NativeEngine` so idle sessions never starve pooled one-shot runs."""
+        native = self.load_native()
+        key = (cache_dir, disable_cache, canonicalize_nans)
+        with self.lock:
+            eng = self._session_engines.get(key)
+            if eng is None:
+                eng = native.NativeEngine(
+                    pooling=False,
+                    max_instances=16,
+                    max_memory_bytes=DEFAULT_MEMORY_BYTES,
+                    cache_dir=cache_dir,
+                    disable_cache=disable_cache,
+                    canonicalize_nans=canonicalize_nans,
+                )
+                self._session_engines[key] = eng
+            return eng
+
+    def load_pre_module(
+        self,
+        engine: _native.NativeEngine,
+        wasm_path: str,
+        *,
+        expected_sha256: str | None,
+        allow_host_door: bool,
+    ) -> _native.NativePreModule:
+        """Load or compile `wasm_path` and cache the `InstancePre` by file stat stamp."""
+        try:
+            st = os.stat(wasm_path)
+        except OSError as exc:
+            raise ArtifactsMissing(f"{wasm_path} cannot be read ({exc})") from None
+        stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        key = (id(engine), os.path.abspath(wasm_path), allow_host_door)
+        with self.lock:
+            hit = self._pre_modules.get(key)
+            if hit is not None and hit[0] == stamp:
+                if expected_sha256 is None or hit[1].sha256 == expected_sha256:
+                    return hit[1]
+        try:
+            pre = engine.load_or_compile_file(wasm_path, expected_sha256, allow_host_door)
+        except BaseException as exc:
+            raise translate_native_error(exc) from None
+        with self.lock:
+            self._pre_modules[key] = (stamp, pre)
+        return pre
+
+    def register_session(self, session: Session) -> None:
+        with self.lock:
+            self._sessions.add(session)
+            self._ensure_reaper_locked()
+
+    def unregister_session(self, session: Session) -> None:
+        with self.lock:
+            self._sessions.discard(session)
+
+    def _ensure_reaper_locked(self) -> None:
+        if self._reaper_thread is not None and self._reaper_thread.is_alive():
+            return
+        self._reaper_stop.clear()
+        t = threading.Thread(
+            target=self._reaper_loop,
+            name="wasiverse-session-reaper",
+            daemon=True,
+        )
+        t.start()
+        self._reaper_thread = t
+
+    def _reaper_loop(self) -> None:
+        while not self._reaper_stop.wait(1.0):
+            self.reap_sessions()
+            with self.lock:
+                if not self._sessions:
+                    return
+
+    def reap_sessions(self) -> int:
+        """Close any open sessions past their idle or lifetime bound using `self.clock()`."""
+        now = self.clock()
+        with self.lock:
+            live = list(self._sessions)
+        reaped = 0
+        for s in live:
+            if s._reap_if_expired(now):
+                reaped += 1
+        return reaped
+
+    def adjust_tool_threads(self, delta: int) -> int:
+        with self.lock:
+            self._tool_threads_running = max(0, self._tool_threads_running + delta)
+            native = self._native_mod
+        if native is not None:
+            return int(native.native_set_tool_threads_delta(delta))
+        return self._tool_threads_running
+
+    def adjust_abandoned_tool_threads(self, delta: int) -> int:
+        with self.lock:
+            self._abandoned_tool_threads = max(0, self._abandoned_tool_threads + delta)
+            return self._abandoned_tool_threads
+
+    def abandoned_tool_threads(self) -> int:
+        with self.lock:
+            return self._abandoned_tool_threads
+
+    def shutdown_all(self) -> None:
+        self._reaper_stop.set()
+        with self.lock:
+            sessions = list(self._sessions)
+            self._sessions.clear()
+            executors = list(self._retired_executors)
+            self._retired_executors.clear()
+            if self._executor is not None:
+                executors.append(self._executor)
+                self._executor = None
+                self._executor_workers = 0
+            native = self._native_mod
+        for s in sessions:
+            try:
+                s.close()
+            except Exception:
+                pass
+        for ex in executors:
+            try:
+                ex.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+        if native is not None:
+            try:
+                native.native_set_warning_callback(None)
+            except Exception:
+                pass
+
+
+def _forward_core_warning(category: str, message: str) -> None:
+    warnings.warn(f"[{category}] {message}", RuntimeWarning, stacklevel=2)
+
+
+def translate_native_error(exc: BaseException) -> BaseException:
+    """Translate `_native` exception classes into public `wasiverse` exception types."""
+    native = _STATE._native_mod
+    if native is None:
+        return exc
+    if isinstance(exc, native.NativeArtifactsMissing):
+        return ArtifactsMissing(str(exc))
+    if isinstance(exc, native.NativeSnapshotMismatch):
+        return SnapshotMismatch(str(exc))
+    if isinstance(exc, native.NativeSnapshotFailed):
+        return SnapshotFailed(str(exc))
+    if isinstance(exc, native.NativeSessionEnded):
+        return SessionEnded(str(exc))
+    return exc
+
+
+_STATE = _Process()
+
+
+def process() -> _Process:
+    """Return the single process-wide state owner."""
+    return _STATE
+
+
+def _reset_after_fork() -> None:
+    global _STATE
+    _STATE = _Process()
+
+
+def _install_process_hooks() -> None:
+    atexit.register(lambda: _STATE.shutdown_all())
+    register_at_fork = getattr(os, "register_at_fork", None)
+    if callable(register_at_fork):
+        register_at_fork(after_in_child=_reset_after_fork)
+
+
+_install_process_hooks()

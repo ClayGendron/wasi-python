@@ -1,0 +1,525 @@
+"""Tests for root=, Grant, import_path=, protected-dir refusal, Mount, and HandleMount."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import pytest
+import wasiverse
+
+from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+
+__all__ = ["_wasiverse_test_env", "artifacts_ready"]
+
+
+class _MemProvider:
+    """In-memory `WritableFileProvider` supporting both sync and fault/refusal injection."""
+
+    def __init__(self, files: dict[str, bytes] | None = None) -> None:
+        self.files: dict[str, bytes] = dict(files or {})
+        self.dirs: set[str] = {"/"}
+        self.raise_on_read: set[str] = set()
+        self.refuse_write: set[str] = set()
+
+    def stat(self, path: str) -> wasiverse.Stat | wasiverse.Errno:
+        if path in self.dirs:
+            return wasiverse.Stat("dir", 0, 1234)
+        if path in self.files:
+            return wasiverse.Stat("file", len(self.files[path]), 5678)
+        return wasiverse.Errno.ENOENT
+
+    def list(self, path: str) -> list[tuple[str, str]] | wasiverse.Errno:
+        if path not in self.dirs:
+            return wasiverse.Errno.ENOENT
+        prefix = "/" if path == "/" else path + "/"
+        out: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for p in sorted(self.files):
+            if p.startswith(prefix):
+                rest = p[len(prefix) :]
+                if "/" not in rest and rest and rest not in seen:
+                    seen.add(rest)
+                    out.append((rest, "file"))
+        for d in sorted(self.dirs):
+            if d != "/" and d.startswith(prefix):
+                rest = d[len(prefix) :]
+                if "/" not in rest and rest and rest not in seen:
+                    seen.add(rest)
+                    out.append((rest, "dir"))
+        return out
+
+    def read(self, path: str) -> bytes | wasiverse.Errno:
+        if path in self.raise_on_read:
+            raise RuntimeError("boom-from-provider")
+        if path in self.dirs:
+            return wasiverse.Errno.EISDIR
+        if path not in self.files:
+            raise FileNotFoundError(path)
+        return self.files[path]
+
+    def write(self, path: str, data: bytes) -> None | wasiverse.Errno:
+        if path in self.refuse_write:
+            return wasiverse.Errno.EACCES
+        self.files[path] = data
+        return None
+
+    def mkdir(self, path: str) -> None | wasiverse.Errno:
+        if path in self.dirs or path in self.files:
+            return wasiverse.Errno.EEXIST
+        self.dirs.add(path)
+        return None
+
+    def remove(self, path: str) -> None | wasiverse.Errno:
+        if path in self.dirs:
+            return wasiverse.Errno.EISDIR
+        if path not in self.files:
+            return wasiverse.Errno.ENOENT
+        del self.files[path]
+        return None
+
+    def rmdir(self, path: str) -> None | wasiverse.Errno:
+        if path not in self.dirs or path == "/":
+            return wasiverse.Errno.ENOENT
+        self.dirs.remove(path)
+        return None
+
+    def rename(self, src: str, dst: str) -> None | wasiverse.Errno:
+        if src not in self.files:
+            return wasiverse.Errno.ENOENT
+        self.files[dst] = self.files.pop(src)
+        return None
+
+
+class _AsyncMemProvider:
+    """Async `WritableFileProvider` whose methods are `async def` coroutines."""
+
+    def __init__(self) -> None:
+        self.inner = _MemProvider({"/hello.txt": b"from-async-provider"})
+
+    async def stat(self, path: str) -> wasiverse.Stat | wasiverse.Errno:
+        await asyncio.sleep(0)
+        return self.inner.stat(path)
+
+    async def list(self, path: str) -> list[tuple[str, str]] | wasiverse.Errno:
+        await asyncio.sleep(0)
+        return self.inner.list(path)
+
+    async def read(self, path: str) -> bytes | wasiverse.Errno:
+        await asyncio.sleep(0)
+        return self.inner.read(path)
+
+    async def write(self, path: str, data: bytes) -> None | wasiverse.Errno:
+        await asyncio.sleep(0)
+        return self.inner.write(path, data)
+
+    async def mkdir(self, path: str) -> None | wasiverse.Errno:
+        await asyncio.sleep(0)
+        return self.inner.mkdir(path)
+
+    async def remove(self, path: str) -> None | wasiverse.Errno:
+        await asyncio.sleep(0)
+        return self.inner.remove(path)
+
+    async def rmdir(self, path: str) -> None | wasiverse.Errno:
+        await asyncio.sleep(0)
+        return self.inner.rmdir(path)
+
+    async def rename(self, src: str, dst: str) -> None | wasiverse.Errno:
+        await asyncio.sleep(0)
+        return self.inner.rename(src, dst)
+
+
+class _SimpleHandleProvider:
+    """Minimal `HandleFileProvider` exercising the direct 18-operation handle protocol."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytearray] = {"/data.bin": bytearray(b"handle-hello")}
+        self._handles: dict[int, tuple[str, bool]] = {}
+        self._next = 1
+        self.commits: list[str] = []
+
+    def open(
+        self,
+        path: str,
+        *,
+        folder_only: bool,
+        follow_symlinks: bool,
+        create: bool,
+        directory: bool,
+        exclusive: bool,
+        truncate: bool,
+        access: str,
+        append: bool,
+    ) -> tuple[int, wasiverse.Stat] | wasiverse.Errno:
+        if path == "/":
+            h = self._next
+            self._next += 1
+            self._handles[h] = ("/", True)
+            return h, wasiverse.Stat("dir", 0, 0)
+        if path not in self.files:
+            if not create:
+                return wasiverse.Errno.ENOENT
+            self.files[path] = bytearray()
+        elif truncate:
+            self.files[path].clear()
+        h = self._next
+        self._next += 1
+        self._handles[h] = (path, False)
+        return h, wasiverse.Stat("file", len(self.files[path]), 0)
+
+    def read_at(self, handle: int, offset: int, max_bytes: int) -> bytes:
+        path, _ = self._handles[handle]
+        buf = self.files[path]
+        return bytes(buf[offset : offset + max_bytes])
+
+    def write(
+        self, handle: int, data: bytes, *, offset: int | None = None, append: bool = False
+    ) -> int:
+        path, _ = self._handles[handle]
+        buf = self.files[path]
+        pos = len(buf) if append or offset is None else offset
+        if pos > len(buf):
+            buf.extend(b"\x00" * (pos - len(buf)))
+        end = pos + len(data)
+        if end > len(buf):
+            buf.extend(b"\x00" * (end - len(buf)))
+        buf[pos:end] = data
+        return len(data)
+
+    def set_size(self, handle: int, size: int) -> None:
+        path, _ = self._handles[handle]
+        buf = self.files[path]
+        if size < len(buf):
+            del buf[size:]
+        else:
+            buf.extend(b"\x00" * (size - len(buf)))
+
+    def set_flags(self, handle: int, *, append: bool = False, nonblock: bool = False) -> None:
+        return None
+
+    def stat_handle(self, handle: int) -> wasiverse.Stat:
+        path, is_dir = self._handles[handle]
+        return wasiverse.Stat("dir" if is_dir else "file", 0 if is_dir else len(self.files[path]))
+
+    def sync(self, handle: int, *, data_only: bool = False) -> None:
+        return None
+
+    def close(self, handle: int, *, commit: bool = True) -> None:
+        path, is_dir = self._handles.pop(handle, ("", True))
+        if commit and not is_dir:
+            self.commits.append(path)
+
+    def readdir_page(
+        self, handle: int, cursor: str | None = None, max_entries: int = 256
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        names = [(p.lstrip("/"), "file") for p in sorted(self.files)]
+        return names, None
+
+    def stat_path(
+        self, path: str, *, follow_symlinks: bool = True
+    ) -> wasiverse.Stat | wasiverse.Errno:
+        if path == "/":
+            return wasiverse.Stat("dir")
+        if path in self.files:
+            return wasiverse.Stat("file", len(self.files[path]))
+        return wasiverse.Errno.ENOENT
+
+    def mkdir(self, path: str) -> wasiverse.Errno:
+        return wasiverse.Errno.ENOTSUP
+
+    def unlink(self, path: str) -> None | wasiverse.Errno:
+        if path not in self.files:
+            return wasiverse.Errno.ENOENT
+        del self.files[path]
+        return None
+
+    def rmdir(self, path: str) -> wasiverse.Errno:
+        return wasiverse.Errno.ENOTSUP
+
+    def rename(self, old_path: str, new_path: str) -> None | wasiverse.Errno:
+        if old_path not in self.files:
+            return wasiverse.Errno.ENOENT
+        self.files[new_path] = self.files.pop(old_path)
+        return None
+
+
+def test_root_grants_import_path_and_cache_overlap_refusal(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    ro_dir = tmp_path / "pkg_ro"
+    ro_dir.mkdir()
+    (ro_dir / "mymod.py").write_text("VALUE = 123\n", encoding="utf-8")
+
+    rw_dir = tmp_path / "work_rw"
+    rw_dir.mkdir()
+
+    done = wasiverse.run(
+        [
+            "-c",
+            "import mymod\n"
+            "with open('/work/out.txt', 'w') as f:\n"
+            "    f.write(str(mymod.VALUE))\n"
+            "print(mymod.VALUE)\n",
+        ],
+        grants=[
+            wasiverse.Grant(ro_dir, "/lib_extra"),
+            wasiverse.Grant(rw_dir, "/work", writable=True),
+        ],
+        import_path=["/lib_extra"],
+    )
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    assert done.stdout.strip() == b"123"
+    assert (rw_dir / "out.txt").read_text(encoding="utf-8") == "123"
+
+    # Writable import_path must be refused.
+    with pytest.raises(ValueError, match="writable"):
+        wasiverse.run(
+            ["-c", "pass"],
+            grants=[wasiverse.Grant(rw_dir, "/work", writable=True)],
+            import_path=["/work"],
+        )
+
+    # Writable grant overlapping artifacts_dir must be refused with ValueError.
+    with pytest.raises(ValueError, match="overlap"):
+        wasiverse.run(
+            ["-c", "pass"],
+            grants=[wasiverse.Grant(artifacts_ready, "/bad", writable=True)],
+        )
+
+    # root=True creates a writable private root that works inside the guest and cleans up after.
+    priv = wasiverse.run(
+        ["-c", "open('/hello.txt', 'w').write('ok'); print(open('/hello.txt').read())"],
+        root=True,
+    )
+    assert priv.exit_code == 0
+    assert priv.stdout.strip() == b"ok"
+
+
+def test_mount_provider_reads_writes_faults_refusals_and_max_file_calls(
+    artifacts_ready: Path,
+) -> None:
+    prov = _MemProvider({"/a.txt": b"alpha", "/bad.txt": b"x"})
+    prov.raise_on_read.add("/bad.txt")
+    prov.refuse_write.add("/denied.txt")
+
+    done = wasiverse.run(
+        [
+            "-c",
+            "import errno, os\n"
+            "assert open('/m/a.txt').read() == 'alpha'\n"
+            "assert sorted(os.listdir('/m')) == ['a.txt', 'bad.txt']\n"
+            "with open('/m/b.txt', 'w') as f:\n"
+            "    f.write('beta')\n"
+            "os.rename('/m/b.txt', '/m/c.txt')\n"
+            "try:\n"
+            "    open('/m/bad.txt').read()\n"
+            "except OSError as e:\n"
+            "    assert e.errno == errno.EIO\n"
+            "try:\n"
+            "    open('/m/denied.txt', 'w')\n"
+            "except OSError as e:\n"
+            "    assert e.errno == errno.EACCES\n"
+            "print('mount-ok')\n",
+        ],
+        mounts=[wasiverse.Mount(prov, "/m", writable=True)],
+    )
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    assert done.stdout.strip() == b"mount-ok"
+    assert prov.files["/c.txt"] == b"beta"
+    assert done.files is not None
+    assert done.files.calls["read"] >= 1
+    assert any(f.path == "/bad.txt" and "RuntimeError" in f.error for f in done.files.faults)
+    assert done.files.refused_total >= 1
+    assert any(
+        r.paths == ("/denied.txt",) and r.errno == wasiverse.Errno.EACCES
+        for r in done.files.refused
+    )
+
+    # max_file_calls cap stops the guest cleanly with "out of file calls".
+    capped = wasiverse.run(
+        ["-c", "for i in range(50): open('/m/a.txt').close()"],
+        mounts=[wasiverse.Mount(prov, "/m")],
+        max_file_calls=3,
+    )
+    assert capped.exit_code is None
+    assert capped.trapped == "out of file calls"
+
+
+def test_async_mount_and_handle_mount(artifacts_ready: Path) -> None:
+    async def _run_async_mount() -> None:
+        aprov = _AsyncMemProvider()
+        done = await wasiverse.run_async(
+            [
+                "-c",
+                "data = open('/am/hello.txt').read()\n"
+                "with open('/am/out.txt', 'w') as f:\n"
+                "    f.write(data.upper())\n"
+                "print(data)\n",
+            ],
+            mounts=[wasiverse.Mount(aprov, "/am", writable=True)],
+        )
+        assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+        assert done.stdout.strip() == b"from-async-provider"
+        assert aprov.inner.files["/out.txt"] == b"FROM-ASYNC-PROVIDER"
+
+    asyncio.run(_run_async_mount())
+
+    hprov: Any = _SimpleHandleProvider()
+    hdone = wasiverse.run(
+        [
+            "-c",
+            "data = open('/hm/data.bin', 'rb').read()\n"
+            "with open('/hm/written.bin', 'wb') as f:\n"
+            "    f.write(data + b'!')\n"
+            "print(data.decode())\n",
+        ],
+        mounts=[wasiverse.HandleMount(hprov, "/hm", writable=True)],
+    )
+    assert hdone.exit_code == 0, hdone.stderr.decode("utf-8", "replace")
+    assert hdone.stdout.strip() == b"handle-hello"
+    assert bytes(hprov.files["/written.bin"]) == b"handle-hello!"
+    assert "/written.bin" in hprov.commits
+
+
+def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_disk(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    # Default root=False grants nothing writable: neither /tmp nor $HOME may be written.
+    ro_check = wasiverse.run(
+        [
+            "-c",
+            "import os\n"
+            "for path in ['/tmp/escape.txt', os.environ['HOME'] + '/home_escape.txt']:\n"
+            "    try:\n"
+            "        open(path, 'w').write('x')\n"
+            "        raise AssertionError('unexpected write succeeded: ' + path)\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "print('nothing-writable')\n",
+        ]
+    )
+    assert ro_check.exit_code == 0, ro_check.stderr.decode("utf-8", "replace")
+    assert ro_check.stdout.strip() == b"nothing-writable"
+
+    # Passing a symlink as root= must fail BEFORE creating any subdirectories on target.
+    real_target = tmp_path / "real_target"
+    real_target.mkdir()
+    sym_root = tmp_path / "sym_root"
+    sym_root.symlink_to(real_target)
+    with pytest.raises(ValueError, match="symlink|root"):
+        wasiverse.run(["-c", "pass"], root=sym_root)
+    assert list(real_target.iterdir()) == []
+
+    # Reserved _PYTHON_* env keys must be rejected.
+    with pytest.raises(ValueError, match="reserved"):
+        wasiverse.run(["-c", "pass"], env={"_PYTHON_SYSCONFIGDATA_PATH": "/bad"})
+
+
+def test_mount_staging_cap_refuses_oversize_ftruncate_and_sparse_write(
+    artifacts_ready: Path,
+) -> None:
+    prov = _MemProvider()
+    cap_bytes = 64 * 1024 * 1024
+    done = wasiverse.run(
+        [
+            "-c",
+            "import errno, os\n"
+            "with open('/m/big.bin', 'wb', buffering=0) as f:\n"
+            "    try:\n"
+            "        os.ftruncate(f.fileno(), 70 * 1024 * 1024)\n"
+            "        raise AssertionError('ftruncate should fail with EFBIG')\n"
+            "    except OSError as e:\n"
+            "        assert e.errno == errno.EFBIG, e\n"
+            "    f.seek(70 * 1024 * 1024)\n"
+            "    try:\n"
+            "        f.write(b'x')\n"
+            "        raise AssertionError('sparse write should fail with EFBIG')\n"
+            "    except OSError as e:\n"
+            "        assert e.errno == errno.EFBIG, e\n"
+            "print('efbig-ok')\n",
+        ],
+        mounts=[wasiverse.Mount(prov, "/m", writable=True)],
+        memory_bytes=cap_bytes,
+    )
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    assert done.stdout.strip() == b"efbig-ok"
+    assert done.files is not None
+    assert any(r.errno == wasiverse.Errno.EFBIG and r.cause == "limit" for r in done.files.refused)
+
+
+def test_missing_host_root_overlap_and_atomic_validation(
+    artifacts_ready: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sib_parent = tmp_path / "sib_parent"
+    sib_parent.mkdir()
+    missing_cache = sib_parent / "my_cache_missing"
+    missing_root_ok = sib_parent / "my_root_missing"
+
+    # Non-existent root= under a shared parent with cache must succeed (pre-warmed cache).
+    res = wasiverse.run(
+        ["-c", "open('/ok.txt', 'w').write('yes'); print(open('/ok.txt').read())"],
+        root=missing_root_ok,
+    )
+    assert res.exit_code == 0, res.stderr.decode("utf-8", "replace")
+    assert res.stdout.strip() == b"yes"
+    assert (missing_root_ok / "ok.txt").read_text(encoding="utf-8") == "yes"
+
+    # Non-existent root= paired with a refused grant must NOT be created on disk.
+    uncreated_root = sib_parent / "should_not_exist"
+    with pytest.raises(ValueError, match="overlap"):
+        wasiverse.run(
+            ["-c", "pass"],
+            root=uncreated_root,
+            grants=[wasiverse.Grant(artifacts_ready, "/bad", writable=True)],
+        )
+    assert not uncreated_root.exists()
+
+    # Non-existent root= beside vs inside a non-existent $WASIVERSE_CACHE (via fast run_wasm).
+    minimal_wasm = bytes(
+        [
+            0x00,
+            0x61,
+            0x73,
+            0x6D,
+            0x01,
+            0x00,
+            0x00,
+            0x00,
+            0x01,
+            0x04,
+            0x01,
+            0x60,
+            0x00,
+            0x00,
+            0x03,
+            0x02,
+            0x01,
+            0x00,
+            0x07,
+            0x0A,
+            0x01,
+            0x06,
+            *b"_start",
+            0x00,
+            0x00,
+            0x0A,
+            0x04,
+            0x01,
+            0x02,
+            0x00,
+            0x0B,
+        ]
+    )
+    monkeypatch.setenv("WASIVERSE_CACHE", str(missing_cache))
+    sibling_root = sib_parent / "sibling_missing_root"
+    ok_sib = wasiverse.run_wasm(minimal_wasm, root=sibling_root)
+    assert ok_sib.exit_code == 0
+    assert sibling_root.is_dir()
+
+    bad_nested = missing_cache / "sub"
+    with pytest.raises(ValueError, match="overlap"):
+        wasiverse.run_wasm(minimal_wasm, root=bad_nested)
+    assert not bad_nested.exists()
+    assert not missing_cache.exists()
