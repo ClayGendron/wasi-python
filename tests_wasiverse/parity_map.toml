@@ -89,8 +89,8 @@ category = "upstream_release_tier"
 reason = "All upstream package test groups plus the two ungrouped meta checks (upstream-meta shard) execute directly on wasiverse in the Stage 2 release workflow."
 
 # ---------------------------------------------------------------------------
-# Unmodified v1.2 and v1.4 files executed directly on wasiverse (492 runnable
-# checks across 8 files + 11 public API surface checks = 503 ported checks).
+# Unmodified v1.2 and v1.4 files executed directly on wasiverse (491 runnable
+# checks across 8 files + 11 public API surface checks = 502 ported checks).
 # ---------------------------------------------------------------------------
 
 [[mappings]]
@@ -101,7 +101,7 @@ targets = [
   "tests_wasiverse/test_runner_and_limits.py",
   "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "All 6 public-API sealed/portable checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-core shard)."
+reason = "5 public-API sealed/portable checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-core shard)."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_2_hostile_guest.py::"
@@ -183,7 +183,7 @@ targets = [
 reason = "All 136 guest Py_FinalizeEx teardown and allocator-hook checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-teardown shard)."
 
 # ---------------------------------------------------------------------------
-# Individual legacy_runner_internal exclusions (193 checks total):
+# Individual legacy_runner_internal exclusions (194 checks total):
 # Every check below either imports legacy wasmtime-py/private-module internals
 # (_wasmtime_ffi, guest_turns, _home, _call, _places, _process.held/observers,
 # DEFAULTS, legacy /tmp/wasi-python-* names, wasmtime CLI) or asserts a
@@ -199,12 +199,17 @@ prefix = "tests/checks/test_v1_4_prepare.py::"
 category = "legacy_runner_internal"
 reason = "All 18 low-level prepare tests depend directly on the legacy wasmtime-py guest_turns fixture (_wasmtime_ffi); public make_snapshot(), make_package_snapshot(), and Snapshot behavior are verified in test_v1_4_starting_image.py (17/17), test_v1_4_checkpoint.py (8/8), and tests_wasiverse/test_sessions_snapshots_wasm_cli.py."
 
-# --- test_v1_2_portable_and_sealed.py (1 check) ---
+# --- test_v1_2_portable_and_sealed.py (2 checks) ---
 
 [[mappings]]
 node = "tests/checks/test_v1_2_portable_and_sealed.py::test_the_guest_clocks_resolution_is_the_judges"
 category = "legacy_runner_internal"
 reason = "Monkeypatches legacy harness.guest.CLOCK_RESOLUTION_NS internal constant; deterministic virtual clock resolution is tested in crates/wasiverse-wasi-p1/tests/wasi_p1_tests.rs."
+
+[[mappings]]
+node = "tests/checks/test_v1_2_portable_and_sealed.py::test_guest_sees_only_its_root"
+category = "legacy_runner_internal"
+reason = "A behaviour difference, not a private internal: the check compares the guest's listing of / with the root folder after a run of the legacy raw driver, which made no tmp. wasiverse makes tmp in a writable root, as the legacy runner did, so the guest lists it; the shim removes an empty tmp after the run for the teardown checks, and the two views then disagree. The same property (the guest lists exactly its root, cannot climb above it, sees no host file) is checked with tmp kept in tests_wasiverse/test_grants_and_mounts.py::test_a_guest_sees_only_its_root."
 
 # --- test_v1_4_the_end_of_a_call.py (8 checks) ---
 

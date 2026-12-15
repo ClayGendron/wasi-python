@@ -417,6 +417,38 @@ def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_
         wasiverse.run(["-c", "pass"], env={"_PYTHON_SYSCONFIGDATA_PATH": "/bad"})
 
 
+@pytest.mark.parametrize("snapshot", [False, True])
+def test_a_guest_sees_only_its_root(artifacts_ready: Path, tmp_path: Path, snapshot: bool) -> None:
+    """A guest given a writable root lists exactly what that folder holds, cannot climb above it
+    and sees nothing of the host. The runner makes `tmp` in a writable root, so the guest lists
+    it and the folder keeps it; nothing else is added."""
+    root = tmp_path / "root"
+    (root / "data").mkdir(parents=True)
+    (root / "data" / "x.txt").write_text("x", encoding="utf-8")
+    done = wasiverse.run(
+        [
+            "-c",
+            "import os\n"
+            "print(sorted(os.listdir('/')))\n"
+            "try:\n"
+            "    up = sorted(os.listdir('/..'))\n"
+            "except OSError:\n"
+            "    up = 'refused'\n"
+            "print(up)\n"
+            "print(os.path.exists('/etc/hosts'))\n",
+        ],
+        root=root,
+        snapshot=snapshot,
+    )
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    root_listing = str(sorted(p.name for p in root.iterdir()))
+    lines = done.stdout.decode("utf-8").splitlines()
+    assert root_listing == "['data', 'tmp']", f"the runner left {root_listing} in the root"
+    assert lines[0] == root_listing, f"/ lists {lines[0]}, the root holds {root_listing}"
+    assert lines[1] in ("refused", root_listing), f"/.. escaped the root: {lines[1]}"
+    assert lines[2] == "False", "the guest sees /etc/hosts"
+
+
 def test_mount_staging_cap_refuses_oversize_ftruncate_and_sparse_write(
     artifacts_ready: Path,
 ) -> None:
