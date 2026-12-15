@@ -70,16 +70,14 @@ jobs:
       - name: Python lint and format checks
         run: |
           set -euo pipefail
-          uv run ruff check release/ci_classifier.py release/generate_wasiverse_manifest.py python/ tests_wasiverse/ guests/
-          uv run ruff format --check release/ci_classifier.py release/generate_wasiverse_manifest.py python/ tests_wasiverse/ guests/
+          uv run ruff check release/ci_classifier.py release/generate_wasiverse_manifest.py python/ tests_wasiverse/ guests/ conformance/
+          uv run ruff format --check release/ci_classifier.py release/generate_wasiverse_manifest.py python/ tests_wasiverse/ guests/ conformance/
           uv run pytest tests/lint -q
           uv run pytest tests_wasiverse/test_ci_classifier.py -q
       - name: Rust formatting and repository hygiene
         run: |
           set -euo pipefail
           cargo fmt --all -- --check
-          cargo fmt --manifest-path crates/wasiverse-node/Cargo.toml -- --check
-          cargo fmt --manifest-path fuzz/Cargo.toml -- --check
           cargo fmt --manifest-path guests/utils/Cargo.toml -- --check
           cargo fmt --manifest-path guests/js/Cargo.toml -- --check
           cargo test -p wasiverse-core --test repo_hygiene
@@ -154,8 +152,12 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace -- --skip python_snapshot_runs_session_snapshot_and_door_end_to_end
           cargo test --release -p wasiverse-core --test python_snapshot_e2e
-          cargo test --manifest-path fuzz/Cargo.toml
-          cargo package -p wasiverse-manifest -p wasiverse-wasi-p1 -p wasiverse-core -p wasiverse-cli --locked --no-verify --list >/dev/null
+          core_pkg_list="$(cargo package -p wasiverse-core --locked --no-verify --list)"
+          if printf '%s\n' "$core_pkg_list" | grep -E '(guest_tool|conformance_driver)'; then
+            echo "ERROR: internal tool leaked into wasiverse-core package" >&2
+            exit 1
+          fi
+          cargo package -p wasiverse-manifest -p wasiverse-wasi-p1 -p wasiverse-cli --locked --no-verify --list >/dev/null
       - name: Embedder single-engine integration check
         shell: bash
         run: |
@@ -285,18 +287,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ ! -f crates/wasiverse-node/Cargo.toml ]; then
-            echo "crates/wasiverse-node not yet landed; skipping until added"
-            exit 0
-          fi
-          cargo clippy --manifest-path crates/wasiverse-node/Cargo.toml --all-targets -- -D warnings
-          tree="$(cargo tree --manifest-path crates/wasiverse-node/Cargo.toml --edges no-dev)"
+          cargo clippy -p wasiverse-node --all-targets -- -D warnings
+          tree="$(cargo tree -p wasiverse-node --edges no-dev)"
           if printf '%s\n' "$tree" | grep -E '\b(tokio|wasmtime-wasi|pyo3)\b'; then
             echo "ERROR: forbidden crate in wasiverse-node" >&2
             exit 1
           fi
-          cargo build --manifest-path crates/wasiverse-node/Cargo.toml --release
-          cp crates/wasiverse-node/target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
+          cargo build -p wasiverse-node --release
+          cp target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
           mkdir -p build/bun
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
             "https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-linux-x64.zip" \
@@ -327,18 +325,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ ! -f conformance/run_conformance.py ]; then
-            echo "conformance suite not yet landed; skipping until added"
-            exit 0
-          fi
           uv sync --group dev
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
           mkdir -p build/wheels build/bun
           (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
-          cargo build --manifest-path crates/wasiverse-node/Cargo.toml --release
-          cp crates/wasiverse-node/target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
+          cargo build -p wasiverse-node --release
+          cp target/release/libwasiverse_node.so crates/wasiverse-node/wasiverse.node
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
             "https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-linux-x64.zip" \
             -o build/bun/bun-linux-x64.zip
@@ -374,15 +368,11 @@ jobs:
           cargo clippy --manifest-path guests/js/Cargo.toml --target wasm32-wasip1 --locked -- -D warnings
           cargo build --manifest-path guests/utils/Cargo.toml --target wasm32-wasip1 --release --locked
           UTILS_WASM="guests/utils/target/wasm32-wasip1/release/wasiverse-utils.wasm"
-          cargo run -p wasiverse-core --example guest_tool -- inspect "$UTILS_WASM" false
+          cargo run -p wasiverse-tools --bin guest_tool -- inspect "$UTILS_WASM" false
           out="$(printf 'abc' | cargo run -p wasiverse-cli -- run --wasm "$UTILS_WASM" -- sha256sum)"
           printf '%s\n' "$out" | grep -q "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-          if [ -f guests/check_licenses.py ]; then
-            python3 -I guests/check_licenses.py --static-only
-          fi
-          if [ -f guests/verify_patches.py ]; then
-            python3 -I guests/verify_patches.py --drafts-only
-          fi
+          python3 -I guests/check_licenses.py --static-only
+          python3 -I guests/verify_patches.py --drafts-only
 
   ci-summary:
     name: Wasiverse CI summary

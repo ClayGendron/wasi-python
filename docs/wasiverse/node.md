@@ -1,12 +1,12 @@
 # Node and Bun API
 
-`@wasiverse/node` is a native N-API addon for Node 22+ and Bun 1.2+ that embeds `wasiverse-core` directly in-process. Platform-specific native binaries ship as optional dependencies (`@wasiverse/native-*`) for Linux (`x86_64`, `aarch64`), macOS (`x86_64`, `aarch64`), and Windows (`x86_64`, `aarch64`).
+`wasiverse` is a native N-API addon for Node 22+ and Bun 1.2+ that embeds `wasiverse-core` directly in-process. Platform-specific native binaries ship as optional dependencies (`@wasiverse/native-*`) for Linux (`x86_64`, `aarch64`), macOS (`x86_64`, `aarch64`), and Windows (`x86_64`, `aarch64`).
 
 ## Creating an engine and running modules
 
 ```js
 import fs from "node:fs";
-import { Engine } from "@wasiverse/node";
+import { Engine } from "wasiverse";
 
 const wasm = fs.readFileSync("/path/to/jq.wasm");
 const engine = new Engine();

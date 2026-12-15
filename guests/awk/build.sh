@@ -64,7 +64,7 @@ cmp "$OUT_DIR/awk-a/awk.wasm" "$OUT_DIR/awk-b/awk.wasm" || {
 cp "$OUT_DIR/awk-a/awk.wasm" "$OUT_DIR/awk.wasm"
 rm -rf "$OUT_DIR/awk-a" "$OUT_DIR/awk-b" "$OUT_DIR/awk-a.wasm" "$OUT_DIR/awk-b.wasm"
 
-"$REPO_ROOT/target/release/examples/guest_tool" inspect "$OUT_DIR/awk.wasm" false
-"$REPO_ROOT/target/release/examples/guest_tool" zstd19 "$OUT_DIR/awk.wasm" "$OUT_DIR/awk.wasm.zst"
+"$REPO_ROOT/target/release/guest_tool" inspect "$OUT_DIR/awk.wasm" false
+"$REPO_ROOT/target/release/guest_tool" zstd19 "$OUT_DIR/awk.wasm" "$OUT_DIR/awk.wasm.zst"
 uv run --no-sync python "$REPO_ROOT/guests/common/pack_notices.py" awk "$OUT_DIR/awk-notices.zip"
 echo "awk: reproducible build, validate_imports(false), zstd-19, and notices OK."

@@ -44,10 +44,11 @@ while read -r want name url; do
   if [ -n "$filter" ]; then
     [ "$name" = "$filter" ] || continue
   else
-    # Skip host-tool tarballs targeting a different CPU architecture.
+    # Skip host-tool tarballs targeting a different CPU architecture and optional cross-compile SDKs.
     case "$name" in
       wasi-sdk-34.0-*.tar.gz) [ "$name" = "$WASI_SDK_TAR" ] || continue ;;
       binaryen-version_133-*.tar.gz) [ "$name" = "$BINARYEN_TAR" ] || continue ;;
+      android-ndk-*.zip) continue ;;
     esac
   fi
   dest="$DOWNLOADS/$name"

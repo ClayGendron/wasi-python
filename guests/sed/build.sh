@@ -71,7 +71,7 @@ cmp "$OUT_DIR/sed-a/sed.wasm" "$OUT_DIR/sed-b/sed.wasm" || {
 cp "$OUT_DIR/sed-a/sed.wasm" "$OUT_DIR/sed.wasm"
 rm -rf "$OUT_DIR/sed-a" "$OUT_DIR/sed-b"
 
-"$REPO_ROOT/target/release/examples/guest_tool" inspect "$OUT_DIR/sed.wasm" false
-"$REPO_ROOT/target/release/examples/guest_tool" zstd19 "$OUT_DIR/sed.wasm" "$OUT_DIR/sed.wasm.zst"
+"$REPO_ROOT/target/release/guest_tool" inspect "$OUT_DIR/sed.wasm" false
+"$REPO_ROOT/target/release/guest_tool" zstd19 "$OUT_DIR/sed.wasm" "$OUT_DIR/sed.wasm.zst"
 uv run --no-sync python "$REPO_ROOT/guests/common/pack_notices.py" sed "$OUT_DIR/sed-notices.zip"
 echo "sed: reproducible build, validate_imports(false), zstd-19, and notices OK."

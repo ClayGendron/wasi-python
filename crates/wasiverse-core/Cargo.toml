@@ -40,11 +40,3 @@ windows-sys = { workspace = true }
 wat = { workspace = true }
 tempfile = { workspace = true }
 zip = { workspace = true }
-
-[[example]]
-name = "guest_tool"
-required-features = ["cranelift"]
-
-[[example]]
-name = "conformance_driver"
-required-features = ["cranelift", "os-fs"]

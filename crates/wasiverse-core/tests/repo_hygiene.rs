@@ -131,6 +131,7 @@ fn rust_workspace_is_embedder_neutral_and_citation_free() {
         "crates",
         "manifests",
         "examples",
+        "fuzz",
         "python",
         "tests_wasiverse",
         "conformance",

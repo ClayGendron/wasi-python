@@ -24,7 +24,7 @@ import wasiverse
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DOWNLOADS_DIR = REPO_ROOT / "downloads"
 OUT_DIR = REPO_ROOT / "build" / "guests"
-GUEST_TOOL = REPO_ROOT / "target" / "release" / "examples" / "guest_tool"
+GUEST_TOOL = REPO_ROOT / "target" / "release" / "guest_tool"
 
 DET_CONFIG = wasiverse.DeterminismConfig(
     seed=bytes(range(32)),

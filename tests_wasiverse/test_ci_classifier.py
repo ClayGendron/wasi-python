@@ -140,9 +140,24 @@ def _all_true() -> dict[str, bool]:
             _expected(python_binding=True, conformance=True),
         ),
         (
+            "tools_crate",
+            ["crates/wasiverse-tools/src/bin/guest_tool.rs"],
+            _expected(
+                rust_core=True,
+                node_binding=True,
+                conformance=True,
+                guests=True,
+            ),
+        ),
+        (
+            "fuzz_only",
+            ["fuzz/src/lib.rs"],
+            _expected(rust_core=True),
+        ),
+        (
             "node_binding",
             ["crates/wasiverse-node/src/lib.rs"],
-            _expected(node_binding=True, conformance=True),
+            _expected(rust_core=True, node_binding=True, conformance=True),
         ),
         (
             "conformance_only",
@@ -202,7 +217,9 @@ def test_parse_name_status_renames_classify_both_sides() -> None:
         "docs/guide.md",
         "crates/wasiverse-node/index.mjs",
     ]
-    assert CLF.classify_paths(parsed) == _expected(cli=True, node_binding=True, conformance=True)
+    assert CLF.classify_paths(parsed) == _expected(
+        rust_core=True, cli=True, node_binding=True, conformance=True
+    )
 
 
 def test_cli_files_stdin_and_github_output(tmp_path: Path) -> None:

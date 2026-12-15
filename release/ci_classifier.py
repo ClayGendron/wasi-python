@@ -135,6 +135,15 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             tracks["node_binding"] = True
             tracks["conformance"] = True
             continue
+        if path.startswith("crates/wasiverse-tools/"):
+            tracks["rust_core"] = True
+            tracks["node_binding"] = True
+            tracks["conformance"] = True
+            tracks["guests"] = True
+            continue
+        if path.startswith("fuzz/"):
+            tracks["rust_core"] = True
+            continue
         if path.startswith("crates/wasiverse-cli/"):
             tracks["cli"] = True
             continue
@@ -143,6 +152,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             tracks["conformance"] = True
             continue
         if path.startswith("crates/wasiverse-node/"):
+            tracks["rust_core"] = True
             tracks["node_binding"] = True
             tracks["conformance"] = True
             continue

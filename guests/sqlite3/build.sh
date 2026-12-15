@@ -70,7 +70,7 @@ cmp "$OUT_DIR/sqlite3-a/sqlite3.wasm" "$OUT_DIR/sqlite3-b/sqlite3.wasm" || {
 cp "$OUT_DIR/sqlite3-a/sqlite3.wasm" "$OUT_DIR/sqlite3.wasm"
 rm -rf "$OUT_DIR/sqlite3-a" "$OUT_DIR/sqlite3-b"
 
-"$REPO_ROOT/target/release/examples/guest_tool" inspect "$OUT_DIR/sqlite3.wasm" false
-"$REPO_ROOT/target/release/examples/guest_tool" zstd19 "$OUT_DIR/sqlite3.wasm" "$OUT_DIR/sqlite3.wasm.zst"
+"$REPO_ROOT/target/release/guest_tool" inspect "$OUT_DIR/sqlite3.wasm" false
+"$REPO_ROOT/target/release/guest_tool" zstd19 "$OUT_DIR/sqlite3.wasm" "$OUT_DIR/sqlite3.wasm.zst"
 uv run --no-sync python "$REPO_ROOT/guests/common/pack_notices.py" sqlite3 "$OUT_DIR/sqlite3-notices.zip"
 echo "sqlite3: reproducible build, validate_imports(false), zstd-19, and notices OK."

@@ -219,10 +219,10 @@ for artifact in perl.wasm perl-reactor.wasm perl-lib.zip; do
 done
 rm -rf "$OUT_DIR/perl-a" "$OUT_DIR/perl-b"
 
-"$REPO_ROOT/target/release/examples/guest_tool" inspect "$OUT_DIR/perl.wasm" true
-"$REPO_ROOT/target/release/examples/guest_tool" inspect "$OUT_DIR/perl-reactor.wasm" true
-"$REPO_ROOT/target/release/examples/guest_tool" zstd19 "$OUT_DIR/perl.wasm" "$OUT_DIR/perl.wasm.zst"
-"$REPO_ROOT/target/release/examples/guest_tool" zstd19 "$OUT_DIR/perl-reactor.wasm" "$OUT_DIR/perl-reactor.wasm.zst"
+"$REPO_ROOT/target/release/guest_tool" inspect "$OUT_DIR/perl.wasm" true
+"$REPO_ROOT/target/release/guest_tool" inspect "$OUT_DIR/perl-reactor.wasm" true
+"$REPO_ROOT/target/release/guest_tool" zstd19 "$OUT_DIR/perl.wasm" "$OUT_DIR/perl.wasm.zst"
+"$REPO_ROOT/target/release/guest_tool" zstd19 "$OUT_DIR/perl-reactor.wasm" "$OUT_DIR/perl-reactor.wasm.zst"
 uv run --no-sync python "$REPO_ROOT/guests/common/pack_notices.py" perl "$OUT_DIR/perl-notices.zip" \
   --perl-cpan "$DOWNLOADS" "$RECIPES/cpan-xs" "$RECIPES/cpan-pure"
 echo "perl: reproducible build (command + reactor + lib.zip), validate_imports(true), zstd-19, and notices OK."

@@ -115,8 +115,8 @@ cmp "$OUT_DIR/js-a/js.wasm" "$OUT_DIR/js-b/js.wasm" || {
 cp "$OUT_DIR/js-a/js.wasm" "$OUT_DIR/js.wasm"
 rm -rf "$OUT_DIR/js-a" "$OUT_DIR/js-b"
 
-"$REPO_ROOT/target/release/examples/guest_tool" inspect "$OUT_DIR/js.wasm" true
-"$REPO_ROOT/target/release/examples/guest_tool" zstd19 "$OUT_DIR/js.wasm" "$OUT_DIR/js.wasm.zst"
+"$REPO_ROOT/target/release/guest_tool" inspect "$OUT_DIR/js.wasm" true
+"$REPO_ROOT/target/release/guest_tool" zstd19 "$OUT_DIR/js.wasm" "$OUT_DIR/js.wasm.zst"
 uv run --no-sync python "$REPO_ROOT/guests/common/pack_notices.py" js "$OUT_DIR/js-notices.zip" --rust --cargo-manifest "$JS_ROOT/Cargo.toml"
 uv run --no-sync python "$REPO_ROOT/guests/check_licenses.py" js
 echo "js: reproducible build, clippy, licences, validate_imports(true), zstd-19, and notices OK."

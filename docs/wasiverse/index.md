@@ -1,6 +1,6 @@
 # Wasiverse
 
-Wasiverse runs sandboxed WebAssembly programs through a single Rust engine built on Wasmtime. One runtime serves Rust embedders, Python (`wasiverse`), Node and Bun (`@wasiverse/node`), and a standalone command-line binary (`wasiverse`).
+Wasiverse runs sandboxed WebAssembly programs through a single Rust engine built on Wasmtime. One runtime serves Rust embedders, Python (`wasiverse`), Node and Bun (`wasiverse`), and a standalone command-line binary (`wasiverse`).
 
 ## What is included
 

@@ -56,6 +56,6 @@ cp "$OUT_DIR/jq-a/target/wasm32-wasip1/release/jaq.wasm" "$OUT_DIR/jq.wasm"
 uv run --no-sync python "$REPO_ROOT/guests/common/pack_notices.py" jq "$OUT_DIR/jq-notices.zip" --rust --cargo-manifest "$OUT_DIR/jq-a/src/Cargo.toml"
 rm -rf "$OUT_DIR/jq-a" "$OUT_DIR/jq-b"
 
-"$REPO_ROOT/target/release/examples/guest_tool" inspect "$OUT_DIR/jq.wasm" false
-"$REPO_ROOT/target/release/examples/guest_tool" zstd19 "$OUT_DIR/jq.wasm" "$OUT_DIR/jq.wasm.zst"
+"$REPO_ROOT/target/release/guest_tool" inspect "$OUT_DIR/jq.wasm" false
+"$REPO_ROOT/target/release/guest_tool" zstd19 "$OUT_DIR/jq.wasm" "$OUT_DIR/jq.wasm.zst"
 echo "jq: reproducible build, licences, validate_imports(false), zstd-19, and notices OK."

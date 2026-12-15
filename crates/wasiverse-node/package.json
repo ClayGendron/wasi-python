@@ -20,7 +20,8 @@
   "files": [
     "index.cjs",
     "index.mjs",
-    "index.d.ts"
+    "index.d.ts",
+    "lib"
   ],
   "engines": {
     "node": ">=22.0.0"

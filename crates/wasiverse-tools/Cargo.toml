@@ -1,0 +1,26 @@
+[package]
+name = "wasiverse-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Internal workspace binaries for guest artifact inspection, zstd compression, and cross-host conformance."
+
+[[bin]]
+name = "guest_tool"
+path = "src/bin/guest_tool.rs"
+
+[[bin]]
+name = "conformance_driver"
+path = "src/bin/conformance_driver.rs"
+
+[dependencies]
+wasiverse-core = { path = "../wasiverse-core" }
+wasiverse-wasi-p1 = { path = "../wasiverse-wasi-p1", features = ["os-fs"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+wat = { workspace = true }
+zstd = { workspace = true }

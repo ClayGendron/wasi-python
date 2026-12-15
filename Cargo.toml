@@ -6,12 +6,13 @@ members = [
     "crates/wasiverse-core",
     "crates/wasiverse-py",
     "crates/wasiverse-cli",
+    "crates/wasiverse-node",
+    "crates/wasiverse-tools",
     "examples/embedder_check",
+    "fuzz",
 ]
 exclude = [
-    "crates/wasiverse-node",
     "guests/*",
-    "fuzz",
 ]
 
 [workspace.package]

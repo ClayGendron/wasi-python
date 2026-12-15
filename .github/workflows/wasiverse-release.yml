@@ -258,7 +258,7 @@ jobs:
           fi
 
           if [ "$BUILD_GUESTS" = "true" ]; then
-            cargo build --release --locked -p wasiverse-core --example guest_tool
+            cargo build --release --locked -p wasiverse-tools --bin guest_tool
             guests/download.sh
             uv run --no-sync python guests/check_licenses.py --require-downloads
             uv run --no-sync python guests/verify_patches.py
@@ -784,8 +784,8 @@ jobs:
           fi
           (cd python && "$MATURIN_BIN" build --release --locked "${MATURIN_EXTRA[@]}" -o "../dist/runners/${TARGET_PLATFORM}")
 
-          if [ "$BUILD_NODE" = "true" ] && [ -f crates/wasiverse-node/Cargo.toml ]; then
-            cargo build --manifest-path crates/wasiverse-node/Cargo.toml --release --locked --target "$RUST_TARGET"
+          if [ "$BUILD_NODE" = "true" ]; then
+            cargo build -p wasiverse-node --release --locked --target "$RUST_TARGET"
             for cand in \
               "target/${RUST_TARGET}/release/libwasiverse_node.so" \
               "target/${RUST_TARGET}/release/libwasiverse_node.dylib" \
@@ -824,7 +824,7 @@ jobs:
           uv pip install --python build/smoke-venv --no-deps dist/runners/${TARGET_PLATFORM}/*.whl
           build/smoke-venv/bin/python -c 'import wasiverse; print(wasiverse.__version__)' 2>/dev/null \
             || build/smoke-venv/Scripts/python.exe -c 'import wasiverse; print(wasiverse.__version__)'
-          if [ "$BUILD_NODE" = "true" ] && [ -f crates/wasiverse-node/test/node_bun.test.mjs ]; then
+          if [ "$BUILD_NODE" = "true" ]; then
             cp "dist/runners/${TARGET_PLATFORM}/wasiverse-${TARGET_PLATFORM}.node" crates/wasiverse-node/wasiverse.node
             node --test crates/wasiverse-node/test/node_bun.test.mjs
             rm -f crates/wasiverse-node/wasiverse.node
@@ -1019,11 +1019,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Download and verify pinned Android NDK from guests/android-ndk.sha256
+      - name: Download and verify pinned Android NDK from guests/SHA256SUMS
         shell: bash
         run: |
           set -euo pipefail
-          read -r NDK_SHA256 NDK_ZIP NDK_URL < guests/android-ndk.sha256
+          ndk_line="$(grep '  android-ndk-r27c-linux\.zip  ' guests/SHA256SUMS)"
+          read -r NDK_SHA256 NDK_ZIP NDK_URL <<< "$ndk_line"
           mkdir -p build/android
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "$NDK_URL" -o "build/android/${NDK_ZIP}"
           printf '%s  build/android/%s\n' "$NDK_SHA256" "$NDK_ZIP" | sha256sum -c -

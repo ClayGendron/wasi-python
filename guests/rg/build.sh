@@ -58,6 +58,6 @@ cp "$OUT_DIR/rg-a/target/wasm32-wasip1/release/rg.wasm" "$OUT_DIR/rg.wasm"
 uv run --no-sync python "$REPO_ROOT/guests/common/pack_notices.py" rg "$OUT_DIR/rg-notices.zip" --rust --cargo-manifest "$OUT_DIR/rg-a/src/Cargo.toml"
 rm -rf "$OUT_DIR/rg-a" "$OUT_DIR/rg-b"
 
-"$REPO_ROOT/target/release/examples/guest_tool" inspect "$OUT_DIR/rg.wasm" false
-"$REPO_ROOT/target/release/examples/guest_tool" zstd19 "$OUT_DIR/rg.wasm" "$OUT_DIR/rg.wasm.zst"
+"$REPO_ROOT/target/release/guest_tool" inspect "$OUT_DIR/rg.wasm" false
+"$REPO_ROOT/target/release/guest_tool" zstd19 "$OUT_DIR/rg.wasm" "$OUT_DIR/rg.wasm.zst"
 echo "rg: reproducible build, licences, validate_imports(false), zstd-19, and notices OK."
