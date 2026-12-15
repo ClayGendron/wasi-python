@@ -66,6 +66,54 @@ def _cleanup_private_root(root: _runner._PrivateRoot) -> None:
     root.cleanup()
 
 
+def _finalize_session_resources(
+    owner_pid: int,
+    native: Any,
+    sync_fs_cb: Any,
+    private_root: _runner._PrivateRoot | None,
+    tool_loop: Any | None,
+) -> None:
+    if os.getpid() != owner_pid:
+        return
+    try:
+        native.close(sync_fs_cb)
+    except Exception:
+        pass
+    if tool_loop is not None:
+        try:
+            tool_loop.close()
+        except Exception:
+            pass
+    if private_root is not None:
+        private_root.cleanup()
+
+
+def _noop() -> None:
+    return None
+
+
+class _TurnCancel(threading.Event):
+    """Per-turn cancel event triggered by either `Session.close()` or the caller's `cancel`."""
+
+    def __init__(self, user: threading.Event | None) -> None:
+        super().__init__()
+        self._user = user
+
+    def is_set(self) -> bool:
+        return super().is_set() or (self._user is not None and self._user.is_set())
+
+    def wait(self, timeout: float | None = None) -> bool:
+        if self.is_set():
+            return True
+        if self._user is None:
+            return super().wait(timeout)
+        if timeout is None:
+            while not self.is_set():
+                super().wait(0.01)
+            return True
+        return super().wait(timeout) or self._user.is_set()
+
+
 class Session:
     """Persistent sandboxed Python session keeping state across turns with no idle stacks."""
 
@@ -104,6 +152,7 @@ class Session:
         self._init_from_params(params)
 
     def _init_from_params(self, p: Mapping[str, Any]) -> None:
+        self._owner_pid = os.getpid()
         self._lock = threading.Lock()
         self._phase = _SessionPhase.OPENING
         self._turn_done = threading.Event()
@@ -117,13 +166,18 @@ class Session:
         self._root_finalizer: weakref.finalize[Any, Any] | None = None
         self._tool_bounded: Any = None
         self._tool_loop: Any = None
+        self._use_snap_bin: bool = True
+        self._metered: bool = False
+        self._had_completed_turn: bool = False
+        self._turn_thread_id: int | None = None
+        self._active_turn_cancel: _TurnCancel | None = None
 
         lim = _runner.defaults()
         checked_root = _runner._check_root(p["root"])
         checked_grants = _runner._check_grants(p["grants"])
         checked_mounts = _runner._check_mounts(p["mounts"], checked_grants, checked_root)
         checked_import_path = _runner._check_import_path(
-            p["import_path"], checked_grants, checked_mounts
+            p["import_path"], checked_grants, checked_mounts, root=checked_root
         )
         checked_env = _runner._check_env(p["env"])
         host = _runner._check_sync_host(p["host"])
@@ -241,20 +295,19 @@ class Session:
         pre = process().load_pre_module(
             engine, str(wasm_file), expected_sha256=checked_bin, allow_host_door=True
         )
-        ver_tag = _artifacts._version_tag(found.manifest)
-        fixed_home = snapshot.origin.home if isinstance(snapshot, Snapshot) else None
         native_grants, inline_mounts, dispatcher, guest_home, private_root = (
             _runner._prepare_filesystem_layout(
                 root=checked_root,
                 grants=checked_grants,
                 mounts=checked_mounts,
                 python_stdlib_zip=found.stdlib_zip,
-                python_version_tag=ver_tag,
+                python_version_tag=_artifacts._version_tag(found.manifest),
                 memory_bytes=cl.memory_bytes,
-                fixed_home=fixed_home,
+                fixed_home=snapshot.origin.home if isinstance(snapshot, Snapshot) else None,
             )
         )
         self._store_session_fields(
+            use_snap_bin=use_snap_bin,
             private_root=private_root,
             dispatcher=dispatcher,
             guest_home=guest_home,
@@ -278,6 +331,7 @@ class Session:
             inline_mounts=inline_mounts,
             native_grants=native_grants,
             native_snap=native_snap,
+            checked_grants=checked_grants,
             checked_env=checked_env,
             checked_import_path=checked_import_path,
             cl=cl,
@@ -289,6 +343,7 @@ class Session:
     def _store_session_fields(
         self,
         *,
+        use_snap_bin: bool,
         private_root: _runner._PrivateRoot | None,
         dispatcher: _mounts._MountDispatcher,
         guest_home: str,
@@ -306,6 +361,8 @@ class Session:
         eff_idle: float | None,
         eff_life: float | None,
     ) -> None:
+        self._use_snap_bin = use_snap_bin
+        self._metered = cl.fuel is not None
         self._private_root = private_root
         if private_root is not None:
             self._root_finalizer = weakref.finalize(self, _cleanup_private_root, private_root)
@@ -352,6 +409,7 @@ class Session:
         inline_mounts: list[dict[str, Any]],
         native_grants: list[tuple[str, str, bool]],
         native_snap: Any,
+        checked_grants: tuple[Grant, ...],
         checked_env: dict[str, str],
         checked_import_path: tuple[str, ...],
         cl: _runner._CheckedLimits,
@@ -372,7 +430,11 @@ class Session:
         elif self._tools is not None:
             init_door_cap = 1 << 20
         session_cfg: dict[str, Any] = {
-            "args": [_runner.ARGV0, *_results._flag(self._results_mode)],
+            "args": [
+                _runner.ARGV0,
+                *_results._flag(self._results_mode),
+                *(str.__str__(e) for e in checked_import_path),
+            ],
             "env": {**_runner.BASE_ENV, "HOME": self._guest_home, **checked_env},
             "mounts": inline_mounts,
             "memory_bytes": cl.memory_bytes,
@@ -389,7 +451,12 @@ class Session:
             "lifetime_s": self._lifetime_s,
             "shutdown_s": eff_shut,
         }
-        judge_ctx: dict[str, Any] = {"artifacts_dirs": [manifest_dir]}
+        judge_ctx: dict[str, Any] = {
+            "artifacts_dirs": [manifest_dir],
+            "extra_protected_dirs": _runner._import_path_protected_dirs(
+                checked_import_path, checked_grants
+            ),
+        }
         try:
             self._native = engine.open_session(
                 pre, session_cfg, native_grants, judge_ctx, native_snap, self._sync_fs_callback
@@ -397,11 +464,29 @@ class Session:
         except BaseException as exc:
             self._finish_ended_locked("open failed", "skipped")
             raise translate_native_error(exc) from None
+        self._install_finalizer()
         self._transition(_SessionPhase.OPEN)
         process().register_session(self)
-        if checked_import_path:
-            plain = [str.__str__(e) for e in checked_import_path]
-            self.run(f"__import__('sys').path.extend({plain!r})\n")
+
+    def _install_finalizer(self) -> None:
+        if self._root_finalizer is not None:
+            self._root_finalizer.detach()
+        dispatcher = self._dispatcher
+
+        def _gc_sync_fs(seq: int, req: dict[str, Any]) -> dict[str, Any]:
+            if req.get("kind") == "fs":
+                return dispatcher.handle_sync(seq, req)
+            return {"seq": seq, "kind": "slept"}
+
+        self._root_finalizer = weakref.finalize(
+            self,
+            _finalize_session_resources,
+            self._owner_pid,
+            self._native,
+            _gc_sync_fs,
+            self._private_root,
+            self._tool_loop,
+        )
 
     def _transition(self, target: _SessionPhase) -> None:
         allowed = _TRANSITIONS[self._phase]
@@ -461,9 +546,16 @@ class Session:
         self._closed_event.set()
         process().unregister_session(self)
 
-    def _claim_turn_slot(self) -> Any:
+    def _claim_turn_slot(
+        self,
+        *,
+        require_completed_turn: bool = False,
+        turn_cancel: _TurnCancel | None = None,
+    ) -> Any:
         now = process().clock()
         with self._lock:
+            if self._phase == _SessionPhase.TURN:
+                raise RuntimeError("a turn is already running in this session")
             if self._phase != _SessionPhase.OPEN:
                 raise SessionEnded(self._ended_reason or f"session is {self._phase.value}")
             expired = self._check_clock_bounds_locked(now)
@@ -471,9 +563,13 @@ class Session:
                 native_exp = self._native
                 self._transition(_SessionPhase.STOPPING)
             else:
+                if require_completed_turn and not self._had_completed_turn:
+                    raise RuntimeError("checkpoint() requires a turn that returned")
                 native = self._native
                 self._transition(_SessionPhase.TURN)
                 self._turn_done.clear()
+                self._turn_thread_id = threading.get_ident()
+                self._active_turn_cancel = turn_cancel
         if expired is not None:
             if native_exp is not None:
                 native_exp.close(self._sync_fs_callback)
@@ -485,6 +581,8 @@ class Session:
     def _release_turn_slot(self, native: Any, ended_now: str | None, shut_out: str | None) -> None:
         need_close = False
         with self._lock:
+            self._turn_thread_id = None
+            self._active_turn_cancel = None
             if self._phase == _SessionPhase.ENDED:
                 return
             if ended_now is not None:
@@ -539,7 +637,9 @@ class Session:
         """Capture a `Snapshot` of this live session's memory."""
         from wasiverse._snapshot import Snapshot
 
-        native = self._claim_turn_slot()
+        if not self._use_snap_bin:
+            raise ValueError("checkpoint() requires the snapshot binary")
+        native = self._claim_turn_slot(require_completed_turn=True)
         made_at = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         try:
             native_snap = native.checkpoint(
@@ -566,6 +666,8 @@ class Session:
             if fuel is _UNSET
             else _check_positive_int("fuel", fuel, allow_zero=True)
         )
+        if not self._metered and eff_fuel is not None:
+            raise ValueError("fuel cannot be set on an unmetered session")
         eff_deadline = (
             self._default_deadline
             if deadline_s is _UNSET
@@ -578,7 +680,7 @@ class Session:
         )
         return eff_fuel, eff_deadline, eff_out
 
-    def _begin_turn(
+    def _validate_turn_args(
         self,
         *,
         code: str,
@@ -590,14 +692,46 @@ class Session:
         output_keep: Literal["head", "tail"],
         cancel: threading.Event | None,
         asynchronous: bool,
-        loop: asyncio.AbstractEventLoop | None,
-    ) -> dict[str, Any]:
+    ) -> tuple[
+        bytes,
+        bytes,
+        Callable[[OutputChunk], object] | None,
+        Literal["head", "tail"],
+        int | None,
+        float | None,
+        int | None,
+    ]:
+        if cancel is not None and not isinstance(cancel, threading.Event):
+            raise TypeError(f"cancel must be threading.Event or None, not {type(cancel).__name__}")
         checked_code = _check_text("code", code).encode("utf-8")
         checked_stdin = _runner._check_stdin(stdin)
         checked_on_output = _runner._check_on_output(on_output, asynchronous=asynchronous)
         checked_keep = _runner._check_output_keep(output_keep)
         eff_fuel, eff_deadline, eff_out = self._resolve_turn_limits(fuel, deadline_s, output_bytes)
-        native = self._claim_turn_slot()
+        return (
+            checked_code,
+            checked_stdin,
+            checked_on_output,
+            checked_keep,
+            eff_fuel,
+            eff_deadline,
+            eff_out,
+        )
+
+    def _start_turn_machine(
+        self,
+        *,
+        native: Any,
+        checked_code: bytes,
+        checked_stdin: bytes,
+        checked_on_output: Callable[[OutputChunk], object] | None,
+        checked_keep: Literal["head", "tail"],
+        eff_fuel: int | None,
+        eff_deadline: float | None,
+        eff_out: int | None,
+        turn_cancel: _TurnCancel,
+        loop: asyncio.AbstractEventLoop | None,
+    ) -> dict[str, Any]:
         feed_to_end: OutputFeed | None = None
         if isinstance(checked_on_output, OutputFeed):
             checked_on_output._claim()
@@ -617,7 +751,7 @@ class Session:
             max_tool_request_bytes=self._max_tool_request_bytes,
             max_host_request_bytes=self._max_host_request_bytes,
             output_bytes=eff_out,
-            cancel=cancel,
+            cancel=turn_cancel,
             deadline_s=eff_deadline,
             loop=loop,
             on_cap_change=_update_cap,
@@ -633,6 +767,9 @@ class Session:
             "output_bytes": eff_out,
             "output_keep": checked_keep,
             "stream_output": checked_on_output is not None,
+            "override_fuel": True,
+            "override_deadline": True,
+            "override_output": True,
         }
         try:
             turn_machine = native.start_turn(turn_cfg)
@@ -651,7 +788,60 @@ class Session:
             "relay": _runner._OutputRelay(checked_on_output, eff_out),
             "feed_to_end": feed_to_end,
             "deadline_s": eff_deadline,
+            "turn_cancel": turn_cancel,
         }
+
+    def _begin_turn(
+        self,
+        *,
+        code: str,
+        fuel: int | None,
+        deadline_s: float | None,
+        output_bytes: int | None,
+        stdin: bytes | bytearray | memoryview | None,
+        on_output: Callable[[OutputChunk], object] | None,
+        output_keep: Literal["head", "tail"],
+        cancel: threading.Event | None,
+        asynchronous: bool,
+        loop: asyncio.AbstractEventLoop | None,
+    ) -> dict[str, Any]:
+        (
+            checked_code,
+            checked_stdin,
+            checked_on_output,
+            checked_keep,
+            eff_fuel,
+            eff_deadline,
+            eff_out,
+        ) = self._validate_turn_args(
+            code=code,
+            fuel=fuel,
+            deadline_s=deadline_s,
+            output_bytes=output_bytes,
+            stdin=stdin,
+            on_output=on_output,
+            output_keep=output_keep,
+            cancel=cancel,
+            asynchronous=asynchronous,
+        )
+        if self._lifetime_s is not None:
+            rem_life = max(0.001, (self._opened_at + self._lifetime_s) - process().clock())
+            eff_deadline = rem_life if eff_deadline is None else min(eff_deadline, rem_life)
+        turn_cancel = _TurnCancel(cancel)
+        native = self._claim_turn_slot(turn_cancel=turn_cancel)
+        self._dispatcher.recorder.reset_turn()
+        return self._start_turn_machine(
+            native=native,
+            checked_code=checked_code,
+            checked_stdin=checked_stdin,
+            checked_on_output=checked_on_output,
+            checked_keep=checked_keep,
+            eff_fuel=eff_fuel,
+            eff_deadline=eff_deadline,
+            eff_out=eff_out,
+            turn_cancel=turn_cancel,
+            loop=loop,
+        )
 
     def _finish_turn_state(
         self,
@@ -663,7 +853,10 @@ class Session:
             out = native.finish_turn(finished_token, self._sync_fs_callback)
         except BaseException as exc:
             raise translate_native_error(exc) from None
-        self._release_turn_slot(native, native.ended(), native.shutdown_outcome())
+        ended_now = native.ended()
+        if ended_now is None:
+            self._had_completed_turn = True
+        self._release_turn_slot(native, ended_now, native.shutdown_outcome())
         return _runner._build_completed(
             out,
             dispatcher=self._dispatcher,
@@ -673,6 +866,8 @@ class Session:
 
     def _abort_turn_state(self, native: Any, default_reason: str) -> None:
         with self._lock:
+            self._turn_thread_id = None
+            self._active_turn_cancel = None
             reason = "closed" if self._close_requested else default_reason
         try:
             native.abort_in_flight_turn(reason)
@@ -694,12 +889,20 @@ class Session:
         output_keep: Literal["head", "tail"] = "head",
     ) -> Completed:
         """Execute one turn synchronously in this persistent session."""
+        if cancel is not None and not isinstance(cancel, threading.Event):
+            raise TypeError(f"cancel must be threading.Event or None, not {type(cancel).__name__}")
         if cancel is not None and cancel.is_set():
-            _check_text("code", code)
-            _runner._check_stdin(stdin)
-            _runner._check_on_output(on_output, asynchronous=False)
-            _runner._check_output_keep(output_keep)
-            self._resolve_turn_limits(fuel, deadline_s, output_bytes)
+            self._validate_turn_args(
+                code=code,
+                fuel=fuel,
+                deadline_s=deadline_s,
+                output_bytes=output_bytes,
+                stdin=stdin,
+                on_output=on_output,
+                output_keep=output_keep,
+                cancel=cancel,
+                asynchronous=False,
+            )
             native = self._claim_turn_slot()
             self._release_turn_slot(native, native.ended(), native.shutdown_outcome())
             self._turn_done.set()
@@ -732,7 +935,7 @@ class Session:
                 dispatcher=self._dispatcher,
                 router=ctx["router"],
                 relay=ctx["relay"],
-                cancel=cancel,
+                cancel=ctx["turn_cancel"],
                 deadline_s=ctx["deadline_s"],
             )
             res = self._finish_turn_state(native, done["finished"], ctx["router"])
@@ -742,7 +945,7 @@ class Session:
             turn_machine.close()
             ctx["router"].close()
             if not completed_turn:
-                self._abort_turn_state(native, "aborted")
+                self._abort_turn_state(native, "error")
             self._turn_done.set()
 
     async def run_async(
@@ -759,6 +962,19 @@ class Session:
     ) -> Completed:
         """Execute one session turn asynchronously without holding worker threads across awaits."""
         loop = asyncio.get_running_loop()
+        self._validate_turn_args(
+            code=code,
+            fuel=fuel,
+            deadline_s=deadline_s,
+            output_bytes=output_bytes,
+            stdin=stdin,
+            on_output=on_output,
+            output_keep=output_keep,
+            cancel=None,
+            asynchronous=True,
+        )
+        if executor is not None:
+            await loop.run_in_executor(executor, _noop)
         ctx = self._begin_turn(
             code=code,
             fuel=fuel,
@@ -797,6 +1013,17 @@ class Session:
 
     def close(self) -> None:
         """Close cleanly; if a turn is active, cancel it and wait before releasing grants/root."""
+        if os.getpid() != self._owner_pid:
+            if self._root_finalizer is not None:
+                self._root_finalizer.detach()
+                self._root_finalizer = None
+            self._ended_reason = self._ended_reason or "closed"
+            self._shutdown_outcome = self._shutdown_outcome or "skipped"
+            self._phase = _SessionPhase.ENDED
+            self._native = None
+            self._private_root = None
+            self._closed_event.set()
+            return
         while True:
             with self._lock:
                 if self._phase == _SessionPhase.ENDED:
@@ -805,10 +1032,14 @@ class Session:
                     wait_closed = self._closed_event
                     wait_turn = None
                     cancel_h = None
+                    active_cancel = None
+                    same_thread = False
                     native = None
                 elif self._phase == _SessionPhase.TURN:
                     self._close_requested = True
                     cancel_h = self._native.cancel_handle() if self._native is not None else None
+                    active_cancel = self._active_turn_cancel
+                    same_thread = self._turn_thread_id == threading.get_ident()
                     wait_turn = self._turn_done
                     wait_closed = None
                     native = None
@@ -816,14 +1047,20 @@ class Session:
                     self._transition(_SessionPhase.STOPPING)
                     native = self._native
                     cancel_h = None
+                    active_cancel = None
+                    same_thread = False
                     wait_turn = None
                     wait_closed = None
             if wait_closed is not None:
                 wait_closed.wait()
                 return
             if wait_turn is not None:
+                if active_cancel is not None:
+                    active_cancel.set()
                 if cancel_h is not None:
                     cancel_h.cancel()
+                if same_thread:
+                    return
                 wait_turn.wait()
                 continue
             outcome: str | None = "skipped"

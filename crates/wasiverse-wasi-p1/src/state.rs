@@ -252,6 +252,8 @@ pub(crate) enum FdEntry {
         ino: u64,
         rel_path: String,
         is_dir: bool,
+        removed: bool,
+        dirty: bool,
         offset: u64,
         rights_base: u64,
         rights_inheriting: u64,
@@ -468,7 +470,39 @@ impl WasiState {
         Ok(())
     }
 
-    /// Reset per-turn stdin, stdout, and stderr buffers for a multi-turn session.
+    /// Charge one filesystem backend call against `max_file_calls`, returning `false` without
+    /// trapping if the per-turn budget is already exhausted (used by ending write-back flushes).
+    pub fn try_charge_file_call(&mut self, method: &str) -> bool {
+        if let Some(limit) = self.max_file_calls
+            && self.file_calls_used >= limit
+        {
+            return false;
+        }
+        self.file_calls_used += 1;
+        self.file_record.record_call(method);
+        true
+    }
+
+    /// Record a write-back refused at turn/call ending (e.g. due to `max_file_calls`).
+    pub fn record_ending_refused(
+        &mut self,
+        mount_path: &str,
+        guest_abs: &str,
+        errno: Errno,
+        at: &str,
+        cause: &str,
+    ) {
+        self.file_record.record_refused(
+            mount_path,
+            "write",
+            vec![guest_abs.to_string()],
+            errno,
+            at,
+            cause,
+        );
+    }
+
+    /// Reset per-turn stdin, stdout, stderr, file record, and per-turn file call counter for a session.
     pub fn reset_turn_io(
         &mut self,
         stdin: Vec<u8>,
@@ -479,6 +513,8 @@ impl WasiState {
     ) {
         self.stdin_data = stdin;
         self.stdin_pos = 0;
+        self.file_calls_used = 0;
+        self.file_record = FileRecord::default();
         self.stdout = OutputBuffer::new(stdout_limit, keep, stream_output);
         self.stderr = OutputBuffer::new(stderr_limit, keep, stream_output);
     }
@@ -547,6 +583,48 @@ impl WasiState {
             }
         }
         out
+    }
+
+    /// Return dirty, non-removed open writable host-mount file handles in ascending FD order:
+    /// `(fd, mount_id, handle, mount_guest_path, rel_path)`.
+    pub fn dirty_host_handles(&self) -> Vec<(u32, MountId, FsHandle, String, String)> {
+        let mut out = Vec::new();
+        for (&fd, entry) in &self.fds {
+            if let FdEntry::File {
+                mount_idx,
+                handle,
+                rel_path,
+                is_dir: false,
+                removed: false,
+                dirty: true,
+                ..
+            } = entry
+                && let Some(mount) = self.mounts.get(*mount_idx)
+                && mount.writable
+                && !mount.is_inline()
+            {
+                let norm_rel = if rel_path.is_empty() {
+                    "/".to_string()
+                } else {
+                    format!("/{rel_path}")
+                };
+                out.push((
+                    fd,
+                    mount.mount_id,
+                    *handle,
+                    mount.guest_path.clone(),
+                    norm_rel,
+                ));
+            }
+        }
+        out
+    }
+
+    /// Clear the dirty flag on `fd` after a successful host write-back flush.
+    pub fn mark_fd_clean(&mut self, fd: u32) {
+        if let Some(FdEntry::File { dirty, .. }) = self.fds.get_mut(&fd) {
+            *dirty = false;
+        }
     }
 
     /// Close a single inline file descriptor and remove it from the descriptor table.
@@ -618,6 +696,26 @@ impl WasiState {
         &mut self.file_record
     }
 
+    /// Mark open descriptors pointing at `rel` (or beneath it) inside `mount_idx` as removed.
+    pub(crate) fn mark_fds_removed(&mut self, mount_idx: usize, rel: &str) {
+        let prefix = format!("{rel}/");
+        for entry in self.fds.values_mut() {
+            if let FdEntry::File {
+                mount_idx: fd_mount,
+                rel_path,
+                removed,
+                dirty,
+                ..
+            } = entry
+                && *fd_mount == mount_idx
+                && (rel_path == rel || rel_path.starts_with(&prefix))
+            {
+                *removed = true;
+                *dirty = false;
+            }
+        }
+    }
+
     /// Update cached mount-relative paths on open descriptors inside `mount_idx` after a rename.
     pub(crate) fn update_fds_after_rename(
         &mut self,
@@ -625,14 +723,19 @@ impl WasiState {
         old_rel: &str,
         new_rel: &str,
     ) {
+        if old_rel != new_rel {
+            self.mark_fds_removed(mount_idx, new_rel);
+        }
         let prefix = format!("{old_rel}/");
         for entry in self.fds.values_mut() {
             if let FdEntry::File {
                 mount_idx: fd_mount,
                 rel_path,
+                removed,
                 ..
             } = entry
                 && *fd_mount == mount_idx
+                && !*removed
             {
                 if rel_path == old_rel {
                     *rel_path = new_rel.to_string();

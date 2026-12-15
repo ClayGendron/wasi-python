@@ -31,10 +31,16 @@ FAST_LEGACY_NODES: tuple[str, ...] = (
     "tests/checks/test_v1_2_hostile_guest.py::test_a_read_only_grant_refuses_every_write[snapshot]",
     "tests/checks/test_v1_2_hostile_guest.py::test_nothing_is_writable_by_default[snapshot]",
     "tests/checks/test_v1_2_hostile_guest.py::test_a_call_that_raises_writes_nothing_back",
+    "tests/checks/test_v1_2_hostile_guest.py::test_a_provider_fault_never_escapes[snapshot]",
+    "tests/checks/test_v1_2_hostile_guest.py::test_a_write_half_fault_never_escapes[snapshot]",
+    "tests/checks/test_v1_2_hostile_guest.py::test_a_writable_place_never_serves_the_import_path[snapshot]",
+    "tests/checks/test_v1_2_hostile_guest.py::test_a_drive_prefixed_name_stays_in_its_folder[read-only-no-mount]",
     "tests/checks/test_v1_3_data_stack.py::test_numpy_and_pandas_are_builtin_at_manifest_versions[snapshot]",
     "tests/checks/test_v1_3_matplotlib.py::test_matplotlib_finds_its_data_through_the_runner",
     "tests/checks/test_v1_3_the_zips_directory.py::test_the_zip_reader_is_ours_from_the_first_import[snapshot]",
     "tests/checks/test_v1_3_the_zips_directory.py::test_resources_read_as_zipfile_reads_them[snapshot]",
+    "tests/checks/test_v1_3_upstream_suites.py::test_every_compiled_family_has_its_smoke_cover",
+    "tests/checks/test_v1_3_upstream_suites.py::test_upstream_files_are_well_formed",
     "tests/checks/test_v1_4_the_end_of_a_call.py::test_a_failed_new_in_teardown_ends_as_native[snapshot]",
     "tests/checks/test_v1_4_embedding.py::test_door_without_a_host_says_so[snapshot]",
     "tests/checks/test_v1_4_embedding.py::test_door_round_trips_bytes_through_a_host[snapshot]",
@@ -46,6 +52,12 @@ FAST_LEGACY_NODES: tuple[str, ...] = (
     "tests/checks/test_v1_4_embedding.py::test_runner_binds_a_host",
     "tests/checks/test_v1_4_embedding.py::test_runner_stops_a_runaway_guest_by_fuel",
     "tests/checks/test_v1_4_embedding.py::test_runner_caps_memory",
+    "tests/checks/test_v1_4_embedding.py::test_a_writable_mount_serves_writes[snapshot]",
+    "tests/checks/test_v1_4_embedding.py::test_a_mount_at_the_root[snapshot]",
+    "tests/checks/test_v1_4_embedding.py::test_a_write_halfs_raised_oserror_is_a_refusal",
+    "tests/checks/test_v1_4_embedding.py::test_the_request_byte_budget_holds",
+    "tests/checks/test_v1_4_embedding.py::test_cancelling_run_async_cancels_an_async_tool",
+    "tests/checks/test_v1_4_embedding.py::test_cancelling_an_async_call_during_a_tool_call",
     "tests/checks/test_v1_4_results.py::test_a_c_programs_last_expression_is_its_value",
     "tests/checks/test_v1_4_results.py::test_a_display_falls_between_two_prints",
     "tests/checks/test_v1_4_results.py::test_figures_are_sent_at_show_and_at_the_end_of_a_cell",
@@ -57,6 +69,7 @@ FAST_LEGACY_NODES: tuple[str, ...] = (
     "tests/checks/test_v1_4_sessions.py::test_sessions_share_nothing",
     "tests/checks/test_v1_4_sessions.py::test_per_turn_limits_are_per_turn",
     "tests/checks/test_v1_4_sessions.py::test_close_runs_python_shutdown",
+    "tests/checks/test_v1_4_sessions.py::test_mounts_and_grants_across_turns",
     "tests/checks/test_v1_4_checkpoint.py::test_names_a_frame_and_a_model_carry_to_every_start",
     "tests/checks/test_v1_4_checkpoint.py::test_an_open_file_is_refused_and_the_session_goes_on",
     "tests/checks/test_v1_4_starting_image.py::test_a_snapshot_saved_and_loaded_runs",
@@ -71,6 +84,8 @@ def install_wasi_python_shim() -> None:
     """Bind `wasi_python` and submodules in `sys.modules` directly onto `wasiverse`."""
     import wasiverse
     import wasiverse._process as wv_process
+    import wasiverse._tool_host as wv_tool_host
+    import wasiverse.cli as wv_cli
     import wasiverse.tools as wv_tools
 
     shim = types.ModuleType("wasi_python")
@@ -80,21 +95,113 @@ def install_wasi_python_shim() -> None:
     for name in wasiverse.__all__:
         setattr(shim, name, getattr(wasiverse, name))
     shim.tools = wv_tools  # type: ignore[attr-defined]
+    shim.cli = wv_cli  # type: ignore[attr-defined]
+    shim.runner = shim  # type: ignore[attr-defined]
     shim._process = wv_process  # type: ignore[attr-defined]
+    shim._tool_host = wv_tool_host  # type: ignore[attr-defined]
     sys.modules["wasi_python"] = shim
     sys.modules["wasi_python.tools"] = wv_tools
+    sys.modules["wasi_python.cli"] = wv_cli
+    sys.modules["wasi_python.runner"] = shim
     sys.modules["wasi_python._process"] = wv_process
+    sys.modules["wasi_python._tool_host"] = wv_tool_host
+
+
+def _write_subprocess_shim_package(parent: Path) -> Path:
+    """Materialize a temporary `wasi_python` shim package delegating to `wasiverse`."""
+    pkg = parent / "wasi_python"
+    pkg.mkdir(parents=True, exist_ok=True)
+    (pkg / "__init__.py").write_text(
+        "from wasiverse import *  # noqa: F403\n"
+        "from wasiverse import __all__ as __all__\n"
+        "from wasiverse import _process as _process\n"
+        "from wasiverse import _tool_host as _tool_host\n"
+        "from wasiverse import cli as cli\n"
+        "from wasiverse import tools as tools\n"
+        "import sys as _sys\n"
+        "runner = _sys.modules[__name__]\n",
+        encoding="utf-8",
+    )
+    (pkg / "tools.py").write_text(
+        "from wasiverse.tools import *  # noqa: F403\n"
+        "from wasiverse.tools import __all__ as __all__\n",
+        encoding="utf-8",
+    )
+    (pkg / "cli.py").write_text(
+        "from wasiverse.cli import *  # noqa: F403\nfrom wasiverse.cli import main as main\n",
+        encoding="utf-8",
+    )
+    (pkg / "runner.py").write_text(
+        "from wasiverse import *  # noqa: F403\nfrom wasiverse import __all__ as __all__\n",
+        encoding="utf-8",
+    )
+    (pkg / "_process.py").write_text(
+        "from wasiverse._process import *  # noqa: F403\n",
+        encoding="utf-8",
+    )
+    (pkg / "_tool_host.py").write_text(
+        "from wasiverse._tool_host import *  # noqa: F403\n",
+        encoding="utf-8",
+    )
+    (pkg / "__main__.py").write_text(
+        "from wasiverse.cli import main\nraise SystemExit(main())\n",
+        encoding="utf-8",
+    )
+    return parent
 
 
 def install_guest_driver_shim() -> None:
-    """Route `harness.guest.run` through `wasiverse`'s Rust SandboxEngine."""
+    """Route `harness.guest.run` through public `wasiverse.run` / `wasiverse` Rust engine."""
     if str(TESTS_DIR) not in sys.path:
         sys.path.insert(0, str(TESTS_DIR))
+    import threading
+
     import wasiverse
     from wasiverse import _artifacts, _runner
     from wasiverse._process import process
 
     from harness import guest as legacy_guest
+
+    peak_mem_tls = threading.local()
+    orig_build_completed = _runner._build_completed
+
+    def _recording_build_completed(
+        out: dict[str, Any],
+        *,
+        dispatcher: Any,
+        router: Any,
+        image_sha256: str | None,
+    ) -> Any:
+        peak_mem_tls.last = int(out.get("peak_memory_bytes") or 0)
+        return orig_build_completed(
+            out, dispatcher=dispatcher, router=router, image_sha256=image_sha256
+        )
+
+    _runner._build_completed = _recording_build_completed  # type: ignore[assignment]
+
+    def _can_use_public_python_run(
+        wasm_path: Path,
+        stdlib: Path | None,
+        root_writable: bool,
+        image: bytes | None,
+        preopens: list[tuple[str, Path, bool]] | None,
+    ) -> tuple[bool, bool, Any | None]:
+        if image is not None or not root_writable or stdlib is None:
+            return False, False, None
+        for guest_path, _, _ in preopens or ():
+            if guest_path == "/usr/local/lib" or guest_path.startswith("/usr/local/lib/"):
+                return False, False, None
+        try:
+            found = wasiverse.artifacts()
+        except wasiverse.ArtifactsMissing:
+            return False, False, None
+        if stdlib.resolve() != found.stdlib_zip.resolve():
+            return False, False, None
+        if wasm_path == found.snapshot.resolve():
+            return True, True, found
+        if wasm_path == found.plain.resolve():
+            return True, False, found
+        return False, False, None
 
     def _wasiverse_guest_run(
         wasm: Path,
@@ -127,6 +234,63 @@ def install_guest_driver_shim() -> None:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(content.encode() if isinstance(content, str) else content)
 
+        det = wasiverse.DeterminismConfig(
+            seed=b"\x00" * 32,
+            realtime_start_ns=legacy_guest.REALTIME_START_NS,
+            monotonic_start_ns=0,
+            tick_per_call_ns=clock_step_ns,
+            sort_readdir=True,
+            normalize_filestat=True,
+        )
+        wasm_path = Path(wasm).resolve()
+        mem_cap = memory_limit if memory_limit is not None else 1024 * 1024 * 1024
+
+        use_pub, use_snap, found_art = _can_use_public_python_run(
+            wasm_path, stdlib, root_writable, image, preopens
+        )
+        if use_pub and found_art is not None:
+            had_tmp = (root / "tmp").exists()
+            pub_grants = [
+                wasiverse.Grant(str(host_dir), guest_path, writable=writable)
+                for guest_path, host_dir, writable in (preopens or ())
+            ]
+            peak_mem_tls.last = 0
+            completed = wasiverse.run(
+                argv,
+                root=str(root),
+                grants=pub_grants,
+                env=dict(sorted((env or {}).items())),
+                host=host,
+                snapshot=use_snap,
+                fuel=fuel,
+                deadline_s=None,
+                memory_bytes=mem_cap,
+                output_bytes=None,
+                artifacts=found_art,
+                max_file_calls=None,
+                max_host_request_bytes=16 * 1024 * 1024,
+                max_open_files=4096,
+                determinism=det,
+            )
+            if not had_tmp and (root / "tmp").is_dir():
+                try:
+                    (root / "tmp").rmdir()
+                except OSError:
+                    pass
+            exit_code = completed.exit_code
+            if completed.trapped == "out of fuel":
+                exit_code = None
+            return legacy_guest.Result(
+                exit_code=exit_code,
+                stdout=completed.stdout,
+                stderr=completed.stderr,
+                trapped=completed.trapped,
+                fuel=int(completed.fuel_used or 0),
+                root=root,
+                trap_cause=completed.trapped,
+                memory_size=int(getattr(peak_mem_tls, "last", 0)),
+            )
+
         grants: list[wasiverse.Grant] = []
         if stdlib is not None:
             if python_version is None:
@@ -156,20 +320,9 @@ def install_guest_driver_shim() -> None:
         for guest_path, host_dir, writable in preopens or ():
             grants.append(wasiverse.Grant(str(host_dir), guest_path, writable=writable))
 
-        det = wasiverse.DeterminismConfig(
-            seed=b"\x00" * 32,
-            realtime_start_ns=legacy_guest.REALTIME_START_NS,
-            monotonic_start_ns=0,
-            tick_per_call_ns=clock_step_ns,
-            sort_readdir=True,
-            normalize_filestat=True,
-        )
-
-        # Use the guarded NativeEngine directly so python.wasm/python-snapshot.wasm stay cached
-        # across calls and optional starting `image` bytes are restored into linear memory.
+        # Low-level fallback for raw linear-memory `image` bytes, read-only root, or custom stdlib.
         import hashlib
 
-        wasm_path = Path(wasm).resolve()
         st = wasm_path.stat()
         sha_key = (str(wasm_path), st.st_size, st.st_mtime_ns)
         expected_sha = _SHA_CACHE.get(sha_key)
@@ -181,7 +334,6 @@ def install_guest_driver_shim() -> None:
             expected_sha = h.hexdigest()
             _SHA_CACHE[sha_key] = expected_sha
         proc_state = process()
-        mem_cap = memory_limit if memory_limit is not None else 1024 * 1024 * 1024
         eng = proc_state.run_engine(
             cache_dir=None,
             disable_cache=False,
@@ -214,11 +366,12 @@ def install_guest_driver_shim() -> None:
             python_stdlib_zip=None,
             python_version_tag=None,
             memory_bytes=mem_cap,
+            inject_home=False,
         )
         if not root_writable:
             native_grants, inline_mounts, dispatcher, guest_home, private_root = fs_layout
             native_grants = [
-                {"host_path": str(root), "guest_path": "/", "writable": False},
+                (str(root), "/", False),
                 *native_grants,
             ]
             fs_layout = (native_grants, inline_mounts, dispatcher, guest_home, private_root)
@@ -297,15 +450,68 @@ UPSTREAM_RELEASE_FILES: tuple[str, ...] = (
     "tests/checks/test_v1_3_the_zips_directory.py",
 )
 
+UPSTREAM_META_NODES: tuple[str, ...] = (
+    "tests/checks/test_v1_3_upstream_suites.py::test_every_compiled_family_has_its_smoke_cover",
+    "tests/checks/test_v1_3_upstream_suites.py::test_upstream_files_are_well_formed",
+)
+
+LEGACY_V12_V14_SHARD_FILES: dict[str, tuple[str, ...]] = {
+    "legacy-v14-core": (
+        "tests/checks/test_v1_2_portable_and_sealed.py",
+        "tests/checks/test_v1_4_results.py",
+        "tests/checks/test_v1_4_checkpoint.py",
+        "tests/checks/test_v1_4_starting_image.py",
+        "tests/checks/test_v1_4_sessions.py",
+    ),
+    "legacy-v14-teardown": ("tests/checks/test_v1_4_the_end_of_a_call.py",),
+    "legacy-v14-embedding": ("tests/checks/test_v1_4_embedding.py",),
+    "legacy-v12-hostile": ("tests/checks/test_v1_2_hostile_guest.py",),
+}
+
+
+def legacy_excluded_matchers() -> tuple[frozenset[str], tuple[str, ...]]:
+    """Return exact node IDs and prefixes marked legacy_runner_internal in parity_map.toml."""
+    import tomllib
+
+    doc = tomllib.loads((Path(__file__).resolve().parent / "parity_map.toml").read_text("utf-8"))
+    nodes: set[str] = set()
+    prefixes: list[str] = []
+    for entry in doc["mappings"]:
+        if entry["category"] != "legacy_runner_internal":
+            continue
+        if "node" in entry:
+            nodes.add(str(entry["node"]))
+        elif "prefix" in entry:
+            prefixes.append(str(entry["prefix"]))
+    return frozenset(nodes), tuple(prefixes)
+
+
+def legacy_shard_nodes(shard_name: str) -> list[str]:
+    """Return all runnable unmodified legacy node IDs for a `legacy-*` Stage-2 shard."""
+    import json
+
+    files = LEGACY_V12_V14_SHARD_FILES[shard_name]
+    accepted_path = REPO_ROOT.joinpath("context", "progress", "accepted.json")
+    accepted = sorted(json.loads(accepted_path.read_text(encoding="utf-8"))["checks"])
+    ex_nodes, ex_prefixes = legacy_excluded_matchers()
+    out: list[str] = []
+    for key in accepted:
+        if not any(key.startswith(f"{f}::") for f in files):
+            continue
+        if key in ex_nodes or any(key.startswith(p) for p in ex_prefixes):
+            continue
+        out.append(key)
+    return out
+
 
 def list_upstream_shards() -> list[str]:
-    """Return every Linux/release upstream group shard plus v1.3 file shards from release_shards."""
+    """Return every Stage-2 shard: upstream-meta, legacy v1.2/v1.4, upstream groups, and v1.3."""
     import tomllib
 
     shards_path = TESTS_DIR / "release_shards.toml"
     doc = tomllib.loads(shards_path.read_text(encoding="utf-8"))
     shards: dict[str, dict[str, Any]] = doc["shard"]
-    selected: list[str] = []
+    selected: list[str] = ["upstream-meta", *LEGACY_V12_V14_SHARD_FILES]
     for name, cfg in shards.items():
         systems = set(cfg.get("systems") or ())
         if "groups" in cfg and (systems & {"linux", "release"}):
@@ -373,7 +579,7 @@ def _check_junit_xml_fail_closed(xml_path: Path) -> int | None:
 
 
 def run_pytest_on_wasiverse(pytest_args: list[str], *, fail_on_skip: bool = False) -> int:
-    """Install both shims and execute pytest on the requested legacy test nodes."""
+    """Install in-process and subprocess shims and execute pytest on the requested legacy nodes."""
     import tempfile
 
     import pytest
@@ -397,28 +603,38 @@ def run_pytest_on_wasiverse(pytest_args: list[str], *, fail_on_skip: bool = Fals
             os.environ["WASIVERSE_CACHE"] = default_cache
     install_wasi_python_shim()
     install_guest_driver_shim()
-    # Disable the legacy scoreboard/ratchet plugin so running a targeted parity slice does not
-    # touch progress ledgers or fail on missing full-run ratchet state.
-    check_xml = fail_on_skip and "--collect-only" not in pytest_args
-    if not check_xml:
-        full_args = ["-o", "addopts=", "-p", "no:faulthandler", "--no-header", *pytest_args]
-        return int(pytest.main(full_args))
-    with tempfile.TemporaryDirectory(prefix="wasiverse-junit-") as td:
-        junit_path = Path(td) / "results.xml"
-        full_args = [
-            "-o",
-            "addopts=",
-            "-p",
-            "no:faulthandler",
-            "--no-header",
-            f"--junitxml={junit_path}",
-            *pytest_args,
-        ]
-        rc = int(pytest.main(full_args))
-        gate_rc = _check_junit_xml_fail_closed(junit_path)
-        if gate_rc is not None:
-            return gate_rc if rc == 0 else rc
-        return rc
+
+    prev_pythonpath = os.environ.get("PYTHONPATH")
+    with tempfile.TemporaryDirectory(prefix="wasiverse-shim-") as shim_td:
+        shim_root = _write_subprocess_shim_package(Path(shim_td))
+        os.environ["PYTHONPATH"] = (
+            f"{shim_root}{os.pathsep}{prev_pythonpath}" if prev_pythonpath else str(shim_root)
+        )
+        try:
+            check_xml = fail_on_skip and "--collect-only" not in pytest_args
+            if not check_xml:
+                full_args = ["-o", "addopts=", "-p", "no:faulthandler", "--no-header", *pytest_args]
+                return int(pytest.main(full_args))
+            junit_path = Path(shim_td) / "results.xml"
+            full_args = [
+                "-o",
+                "addopts=",
+                "-p",
+                "no:faulthandler",
+                "--no-header",
+                f"--junitxml={junit_path}",
+                *pytest_args,
+            ]
+            rc = int(pytest.main(full_args))
+            gate_rc = _check_junit_xml_fail_closed(junit_path)
+            if gate_rc is not None:
+                return gate_rc if rc == 0 else rc
+            return rc
+        finally:
+            if prev_pythonpath is None:
+                os.environ.pop("PYTHONPATH", None)
+            else:
+                os.environ["PYTHONPATH"] = prev_pythonpath
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -469,6 +685,12 @@ def main(argv: list[str] | None = None) -> int:
     targets: list[str] = []
     if fast:
         targets.extend(FAST_LEGACY_NODES)
+    elif upstream_shard == "upstream-meta":
+        fail_on_skip = True
+        targets.extend(UPSTREAM_META_NODES)
+    elif upstream_shard in LEGACY_V12_V14_SHARD_FILES:
+        fail_on_skip = True
+        targets.extend(legacy_shard_nodes(upstream_shard))
     elif upstream_shard is not None:
         fail_on_skip = True
         targets.append(f"--shard={upstream_shard}")

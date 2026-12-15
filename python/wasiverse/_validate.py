@@ -1,0 +1,349 @@
+"""Pure argument validation helpers for `wasiverse` runs, sessions, and snapshots."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
+
+from wasiverse._types import (
+    _UNSET,
+    MAX_MEMORY_BYTES,
+    Defaults,
+    DeterminismConfig,
+    Grant,
+    HandleMount,
+    Mount,
+    OutputChunk,
+    OutputFeed,
+    _check_positive_float,
+    _check_positive_int,
+    _check_text,
+    _is_async_callable,
+)
+
+if TYPE_CHECKING:
+    from wasiverse.tools import Tool, ToolCall
+
+ZIP_GUEST = "/usr/local/lib"
+
+
+def _check_guest_path(
+    where: str, value: Any, *, allow_root: bool = False, reserve_stdlib: bool = True
+) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{where}: guest path must be a str, not {type(value).__name__}")
+    path = _check_text(f"{where}: guest path", value)
+    if not path.startswith("/"):
+        raise ValueError(f"{where}: guest path must be absolute; got {path!r}")
+    if path == "/":
+        if allow_root:
+            return path
+        raise ValueError(f"{where}: guest path '/' is reserved for root=")
+    if any(part in ("", ".", "..") for part in path.split("/")[1:]):
+        raise ValueError(f"{where}: invalid guest path {path!r}")
+    if reserve_stdlib and (path == ZIP_GUEST or path.startswith(ZIP_GUEST + "/")):
+        raise ValueError(f"{where}: {path!r} is reserved for the runtime ({ZIP_GUEST})")
+    return path
+
+
+def _check_host_path(where: str, value: Any) -> str:
+    if isinstance(value, (bytes, bytearray)):
+        raise TypeError(f"{where} must be a str or os.PathLike[str], not bytes")
+    try:
+        path = os.fspath(value)
+    except TypeError:
+        raise TypeError(
+            f"{where} must be a str or os.PathLike[str], not {type(value).__name__}"
+        ) from None
+    if not isinstance(path, str):
+        raise TypeError(f"{where} must be a str or os.PathLike[str], not bytes")
+    path = _check_text(where, path)
+    if not path:
+        raise ValueError(f"{where} is empty")
+    return path
+
+
+def _check_root(root: Any) -> str | bool | None:
+    if root is None or root is False:
+        return False
+    if root is True:
+        return None
+    return _check_host_path("root", root)
+
+
+def _check_grants(grants: Any, *, reserve_stdlib: bool = True) -> tuple[Grant, ...]:
+    if isinstance(grants, (str, bytes, bytearray, Grant)) or not isinstance(grants, Iterable):
+        raise TypeError(f"grants must be an iterable of Grant, not {type(grants).__name__}")
+    out: list[Grant] = []
+    seen: set[str] = set()
+    for i, g in enumerate(grants):
+        if not isinstance(g, Grant):
+            raise TypeError(f"grants[{i}] must be a Grant, not {type(g).__name__}")
+        guest = _check_guest_path(
+            f"grants[{i}]", g.guest, allow_root=False, reserve_stdlib=reserve_stdlib
+        )
+        if type(g.writable) is not bool:
+            raise TypeError(f"grants[{i}]: writable must be bool")
+        if guest in seen:
+            raise ValueError(f"grants[{i}]: duplicate guest path {guest!r}")
+        seen.add(guest)
+        out.append(Grant(_check_host_path(f"grants[{i}].host", g.host), guest, writable=g.writable))
+    return tuple(out)
+
+
+def _check_mounts(
+    mounts: Any, grants: tuple[Grant, ...], root: str | bool | None, *, reserve_stdlib: bool = True
+) -> tuple[Mount | HandleMount, ...]:
+    if isinstance(mounts, (str, bytes, bytearray, Mount, HandleMount)) or not isinstance(
+        mounts, Iterable
+    ):
+        raise TypeError(
+            f"mounts must be an iterable of Mount/HandleMount, not {type(mounts).__name__}"
+        )
+    grant_guests = {g.guest for g in grants}
+    seen: set[str] = set()
+    out: list[Mount | HandleMount] = []
+    for i, m in enumerate(mounts):
+        if not isinstance(m, (Mount, HandleMount)):
+            raise TypeError(f"mounts[{i}] must be Mount or HandleMount, not {type(m).__name__}")
+        guest = _check_guest_path(
+            f"mounts[{i}]", m.guest, allow_root=True, reserve_stdlib=reserve_stdlib
+        )
+        if type(m.writable) is not bool:
+            raise TypeError(f"mounts[{i}]: writable must be bool")
+        if guest == "/" and root is not False:
+            raise ValueError(
+                "a mount at '/' serves the whole filesystem and cannot be combined with root="
+            )
+        if guest in grant_guests:
+            raise ValueError(f"mounts[{i}]: guest path {guest!r} collides with a Grant")
+        if guest in seen:
+            raise ValueError(f"mounts[{i}]: duplicate guest path {guest!r}")
+        seen.add(guest)
+        if isinstance(m, Mount):
+            for req in ("stat", "list", "read"):
+                if not callable(getattr(m.provider, req, None)):
+                    raise TypeError(f"mounts[{i}].provider is missing method {req!r}")
+            if m.writable:
+                for req in ("write", "mkdir", "remove", "rmdir", "rename"):
+                    if not callable(getattr(m.provider, req, None)):
+                        raise TypeError(f"writable mounts[{i}].provider is missing method {req!r}")
+        out.append(m)
+    return tuple(out)
+
+
+def _match_import_server(
+    entry: str,
+    grants: tuple[Grant, ...],
+    mounts: tuple[Mount | HandleMount, ...],
+    root: str | bool | None,
+) -> tuple[str, bool, str] | None:
+    best: tuple[int, str, bool, str] | None = None
+    if root is not False:
+        best = (1, "root", True, "root")
+    for j, g in enumerate(grants):
+        if entry == g.guest or entry.startswith(g.guest + "/"):
+            if best is None or len(g.guest) > best[0]:
+                best = (len(g.guest), "grant", g.writable, f"grants[{j}]")
+    for j, m in enumerate(mounts):
+        if (
+            entry == m.guest
+            or (m.guest == "/" and entry.startswith("/"))
+            or entry.startswith(m.guest + "/")
+        ):
+            if best is None or len(m.guest) > best[0]:
+                best = (len(m.guest), "mount", m.writable, f"mounts[{j}]")
+    return None if best is None else (best[1], best[2], best[3])
+
+
+def _check_import_path(
+    import_path: Any,
+    grants: tuple[Grant, ...],
+    mounts: tuple[Mount | HandleMount, ...],
+    root: str | bool | None = False,
+) -> tuple[str, ...]:
+    if isinstance(import_path, (str, bytes, bytearray)) or not isinstance(import_path, Iterable):
+        raise TypeError(f"import_path must be an iterable of str, not {type(import_path).__name__}")
+    entries: list[str] = []
+    seen: set[str] = set()
+    for i, raw in enumerate(import_path):
+        entry = _check_guest_path(f"import_path[{i}]", raw, allow_root=True)
+        if entry == "/":
+            raise ValueError(f"import_path[{i}]: / cannot be on the import path")
+        if entry in seen:
+            raise ValueError(f"import_path[{i}]: duplicate import_path {entry!r}")
+        seen.add(entry)
+        srv = _match_import_server(entry, grants, mounts, root)
+        if srv is None:
+            raise ValueError(f"import_path[{i}] {entry!r}: no grant serves it")
+        kind, writable, where = srv
+        if kind == "mount":
+            raise ValueError(
+                f"import_path[{i}] {entry!r} is served by {where}; "
+                "only a read-only grant may serve it"
+            )
+        if writable:
+            raise ValueError(
+                f"import_path[{i}] {entry!r} is served by {where}, which is writable; "
+                "only a read-only grant may serve it"
+            )
+        prefix = entry + "/"
+        for j, g in enumerate(grants):
+            if g.writable and g.guest.startswith(prefix):
+                raise ValueError(f"import_path[{i}] {entry!r}: writable grants[{j}] lies under it")
+        for j, m in enumerate(mounts):
+            if m.guest.startswith(prefix):
+                raise ValueError(f"import_path[{i}] {entry!r}: mounts[{j}] lies under it")
+        entries.append(str.__str__(entry))
+    return tuple(entries)
+
+
+def _import_path_protected_dirs(
+    import_path: tuple[str, ...],
+    grants: tuple[Grant, ...],
+) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for i, entry in enumerate(import_path):
+        best: tuple[int, int, Grant] | None = None
+        for j, g in enumerate(grants):
+            if not g.writable and (entry == g.guest or entry.startswith(g.guest + "/")):
+                if best is None or len(g.guest) > best[0]:
+                    best = (len(g.guest), j, g)
+        if best is not None:
+            _, j, g = best
+            label = f"import_path[{i}] {entry!r} (served by grants[{j}], whose folder holds it)"
+            out.append((label, str(g.host)))
+    return out
+
+
+def _check_env(env: Any) -> dict[str, str]:
+    if env is None:
+        return {}
+    if not isinstance(env, Mapping):
+        raise TypeError(f"env must be a Mapping[str, str] or None, not {type(env).__name__}")
+    out: dict[str, str] = {}
+    for k, v in env.items():
+        ks = _check_text("env key", k)
+        if not ks or "=" in ks:
+            raise ValueError(f"invalid env key {ks!r}")
+        if ks.startswith("_PYTHON_"):
+            raise ValueError(f"env key {ks!r} is reserved")
+        out[ks] = _check_text(f"env[{ks!r}]", v)
+    return out
+
+
+def _check_stdin(stdin: Any) -> bytes:
+    if stdin is None:
+        return b""
+    if not isinstance(stdin, (bytes, bytearray, memoryview)):
+        raise TypeError(f"stdin must be bytes-like or None, not {type(stdin).__name__}")
+    return bytes(stdin)
+
+
+def _check_argv(argv: Any) -> tuple[str, ...]:
+    if isinstance(argv, (str, bytes, bytearray)) or not isinstance(argv, Iterable):
+        raise TypeError(f"argv must be an iterable of str, not {type(argv).__name__}")
+    return tuple(_check_text(f"argv[{i}]", a) for i, a in enumerate(argv))
+
+
+def _check_on_output(value: Any, *, asynchronous: bool) -> Callable[[OutputChunk], object] | None:
+    if value is None:
+        return None
+    if not callable(value):
+        raise TypeError(f"on_output must be callable or None; got {type(value).__name__}")
+    if _is_async_callable(value):
+        raise TypeError("on_output must be synchronous")
+    if isinstance(value, OutputFeed) and not asynchronous:
+        raise TypeError("OutputFeed requires run_async or Session.run_async")
+    fn: Callable[[OutputChunk], object] = value
+    return fn
+
+
+def _check_output_keep(value: Any) -> Literal["head", "tail"]:
+    if value == "head":
+        return "head"
+    if value == "tail":
+        return "tail"
+    raise ValueError(f"output_keep must be 'head' or 'tail'; got {value!r}")
+
+
+def _check_tools(
+    tools: Any, gate: Any, host: Any
+) -> tuple[tuple[Tool, ...] | None, Callable[[ToolCall], Any] | None]:
+    if gate is not None and not callable(gate):
+        raise TypeError(f"gate must be callable or None; got {type(gate).__name__}")
+    if tools is None:
+        if gate is not None:
+            raise TypeError("gate= requires tools=")
+        return None, None
+    if host is not None:
+        raise TypeError("tools= and host= cannot be passed together")
+    if isinstance(tools, (str, bytes, bytearray)) or not isinstance(tools, Iterable):
+        raise TypeError(
+            f"tools must be an iterable of Tool or callables, not {type(tools).__name__}"
+        )
+    from wasiverse.tools import Tool, tool
+
+    out: list[Tool] = []
+    seen: set[str] = set()
+    for i, item in enumerate(tools):
+        t = item if isinstance(item, Tool) else tool(item)
+        if t.name in seen:
+            raise ValueError(f"tools[{i}]: duplicate tool name {t.name!r}")
+        seen.add(t.name)
+        out.append(t)
+    return tuple(out), gate
+
+
+@dataclass(frozen=True)
+class _CheckedLimits:
+    fuel: int | None
+    deadline_s: float | None
+    memory_bytes: int | None
+    output_bytes: int | None
+    file_calls: int | None
+    tool_calls: int | None
+    host_request_bytes: int | None
+    tool_request_bytes: int | None
+    open_files: int | None
+
+
+def _check_limits(p: Mapping[str, Any], lim: Defaults) -> _CheckedLimits:
+    def _opt_int(key: str, default: int | None, *, allow_zero: bool = True) -> int | None:
+        val = p.get(key, _UNSET)
+        return default if val is _UNSET else _check_positive_int(key, val, allow_zero=allow_zero)
+
+    def _opt_float(key: str, default: float | None) -> float | None:
+        val = p.get(key, _UNSET)
+        return default if val is _UNSET else _check_positive_float(key, val)
+
+    eff_mem = _opt_int("memory_bytes", lim.memory_bytes, allow_zero=False)
+    if eff_mem is not None and eff_mem > MAX_MEMORY_BYTES:
+        raise ValueError(f"memory_bytes cannot exceed 4 GiB ({MAX_MEMORY_BYTES})")
+    det = p.get("determinism")
+    if det is not None and not isinstance(det, DeterminismConfig):
+        raise TypeError(f"determinism must be DeterminismConfig or None, not {type(det).__name__}")
+    return _CheckedLimits(
+        fuel=_check_positive_int("fuel", p.get("fuel"), allow_zero=True),
+        deadline_s=_opt_float("deadline_s", lim.deadline_s),
+        memory_bytes=eff_mem,
+        output_bytes=_opt_int("output_bytes", lim.output_bytes),
+        file_calls=_opt_int("max_file_calls", lim.file_calls),
+        tool_calls=_opt_int("max_tool_calls", lim.tool_calls),
+        host_request_bytes=_opt_int("max_host_request_bytes", lim.host_request_bytes),
+        tool_request_bytes=_opt_int("max_tool_request_bytes", lim.tool_request_bytes),
+        open_files=_opt_int("max_open_files", lim.open_files, allow_zero=False),
+    )
+
+
+def _check_sync_host(host: Any) -> Callable[[bytes], bytes | bytearray | memoryview] | None:
+    if host is None:
+        return None
+    if not callable(host):
+        raise TypeError(f"host must be callable or None, not {type(host).__name__}")
+    if _is_async_callable(host):
+        raise TypeError("raw host= callback must be synchronous; use tools= for async handlers")
+    fn: Callable[[bytes], bytes | bytearray | memoryview] = host
+    return fn

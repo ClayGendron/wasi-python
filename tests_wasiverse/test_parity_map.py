@@ -44,7 +44,21 @@ def _count_executable_tests(path: Path) -> int:
     return 0
 
 
+def _load_legacy_parity_module() -> Any:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "run_legacy_parity", TESTS_DIR / "run_legacy_parity.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def test_parity_map_covers_every_accepted_check_with_closed_categories() -> None:
+    run_legacy_parity = _load_legacy_parity_module()
+
     parity_data = tomllib.loads((TESTS_DIR / "parity_map.toml").read_text(encoding="utf-8"))
     closed = set(parity_data["meta"]["closed_categories"])
     assert closed == {
@@ -56,13 +70,19 @@ def test_parity_map_covers_every_accepted_check_with_closed_categories() -> None
     mappings = parity_data["mappings"]
     assert mappings
 
+    seen_keys: set[tuple[str, str]] = set()
     for entry in mappings:
         cat = entry["category"]
         assert cat in closed, f"unknown parity category {cat!r}"
-        assert entry.get("reason", "").strip(), f"missing reason for {entry['prefix']}"
+        has_node, has_prefix = "node" in entry, "prefix" in entry
+        assert has_node ^ has_prefix, f"rule must define exactly one of node or prefix: {entry}"
+        selector = ("node", entry["node"]) if has_node else ("prefix", entry["prefix"])
+        assert selector not in seen_keys, f"duplicate selector {selector}"
+        seen_keys.add(selector)
+        assert entry.get("reason", "").strip(), f"missing reason for {selector}"
         if cat == "ported":
             targets = entry.get("targets", [])
-            assert targets, f"ported mapping {entry['prefix']} must name target test file(s)"
+            assert targets, f"ported mapping {selector} must name target test file(s)"
             for rel in targets:
                 target_path = REPO_ROOT / rel
                 assert target_path.is_file(), f"missing ported target file {rel}"
@@ -73,12 +93,66 @@ def test_parity_map_covers_every_accepted_check_with_closed_categories() -> None
     checks = _accepted_checks()
     assert len(checks) >= 2400
 
+    rule_hits: list[int] = [0] * len(mappings)
+    resolved_cat: dict[str, str] = {}
     unmapped: list[str] = []
     for key in sorted(checks):
-        matched = [m for m in mappings if key.startswith(m["prefix"])]
-        if len(matched) != 1:
-            unmapped.append(f"{key} (matched {len(matched)} rules)")
+        exact = [i for i, m in enumerate(mappings) if m.get("node") == key]
+        if len(exact) > 1:
+            unmapped.append(f"{key} (matched {len(exact)} exact rules)")
+            continue
+        if len(exact) == 1:
+            rule_hits[exact[0]] += 1
+            resolved_cat[key] = mappings[exact[0]]["category"]
+            continue
+        pref = [i for i, m in enumerate(mappings) if "prefix" in m and key.startswith(m["prefix"])]
+        if not pref:
+            unmapped.append(f"{key} (matched 0 rules)")
+            continue
+        # Longest prefix wins; ties must not exist.
+        max_len = max(len(mappings[i]["prefix"]) for i in pref)
+        best = [i for i in pref if len(mappings[i]["prefix"]) == max_len]
+        if len(best) != 1:
+            unmapped.append(f"{key} (ambiguous longest prefix: {best})")
+            continue
+        rule_hits[best[0]] += 1
+        resolved_cat[key] = mappings[best[0]]["category"]
     assert not unmapped, f"unmapped or ambiguously mapped checks: {unmapped[:10]}"
+
+    dead = [mappings[i] for i, hits in enumerate(rule_hits) if hits == 0]
+    assert not dead, f"dead parity_map.toml rules matching zero accepted checks: {dead[:5]}"
+
+    # Every ported check in the 8 unmodified v1.2/v1.4 files must be selected by a legacy-* shard.
+    all_legacy_files = {
+        f for files in run_legacy_parity.LEGACY_V12_V14_SHARD_FILES.values() for f in files
+    }
+    shard_selected: set[str] = set()
+    for shard_name in run_legacy_parity.LEGACY_V12_V14_SHARD_FILES:
+        nodes = run_legacy_parity.legacy_shard_nodes(shard_name)
+        assert nodes, f"legacy shard {shard_name} selected zero checks"
+        shard_selected.update(nodes)
+    expected_runnable = {
+        k
+        for k, cat in resolved_cat.items()
+        if cat == "ported" and any(k.startswith(f"{f}::") for f in all_legacy_files)
+    }
+    assert shard_selected == expected_runnable
+    assert len(shard_selected) >= 490
+
+    # Fast CI parity slice must cover every runnable legacy file and never include excluded checks.
+    ex_nodes, ex_prefixes = run_legacy_parity.legacy_excluded_matchers()
+    fast_files = {n.split("::", 1)[0] for n in run_legacy_parity.FAST_LEGACY_NODES}
+    assert all_legacy_files <= fast_files
+    for node in run_legacy_parity.FAST_LEGACY_NODES:
+        assert node in checks, f"FAST_LEGACY_NODES entry not in accepted.json: {node}"
+        assert node not in ex_nodes and not any(node.startswith(p) for p in ex_prefixes), (
+            f"FAST_LEGACY_NODES includes excluded check: {node}"
+        )
+
+    stage2_shards = run_legacy_parity.list_upstream_shards()
+    assert "upstream-meta" in stage2_shards
+    for shard_name in run_legacy_parity.LEGACY_V12_V14_SHARD_FILES:
+        assert shard_name in stage2_shards
 
 
 def _format_default(val: Any) -> str:

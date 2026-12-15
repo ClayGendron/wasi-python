@@ -113,17 +113,19 @@ def _collect_cwasm_entries(
 ) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     seen_portable: set[str] = set()
+    valid_platforms = set(REQUIRED_CWASM_PLATFORMS)
     pattern = f"{wasm_stem}-*.cwasm.zst"
     for zst_path in sorted(cwasm_dir.glob(pattern)):
         base = zst_path.name.removesuffix(".zst")
-        meta_path = cwasm_dir / f"{base}.json"
-        if not meta_path.is_file():
-            raise ValueError(f"missing metadata sidecar '{meta_path.name}' for '{zst_path.name}'")
         suffix = base.removeprefix(f"{wasm_stem}-").removesuffix(".cwasm")
         # suffix format: <platform>-<cpu_profile>, e.g. linux-x86_64-portable
         plat, sep, profile = suffix.rpartition("-")
-        if not sep or not plat or profile not in ("portable", "native"):
-            raise ValueError(f"unexpected cwasm filename shape: '{zst_path.name}'")
+        if not sep or plat not in valid_platforms or profile not in ("portable", "native"):
+            # Skip sibling stems sharing this prefix (e.g. `python-snapshot-*` vs `python`).
+            continue
+        meta_path = cwasm_dir / f"{base}.json"
+        if not meta_path.is_file():
+            raise ValueError(f"missing metadata sidecar '{meta_path.name}' for '{zst_path.name}'")
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         unpacked_sha = str(meta.get("sha256", "")).lower()
         unpacked_size = int(meta.get("size_bytes", 0))

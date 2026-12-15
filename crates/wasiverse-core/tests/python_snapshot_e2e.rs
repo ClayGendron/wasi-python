@@ -206,6 +206,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 fuel_slice: 10_000_000,
                 deadline: None,
                 output: OutputConfig::default(),
+                ..TurnConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
         )
@@ -223,6 +224,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 fuel_slice: 10_000_000,
                 deadline: None,
                 output: OutputConfig::default(),
+                ..TurnConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
         )
@@ -277,6 +279,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 fuel_slice: 10_000_000,
                 deadline: None,
                 output: OutputConfig::default(),
+                ..TurnConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
         )
@@ -323,6 +326,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 fuel_slice: 10_000_000,
                 deadline: None,
                 output: OutputConfig::default(),
+                ..TurnConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
         )
@@ -342,6 +346,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
             fuel_slice: 10_000_000,
             deadline: None,
             output: OutputConfig::default(),
+            ..TurnConfig::default()
         })
         .expect("start_turn_step");
     let mut reply = None;

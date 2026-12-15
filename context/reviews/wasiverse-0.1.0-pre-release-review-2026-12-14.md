@@ -1,6 +1,6 @@
 # Pre-release security and structural audit: wasiverse 0.1.0
 
-- **Date:** 2026-12-14
+- **Date:** 2026-12-14 (**Superseded 2026-12-14:** this early combined audit was run on Linux x86-64 only before GitHub Actions 3-OS CI ran green; its "clean CI" and "R5 Portability" claims did not reflect red early CI runs on Windows and are superseded by the separate `wasiverse-0.1.0-security-review-2026-12-14.md` and `wasiverse-0.1.0-structural-review-2026-12-14.md` reviews backed by green 3-OS `Wasiverse CI` runs.)
 - **Reviewer:** an agent (Antigravity), a fresh sub-agent of the wasiverse-build session; not the author
 - **Reviewed:** `wasiverse-build` (`abde19e..55d0dd0`, HEAD `55d0dd031d5e386bdc46ac6048531ed2958fb580`) plus Milestone W6, Round 2, and Round 3 working-tree changes against the threat model (`context/research/2026-10-16-a-principal-engineers-direction.md`), `context/constitution.md`, `AGENTS.md`, and `context/reviews/README.md`.
 - **Box:** Round 1 (45 min) + Round 2 (30 min) + Round 3 final verification (15 min); completed within box.

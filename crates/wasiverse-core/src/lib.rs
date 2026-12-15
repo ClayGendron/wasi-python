@@ -29,7 +29,7 @@ use crate::config::{PoolConfig, RunConfig, SessionConfig};
 use crate::door::register_host_door;
 use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::CoreError;
-use crate::imports::{validate_imports, wasm_file_has_start_section, wasm_has_start_section};
+use crate::imports::{validate_imports, wasm_has_start_section};
 use crate::process::process;
 use crate::session::{SessionMachine, prepare_snapshot};
 use crate::snapshot::Snapshot;
@@ -198,12 +198,10 @@ impl SandboxEngine {
         expected_sha256: Option<&str>,
     ) -> Result<(Module, String), CoreError> {
         process().check_not_forked()?;
-        let (module, hash) = self.module_cache.load_or_compile_wasm_file(
-            &self.engine,
-            wasm_path,
-            expected_sha256,
-        )?;
-        self.record_start_status(&module, wasm_file_has_start_section(wasm_path));
+        let (module, hash, has_start) = self
+            .module_cache
+            .load_or_compile_wasm_file_with_start_info(&self.engine, wasm_path, expected_sha256)?;
+        self.record_start_status(&module, has_start);
         Ok((module, hash))
     }
 
@@ -382,6 +380,10 @@ impl SandboxEngine {
                     "host grant '{}' changed between validation and open",
                     g.host_path.display()
                 )));
+            }
+            if g.guest_path == "/" && g.writable {
+                use wasi_p1::HandleFs;
+                let _ = dir_fs.mkdir("tmp");
             }
             mounts.push(wasi_p1::MountSpec::new(
                 g.guest_path.clone(),

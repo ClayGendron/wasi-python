@@ -583,12 +583,27 @@ pub fn parse_turn_options(code: String, val: Option<Value>) -> napi::Result<Turn
             )
         })?,
     };
+    let override_deadline = opts.deadline_ms.is_some();
+    let override_fuel = opts.fuel_limit.is_some();
+    let override_output = opts.output_bytes.is_some();
     let d = Defaults::default();
-    let deadline = parse_deadline_ms(opts.deadline_ms, d.deadline_s)?;
+    let deadline = if override_deadline {
+        parse_deadline_ms(opts.deadline_ms, d.deadline_s)?
+    } else {
+        None
+    };
     let keep = parse_output_keep(opts.output_keep.as_deref())?;
-    let fuel_limit = parse_opt_u64_flex(opts.fuel_limit, d.fuel_limit, "fuelLimit")?;
+    let fuel_limit = if override_fuel {
+        parse_opt_u64_flex(opts.fuel_limit, d.fuel_limit, "fuelLimit")?
+    } else {
+        None
+    };
     let fuel_slice = parse_u64_flex(opts.fuel_slice, d.fuel_slice, "fuelSlice")?;
-    let output_bytes = parse_opt_usize_flex(opts.output_bytes, d.output_bytes, "outputBytes")?;
+    let output_bytes = if override_output {
+        parse_opt_usize_flex(opts.output_bytes, d.output_bytes, "outputBytes")?
+    } else {
+        None
+    };
     Ok(TurnConfig {
         code: code.into_bytes(),
         stdin: match opts.stdin_b64 {
@@ -603,6 +618,9 @@ pub fn parse_turn_options(code: String, val: Option<Value>) -> napi::Result<Turn
             keep,
             stream_to_host: opts.stream_output.unwrap_or(false),
         },
+        override_fuel,
+        override_deadline,
+        override_output,
     })
 }
 

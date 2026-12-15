@@ -13,7 +13,7 @@ use crate::fs::{
     AccessMode, FdFlags, FsHandle, FsReply, FsRequest, OpenFlags, OpenedHandle, WasiHostAccess,
 };
 use crate::path::{ResolvedPath, check_rename_descendant_length, resolve_guest_path};
-use crate::state::{DirStreamState, FdEntry};
+use crate::state::{DirStreamState, FdEntry, MountBackend};
 use crate::types::{Errno, FileType, lookupflags, rights};
 use wasmtime::{Caller, Linker, Memory, Result as WasmtimeResult};
 
@@ -299,6 +299,7 @@ async fn close_abandoned_handle<T: WasiHostAccess>(
             mount_id,
             handle,
             commit: false,
+            at_exit: false,
         },
     )
     .await;
@@ -321,8 +322,7 @@ struct PathOpenArgs {
 }
 
 fn open_access_mode(req_base: u64, open_flags: OpenFlags, fd_flags: FdFlags) -> (bool, AccessMode) {
-    let write_data_bits = rights::FD_WRITE | rights::FD_ALLOCATE | rights::FD_FILESTAT_SET_SIZE;
-    let wants_write = (req_base & write_data_bits) != 0
+    let wants_write = (req_base & rights::FD_WRITE) != 0
         || open_flags.create
         || open_flags.truncate
         || fd_flags.append;
@@ -474,6 +474,8 @@ async fn finalize_opened_fd<T: WasiHostAccess>(
             ino: opened.stat.ino,
             rel_path,
             is_dir,
+            removed: false,
+            dirty: false,
             offset: 0,
             rights_base: eff_base,
             rights_inheriting: eff_inh,
@@ -682,6 +684,13 @@ async fn handle_path_create_directory<T: WasiHostAccess>(
     }
 }
 
+fn blocks_nested_mount(guest_abs: &str, nested_mounts: &[String]) -> bool {
+    let prefix = format!("{guest_abs}/");
+    nested_mounts
+        .iter()
+        .any(|m| m == guest_abs || m.starts_with(&prefix))
+}
+
 async fn handle_path_unlink_file<T: WasiHostAccess>(
     caller: &mut Caller<'_, T>,
     fd: u32,
@@ -708,12 +717,22 @@ async fn handle_path_unlink_file<T: WasiHostAccess>(
     if resolved.rel.is_empty() || resolved.trailing_slash {
         return Ok(Errno::IsDir.as_i32());
     }
+    if blocks_nested_mount(&resolved.guest_abs, &ctx.nested_mounts) {
+        return Ok(Errno::Busy.as_i32());
+    }
+    let removed_rel = resolved.rel.clone();
     let req = FsRequest::Unlink {
         mount_id: ctx.mount_id,
         path: resolved.rel,
     };
     match dispatch_fs(caller, ctx.mount_idx, req, vec![resolved.guest_abs], true).await? {
-        Ok(_) => Ok(Errno::Success.as_i32()),
+        Ok(_) => {
+            caller
+                .data_mut()
+                .wasi_mut()
+                .mark_fds_removed(ctx.mount_idx, &removed_rel);
+            Ok(Errno::Success.as_i32())
+        }
         Err(e) => Ok(e.as_i32()),
     }
 }
@@ -741,15 +760,22 @@ async fn handle_path_remove_directory<T: WasiHostAccess>(
     if (ctx.rights_base & rights::PATH_REMOVE_DIRECTORY) == 0 {
         return Ok(Errno::NotCapable.as_i32());
     }
-    if resolved.rel.is_empty() {
+    if resolved.rel.is_empty() || blocks_nested_mount(&resolved.guest_abs, &ctx.nested_mounts) {
         return Ok(Errno::Busy.as_i32());
     }
+    let removed_rel = resolved.rel.clone();
     let req = FsRequest::Rmdir {
         mount_id: ctx.mount_id,
         path: resolved.rel,
     };
     match dispatch_fs(caller, ctx.mount_idx, req, vec![resolved.guest_abs], true).await? {
-        Ok(_) => Ok(Errno::Success.as_i32()),
+        Ok(_) => {
+            caller
+                .data_mut()
+                .wasi_mut()
+                .mark_fds_removed(ctx.mount_idx, &removed_rel);
+            Ok(Errno::Success.as_i32())
+        }
         Err(e) => Ok(e.as_i32()),
     }
 }
@@ -796,8 +822,15 @@ async fn handle_path_rename<T: WasiHostAccess>(
     {
         return Ok(Errno::NotCapable.as_i32());
     }
-    if old_res.rel.is_empty() || new_res.rel.is_empty() {
+    if old_res.rel.is_empty()
+        || new_res.rel.is_empty()
+        || blocks_nested_mount(&old_res.guest_abs, &old_ctx.nested_mounts)
+        || blocks_nested_mount(&new_res.guest_abs, &new_ctx.nested_mounts)
+    {
         return Ok(Errno::Busy.as_i32());
+    }
+    if new_res.rel.starts_with(&format!("{}/", old_res.rel)) {
+        return Ok(Errno::Inval.as_i32());
     }
     if let Err(e) = validate_rename_source(caller, &old_ctx, &old_res, &new_res).await? {
         return Ok(e.as_i32());
@@ -865,7 +898,12 @@ async fn validate_rename_source<T: WasiHostAccess>(
     new_res: &ResolvedPath,
 ) -> WasmtimeResult<Result<(), Errno>> {
     let need_trailing_check = old_res.trailing_slash || new_res.trailing_slash;
-    let may_grow = new_res.guest_abs.len() > old_res.guest_abs.len();
+    let is_inline = matches!(
+        caller.data().wasi().mounts[old_ctx.mount_idx].backend,
+        MountBackend::Inline(_)
+    );
+    let may_grow = new_res.guest_abs.len() > old_res.guest_abs.len()
+        && (is_inline || new_res.guest_abs.len() >= 256);
     if !need_trailing_check && !may_grow {
         return Ok(Ok(()));
     }

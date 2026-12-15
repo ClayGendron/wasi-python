@@ -40,10 +40,57 @@ from wasiverse._types import (
     Mount,
     OutputChunk,
     OutputFeed,
-    _check_positive_float,
-    _check_positive_int,
-    _check_text,
-    _is_async_callable,
+)
+from wasiverse._validate import (
+    ZIP_GUEST as ZIP_GUEST,
+)
+from wasiverse._validate import (
+    _check_argv as _check_argv,
+)
+from wasiverse._validate import (
+    _check_env as _check_env,
+)
+from wasiverse._validate import (
+    _check_grants as _check_grants,
+)
+from wasiverse._validate import (
+    _check_guest_path as _check_guest_path,
+)
+from wasiverse._validate import (
+    _check_host_path as _check_host_path,
+)
+from wasiverse._validate import (
+    _check_import_path as _check_import_path,
+)
+from wasiverse._validate import (
+    _check_limits as _check_limits,
+)
+from wasiverse._validate import (
+    _check_mounts as _check_mounts,
+)
+from wasiverse._validate import (
+    _check_on_output as _check_on_output,
+)
+from wasiverse._validate import (
+    _check_output_keep as _check_output_keep,
+)
+from wasiverse._validate import (
+    _check_root as _check_root,
+)
+from wasiverse._validate import (
+    _check_stdin as _check_stdin,
+)
+from wasiverse._validate import (
+    _check_sync_host as _check_sync_host,
+)
+from wasiverse._validate import (
+    _check_tools as _check_tools,
+)
+from wasiverse._validate import (
+    _CheckedLimits as _CheckedLimits,
+)
+from wasiverse._validate import (
+    _import_path_protected_dirs as _import_path_protected_dirs,
 )
 
 if TYPE_CHECKING:
@@ -52,7 +99,6 @@ if TYPE_CHECKING:
     from wasiverse.tools import Tool, ToolCall, ToolRecord
 
 ARGV0 = "/usr/local/bin/python.wasm"
-ZIP_GUEST = "/usr/local/lib"
 MPL_DATA_INNER = "matplotlib/mpl-data.zip"
 MPL_DATA_GUEST_SUFFIX = "matplotlib/mpl-data"
 BASE_ENV = {"TMPDIR": "/tmp", "PYTHONTZPATH": ""}
@@ -73,222 +119,6 @@ def stats() -> dict[str, int]:
     """Return a snapshot of the 7 process-wide observability counters."""
     native = process().load_native()
     return dict(native.native_stats())
-
-
-def _check_guest_path(
-    where: str, value: Any, *, allow_root: bool = False, reserve_stdlib: bool = True
-) -> str:
-    if not isinstance(value, str):
-        raise TypeError(f"{where}: guest path must be a str, not {type(value).__name__}")
-    path = _check_text(f"{where}: guest path", value)
-    if not path.startswith("/"):
-        raise ValueError(f"{where}: guest path must be absolute; got {path!r}")
-    if path == "/":
-        if allow_root:
-            return path
-        raise ValueError(f"{where}: guest path '/' is reserved for root=")
-    if any(part in ("", ".", "..") for part in path.split("/")[1:]):
-        raise ValueError(f"{where}: invalid guest path {path!r}")
-    if reserve_stdlib and (path == ZIP_GUEST or path.startswith(ZIP_GUEST + "/")):
-        raise ValueError(f"{where}: {path!r} is reserved for the runtime ({ZIP_GUEST})")
-    return path
-
-
-def _check_host_path(where: str, value: Any) -> str:
-    if isinstance(value, (bytes, bytearray)):
-        raise TypeError(f"{where} must be a str or os.PathLike[str], not bytes")
-    try:
-        path = os.fspath(value)
-    except TypeError:
-        raise TypeError(
-            f"{where} must be a str or os.PathLike[str], not {type(value).__name__}"
-        ) from None
-    if not isinstance(path, str):
-        raise TypeError(f"{where} must be a str or os.PathLike[str], not bytes")
-    path = _check_text(where, path)
-    if not path:
-        raise ValueError(f"{where} is empty")
-    return path
-
-
-def _check_root(root: Any) -> str | bool | None:
-    if root is None or root is False:
-        return False
-    if root is True:
-        return None
-    return _check_host_path("root", root)
-
-
-def _check_grants(grants: Any, *, reserve_stdlib: bool = True) -> tuple[Grant, ...]:
-    if isinstance(grants, (str, bytes, bytearray, Grant)) or not isinstance(grants, Iterable):
-        raise TypeError(f"grants must be an iterable of Grant, not {type(grants).__name__}")
-    out: list[Grant] = []
-    seen: set[str] = set()
-    for i, g in enumerate(grants):
-        if not isinstance(g, Grant):
-            raise TypeError(f"grants[{i}] must be a Grant, not {type(g).__name__}")
-        guest = _check_guest_path(
-            f"grants[{i}]", g.guest, allow_root=False, reserve_stdlib=reserve_stdlib
-        )
-        if type(g.writable) is not bool:
-            raise TypeError(f"grants[{i}]: writable must be bool")
-        if guest in seen:
-            raise ValueError(f"grants[{i}]: duplicate guest path {guest!r}")
-        seen.add(guest)
-        out.append(Grant(_check_host_path(f"grants[{i}].host", g.host), guest, writable=g.writable))
-    return tuple(out)
-
-
-def _check_mounts(
-    mounts: Any, grants: tuple[Grant, ...], root: str | bool | None, *, reserve_stdlib: bool = True
-) -> tuple[Mount | HandleMount, ...]:
-    if isinstance(mounts, (str, bytes, bytearray, Mount, HandleMount)) or not isinstance(
-        mounts, Iterable
-    ):
-        raise TypeError(
-            f"mounts must be an iterable of Mount/HandleMount, not {type(mounts).__name__}"
-        )
-    grant_guests = {g.guest for g in grants}
-    seen: set[str] = set()
-    out: list[Mount | HandleMount] = []
-    for i, m in enumerate(mounts):
-        if not isinstance(m, (Mount, HandleMount)):
-            raise TypeError(f"mounts[{i}] must be Mount or HandleMount, not {type(m).__name__}")
-        guest = _check_guest_path(
-            f"mounts[{i}]", m.guest, allow_root=True, reserve_stdlib=reserve_stdlib
-        )
-        if type(m.writable) is not bool:
-            raise TypeError(f"mounts[{i}]: writable must be bool")
-        if guest == "/" and root is not False:
-            raise ValueError("a mount at '/' cannot be combined with root=")
-        if guest in grant_guests:
-            raise ValueError(f"mounts[{i}]: guest path {guest!r} collides with a Grant")
-        if guest in seen:
-            raise ValueError(f"mounts[{i}]: duplicate guest path {guest!r}")
-        seen.add(guest)
-        if isinstance(m, Mount):
-            for req in ("stat", "list", "read"):
-                if not callable(getattr(m.provider, req, None)):
-                    raise TypeError(f"mounts[{i}].provider is missing method {req!r}")
-            if m.writable:
-                for req in ("write", "mkdir", "remove", "rmdir", "rename"):
-                    if not callable(getattr(m.provider, req, None)):
-                        raise TypeError(f"writable mounts[{i}].provider is missing method {req!r}")
-        out.append(m)
-    return tuple(out)
-
-
-def _check_import_path(
-    import_path: Any,
-    grants: tuple[Grant, ...],
-    mounts: tuple[Mount | HandleMount, ...],
-) -> tuple[str, ...]:
-    if isinstance(import_path, (str, bytes, bytearray)) or not isinstance(import_path, Iterable):
-        raise TypeError(f"import_path must be an iterable of str, not {type(import_path).__name__}")
-    entries: list[str] = []
-    for i, raw in enumerate(import_path):
-        entry = _check_guest_path(f"import_path[{i}]", raw, allow_root=False)
-        served = False
-        for g in grants:
-            if entry == g.guest or entry.startswith(g.guest + "/"):
-                if g.writable:
-                    raise ValueError(f"import_path[{i}] ({entry!r}) cannot sit on a writable Grant")
-                served = True
-                break
-        if not served:
-            for m in mounts:
-                if entry == m.guest or entry.startswith(m.guest + "/"):
-                    if m.writable:
-                        raise ValueError(
-                            f"import_path[{i}] ({entry!r}) cannot sit on a writable Mount"
-                        )
-                    served = True
-                    break
-        if not served:
-            raise ValueError(
-                f"import_path[{i}] ({entry!r}) must be served by a read-only Grant or Mount"
-            )
-        entries.append(entry)
-    return tuple(entries)
-
-
-def _check_env(env: Any) -> dict[str, str]:
-    if env is None:
-        return {}
-    if not isinstance(env, Mapping):
-        raise TypeError(f"env must be a Mapping[str, str] or None, not {type(env).__name__}")
-    out: dict[str, str] = {}
-    for k, v in env.items():
-        ks = _check_text("env key", k)
-        if not ks or "=" in ks:
-            raise ValueError(f"invalid env key {ks!r}")
-        if ks.startswith("_PYTHON_"):
-            raise ValueError(f"env key {ks!r} is reserved")
-        out[ks] = _check_text(f"env[{ks!r}]", v)
-    return out
-
-
-def _check_stdin(stdin: Any) -> bytes:
-    if stdin is None:
-        return b""
-    if not isinstance(stdin, (bytes, bytearray, memoryview)):
-        raise TypeError(f"stdin must be bytes-like or None, not {type(stdin).__name__}")
-    return bytes(stdin)
-
-
-def _check_argv(argv: Any) -> tuple[str, ...]:
-    if isinstance(argv, (str, bytes, bytearray)) or not isinstance(argv, Iterable):
-        raise TypeError(f"argv must be an iterable of str, not {type(argv).__name__}")
-    return tuple(_check_text(f"argv[{i}]", a) for i, a in enumerate(argv))
-
-
-def _check_on_output(value: Any, *, asynchronous: bool) -> Callable[[OutputChunk], object] | None:
-    if value is None:
-        return None
-    if not callable(value):
-        raise TypeError(f"on_output must be callable or None; got {type(value).__name__}")
-    if _is_async_callable(value):
-        raise TypeError("on_output must be synchronous")
-    if isinstance(value, OutputFeed) and not asynchronous:
-        raise TypeError("OutputFeed requires run_async or Session.run_async")
-    fn: Callable[[OutputChunk], object] = value
-    return fn
-
-
-def _check_output_keep(value: Any) -> Literal["head", "tail"]:
-    if value == "head":
-        return "head"
-    if value == "tail":
-        return "tail"
-    raise ValueError(f"output_keep must be 'head' or 'tail'; got {value!r}")
-
-
-def _check_tools(
-    tools: Any, gate: Any, host: Any
-) -> tuple[tuple[Tool, ...] | None, Callable[[ToolCall], Any] | None]:
-    if gate is not None and not callable(gate):
-        raise TypeError(f"gate must be callable or None; got {type(gate).__name__}")
-    if tools is None:
-        if gate is not None:
-            raise TypeError("gate= requires tools=")
-        return None, None
-    if host is not None:
-        raise TypeError("tools= and host= cannot be passed together")
-    if isinstance(tools, (str, bytes, bytearray)) or not isinstance(tools, Iterable):
-        raise TypeError(
-            f"tools must be an iterable of Tool or callables, not {type(tools).__name__}"
-        )
-    from wasiverse.tools import Tool, tool
-
-    out: list[Tool] = []
-    seen: set[str] = set()
-    for i, item in enumerate(tools):
-        t = item if isinstance(item, Tool) else tool(item)
-        if t.name in seen:
-            raise ValueError(f"tools[{i}]: duplicate tool name {t.name!r}")
-        seen.add(t.name)
-        out.append(t)
-    return tuple(out), gate
 
 
 def _import_prelude(entries: tuple[str, ...]) -> list[str]:
@@ -350,6 +180,17 @@ class _OutputRelay:
             )
 
 
+class _SignalEvent(threading.Event):
+    """Cancel event that fires when either itself or an optional parent event is set."""
+
+    def __init__(self, parent: threading.Event | None = None) -> None:
+        super().__init__()
+        self._parent = parent
+
+    def is_set(self) -> bool:
+        return super().is_set() or (self._parent is not None and self._parent.is_set())
+
+
 @dataclass
 class _DoorRouter:
     """Routes Host Door calls (`ToolCall` and `ToolCallOversize`) across raw/tool/result hosts."""
@@ -360,7 +201,11 @@ class _DoorRouter:
     yield_oversize: bool
     initial_cap: int | None
     owns_tool_loop: bool = True
-    _cancel_check: Callable[[], bool] | None = None
+    _tool_cancel: threading.Event | None = None
+
+    def cancel_tools(self) -> None:
+        if self._tool_cancel is not None:
+            self._tool_cancel.set()
 
     def set_stream_offsets(self, stdout_at: int, stderr_at: int) -> None:
         if self.result_host is not None:
@@ -404,6 +249,7 @@ class _DoorRouter:
         return None
 
     def close(self) -> None:
+        self.cancel_tools()
         if self.tool_host is None:
             return
         if self.owns_tool_loop:
@@ -474,10 +320,12 @@ def _build_door_router(
     tool_host: _ToolHost | None = None
     result_host: _results._ResultHost | None = None
     owns_loop = True
+    tool_cancel: _SignalEvent | None = None
     if tools is not None:
         from wasiverse import _tool_host
 
         p = process()
+        tool_cancel = _SignalEvent(cancel)
         if loop is not None:
             t_loop = _tool_host._ToolLoop(loop=loop, count=p.adjust_tool_threads)
             owns_loop = True
@@ -488,10 +336,10 @@ def _build_door_router(
             t_loop = _tool_host._ToolLoop(loop=None, count=p.adjust_tool_threads)
             owns_loop = True
         if shared_bounded is not None:
-            _rearm_tool_bounded(shared_bounded, cancel=cancel, deadline_s=deadline_s)
+            _rearm_tool_bounded(shared_bounded, cancel=tool_cancel, deadline_s=deadline_s)
             bounded = shared_bounded
         else:
-            bounded = _make_tool_bounded(cancel=cancel, deadline_s=deadline_s)
+            bounded = _make_tool_bounded(cancel=tool_cancel, deadline_s=deadline_s)
         tool_host = _tool_host._ToolHost(
             tools,
             gate=gate,
@@ -499,16 +347,29 @@ def _build_door_router(
             invoke=bounded,
             tool_loop=t_loop,
             max_bytes=max_tool_request_bytes,
+            on_cap_change=on_cap_change if results_mode is None else None,
         )
     if results_mode is not None:
         result_host = _results._ResultHost(tool_host, output_bytes, on_cap_change=on_cap_change)
         init_cap = result_host.current_pre_copy_cap()
-        return _DoorRouter(None, tool_host, result_host, True, init_cap, owns_tool_loop=owns_loop)
-    if tool_host is not None:
-        from wasiverse import _tool_host
-
         return _DoorRouter(
-            None, tool_host, None, True, _tool_host._TOOL_REQUEST_BYTES, owns_tool_loop=owns_loop
+            None,
+            tool_host,
+            result_host,
+            True,
+            init_cap,
+            owns_tool_loop=owns_loop,
+            _tool_cancel=tool_cancel,
+        )
+    if tool_host is not None:
+        return _DoorRouter(
+            None,
+            tool_host,
+            None,
+            True,
+            tool_host.current_pre_copy_cap(),
+            owns_tool_loop=owns_loop,
+            _tool_cancel=tool_cancel,
         )
     return _DoorRouter(raw_host, None, None, False, max_host_request_bytes)
 
@@ -517,6 +378,7 @@ class _PrivateRoot:
     """Private 0700 temporary host root directory cleaned up after a call or session finishes."""
 
     def __init__(self) -> None:
+        self._owner_pid = os.getpid()
         self.path = Path(tempfile.mkdtemp(prefix="wasiverse-root-"))
         try:
             os.chmod(self.path, 0o700)
@@ -526,6 +388,8 @@ class _PrivateRoot:
         (self.path / "tmp").mkdir(parents=True, exist_ok=True)
 
     def cleanup(self) -> None:
+        if os.getpid() != self._owner_pid:
+            return
         shutil.rmtree(self.path, ignore_errors=True)
 
 
@@ -540,51 +404,35 @@ def _configure_root_and_home(
 ) -> tuple[list[tuple[str, str, bool]], list[dict[str, Any]], str, _PrivateRoot | None]:
     """Configure `/` and `$HOME` without mutating caller host paths before grant judging.
 
-    A call with `root=False` and no writable `/tmp` grant gets nothing writable: only an empty
-    read-only `MemFs` at `$HOME` (when `inject_home=True`) and no `/tmp` mount.
+    Where `/tmp` is writable via `root=` or a writable `/tmp` grant (and not covered by a
+    mount or read-only `/tmp` grant), `$HOME` is writable; otherwise `$HOME` is an empty
+    read-only `MemFs` so `~` never falls back to `/` or touches a caller mount.
     """
     native_grants: list[tuple[str, str, bool]] = []
     inline_mounts: list[dict[str, Any]] = []
     private_root: _PrivateRoot | None = None
     guest_home = fixed_home or f"/tmp/.home-{secrets.token_hex(8)}"
-    has_root_mount = any(m.guest == "/" for m in mounts)
-    has_tmp_grant_or_mount = any(g.guest == "/tmp" for g in grants) or any(
-        m.guest == "/tmp" for m in mounts
-    )
-    has_writable_tmp = any(g.guest == "/tmp" and g.writable for g in grants) or any(
-        m.guest == "/tmp" and m.writable for m in mounts
+    has_tmp_mount = any(m.guest == "/tmp" for m in mounts)
+    tmp_grant = next((g for g in grants if g.guest == "/tmp"), None)
+    writable_tmp = not has_tmp_mount and (
+        tmp_grant.writable if tmp_grant is not None else (root is None or isinstance(root, str))
     )
     if root is None:
         private_root = _PrivateRoot()
         native_grants.append((str(private_root.path), "/", True))
-        if inject_home and not has_tmp_grant_or_mount and guest_home.startswith("/tmp/"):
-            rel_home = guest_home[len("/tmp/") :]
-            (private_root.path / "tmp" / rel_home).mkdir(parents=True, exist_ok=True)
     elif isinstance(root, str):
         native_grants.append((str(Path(root)), "/", True))
-        if inject_home and not has_tmp_grant_or_mount:
-            inline_mounts.append(
-                {
-                    "kind": "mem",
-                    "guest": guest_home,
-                    "writable": True,
-                    "max_bytes": min(memory_bytes or 64 * 1024 * 1024, 64 * 1024 * 1024),
-                }
-            )
-    elif inject_home and not has_root_mount:
-        if has_writable_tmp:
-            if fixed_home is None:
-                guest_home = "/tmp"
-        else:
-            inline_mounts.append(
-                {
-                    "kind": "mem",
-                    "guest": guest_home,
-                    "writable": False,
-                    "max_bytes": 0,
-                    "count_calls": False,
-                }
-            )
+    if inject_home:
+        home_cap = min(memory_bytes or 64 * 1024 * 1024, 64 * 1024 * 1024) if writable_tmp else 0
+        inline_mounts.append(
+            {
+                "kind": "mem",
+                "guest": guest_home,
+                "writable": writable_tmp,
+                "max_bytes": home_cap,
+                "count_calls": False,
+            }
+        )
     return native_grants, inline_mounts, guest_home, private_root
 
 
@@ -682,7 +530,11 @@ def _build_completed(
         trunc.append("stderr")
     if router.result_host is not None and router.result_host.cut:
         trunc.append("displays")
-    files_rec: FileRecord | None = dispatcher.recorder.snapshot() if dispatcher.active else None
+    files_rec: FileRecord | None = (
+        dispatcher.recorder.snapshot(native_record=out.get("file_record"))
+        if dispatcher.active
+        else None
+    )
     tools_rec: ToolRecord | None = router.tool_host.record if router.tool_host is not None else None
     value: Display | None = router.result_host.value if router.result_host is not None else None
     displays: tuple[Display, ...] = (
@@ -797,6 +649,7 @@ def _drive_step_machine_sync(
             nonlocal interrupted
             interrupted = True
             cancel_handle.cancel()
+            router.cancel_tools()
 
         signal.signal(signal.SIGINT, _on_sigint)
     try:
@@ -915,6 +768,7 @@ async def _drive_step_machine_async(
             try:
                 step = await asyncio.shield(in_flight)
             except asyncio.CancelledError:
+                router.cancel_tools()
                 await _drain_in_flight(in_flight, cancel_handle)
                 raise
             except BaseException as exc:
@@ -935,6 +789,7 @@ async def _drive_step_machine_async(
                 deadline_at=deadline_at,
             )
     except asyncio.CancelledError:
+        router.cancel_tools()
         if in_flight is not None:
             await _drain_in_flight(in_flight, cancel_handle)
         else:
@@ -1078,58 +933,6 @@ def _resolve_run_target(
     )
 
 
-@dataclass(frozen=True)
-class _CheckedLimits:
-    fuel: int | None
-    deadline_s: float | None
-    memory_bytes: int | None
-    output_bytes: int | None
-    file_calls: int | None
-    tool_calls: int | None
-    host_request_bytes: int | None
-    tool_request_bytes: int | None
-    open_files: int | None
-
-
-def _check_limits(p: Mapping[str, Any], lim: Defaults) -> _CheckedLimits:
-    def _opt_int(key: str, default: int | None, *, allow_zero: bool = True) -> int | None:
-        val = p.get(key, _UNSET)
-        return default if val is _UNSET else _check_positive_int(key, val, allow_zero=allow_zero)
-
-    def _opt_float(key: str, default: float | None) -> float | None:
-        val = p.get(key, _UNSET)
-        return default if val is _UNSET else _check_positive_float(key, val)
-
-    eff_mem = _opt_int("memory_bytes", lim.memory_bytes, allow_zero=False)
-    if eff_mem is not None and eff_mem > MAX_MEMORY_BYTES:
-        raise ValueError(f"memory_bytes cannot exceed 4 GiB ({MAX_MEMORY_BYTES})")
-    det = p.get("determinism")
-    if det is not None and not isinstance(det, DeterminismConfig):
-        raise TypeError(f"determinism must be DeterminismConfig or None, not {type(det).__name__}")
-    return _CheckedLimits(
-        fuel=_check_positive_int("fuel", p.get("fuel"), allow_zero=True),
-        deadline_s=_opt_float("deadline_s", lim.deadline_s),
-        memory_bytes=eff_mem,
-        output_bytes=_opt_int("output_bytes", lim.output_bytes),
-        file_calls=_opt_int("max_file_calls", lim.file_calls),
-        tool_calls=_opt_int("max_tool_calls", lim.tool_calls),
-        host_request_bytes=_opt_int("max_host_request_bytes", lim.host_request_bytes),
-        tool_request_bytes=_opt_int("max_tool_request_bytes", lim.tool_request_bytes),
-        open_files=_opt_int("max_open_files", lim.open_files, allow_zero=False),
-    )
-
-
-def _check_sync_host(host: Any) -> Callable[[bytes], bytes | bytearray | memoryview] | None:
-    if host is None:
-        return None
-    if not callable(host):
-        raise TypeError(f"host must be callable or None, not {type(host).__name__}")
-    if _is_async_callable(host):
-        raise TypeError("raw host= callback must be synchronous; use tools= for async handlers")
-    fn: Callable[[bytes], bytes | bytearray | memoryview] = host
-    return fn
-
-
 def _validate_and_prepare_run(
     p: Mapping[str, Any],
     *,
@@ -1146,7 +949,9 @@ def _validate_and_prepare_run(
     checked_mounts = _check_mounts(
         p["mounts"], checked_grants, checked_root, reserve_stdlib=is_python
     )
-    checked_import_path = _check_import_path(p["import_path"], checked_grants, checked_mounts)
+    checked_import_path = _check_import_path(
+        p["import_path"], checked_grants, checked_mounts, root=checked_root
+    )
     checked_env = _check_env(p["env"])
     checked_stdin = _check_stdin(p["stdin"])
     host = _check_sync_host(p["host"])
@@ -1196,6 +1001,7 @@ def _validate_and_prepare_run(
         determinism=det,
         cancel=p.get("cancel"),
         loop=loop,
+        extra_protected_dirs=_import_path_protected_dirs(checked_import_path, checked_grants),
     )
 
 
@@ -1248,6 +1054,31 @@ _FsLayout = tuple[
 ]
 
 
+def _start_machine_or_cleanup(
+    target: _RunTarget,
+    run_cfg: dict[str, Any],
+    native_grants: list[tuple[str, str, bool]],
+    extra_protected_dirs: list[tuple[str, str]] | None,
+    router: _DoorRouter,
+    private_root: _PrivateRoot | None,
+    feed_to_end: OutputFeed | None,
+) -> Any:
+    judge_ctx: dict[str, Any] = {"artifacts_dirs": target.artifact_dirs}
+    if extra_protected_dirs:
+        judge_ctx["extra_protected_dirs"] = extra_protected_dirs
+    try:
+        return target.engine.start_step_machine(
+            target.pre, run_cfg, native_grants, judge_ctx, target.native_snap
+        )
+    except BaseException as exc:
+        router.close()
+        if private_root is not None:
+            private_root.cleanup()
+        if feed_to_end is not None:
+            feed_to_end._end()
+        raise translate_native_error(exc) from None
+
+
 def _start_prepared_run(
     *,
     target: _RunTarget,
@@ -1264,12 +1095,12 @@ def _start_prepared_run(
     determinism: DeterminismConfig | None,
     cancel: threading.Event | None,
     loop: asyncio.AbstractEventLoop | None,
+    extra_protected_dirs: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     native_grants, inline_mounts, dispatcher, guest_home, private_root = fs_layout
-    feed_to_end: OutputFeed | None = None
-    if isinstance(checked_on_output, OutputFeed):
-        checked_on_output._claim()
-        feed_to_end = checked_on_output
+    feed_to_end = checked_on_output if isinstance(checked_on_output, OutputFeed) else None
+    if feed_to_end is not None:
+        feed_to_end._claim()
     machine_ref: list[Any] = []
 
     def _update_cap(new_cap: int | None) -> None:
@@ -1304,18 +1135,9 @@ def _start_prepared_run(
         limits=limits,
         determinism=determinism,
     )
-    judge_ctx: dict[str, Any] = {"artifacts_dirs": target.artifact_dirs}
-    try:
-        machine = target.engine.start_step_machine(
-            target.pre, run_cfg, native_grants, judge_ctx, target.native_snap
-        )
-    except BaseException as exc:
-        router.close()
-        if private_root is not None:
-            private_root.cleanup()
-        if feed_to_end is not None:
-            feed_to_end._end()
-        raise translate_native_error(exc) from None
+    machine = _start_machine_or_cleanup(
+        target, run_cfg, native_grants, extra_protected_dirs, router, private_root, feed_to_end
+    )
     machine_ref.append(machine)
     return {
         "machine": machine,

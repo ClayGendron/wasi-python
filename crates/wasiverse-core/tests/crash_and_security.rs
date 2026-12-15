@@ -1119,6 +1119,7 @@ fn session_handles_void_shutdown_null_host_alloc_and_trapped_quit_shutdown() {
                 fuel_slice: 10_000,
                 deadline: None,
                 output: OutputConfig::default(),
+                ..TurnConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
         )
@@ -1196,11 +1197,17 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
     )
     .unwrap();
 
-    // 1. Wasm `start` function burning infinite loop MUST hit OutOfFuel under fuel_limit.
+    // 1. Wasm `start` function burning a finite 25,000-iteration loop MUST hit OutOfFuel under
+    // fuel_limit=500 (a finite loop ensures removing the fix exits 0 and fails loudly rather than
+    // hanging on SETUP_FUEL_BUDGET).
     let start_loop_wat = r#"
     (module
       (memory (export "memory") 1)
-      (func $init (loop $l (br $l)))
+      (func $init
+        (local $i i32)
+        (loop $l
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br_if $l (i32.lt_u (local.get $i) (i32.const 25000)))))
       (start $init)
       (func (export "_start"))
     )"#;
@@ -1245,6 +1252,7 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
                 fuel_slice: 100,
                 deadline: None,
                 output: OutputConfig::default(),
+                ..TurnConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
         )
@@ -1279,6 +1287,7 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
                 fuel_slice: 1_000,
                 deadline: None,
                 output: OutputConfig::default(),
+                ..TurnConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
         )
@@ -1344,6 +1353,10 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
       (global $state (mut i32) (i32.const 0))
       (func (export "host_alloc") (param i32) (result i32) (i32.const 1024))
       (func (export "turn") (param i32 i32) (result i32)
+        (local $i i32)
+        (loop $l
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br_if $l (i32.lt_u (local.get $i) (i32.const 500))))
         (i32.store (i32.const 0) (i32.add (i32.load (i32.const 0)) (i32.const 1)))
         (i32.const 0))
       (func (export "checkpoint") (param $enter i32) (result i32)
@@ -1373,6 +1386,7 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
                 fuel_slice: 10_000,
                 deadline: Some(Duration::from_millis(50)),
                 output: OutputConfig::default(),
+                ..TurnConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
         )
@@ -1397,21 +1411,40 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
     assert_eq!(snap.origin().kind, "checkpoint");
     assert!(sess.is_open());
 
-    // Another idle cancel must NOT poison the next turn.
+    // Another idle cancel must NOT poison the next turn; advance the manual epoch mid-turn so
+    // Wasmtime's epoch callback actually runs and checks `self.cancelled`.
     sess.cancel_handle().cancel();
-    let t2 = sess
-        .run_turn(
-            TurnConfig {
-                code: b"b".to_vec(),
-                stdin: Vec::new(),
-                fuel_limit: None,
-                fuel_slice: 10_000,
-                deadline: Some(Duration::from_millis(50)),
-                output: OutputConfig::default(),
-            },
-            |seq, _| HostReply::Slept { seq },
-        )
+    let mut tm = sess
+        .start_turn_step(TurnConfig {
+            code: b"b".to_vec(),
+            stdin: Vec::new(),
+            fuel_limit: None,
+            fuel_slice: 100,
+            deadline: Some(Duration::from_millis(500)),
+            output: OutputConfig::default(),
+            ..TurnConfig::default()
+        })
         .unwrap();
+    let mut ticked = false;
+    let fin = loop {
+        match tm.step(None).unwrap() {
+            wasiverse_core::session::TurnStep::Yielded => {
+                if !ticked {
+                    ticker.advance(1);
+                    ticked = true;
+                }
+            }
+            wasiverse_core::session::TurnStep::NeedsHost { seq, .. } => {
+                let _ = tm.step(Some(HostReply::Slept { seq })).unwrap();
+            }
+            wasiverse_core::session::TurnStep::Done(f) => break f,
+        }
+    };
+    assert!(
+        ticked,
+        "turn 2 must yield so an epoch tick fires during guest execution"
+    );
+    let t2 = sess.finish_turn_step(fin);
     assert_eq!(t2.termination, Termination::Exited(0));
 
     // 2. Reactor WITHOUT checkpoint export: checkpoint() must return MissingExport while keeping
@@ -1452,6 +1485,7 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
                 fuel_slice: 10_000,
                 deadline: None,
                 output: OutputConfig::default(),
+                ..TurnConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
         )
@@ -1613,6 +1647,8 @@ fn sleep_bounded_enforces_deadline_even_when_poll_oneoff_is_last_instruction() {
     let deadline_at = Some(std::time::Instant::now() + deadline + Duration::from_millis(2));
     let cancel = machine.cancel_handle();
     let mut reply: Option<HostReply> = None;
+    let mut sleep_yields = 0u32;
+    let mut max_yielded_ns = 0u64;
     let out = loop {
         match machine.step(reply.take()).unwrap() {
             Step::NeedsHost {
@@ -1620,6 +1656,8 @@ fn sleep_bounded_enforces_deadline_even_when_poll_oneoff_is_last_instruction() {
                 request: HostRequest::Sleep { duration_ns },
                 ..
             } => {
+                sleep_yields += 1;
+                max_yielded_ns = max_yielded_ns.max(duration_ns);
                 wasiverse_core::step::sleep_bounded(duration_ns, deadline_at, &cancel);
                 reply = Some(HostReply::Slept { seq });
             }
@@ -1631,6 +1669,11 @@ fn sleep_bounded_enforces_deadline_even_when_poll_oneoff_is_last_instruction() {
         }
     };
     assert_eq!(out.termination, Termination::Deadline);
+    assert_eq!(sleep_yields, 1, "expected exactly one Sleep host yield");
+    assert!(
+        max_yielded_ns <= 100_000_000,
+        "core must clamp 10s guest sleep to <= deadline + margin (100ms), got {max_yielded_ns}ns"
+    );
 }
 
 #[test]
@@ -1687,4 +1730,182 @@ fn walk_host_path_tracks_root_identity_and_pops_parent_dir_for_overlap() {
             let _ = std::fs::remove_dir(&sibling);
         }
     }
+}
+
+#[test]
+fn session_shutdown_is_bounded_by_guest_fuel() {
+    let sandbox = SandboxEngine::with_ticker(
+        PoolConfig::on_demand(),
+        CacheConfig {
+            dir: None,
+            ..CacheConfig::default()
+        },
+        EpochTicker::manual(),
+    )
+    .unwrap();
+
+    // Finite 50,000-iteration shutdown loop MUST trap OutOfFuel under default_fuel_limit=1000
+    // (a finite loop guarantees that running on SETUP_FUEL_BUDGET would finish Clean and fail).
+    let wat = r#"
+    (module
+      (memory (export "memory") 1)
+      (func (export "host_alloc") (param i32) (result i32) (i32.const 1024))
+      (func (export "turn") (param i32 i32) (result i32) (i32.const 0))
+      (func (export "shutdown") (result i32)
+        (local $i i32)
+        (loop $l
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br_if $l (i32.lt_u (local.get $i) (i32.const 50000))))
+        (i32.const 0))
+    )"#;
+    let wasm = wat::parse_str(wat).unwrap();
+    let (m, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
+    let pre = sandbox.prepare_module(&m, false).unwrap();
+    let mut sess = sandbox
+        .open_session(
+            pre,
+            SessionConfig {
+                default_fuel_limit: Some(1_000),
+                fuel_slice: 200,
+                shutdown_timeout: Duration::from_secs(5),
+                ..SessionConfig::default()
+            },
+            |seq, _| HostReply::Slept { seq },
+        )
+        .unwrap();
+    sess.close();
+    assert!(
+        matches!(sess.shutdown_outcome(), Some(ShutdownOutcome::Trapped(_))),
+        "hostile shutdown loop must trap on guest fuel limit, got {:?}",
+        sess.shutdown_outcome()
+    );
+}
+
+#[test]
+fn cached_start_function_module_cannot_bypass_fuel_via_swapped_disk_path() {
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = tmp.path().join("cache");
+    let start_wasm = wat::parse_str(
+        r#"(module
+          (memory (export "memory") 1)
+          (func $init
+            (local $i i32)
+            (loop $l
+              (local.set $i (i32.add (local.get $i) (i32.const 1)))
+              (br_if $l (i32.lt_u (local.get $i) (i32.const 25000)))))
+          (start $init)
+          (func (export "_start")))"#,
+    )
+    .unwrap();
+    let benign_wasm =
+        wat::parse_str(r#"(module (memory (export "memory") 1) (func (export "_start")))"#)
+            .unwrap();
+    let wasm_path = tmp.path().join("guest.wasm");
+    std::fs::write(&wasm_path, &start_wasm).unwrap();
+    let start_hash = wasiverse_manifest::sha256_hex(&start_wasm);
+
+    // 1. Populate guarded disk cache from the real start-function module.
+    {
+        let eng1 = SandboxEngine::with_ticker(
+            PoolConfig::on_demand(),
+            CacheConfig {
+                dir: Some(cache_dir.clone()),
+                ..CacheConfig::default()
+            },
+            EpochTicker::manual(),
+        )
+        .unwrap();
+        let (_m1, h1) = eng1
+            .load_or_compile_wasm_file(&wasm_path, Some(&start_hash))
+            .unwrap();
+        assert_eq!(h1, start_hash);
+    }
+
+    // 2. Swap disk file to a start-free module while passing the cached start-function hash.
+    //    Fresh engine MUST load `has_start_section=true` from the verified cache sidecar rather
+    //    than trusting the swapped disk path, so fuel_limit=500 still traps OutOfFuel.
+    std::fs::write(&wasm_path, &benign_wasm).unwrap();
+    let eng2 = SandboxEngine::with_ticker(
+        PoolConfig::on_demand(),
+        CacheConfig {
+            dir: Some(cache_dir),
+            ..CacheConfig::default()
+        },
+        EpochTicker::manual(),
+    )
+    .unwrap();
+    let (m2, h2) = eng2
+        .load_or_compile_wasm_file(&wasm_path, Some(&start_hash))
+        .unwrap();
+    assert_eq!(h2, start_hash);
+    let pre2 = eng2.prepare_module(&m2, false).unwrap();
+    let out = eng2
+        .run_sync(
+            pre2,
+            RunConfig {
+                entrypoint: Entrypoint::Command,
+                fuel_limit: Some(500),
+                fuel_slice: 100,
+                ..RunConfig::default()
+            },
+            |seq, _| HostReply::Slept { seq },
+        )
+        .unwrap();
+    assert_eq!(out.termination, Termination::OutOfFuel);
+}
+
+#[cfg(all(unix, feature = "os-fs"))]
+#[test]
+fn grant_identity_check_refuses_symlink_swap_under_path() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let real_target = tmp.path().join("real");
+    let link_path = tmp.path().join("link_grant");
+    std::fs::create_dir_all(&real_target).unwrap();
+    symlink(&real_target, &link_path).unwrap();
+
+    let sandbox = SandboxEngine::with_ticker(
+        PoolConfig::on_demand(),
+        CacheConfig {
+            dir: None,
+            ..CacheConfig::default()
+        },
+        EpochTicker::manual(),
+    )
+    .unwrap();
+    let grant = HostGrant {
+        host_path: link_path,
+        guest_path: "/data".to_string(),
+        writable: false,
+    };
+    let res = sandbox.prepare_host_grants(&[grant], &GrantJudgeContext::default());
+    assert!(
+        matches!(res, Err(CoreError::InvalidGrant(_))),
+        "symlink grant must be refused by identity-checked grant preparation"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_cache_guard_refuses_world_writable_directory() {
+    use std::process::Command;
+
+    let tmp = TempDir::new().unwrap();
+    let bad_dir = tmp.path().join("world_writable_cache");
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    // Grant Everyone (*S-1-1-0) write access on the temporary cache directory.
+    let status = Command::new("icacls")
+        .arg(&bad_dir)
+        .arg("/grant")
+        .arg("*S-1-1-0:(OI)(CI)W")
+        .status()
+        .expect("icacls must run on Windows");
+    assert!(status.success(), "icacls grant failed");
+
+    let res = wasiverse_core::platform::verify_existing_cache_dir(&bad_dir, false);
+    assert!(
+        res.is_err(),
+        "Windows cache guard must refuse a directory writable by Everyone"
+    );
 }

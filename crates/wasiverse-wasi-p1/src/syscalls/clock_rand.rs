@@ -85,19 +85,22 @@ async fn handle_clock_time_get<T: WasiHostAccess>(
     };
     let now = match now_opt {
         Some(ns) => ns,
-        None => match yield_to_host(
-            caller,
-            WasiHostRequest::ClockTimeGet {
-                clock_id,
-                precision,
-            },
-        )
-        .await
-        {
-            WasiHostReply::ClockTime(Ok(ns)) => ns,
-            WasiHostReply::ClockTime(Err(e)) => return Ok(e.as_i32()),
-            _ => return Ok(Errno::Io.as_i32()),
-        },
+        None => {
+            let reply = yield_to_host(
+                caller,
+                WasiHostRequest::ClockTimeGet {
+                    clock_id,
+                    precision,
+                },
+            )
+            .await;
+            caller.data().check_interrupted()?;
+            match reply {
+                WasiHostReply::ClockTime(Ok(ns)) => ns,
+                WasiHostReply::ClockTime(Err(e)) => return Ok(e.as_i32()),
+                _ => return Ok(Errno::Io.as_i32()),
+            }
+        }
     };
     if let Err(e) = write_u64(caller, mem, time_ptr, now, "timestamp")? {
         return Ok(e.as_i32());
@@ -123,7 +126,7 @@ async fn handle_random_get<T: WasiHostAccess>(
         RandomMode::YieldToHost
     );
     let res = if yield_host_mode {
-        fill_random_via_host(caller, mem, ptr, len).await
+        fill_random_via_host(caller, mem, ptr, len).await?
     } else {
         fill_random_local(caller, mem, range.start, len)
     };
@@ -164,19 +167,23 @@ async fn fill_random_via_host<T: WasiHostAccess>(
     mem: Memory,
     ptr: u32,
     total_len: usize,
-) -> Result<(), Errno> {
+) -> WasmtimeResult<Result<(), Errno>> {
     let mut written = 0usize;
     while written < total_len {
         let take = (total_len - written).min(PREAD_CHUNK_BYTES);
-        let bytes = match yield_to_host(caller, WasiHostRequest::RandomGet { len: take }).await {
+        let reply = yield_to_host(caller, WasiHostRequest::RandomGet { len: take }).await;
+        caller.data().check_interrupted()?;
+        let bytes = match reply {
             WasiHostReply::RandomBytes(Ok(b)) if b.len() == take => b,
-            WasiHostReply::RandomBytes(Err(e)) => return Err(e),
-            _ => return Err(Errno::Io),
+            WasiHostReply::RandomBytes(Err(e)) => return Ok(Err(e)),
+            _ => return Ok(Err(Errno::Io)),
         };
-        write_guest_bytes(caller, mem, ptr + written as u32, &bytes)?;
+        if let Err(e) = write_guest_bytes(caller, mem, ptr + written as u32, &bytes) {
+            return Ok(Err(e));
+        }
         written += take;
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
 pub(crate) async fn peek_clock_ns<T: WasiHostAccess>(

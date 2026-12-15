@@ -236,6 +236,7 @@ pub enum FsRequest {
         mount_id: MountId,
         handle: FsHandle,
         commit: bool,
+        at_exit: bool,
     },
     ReaddirPage {
         mount_id: MountId,

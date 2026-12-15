@@ -30,8 +30,19 @@ pub fn core_err_to_py(err: CoreError) -> PyErr {
     match err {
         CoreError::InvalidGrant(msg) => PyValueError::new_err(msg),
         CoreError::SnapshotMismatch(msg) => NativeSnapshotMismatch::new_err(msg),
-        CoreError::SnapshotFailed { reason, message } => {
-            NativeSnapshotFailed::new_err(format!("snapshot failed ({reason}): {message}"))
+        CoreError::SnapshotFailed {
+            reason,
+            message,
+            output,
+        } => {
+            if let Some(out) = output {
+                Python::with_gil(|py| match run_output_to_py(py, *out) {
+                    Ok(d) => NativeSnapshotFailed::new_err((message, reason, d)),
+                    Err(_) => NativeSnapshotFailed::new_err((message, reason)),
+                })
+            } else {
+                NativeSnapshotFailed::new_err((message, reason))
+            }
         }
         CoreError::SessionEnded { reason } => NativeSessionEnded::new_err(reason),
         CoreError::Artifact(msg) => NativeArtifactsMissing::new_err(msg),
@@ -378,6 +389,9 @@ pub fn parse_turn_config(d: &Bound<'_, PyDict>) -> PyResult<TurnConfig> {
         fuel_slice: get_opt(d, "fuel_slice")?.unwrap_or(wasiverse_core::config::DEFAULT_FUEL_SLICE),
         deadline: deadline_s.map(Duration::from_secs_f64),
         output: parse_output_config(d)?,
+        override_fuel: get_opt(d, "override_fuel")?.unwrap_or(false),
+        override_deadline: get_opt(d, "override_deadline")?.unwrap_or(false),
+        override_output: get_opt(d, "override_output")?.unwrap_or(false),
     })
 }
 
@@ -548,10 +562,12 @@ fn populate_fs_handle_meta_request(d: &Bound<'_, PyDict>, req: FsRequest) -> PyR
             mount_id,
             handle,
             commit,
+            at_exit,
         } => {
             d.set_item("mount_id", mount_id)?;
             d.set_item("handle", handle)?;
             d.set_item("commit", commit)?;
+            d.set_item("at_exit", at_exit)?;
         }
         FsRequest::ReaddirPage {
             mount_id,

@@ -25,6 +25,7 @@ from wasiverse._types import (
     DEFAULT_MEMORY_BYTES,
     DEFAULT_OUTPUT_BYTES,
     ArtifactsMissing,
+    Completed,
     Defaults,
     SessionEnded,
     SnapshotFailed,
@@ -286,6 +287,34 @@ def _forward_core_warning(category: str, message: str) -> None:
     warnings.warn(f"[{category}] {message}", RuntimeWarning, stacklevel=2)
 
 
+def _translate_snapshot_failed(exc: BaseException, msg: str) -> SnapshotFailed:
+    args = exc.args
+    if len(args) >= 2 and isinstance(args[0], str) and isinstance(args[1], str):
+        detail, reason = args[0], args[1]
+        completed: Completed | None = None
+        if len(args) >= 3 and isinstance(args[2], dict):
+            d = args[2]
+            completed = Completed(
+                exit_code=d["exit_code"],
+                stdout=bytes(d["stdout"]),
+                stderr=bytes(d["stderr"]),
+                trapped=d["trapped"],
+                fuel_used=d["fuel_used"],
+            )
+            if completed.trapped is not None and reason not in ("open file", "exit"):
+                reason = "trapped"
+        return SnapshotFailed(detail, reason=reason, completed=completed)
+    reason = "error"
+    detail = msg
+    if msg.startswith("snapshot failed (") and "): " in msg:
+        sep = msg.index("): ")
+        reason = msg[len("snapshot failed (") : sep].replace("_", " ")
+        detail = msg[sep + 3 :]
+    elif "open file" in msg.lower() or "open descriptor" in msg.lower():
+        reason = "open file"
+    return SnapshotFailed(detail, reason=reason, completed=None)
+
+
 def translate_native_error(exc: BaseException) -> BaseException:
     """Translate `_native` exception classes into public `wasiverse` exception types."""
     native = _STATE._native_mod
@@ -297,23 +326,7 @@ def translate_native_error(exc: BaseException) -> BaseException:
     if isinstance(exc, native.NativeSnapshotMismatch):
         return SnapshotMismatch(msg)
     if isinstance(exc, native.NativeSnapshotFailed):
-        reason = "error"
-        detail = msg
-        if msg.startswith("snapshot failed (") and "): " in msg:
-            sep = msg.index("): ")
-            reason = msg[len("snapshot failed (") : sep].replace("_", " ")
-            detail = msg[sep + 3 :]
-        elif "open file" in msg.lower() or "open descriptor" in msg.lower():
-            reason = "open file"
-        if reason == "open file":
-            import re
-
-            m = re.search(r"\b(\d+)\s+guest file\(s\)", detail)
-            if m:
-                n = int(m.group(1))
-                noun = "file" if n == 1 else "files"
-                detail = f"cannot checkpoint session: {n} {noun} open; close them first"
-        return SnapshotFailed(detail, reason=reason, completed=None)
+        return _translate_snapshot_failed(exc, msg)
     if isinstance(exc, native.NativeSessionEnded):
         reason = msg
         for prefix in ("session has ended: ", "the session has ended: "):

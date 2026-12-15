@@ -82,6 +82,7 @@ pub struct VerifiedCompiledBytes {
     bytes: Vec<u8>,
     guest_sha256: String,
     cpu_profile: String,
+    has_start_section: bool,
 }
 
 impl VerifiedCompiledBytes {
@@ -94,6 +95,7 @@ impl VerifiedCompiledBytes {
         guest_sha256: String,
         cpu_profile: String,
         asset_name: &str,
+        has_start_section: bool,
     ) -> Result<Self, CoreError> {
         verify_bytes_sha256(&cwasm_bytes, expected_cwasm_sha256, asset_name).map_err(|e| {
             CoreError::UnverifiedModule(format!(
@@ -104,6 +106,7 @@ impl VerifiedCompiledBytes {
             bytes: cwasm_bytes,
             guest_sha256,
             cpu_profile,
+            has_start_section,
         })
     }
 
@@ -113,11 +116,13 @@ impl VerifiedCompiledBytes {
         bytes: Vec<u8>,
         guest_sha256: String,
         cpu_profile: String,
+        has_start_section: bool,
     ) -> Self {
         Self {
             bytes,
             guest_sha256,
             cpu_profile,
+            has_start_section,
         }
     }
 
@@ -131,6 +136,10 @@ impl VerifiedCompiledBytes {
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    pub fn has_start_section(&self) -> bool {
+        self.has_start_section
     }
 }
 
@@ -186,7 +195,7 @@ pub struct ModuleCache {
     platform: String,
     cpu_profile: String,
     config: CacheConfig,
-    in_memory: Mutex<BTreeMap<String, Module>>,
+    in_memory: Mutex<BTreeMap<String, (Module, bool)>>,
 }
 
 impl ModuleCache {
@@ -277,11 +286,13 @@ impl ModuleCache {
         process().stats.written.fetch_add(1, Ordering::Relaxed);
         if self.config.write_blake3_sidecar {
             let hash = blake3::hash(verified.bytes()).to_hex().to_string();
+            let start_flag = if verified.has_start_section() { 1 } else { 0 };
+            let sidecar_body = format!("{hash} start={start_flag}\n");
             let sidecar = format!("{filename}.blake3");
             let _ = write_atomic_cache_file(
                 &resolved_dir,
                 &sidecar,
-                hash.as_bytes(),
+                sidecar_body.as_bytes(),
                 self.config.allow_system_cache,
             );
         }
@@ -295,8 +306,20 @@ impl ModuleCache {
         engine: &Engine,
         guest_sha256: &str,
     ) -> Result<Option<Module>, CoreError> {
-        if let Some(m) = self.in_memory.lock().unwrap().get(guest_sha256).cloned() {
-            return Ok(Some(m));
+        Ok(self
+            .try_load_cached_with_start_info(engine, guest_sha256)?
+            .map(|(m, _)| m))
+    }
+
+    /// Load a cached module together with its verified `has_start_section` flag (fail-closed `true`
+    /// when a legacy or sidecar-less `.cwasm` lacks explicit `start=0` metadata).
+    pub(crate) fn try_load_cached_with_start_info(
+        &self,
+        engine: &Engine,
+        guest_sha256: &str,
+    ) -> Result<Option<(Module, bool)>, CoreError> {
+        if let Some((m, has_start)) = self.in_memory.lock().unwrap().get(guest_sha256).cloned() {
+            return Ok(Some((m, has_start)));
         }
         let Some(dir) = self.config.dir.as_deref() else {
             return Ok(None);
@@ -320,21 +343,25 @@ impl ModuleCache {
             match open_verified_cache_file(&resolved_dir, &filename, self.config.allow_system_cache)
             {
                 Ok(mut file) => {
-                    if self.config.verify_blake3_on_load
-                        && let Err(reason) =
-                            verify_sidecar_for_file(&resolved_dir, &filename, &mut file)
-                    {
-                        process().emit_warning("cache", reason);
-                        continue;
-                    }
+                    let has_start = if self.config.verify_blake3_on_load {
+                        match verify_sidecar_for_file(&resolved_dir, &filename, &mut file) {
+                            Ok((_present, has_start)) => has_start,
+                            Err(reason) => {
+                                process().emit_warning("cache", reason);
+                                continue;
+                            }
+                        }
+                    } else {
+                        true
+                    };
                     match deserialize_verified_file(engine, file) {
                         Ok(module) => {
                             process().stats.loaded.fetch_add(1, Ordering::Relaxed);
                             self.in_memory
                                 .lock()
                                 .unwrap()
-                                .insert(guest_sha256.to_string(), module.clone());
-                            return Ok(Some(module));
+                                .insert(guest_sha256.to_string(), (module.clone(), has_start));
+                            return Ok(Some((module, has_start)));
                         }
                         Err(e) => {
                             process().emit_warning(
@@ -362,6 +389,17 @@ impl ModuleCache {
         wasm_bytes: &[u8],
         expected_sha256: Option<&str>,
     ) -> Result<(Module, String), CoreError> {
+        let (module, hash, _has_start) =
+            self.load_or_compile_wasm_with_start_info(engine, wasm_bytes, expected_sha256)?;
+        Ok((module, hash))
+    }
+
+    pub(crate) fn load_or_compile_wasm_with_start_info(
+        &self,
+        engine: &Engine,
+        wasm_bytes: &[u8],
+        expected_sha256: Option<&str>,
+    ) -> Result<(Module, String, bool), CoreError> {
         let actual_sha256 = sha256_hex(wasm_bytes);
         if let Some(expected) = expected_sha256
             && actual_sha256 != expected
@@ -371,8 +409,15 @@ impl ModuleCache {
             )));
         }
 
-        if let Some(cached) = self.try_load_cached(engine, &actual_sha256)? {
-            return Ok((cached, actual_sha256));
+        let has_start = crate::imports::wasm_has_start_section(wasm_bytes);
+        if let Some((cached, _cached_start)) =
+            self.try_load_cached_with_start_info(engine, &actual_sha256)?
+        {
+            self.in_memory
+                .lock()
+                .unwrap()
+                .insert(actual_sha256.clone(), (cached.clone(), has_start));
+            return Ok((cached, actual_sha256, has_start));
         }
 
         #[cfg(feature = "cranelift")]
@@ -389,6 +434,7 @@ impl ModuleCache {
                             serialized,
                             actual_sha256.clone(),
                             self.cpu_profile.clone(),
+                            has_start,
                         );
                         if let Err(e) = self.install_verified_cwasm(&verified) {
                             process().emit_warning(
@@ -412,8 +458,8 @@ impl ModuleCache {
             self.in_memory
                 .lock()
                 .unwrap()
-                .insert(actual_sha256.clone(), module.clone());
-            Ok((module, actual_sha256))
+                .insert(actual_sha256.clone(), (module.clone(), has_start));
+            Ok((module, actual_sha256, has_start))
         }
         #[cfg(not(feature = "cranelift"))]
         {
@@ -431,13 +477,25 @@ impl ModuleCache {
         wasm_path: &Path,
         expected_sha256: Option<&str>,
     ) -> Result<(Module, String), CoreError> {
+        let (module, hash, _has_start) =
+            self.load_or_compile_wasm_file_with_start_info(engine, wasm_path, expected_sha256)?;
+        Ok((module, hash))
+    }
+
+    pub(crate) fn load_or_compile_wasm_file_with_start_info(
+        &self,
+        engine: &Engine,
+        wasm_path: &Path,
+        expected_sha256: Option<&str>,
+    ) -> Result<(Module, String, bool), CoreError> {
         if let Some(expected) = expected_sha256
-            && let Some(cached) = self.try_load_cached(engine, expected)?
+            && let Some((cached, has_start)) =
+                self.try_load_cached_with_start_info(engine, expected)?
         {
-            return Ok((cached, expected.to_string()));
+            return Ok((cached, expected.to_string(), has_start));
         }
         let bytes = std::fs::read(wasm_path)?;
-        self.load_or_compile_wasm(engine, &bytes, expected_sha256)
+        self.load_or_compile_wasm_with_start_info(engine, &bytes, expected_sha256)
     }
 
     /// Verify all `.cwasm` entries in the configured cache directory that carry `.blake3` sidecars.
@@ -455,15 +513,15 @@ impl ModuleCache {
         let mut report = CacheVerifyReport::default();
         for entry in std::fs::read_dir(&resolved)? {
             let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let name = entry.file_name().to_string_lossy().to_string();
             if !name.ends_with(".cwasm") {
                 continue;
             }
             report.total_files += 1;
             match open_verified_cache_file(&resolved, &name, self.config.allow_system_cache) {
                 Ok(mut f) => match verify_sidecar_for_file(&resolved, &name, &mut f) {
-                    Ok(true) => report.verified_with_sidecar += 1,
-                    Ok(false) => report.missing_sidecar += 1,
+                    Ok((true, _)) => report.verified_with_sidecar += 1,
+                    Ok((false, _)) => report.missing_sidecar += 1,
                     Err(reason) => report.corrupted.push((name, reason)),
                 },
                 Err(e) => report
@@ -489,15 +547,22 @@ pub struct CacheVerifyReport {
     pub corrupted: Vec<(String, String)>,
 }
 
-fn verify_sidecar_for_file(dir: &Path, filename: &str, file: &mut File) -> Result<bool, String> {
+/// Verify `<filename>.blake3` sidecar against `file`, returning `(had_sidecar, has_start_section)`.
+/// Fails closed to `has_start_section = true` unless the verified sidecar explicitly states `start=0`.
+fn verify_sidecar_for_file(
+    dir: &Path,
+    filename: &str,
+    file: &mut File,
+) -> Result<(bool, bool), String> {
     let sidecar_path = dir.join(format!("{filename}.blake3"));
     if !sidecar_path.exists() {
-        return Ok(false);
+        return Ok((false, true));
     }
-    let expected = std::fs::read_to_string(&sidecar_path)
-        .map_err(|e| format!("failed to read sidecar for '{filename}': {e}"))?
-        .trim()
-        .to_string();
+    let raw = std::fs::read_to_string(&sidecar_path)
+        .map_err(|e| format!("failed to read sidecar for '{filename}': {e}"))?;
+    let mut parts = raw.split_whitespace();
+    let expected = parts.next().unwrap_or("");
+    let has_start_section = !parts.any(|tok| tok == "start=0");
     let mut hasher = blake3::Hasher::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -518,7 +583,7 @@ fn verify_sidecar_for_file(dir: &Path, filename: &str, file: &mut File) -> Resul
     use std::io::{Seek, SeekFrom};
     file.seek(SeekFrom::Start(0))
         .map_err(|e| format!("failed to rewind '{filename}': {e}"))?;
-    Ok(true)
+    Ok((true, has_start_section))
 }
 
 /// Process-private byte-bounded in-memory LRU cache for arbitrary untrusted `.wasm` modules.

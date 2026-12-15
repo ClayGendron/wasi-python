@@ -319,7 +319,22 @@ impl WasiHostAccess for StoreState {
             WasiHostRequest::OutputFlush { stream, bytes } => {
                 HostRequest::OutputFlush { stream, bytes }
             }
-            WasiHostRequest::Sleep { duration_ns } => HostRequest::Sleep { duration_ns },
+            WasiHostRequest::Sleep { duration_ns } => {
+                let clamped_ns = if let Some(at) = self.deadline_instant {
+                    let rem_ns = at
+                        .saturating_duration_since(Instant::now())
+                        .as_nanos()
+                        .min(u64::MAX as u128) as u64;
+                    // Add a 2 ms margin past `deadline_instant` so waking hits
+                    // `check_interrupted()` deterministically across all host timer granularities.
+                    duration_ns.min(rem_ns.saturating_add(2_000_000))
+                } else {
+                    duration_ns
+                };
+                HostRequest::Sleep {
+                    duration_ns: clamped_ns,
+                }
+            }
             WasiHostRequest::ClockTimeGet {
                 clock_id,
                 precision,
@@ -549,10 +564,39 @@ pub(crate) async fn finish_open_handles(store: &mut Store<StoreState>, commit: b
                 mount_id: info.mount_id,
                 handle: info.handle,
                 commit,
+                at_exit: true,
             });
             let fut = store.data().yield_raw(req);
             let _ = fut.await;
             store.data_mut().wasi.remove_fd_after_host_close(info.fd);
+        }
+    }
+}
+
+/// Flush dirty open writable host-mount handles at the end of a clean session turn while keeping
+/// descriptors open across turns. Respects `max_file_calls`, recording a `limit` refusal and
+/// leaving the descriptor dirty for the next turn when the per-turn file-call budget is exhausted.
+pub(crate) async fn flush_dirty_host_handles(store: &mut Store<StoreState>) {
+    let dirty = store.data().wasi.dirty_host_handles();
+    for (fd, mount_id, handle, mount_guest, rel_path) in dirty {
+        if !store.data_mut().wasi.try_charge_file_call("write") {
+            store.data_mut().wasi.record_ending_refused(
+                &mount_guest,
+                &rel_path,
+                wasiverse_wasi_p1::Errno::Io,
+                "exit",
+                "limit",
+            );
+            continue;
+        }
+        let req = HostRequest::Fs(FsRequest::Sync {
+            mount_id,
+            handle,
+            data_only: false,
+        });
+        let fut = store.data().yield_raw(req);
+        if let HostReply::Fs { result: Ok(_), .. } = fut.await {
+            store.data_mut().wasi.mark_fd_clean(fd);
         }
     }
 }
@@ -922,6 +966,7 @@ impl StepMachine {
 
     /// Advance the guest synchronously until it needs the host, exhausts a fuel slice, or finishes.
     pub fn step(&mut self, reply: Option<HostReply>) -> Result<Step, CoreError> {
+        crate::process::process().check_not_forked()?;
         match (self.phase, reply) {
             (StepPhase::Done, _) => {
                 return Err(CoreError::ProtocolViolation(

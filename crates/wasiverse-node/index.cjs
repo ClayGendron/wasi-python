@@ -498,6 +498,25 @@ class PathMountAdapter {
   }
 }
 
+function assertNoBigInt(value, fieldPath) {
+  if (typeof value === "bigint") {
+    const err = new TypeError(`${fieldPath} must not be a BigInt`);
+    err.code = ERROR_CODES.RUNTIME;
+    throw err;
+  }
+  if (value === null || value === undefined || typeof value !== "object") return;
+  if (Buffer.isBuffer(value) || ArrayBuffer.isView(value)) return;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      assertNoBigInt(value[i], `${fieldPath}[${i}]`);
+    }
+    return;
+  }
+  for (const [k, v] of Object.entries(value)) {
+    assertNoBigInt(v, `${fieldPath}.${k}`);
+  }
+}
+
 function prepareRunPayload(options) {
   const opts = options || {};
   const mountTable = new Map();
@@ -570,6 +589,7 @@ function prepareRunPayload(options) {
     artifactsDirs: opts.artifactsDirs || [],
     addonDir: __dirname,
   };
+  assertNoBigInt(nativeOpts, "options");
   return { nativeOpts, mountTable };
 }
 
@@ -736,8 +756,17 @@ async function handleHostRequestAsync(req, opts, mountTable, deadlineAt, signal)
   if (req.kind === "output_flush") {
     const chunk = Buffer.from(req.bytesB64, "base64");
     try {
-      if (req.stream === "stdout" && opts.onStdout) await opts.onStdout(chunk);
-      if (req.stream === "stderr" && opts.onStderr) await opts.onStderr(chunk);
+      const cb = req.stream === "stdout" ? opts.onStdout : req.stream === "stderr" ? opts.onStderr : null;
+      if (cb) {
+        const outcome = await raceWithAbortAndDeadline(
+          Promise.resolve().then(() => cb(chunk)).then(() => ({ interrupted: false })),
+          signal,
+          deadlineAt
+        );
+        if (outcome.interrupted) {
+          return { kind: "output_flushed", seq, brokenPipe: true };
+        }
+      }
       return { kind: "output_flushed", seq, brokenPipe: false };
     } catch {
       return { kind: "output_flushed", seq, brokenPipe: true };
@@ -820,7 +849,7 @@ function resolveDeadlineAt(opts) {
   if (typeof opts.deadlineMs === "number" && Number.isFinite(opts.deadlineMs) && opts.deadlineMs > 0) {
     return performance.now() + opts.deadlineMs + 2;
   }
-  return performance.now() + 30000 + 2;
+  return performance.now() + 60000 + 2;
 }
 
 function driveSyncMachine(machine, opts, mountTable) {
@@ -876,7 +905,7 @@ async function driveAsyncMachine(machine, opts, mountTable) {
 }
 
 function buildTurnPayload(opts) {
-  return {
+  const payload = {
     stdinB64: opts.stdin !== undefined ? toBuffer(opts.stdin).toString("base64") : undefined,
     deadlineMs: opts.deadlineMs,
     fuelLimit: normalizeU64Opt(opts.fuelLimit, "fuelLimit"),
@@ -885,6 +914,8 @@ function buildTurnPayload(opts) {
     outputKeep: opts.outputKeep,
     streamOutput: Boolean(opts.onStdout || opts.onStderr || opts.streamOutput),
   };
+  assertNoBigInt(payload, "turnOptions");
+  return payload;
 }
 
 class Session {
@@ -951,6 +982,7 @@ class Engine {
   constructor(options) {
     const native = loadNative();
     this._options = options || {};
+    assertNoBigInt(this._options, "engineOptions");
     try {
       this._native = new native.NativeEngine(this._options);
       this._sessionEngine = null;

@@ -644,7 +644,13 @@ async fn handle_fd_filestat_set_size<T: WasiHostAccess>(
         size,
     };
     match dispatch_fs(caller, mount_idx, req, vec![rel_path], true).await? {
-        Ok(_) => Ok(Errno::Success.as_i32()),
+        Ok(_) => {
+            if let Some(FdEntry::File { dirty, .. }) = caller.data_mut().wasi_mut().fds.get_mut(&fd)
+            {
+                *dirty = true;
+            }
+            Ok(Errno::Success.as_i32())
+        }
         Err(e) => Ok(e.as_i32()),
     }
 }
@@ -797,6 +803,9 @@ async fn handle_fd_allocate<T: WasiHostAccess>(
         if let Err(e) = dispatch_fs(caller, mount_idx, req, vec![rel_path], true).await? {
             return Ok(e.as_i32());
         }
+        if let Some(FdEntry::File { dirty, .. }) = caller.data_mut().wasi_mut().fds.get_mut(&fd) {
+            *dirty = true;
+        }
     }
     Ok(Errno::Success.as_i32())
 }
@@ -822,6 +831,7 @@ async fn handle_fd_close<T: WasiHostAccess>(
                     mount_id,
                     handle,
                     commit: false,
+                    at_exit: false,
                 };
                 let _ = dispatch_fs(caller, mount_idx, req, vec![], false).await?;
             }
@@ -838,6 +848,7 @@ async fn handle_fd_close<T: WasiHostAccess>(
                 mount_id,
                 handle,
                 commit: true,
+                at_exit: false,
             };
             match dispatch_fs(caller, mount_idx, req, vec![rel_path], false).await? {
                 Ok(_) => Ok(Errno::Success.as_i32()),
@@ -883,6 +894,7 @@ async fn close_displaced_entry<T: WasiHostAccess>(
                 mount_id,
                 handle,
                 commit: true,
+                at_exit: false,
             };
             let _ = dispatch_fs(caller, mount_idx, req, vec![rel_path], false).await?;
         }
@@ -896,6 +908,7 @@ async fn close_displaced_entry<T: WasiHostAccess>(
                 mount_id,
                 handle,
                 commit: false,
+                at_exit: false,
             };
             let _ = dispatch_fs(caller, mount_idx, req, vec![], false).await?;
         }
@@ -949,7 +962,13 @@ async fn handle_sync<T: WasiHostAccess>(
         data_only,
     };
     match dispatch_fs(caller, mount_idx, req, vec![rel_path], false).await? {
-        Ok(_) => Ok(Errno::Success.as_i32()),
+        Ok(_) => {
+            if let Some(FdEntry::File { dirty, .. }) = caller.data_mut().wasi_mut().fds.get_mut(&fd)
+            {
+                *dirty = false;
+            }
+            Ok(Errno::Success.as_i32())
+        }
         Err(e) => Ok(e.as_i32()),
     }
 }
@@ -1231,8 +1250,9 @@ async fn write_stdio<T: WasiHostAccess>(
             stream,
             bytes: payload,
         };
-        if let WasiHostReply::OutputFlushed { broken_pipe: true } = yield_to_host(caller, req).await
-        {
+        let reply = yield_to_host(caller, req).await;
+        caller.data().check_interrupted()?;
+        if let WasiHostReply::OutputFlushed { broken_pipe: true } = reply {
             return Ok(Errno::Pipe.as_i32());
         }
     }
@@ -1280,9 +1300,15 @@ async fn write_file<T: WasiHostAccess>(
         } else {
             None
         };
-        if let Some(FdEntry::File { offset, .. }) = caller.data_mut().wasi_mut().fds.get_mut(&fd) {
+        if let Some(FdEntry::File { offset, dirty, .. }) =
+            caller.data_mut().wasi_mut().fds.get_mut(&fd)
+        {
             *offset = append_end.unwrap_or_else(|| offset.saturating_add(written));
+            *dirty = true;
         }
+    } else if let Some(FdEntry::File { dirty, .. }) = caller.data_mut().wasi_mut().fds.get_mut(&fd)
+    {
+        *dirty = true;
     }
     if let Err(e) = write_u32(caller, mem, nwritten_ptr, written as u32, "nwritten")? {
         return Ok(e.as_i32());

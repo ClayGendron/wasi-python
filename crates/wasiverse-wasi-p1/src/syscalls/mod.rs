@@ -315,12 +315,16 @@ pub(crate) fn dir_context(state: &WasiState, fd: u32) -> Result<DirContext, Errn
             mount_idx,
             rel_path,
             is_dir,
+            removed,
             rights_base,
             rights_inheriting,
             ..
         }) => {
             if !*is_dir {
                 return Err(Errno::NotDir);
+            }
+            if *removed {
+                return Err(Errno::NoEnt);
             }
             let m = &state.mounts[*mount_idx];
             Ok(DirContext {

@@ -16,7 +16,7 @@ pub struct ResolvedPath {
 
 /// Normalize a guest preopen path such as `"/"`, `"/work/"`, or `"work"` into canonical form.
 pub fn normalize_guest_mount_path(raw: &str) -> Result<String, Errno> {
-    if raw.is_empty() || raw.contains('\0') || raw.contains('\\') {
+    if raw.is_empty() || raw.contains('\0') {
         return Err(Errno::Inval);
     }
     let mut parts: Vec<&str> = Vec::new();
@@ -47,7 +47,7 @@ pub fn normalize_guest_mount_path(raw: &str) -> Result<String, Errno> {
 ///
 /// Enforces:
 /// - valid UTF-8 (`EILSEQ`)
-/// - length <= `MAX_PATH_BYTES` (`ENAMETOOLONG`)
+/// - pre-normalization bound <= 64 KiB and post-normalization <= `MAX_PATH_BYTES` (`ENAMETOOLONG`)
 /// - no `\0` or `\` (`EINVAL`); `:` is allowed in guest paths and checked on Windows host directories
 /// - no leading `/` (`EPERM`)
 /// - component length <= `MAX_NAME_BYTES` (`ENAMETOOLONG`)
@@ -60,7 +60,7 @@ pub fn resolve_guest_path(
     raw_bytes: &[u8],
     nested_mounts: &[String],
 ) -> Result<ResolvedPath, Errno> {
-    if raw_bytes.len() > MAX_PATH_BYTES {
+    if raw_bytes.len() > 64 * 1024 {
         return Err(Errno::NameTooLong);
     }
     let raw = std::str::from_utf8(raw_bytes).map_err(|_| Errno::Ilseq)?;

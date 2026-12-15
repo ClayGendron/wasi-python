@@ -860,6 +860,7 @@ class _ToolHost:
         invoke: Callable[[_Work], _Done | _Interrupted] = _inline,
         tool_loop: _ToolLoop | None = None,
         max_bytes: int | None = None,
+        on_cap_change: Callable[[int | None], None] | None = None,
     ) -> None:
         self._tools = tuple(tools)
         for t in self._tools:
@@ -880,7 +881,15 @@ class _ToolHost:
         # (None: no limit; the runner passes the call's own); and the tool list, encoded once.
         self._max_bytes = max_bytes
         self._admitted = 0
+        self._on_cap_change = on_cap_change
         self._tools_json: bytes | None = None
+
+    def current_pre_copy_cap(self) -> int:
+        if self._max_calls is not None and self._frames >= self._max_calls:
+            return 0
+        if self._max_bytes is not None:
+            return min(_TOOL_REQUEST_BYTES, max(0, self._max_bytes - self._admitted))
+        return _TOOL_REQUEST_BYTES
 
     def close(self) -> None:
         """End the call's tool loop without waiting. Never raises."""
@@ -924,7 +933,11 @@ class _ToolHost:
         else:
             self._admitted += length
             self._pending = (seq, length)
+            if self._on_cap_change is not None:
+                self._on_cap_change(self.current_pre_copy_cap())
             return None
+        if self._on_cap_change is not None:
+            self._on_cap_change(self.current_pre_copy_cap())
         answer = _error(None, kind, message)
         self._note(ToolOutcome(seq, None, None, kind, message, length, len(answer)))
         return answer
@@ -1241,6 +1254,7 @@ class _ToolHost:
         args: _Json,
         *,
         timeout: float | None,
+        at_deadline: bool = False,
     ) -> _Done | _Interrupted | None:
         assert self._gate is not None
         call = ToolCall(seq, t, copy.deepcopy(args), self._size)
@@ -1272,7 +1286,8 @@ class _ToolHost:
                 return await asyncio.wait_for(_eval(), timeout=timeout)
             return await _eval()
         except TimeoutError:
-            return _Interrupted("timeout", False, f"{t.name} timed out")
+            suffix = " at the run's deadline" if at_deadline else ""
+            return _Interrupted("timeout", False, f"{t.name} timed out{suffix}")
 
     async def _invoke_async_fn(
         self,
@@ -1281,6 +1296,7 @@ class _ToolHost:
         args: _Json,
         *,
         timeout: float | None,
+        at_deadline: bool = False,
     ) -> _Done | _Interrupted:
         internal = f"{t.name} failed (internal error)"
 
@@ -1317,7 +1333,8 @@ class _ToolHost:
                 return await asyncio.wait_for(_eval(), timeout=timeout)
             return await _eval()
         except TimeoutError:
-            return _Interrupted("timeout", False, f"{t.name} timed out")
+            suffix = " at the run's deadline" if at_deadline else ""
+            return _Interrupted("timeout", False, f"{t.name} timed out{suffix}")
 
     async def _run_async_tool(
         self,
@@ -1329,20 +1346,31 @@ class _ToolHost:
         deadline_at: float | None,
     ) -> _Done | _Interrupted:
         timeout = t.timeout_s
+        at_deadline = False
         if deadline_at is not None:
             rem = max(0.0, deadline_at - time.monotonic())
-            timeout = rem if timeout is None else min(timeout, rem)
+            if timeout is None or rem <= timeout:
+                timeout = rem
+                at_deadline = True
         if self._gate is not None:
-            gate_result = await self._run_async_gate(seq, frame_id, t, args, timeout=timeout)
+            gate_result = await self._run_async_gate(
+                seq, frame_id, t, args, timeout=timeout, at_deadline=at_deadline
+            )
             if gate_result is not None:
                 return gate_result
         if not _is_async_fn(t.fn):
             work = _Work(self, seq, frame_id, t, args, skip_gate=True)
             return await asyncio.get_running_loop().run_in_executor(None, self._invoke, work)
+        timeout = t.timeout_s
+        at_deadline = False
         if deadline_at is not None:
             rem = max(0.0, deadline_at - time.monotonic())
-            timeout = rem if t.timeout_s is None else min(t.timeout_s, rem)
-        return await self._invoke_async_fn(frame_id, t, args, timeout=timeout)
+            if timeout is None or rem <= timeout:
+                timeout = rem
+                at_deadline = True
+        return await self._invoke_async_fn(
+            frame_id, t, args, timeout=timeout, at_deadline=at_deadline
+        )
 
 
 def _is_async_fn(fn: Any) -> bool:

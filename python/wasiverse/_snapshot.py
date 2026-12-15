@@ -123,7 +123,7 @@ def _make_snapshot_impl(p: Mapping[str, Any]) -> Snapshot:
     checked_grants = _runner._check_grants(p["grants"])
     checked_mounts = _runner._check_mounts(p["mounts"], checked_grants, checked_root)
     checked_import_path = _runner._check_import_path(
-        p["import_path"], checked_grants, checked_mounts
+        p["import_path"], checked_grants, checked_mounts, root=checked_root
     )
     checked_env = _runner._check_env(p["env"])
     host = _runner._check_sync_host(p["host"])
@@ -147,14 +147,11 @@ def _make_snapshot_impl(p: Mapping[str, Any]) -> Snapshot:
             fixed_home=fixed_home,
         )
     )
-    prelude = checked_code
-    if checked_import_path:
-        plain = [str.__str__(e) for e in checked_import_path]
-        prelude = f"__import__('sys').path.extend({plain!r})\n{checked_code}"
     return _prepare_snapshot_native(
         engine=engine,
         pre=pre,
-        prelude=prelude,
+        prelude=checked_code,
+        checked_import_path=checked_import_path,
         bin_sha=bin_sha,
         zip_sha=zip_sha,
         guest_home=guest_home,
@@ -173,6 +170,7 @@ def _make_snapshot_impl(p: Mapping[str, Any]) -> Snapshot:
 
 def _build_snapshot_session_cfg(
     *,
+    checked_import_path: tuple[str, ...],
     guest_home: str,
     checked_env: dict[str, str],
     inline_mounts: list[dict[str, Any]],
@@ -190,7 +188,7 @@ def _build_snapshot_session_cfg(
         normalize_filestat=True,
     )
     return {
-        "args": [_runner.ARGV0],
+        "args": [_runner.ARGV0, *(str.__str__(e) for e in checked_import_path)],
         "env": {**_runner.BASE_ENV, "HOME": guest_home, **checked_env},
         "mounts": inline_mounts,
         "memory_bytes": cl.memory_bytes,
@@ -212,6 +210,7 @@ def _prepare_snapshot_native(
     engine: Any,
     pre: Any,
     prelude: str,
+    checked_import_path: tuple[str, ...],
     bin_sha: str,
     zip_sha: str,
     guest_home: str,
@@ -227,6 +226,7 @@ def _prepare_snapshot_native(
     manifest_dir: str,
 ) -> Snapshot:
     session_cfg = _build_snapshot_session_cfg(
+        checked_import_path=checked_import_path,
         guest_home=guest_home,
         checked_env=checked_env,
         inline_mounts=inline_mounts,
@@ -251,7 +251,12 @@ def _prepare_snapshot_native(
             return {"seq": seq, "kind": "tool_call", "response": resp}
         return {"seq": seq, "kind": "slept"}
 
-    judge_ctx: dict[str, Any] = {"artifacts_dirs": [manifest_dir]}
+    judge_ctx: dict[str, Any] = {
+        "artifacts_dirs": [manifest_dir],
+        "extra_protected_dirs": _runner._import_path_protected_dirs(
+            checked_import_path, checked_grants
+        ),
+    }
     try:
         native_snap = engine.prepare_snapshot(
             pre,

@@ -26,6 +26,7 @@ def test_unmodified_legacy_checks_pass_on_wasiverse() -> None:
             sys.executable,
             str(REPO_ROOT / "tests_wasiverse" / "run_legacy_parity.py"),
             "--fast",
+            "--fail-on-skip",
             "-q",
             "--tb=short",
         ],

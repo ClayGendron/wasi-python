@@ -554,13 +554,104 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
   assert.equal(writeCalled, false, "O_CREAT must never overwrite when stat() fails with EACCES");
 });
 
+testCase("bigint_options_hung_onStdout_staging_cap_and_60s_default_deadline", async () => {
+  const fuelWasm = loadWasm("fuel_loop");
+  const sleepWasm = loadWasm("sleep_10s");
+
+  // 1. All non-u64 BigInt option paths must throw a catchable TypeError (never abort exit 134).
+  const badCalls = [
+    () => runWasm(fuelWasm, { deadlineMs: 10n }),
+    () => runWasm(fuelWasm, { args: [1n] }),
+    () => runWasm(fuelWasm, { env: { A: 1n } }),
+    () => runWasm(fuelWasm, { grants: [{ hostPath: 1n, guestPath: "/g" }] }),
+    () => runWasm(fuelWasm, { grants: [{ hostPath: tmpWasmDir, guestPath: 1n }] }),
+    () => runWasm(fuelWasm, { outputKeep: 1n }),
+    () => runWasm(fuelWasm, { entrypoint: 1n }),
+    () => runWasm(fuelWasm, { artifactsDirs: [1n] }),
+    () => new Engine({ maxConcurrent: 1n }),
+  ];
+  for (const fn of badCalls) {
+    assert.throws(fn, (err) => err instanceof TypeError && err.code === ERROR_CODES.RUNTIME);
+  }
+
+  // 2. Hung async onStdout callback must terminate cleanly on AbortSignal (never hang).
+  const acOut = new AbortController();
+  const hungOutPromise = runWasmAsync(fuelWasm, {
+    signal: acOut.signal,
+    onStdout: () => new Promise(() => {}),
+  });
+  setTimeout(() => acOut.abort(), 30);
+  const hungOutRes = await hungOutPromise;
+  assert.equal(hungOutRes.exitCode, null);
+  assert.equal(hungOutRes.trapped, "cancelled");
+
+  // 3. Run-wide JS Mount staging cap: opening multiple handles under a small memoryBytes cap
+  //    shares one StagingBudget and refuses aggregate growth past the cap with WASI EFBIG (22).
+  const stageWasm = loadWasm("stage_overflow");
+  const smallFiles = new Map();
+  const cappedMount = new Mount({
+    writable: true,
+    stat: async (p) => {
+      if (p === "/") return { fileType: "directory", size: 0 };
+      const buf = smallFiles.get(p);
+      if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      return { fileType: "file", size: buf.length };
+    },
+    list: async () => [],
+    read: async (p) => smallFiles.get(p) || Buffer.alloc(0),
+    write: async (p, data) => {
+      smallFiles.set(p, Buffer.from(data));
+    },
+  });
+  const capRes = await runWasmAsync(stageWasm, {
+    memoryBytes: 64 * 1024,
+    mounts: { "/": cappedMount },
+  });
+  assert.equal(capRes.exitCode, 0);
+  assert.equal(capRes.stdout.length, 8);
+  assert.equal(capRes.stdout.readUInt32LE(0), 0, "first 40 KiB handle must fit in 64 KiB budget");
+  assert.equal(
+    capRes.stdout.readUInt32LE(4),
+    22,
+    "second 40 KiB handle must fail with WASI EFBIG (22) when aggregate exceeds 64 KiB budget"
+  );
+
+  // 4. Omitted deadlineMs must align with core's 60s default (NOT 30s): stepping sleep_10s with
+  //    omitted deadlineMs yields full 10s (10_000_000_000 ns), whereas deadlineMs: 100 clamps it.
+  const eng = new Engine({});
+  try {
+    const { machine: mDefault } = eng.startWasm(sleepWasm, {});
+    const s1 = mDefault.stepSync(null);
+    assert.equal(s1.kind, "needs_host");
+    assert.equal(s1.request.kind, "sleep");
+    assert.equal(s1.request.durationNs, 10_000_000_000);
+    mDefault.close();
+
+    const { machine: mBounded } = eng.startWasm(sleepWasm, { deadlineMs: 100 });
+    const s2 = mBounded.stepSync(null);
+    assert.equal(s2.kind, "needs_host");
+    assert.equal(s2.request.kind, "sleep");
+    assert.ok(
+      s2.request.durationNs <= 110_000_000,
+      `expected core sleep clamp <= 110ms, got ${s2.request.durationNs}`
+    );
+    mBounded.close();
+  } finally {
+    eng.close();
+  }
+});
+
 testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async () => {
   if (process.versions.bun) {
-    // Bun's worker_threads cleanup lifecycle differs from Node-API uv_loop teardown; verify on Node.
+    console.log("NOTE: worker_threads N-API teardown test verified on Node 22 (skipped on Bun)");
     return;
   }
   const { Worker } = await import("node:worker_threads");
   const spinPath = path.join(tmpWasmDir, "spin_infinite.wasm");
+  const sleepWasm = loadWasm("sleep_10s");
+
+  // Hold an active run on the main thread concurrently while workers terminate mid-run.
+  const mainRun = runWasmAsync(sleepWasm, { deadlineMs: 220 });
 
   // 1. Worker running runWasmAsync terminated mid-flight via worker.terminate().
   const w1 = new Worker(
@@ -592,6 +683,11 @@ testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async 
   );
   const code = await new Promise((resolve) => w2.once("exit", resolve));
   assert.equal(code, 0);
+
+  // Concurrent main-thread run must finish cleanly despite worker teardowns.
+  const mainRes = await mainRun;
+  assert.equal(mainRes.exitCode, null);
+  assert.equal(mainRes.trapped, "deadline");
 
   // Parent process must remain completely healthy and able to execute further runs.
   const fuelWasm = loadWasm("fuel_loop");

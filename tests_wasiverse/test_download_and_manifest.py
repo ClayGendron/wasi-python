@@ -141,7 +141,15 @@ def test_generate_wasiverse_manifest_pins_all_guests_and_six_cwasm_platforms(
     assert "snapshot" in py_roles and "plain" in py_roles and "stdlib" in py_roles
     assert "manifest" in py_roles and "checksums" in py_roles and "notices" in py_roles
     snap_cwasm = [f for f in py_files if f["role"] == "cwasm" and f.get("guest_role") == "snapshot"]
+    plain_cwasm = [f for f in py_files if f["role"] == "cwasm" and f.get("guest_role") == "plain"]
+    assert len(snap_cwasm) == 6
+    assert len(plain_cwasm) == 6
     assert {f["platform"] for f in snap_cwasm} == set(gen.REQUIRED_CWASM_PLATFORMS)
+    assert {f["platform"] for f in plain_cwasm} == set(gen.REQUIRED_CWASM_PLATFORMS)
+    for prog in parsed["programs"]:
+        for f in prog["files"]:
+            if f["role"] == "cwasm":
+                assert f["platform"] in gen.REQUIRED_CWASM_PLATFORMS, (prog["name"], f)
 
     # Missing even one platform fails loudly both for full releases and sec-guest subsets.
     (cwasm_dir / "awk-windows-aarch64-portable.cwasm.zst").unlink()
@@ -420,6 +428,10 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
     assert "build_layered.sh --verify-parity" in wf
     assert "set_key.py verify" in wf
     assert "cargo package" in wf
+    assert 'cargo package -p "$crate"' not in wf
+    assert 'cargo publish -p "$crate" --locked --allow-dirty --no-verify' in wf
+    assert 'if gh release view "$TAG"' in wf
+    assert 'npm view "${pkg_name}@${pkg_ver}"' in wf
     assert 'tests/upstream/fetch.py --shard "$SHARD"' in wf
     assert '--upstream-shard "$SHARD"' in wf
     assert "--list-upstream-shards" in wf
@@ -429,6 +441,21 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
     assert '[ "$local_sha" != "$staged_sha" ]' in wf
     assert '[ "$remote_sha" = "$staged_sha" ]' in wf
     assert "needs: [plan-lane, stage1-manifest-and-attest, stage2-attest-and-verify]" in wf
+
+    # Every non-comment line in guests/SHA256SUMS must pin a strictly 64-hex SHA-256 digest.
+    sums_lines = (REPO_ROOT / "guests" / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    pin_count = 0
+    for lineno, raw in enumerate(sums_lines, start=1):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = stripped.split()
+        assert len(parts) >= 3, f"guests/SHA256SUMS:{lineno}: expected '<sha256> <name> <url>'"
+        assert re.fullmatch(r"[0-9a-f]{64}", parts[0]), (
+            f"guests/SHA256SUMS:{lineno}: malformed SHA-256 ({len(parts[0])} chars): {parts[0]!r}"
+        )
+        pin_count += 1
+    assert pin_count >= 40
 
     layered_sh = (REPO_ROOT / "guests" / "python" / "build_layered.sh").read_text(encoding="utf-8")
     assert "artifacts/LICENSES" in layered_sh
@@ -505,7 +532,7 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
 
 
 def test_upstream_shard_list_and_fail_closed_junit_gate(tmp_path: Path) -> None:
-    """Upstream release runner exposes all 95 shards and fails closed on blocked skips."""
+    """Stage-2 release runner exposes all 100 shards and fails closed on blocked skips."""
     script = REPO_ROOT / "tests_wasiverse" / "run_legacy_parity.py"
     spec = importlib.util.spec_from_file_location("run_legacy_parity", script)
     assert spec is not None and spec.loader is not None
@@ -513,7 +540,14 @@ def test_upstream_shard_list_and_fail_closed_junit_gate(tmp_path: Path) -> None:
     spec.loader.exec_module(parity)
 
     shards = parity.list_upstream_shards()
-    assert len(shards) == 95
+    assert len(shards) == 100
+    assert "upstream-meta" in shards
+    assert {
+        "legacy-v14-core",
+        "legacy-v14-teardown",
+        "legacy-v14-embedding",
+        "legacy-v12-hostile",
+    } <= set(shards)
     assert "upstream-release-001" in shards
     assert "own-guest-a" in shards and "own-guest-d" in shards
 

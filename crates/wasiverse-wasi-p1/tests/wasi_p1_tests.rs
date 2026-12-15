@@ -12,16 +12,16 @@ use wasiverse_wasi_p1::{
     ALL_WASI_P1_FUNCTIONS, AccessMode, ClockMode, DeterminismConfig, DirEntry, DirPage, Errno,
     FdFlags, FileStat, FileType, FsError, FsHandle, FsReply, FsRequest, HandleFs, MAX_IOVECS,
     MemFs, MountBackend, MountSpec, OpenFlags, OpenedHandle, OutputKeep, OutputStream,
-    PREAD_CHUNK_BYTES, PathFsAdapter, RandomMode, SimplePathFs, StagedByteBudget, TimeSpec,
-    WasiConfig, WasiExit, WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState, WriteTarget,
-    ZipFs, register_wasi_p1,
+    PREAD_CHUNK_BYTES, PathFsAdapter, RandomMode, SimplePathFs, StagedByteBudget, WasiConfig,
+    WasiExit, WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState, WriteTarget, ZipFs,
+    register_wasi_p1,
 };
 use wasmtime::{Config, Engine, Linker, Module, Store};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
 #[cfg(feature = "os-fs")]
-use wasiverse_wasi_p1::HostDirFs;
+use wasiverse_wasi_p1::{HostDirFs, TimeSpec};
 
 struct PendingSlot {
     request: Option<WasiHostRequest>,
@@ -988,6 +988,7 @@ fn host_mount_yields_fs_requests_across_fiber_suspend_resume() {
                     mount_id,
                     handle,
                     commit,
+                    ..
                 } => {
                     assert_eq!(mount_id, 7);
                     backend.close(handle, commit).map(|()| FsReply::Unit)
@@ -2456,16 +2457,20 @@ fn stdio_fds_report_unknown_filetype_not_tty() {
 
 #[test]
 fn mem_fs_grow_then_truncate_reclaims_capacity_within_staged_budget() {
-    let budget = StagedByteBudget::new(16 * 1024);
+    let budget = StagedByteBudget::new(64 * 1024);
     let mem_fs = MemFs::with_budget(true, budget.clone());
     let create_rw = OpenFlags {
         create: true,
         ..OpenFlags::default()
     };
 
-    // Grow a file near the cap, then truncate to 0 repeatedly; capacity must be reclaimed each time
-    // and live staged bytes must never exceed the configured cap.
-    for i in 0..8 {
+    // Grow 24 files via incremental writes (so Vec::capacity() doubles past logical len), then
+    // truncate each to 1 KiB. Under len-only accounting without shrink_to_fit, 24 files retaining
+    // 32 KiB+ backing vectors would exceed 768 KiB of live heap; with capacity accounting and
+    // reclaim on truncate, live staged bytes stay strictly within the 64 KiB cap.
+    let chunk = vec![b'x'; 5 * 1024 + 13];
+    let mut handles = Vec::new();
+    for i in 0..24 {
         let name = format!("f{i}.bin");
         let h = mem_fs
             .open(
@@ -2478,10 +2483,17 @@ fn mem_fs_grow_then_truncate_reclaims_capacity_within_staged_budget() {
             )
             .unwrap()
             .handle;
-        mem_fs.set_size(h, 12 * 1024).unwrap();
+        mem_fs.write(h, WriteTarget::At(0), &chunk).unwrap();
+        mem_fs
+            .write(h, WriteTarget::At(chunk.len() as u64), &chunk)
+            .unwrap();
+        mem_fs
+            .write(h, WriteTarget::At((chunk.len() * 2) as u64), &chunk)
+            .unwrap();
         assert!(budget.used() <= budget.limit());
-        assert!(budget.used() >= 12 * 1024);
-        // Attempting to exceed the cap in a second file must fail with EFBIG.
+        assert!(budget.used() >= chunk.len() * 3);
+
+        // Attempting to exceed the 64 KiB cap in another file must fail with EFBIG.
         let h2 = mem_fs
             .open(
                 "overflow.bin",
@@ -2494,17 +2506,26 @@ fn mem_fs_grow_then_truncate_reclaims_capacity_within_staged_budget() {
             .unwrap()
             .handle;
         assert_eq!(
-            mem_fs.set_size(h2, 8 * 1024).unwrap_err().errno,
+            mem_fs.set_size(h2, 60 * 1024).unwrap_err().errno,
             Errno::Fbig
         );
         mem_fs.close(h2, true).unwrap();
         mem_fs.unlink("overflow.bin").unwrap();
 
-        // Truncating back to 0 shrinks the underlying buffer and returns capacity to the budget.
+        // Truncating to 1 KiB must shrink backing capacity so 24 files coexist under 64 KiB.
+        mem_fs.set_size(h, 1024).unwrap();
+        handles.push(h);
+    }
+    assert!(
+        budget.used() <= 32 * 1024,
+        "24 truncated 1 KiB files must hold <= 32 KiB live capacity, got {}",
+        budget.used()
+    );
+    for h in handles {
         mem_fs.set_size(h, 0).unwrap();
-        assert_eq!(budget.used(), 0);
         mem_fs.close(h, true).unwrap();
     }
+    assert_eq!(budget.used(), 0);
 }
 
 #[test]
@@ -2720,8 +2741,9 @@ fn builtin_mounts_do_not_consume_max_file_calls_budget() {
     };
 
     // Preopens sort alphabetically: fd 3 = /lib (builtin), fd 4 = /work (counted).
-    // Stat /lib/mod.py 5 times (uncharged), then stat /work/a.txt 2 times (allowed),
-    // then a 3rd stat on /work/a.txt must trap with OutOfFileCalls.
+    // Pre-fill offsets 0 and 4 with 0xdeadbeef so zero-initialized memory cannot mask an early
+    // OutOfFileCalls trap on /lib, and write sentinel 0xcafebabe at offset 16 only after the
+    // 2nd /work stat succeeds.
     let wat = r#"
     (module
       (import "wasi_snapshot_preview1" "path_filestat_get" (func $stat (param i32 i32 i32 i32 i32) (result i32)))
@@ -2730,6 +2752,8 @@ fn builtin_mounts_do_not_consume_max_file_calls_budget() {
       (data (i32.const 120) "a.txt")
       (func (export "_start")
         (local $i i32)
+        (i32.store (i32.const 0) (i32.const -1))
+        (i32.store (i32.const 4) (i32.const -1))
         (loop $l
           (drop (call $stat (i32.const 3) (i32.const 0) (i32.const 100) (i32.const 6) (i32.const 256)))
           (local.set $i (i32.add (local.get $i) (i32.const 1)))
@@ -2737,6 +2761,7 @@ fn builtin_mounts_do_not_consume_max_file_calls_budget() {
         )
         (i32.store (i32.const 0) (call $stat (i32.const 4) (i32.const 0) (i32.const 120) (i32.const 5) (i32.const 256)))
         (i32.store (i32.const 4) (call $stat (i32.const 4) (i32.const 0) (i32.const 120) (i32.const 5) (i32.const 256)))
+        (i32.store (i32.const 16) (i32.const 0xcafebabe))
         (i32.store (i32.const 8) (call $stat (i32.const 4) (i32.const 0) (i32.const 120) (i32.const 5) (i32.const 256)))
       )
     )
@@ -2749,6 +2774,11 @@ fn builtin_mounts_do_not_consume_max_file_calls_budget() {
     ));
     assert_eq!(read_u32_le(&mem, 0), 0);
     assert_eq!(read_u32_le(&mem, 4), 0);
+    assert_eq!(
+        read_u32_le(&mem, 16),
+        0xcafebabe,
+        "must complete 5 built-in /lib stats plus 2 /work stats before hitting max_file_calls"
+    );
     let total_calls: u64 = state.file_record().calls.values().sum();
     assert_eq!(total_calls, 2);
 }
@@ -2906,5 +2936,122 @@ fn host_dir_fs_supports_dir_set_times_link_follow_and_colon_on_unix() {
             std::fs::read(tmp.path().join("2026-12-14T10:00.log")).unwrap(),
             b"ok"
         );
+    }
+}
+
+#[test]
+fn fd_read_and_fd_readdir_rights_enforced_on_memfs_and_host_dir_fs() {
+    // 1. On MemFs: open file with FD_WRITE only (no FD_READ) -> fd_read and fd_pread MUST return EBADF.
+    //    Also strip FD_READDIR from a directory fd via fd_fdstat_set_rights -> fd_readdir MUST return ENOTCAPABLE.
+    let wat = r#"
+    (module
+      (import "wasi_snapshot_preview1" "path_open"
+        (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read"
+        (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_pread"
+        (func $fd_pread (param i32 i32 i32 i64 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_fdstat_set_rights"
+        (func $set_rights (param i32 i64 i64) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_readdir"
+        (func $fd_readdir (param i32 i32 i32 i64 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 100) "secret.txt")
+      (data (i32.const 120) "sub")
+      (func (export "_start")
+        ;; Open secret.txt with FD_WRITE (64) only -> fd stored at 200.
+        (i32.store (i32.const 0)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 100) (i32.const 10)
+            (i32.const 0) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 200)))
+        ;; iovec at 300 -> buf at 400, len 16
+        (i32.store (i32.const 300) (i32.const 400))
+        (i32.store (i32.const 304) (i32.const 16))
+        (i32.store (i32.const 4)
+          (call $fd_read (i32.load (i32.const 200)) (i32.const 300) (i32.const 1) (i32.const 204)))
+        (i32.store (i32.const 8)
+          (call $fd_pread (i32.load (i32.const 200)) (i32.const 300) (i32.const 1) (i64.const 0) (i32.const 208)))
+        ;; Open directory `sub` with default dir rights (including FD_READDIR = 16384) -> fd at 212.
+        (i32.store (i32.const 12)
+          (call $path_open (i32.const 3) (i32.const 0) (i32.const 120) (i32.const 3)
+            (i32.const 2) (i64.const 16384) (i64.const 0) (i32.const 0) (i32.const 212)))
+        ;; First readdir succeeds (errno 0 at offset 16).
+        (i32.store (i32.const 16)
+          (call $fd_readdir (i32.load (i32.const 212)) (i32.const 512) (i32.const 256) (i64.const 0) (i32.const 216)))
+        ;; Strip all rights (0) on directory fd, then readdir MUST return ENOTCAPABLE (76).
+        (i32.store (i32.const 20)
+          (call $set_rights (i32.load (i32.const 212)) (i64.const 0) (i64.const 0)))
+        (i32.store (i32.const 24)
+          (call $fd_readdir (i32.load (i32.const 212)) (i32.const 512) (i32.const 256) (i64.const 0) (i32.const 220)))
+        ;; Also strip FD_READDIR on the preopen directory fd 3 itself and verify ENOTCAPABLE.
+        (i32.store (i32.const 28)
+          (call $set_rights (i32.const 3) (i64.const 0) (i64.const 0)))
+        (i32.store (i32.const 32)
+          (call $fd_readdir (i32.const 3) (i32.const 512) (i32.const 256) (i64.const 0) (i32.const 224)))
+      )
+    )
+    "#;
+
+    let mem_fs = MemFs::new(true, 64 * 1024);
+    mem_fs.add_file_bytes("secret.txt", b"top-secret".to_vec());
+    mem_fs.add_dir("sub");
+    mem_fs.add_file_bytes("sub/inside.txt", b"ok".to_vec());
+    let cfg = WasiConfig {
+        mounts: vec![MountSpec::new(
+            "/work",
+            true,
+            MountBackend::Inline(mem_fs.into_arc()),
+        )],
+        ..WasiConfig::default()
+    };
+    let (res, _state, mem) = run_wat(wat, cfg);
+    assert!(res.is_ok(), "MemFs rights test failed: {res:?}");
+    assert_eq!(read_u32_le(&mem, 0), 0, "write-only path_open must succeed");
+    assert_eq!(
+        read_u32_le(&mem, 4),
+        Errno::Badf.as_u16() as u32,
+        "fd_read without FD_READ right on MemFs must return EBADF"
+    );
+    assert_eq!(
+        read_u32_le(&mem, 8),
+        Errno::Badf.as_u16() as u32,
+        "fd_pread without FD_READ right on MemFs must return EBADF"
+    );
+    assert_eq!(read_u32_le(&mem, 12), 0);
+    assert_eq!(read_u32_le(&mem, 16), 0);
+    assert_eq!(read_u32_le(&mem, 20), 0);
+    assert_eq!(
+        read_u32_le(&mem, 24),
+        Errno::NotCapable.as_u16() as u32,
+        "fd_readdir on dir without FD_READDIR right must return ENOTCAPABLE"
+    );
+    assert_eq!(read_u32_le(&mem, 28), 0);
+    assert_eq!(
+        read_u32_le(&mem, 32),
+        Errno::NotCapable.as_u16() as u32,
+        "fd_readdir on preopen without FD_READDIR right must return ENOTCAPABLE"
+    );
+
+    #[cfg(feature = "os-fs")]
+    {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("secret.txt"), b"top-secret").unwrap();
+        std::fs::create_dir(tmp.path().join("sub")).unwrap();
+        std::fs::write(tmp.path().join("sub").join("inside.txt"), b"ok").unwrap();
+        let host = HostDirFs::open_ambient(tmp.path(), true).unwrap();
+        let cfg_host = WasiConfig {
+            mounts: vec![MountSpec::new(
+                "/work",
+                true,
+                MountBackend::Inline(Arc::new(host)),
+            )],
+            ..WasiConfig::default()
+        };
+        let (res_h, _state_h, mem_h) = run_wat(wat, cfg_host);
+        assert!(res_h.is_ok(), "HostDirFs rights test failed: {res_h:?}");
+        assert_eq!(read_u32_le(&mem_h, 0), 0);
+        assert_eq!(read_u32_le(&mem_h, 4), Errno::Badf.as_u16() as u32);
+        assert_eq!(read_u32_le(&mem_h, 8), Errno::Badf.as_u16() as u32);
+        assert_eq!(read_u32_le(&mem_h, 24), Errno::NotCapable.as_u16() as u32);
+        assert_eq!(read_u32_le(&mem_h, 32), Errno::NotCapable.as_u16() as u32);
     }
 }

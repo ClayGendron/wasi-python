@@ -78,7 +78,11 @@ pub enum CoreError {
     #[error("snapshot mismatch: {0}")]
     SnapshotMismatch(String),
     #[error("snapshot failed ({reason}): {message}")]
-    SnapshotFailed { reason: String, message: String },
+    SnapshotFailed {
+        reason: String,
+        message: String,
+        output: Option<Box<crate::step::RunOutput>>,
+    },
     #[error("unverified compiled module rejected: {0}")]
     UnverifiedModule(String),
     #[error("manifest error: {0}")]

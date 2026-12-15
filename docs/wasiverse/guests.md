@@ -6,7 +6,7 @@ Every guest in the Wasiverse catalog compiles to `wasm32-wasip1` from pinned ups
 
 | Program | Aliases | Upstream version | Licence | Execution model | Host Door |
 |---|---|---|---|---|---|
-| `python` | `python3` | CPython 3.15.2 + scientific stack | PSF-2.0 + permissive, LGPL-3.0, MPL-1.1/2.0, BSD-4-Clause (`python-notices.zip`) | Reactor (snapshot + plain) | Yes |
+| `python` | `python3` | CPython 3.15.2 + scientific stack | PSF-2.0 AND permissive-notices (`python-NOTICES.txt` / `python-notices.zip`) | Reactor (snapshot + plain) | Yes |
 | `awk` | — | onetrueawk 20261106 | Lucent AND MIT | Command | No |
 | `sed` | — | FreeBSD 14.2.0 `sed` | BSD-3-Clause | Command | No |
 | `sqlite3` | — | SQLite 3.54.1 | Public-Domain | Command | No |
@@ -30,4 +30,4 @@ Every guest in the Wasiverse catalog compiles to `wasm32-wasip1` from pinned ups
 
 ## Precompiled native modules
 
-Every catalog program ships portable precompiled `.cwasm` modules for six desktop platforms (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`, `windows-x86_64`, `windows-aarch64`) so verified downloads execute with zero local JIT compilation.
+Release builds precompile and pin portable `.cwasm` modules for every catalog program across six desktop platforms (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`, `windows-x86_64`, `windows-aarch64`) inside the published catalog manifest so verified release downloads execute with zero local JIT compilation.

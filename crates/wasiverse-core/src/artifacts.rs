@@ -155,12 +155,20 @@ impl ArtifactStore {
                 program.name
             ))
         })?;
+        let guest_path = self.local_path_for(program, guest_entry);
+        let has_start_section = match std::fs::read(&guest_path) {
+            Ok(bytes) if wasiverse_manifest::sha256_hex(&bytes) == guest_entry.sha256 => {
+                crate::imports::wasm_has_start_section(&bytes)
+            }
+            _ => true,
+        };
         let verified = VerifiedCompiledBytes::from_pinned_download(
             cwasm_bytes,
             &cwasm_entry.sha256,
             guest_entry.sha256.clone(),
             cpu_profile.to_string(),
             &cwasm_entry.asset_name,
+            has_start_section,
         )?;
         cache.install_verified_cwasm(&verified)
     }

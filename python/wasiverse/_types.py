@@ -11,6 +11,7 @@ import collections
 import enum
 import inspect
 import math
+import operator
 import os
 import types
 from collections.abc import AsyncIterator, Mapping
@@ -399,12 +400,16 @@ def _check_positive_int(
         if allow_none:
             return None
         raise TypeError(f"{name} must be an int, not None")
-    if isinstance(value, bool) or not isinstance(value, int):
+    if isinstance(value, bool):
         raise TypeError(f"{name} must be an int, not {type(value).__name__}")
-    if (value < 0) if allow_zero else (value <= 0):
+    try:
+        iv = operator.index(value)
+    except TypeError:
+        raise TypeError(f"{name} must be an int, not {type(value).__name__}") from None
+    if (iv < 0) if allow_zero else (iv <= 0):
         bound = ">= 0" if allow_zero else "> 0"
-        raise ValueError(f"{name} must be {bound}; got {value}")
-    return int(value)
+        raise ValueError(f"{name} must be {bound}; got {iv}")
+    return int(iv)
 
 
 def _check_positive_float(

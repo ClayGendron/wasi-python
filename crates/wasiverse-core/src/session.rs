@@ -11,9 +11,9 @@ use crate::limiter::WasiverseLimiter;
 use crate::process::process;
 use crate::snapshot::{Snapshot, SnapshotOrigin};
 use crate::step::{
-    AwaitStepReply, CancelHandle, HostReply, HostRequest, SETUP_FUEL_BUDGET, SharedStepSlot,
-    StepPhase, StoreState, arm_guest_fuel, arm_store_epoch, classify_error, finish_open_handles,
-    is_pool_exhausted_error, restore_memory_image,
+    AwaitStepReply, CancelHandle, HostReply, HostRequest, RunOutput, SETUP_FUEL_BUDGET,
+    SharedStepSlot, StepPhase, StoreState, arm_guest_fuel, arm_store_epoch, classify_error,
+    finish_open_handles, flush_dirty_host_handles, is_pool_exhausted_error, restore_memory_image,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -43,6 +43,31 @@ pub struct TurnConfig {
     pub fuel_slice: u64,
     pub deadline: Option<Duration>,
     pub output: OutputConfig,
+    /// When true, `fuel_limit == None` explicitly disables the fuel limit for this turn instead of
+    /// inheriting the session's `default_fuel_limit`.
+    pub override_fuel: bool,
+    /// When true, `deadline == None` explicitly disables the per-turn deadline (still bounded by
+    /// session `lifetime`) instead of inheriting `default_deadline`.
+    pub override_deadline: bool,
+    /// When true, `output.limit_bytes == None` explicitly disables output truncation for this turn
+    /// instead of inheriting `default_output.limit_bytes`.
+    pub override_output: bool,
+}
+
+impl Default for TurnConfig {
+    fn default() -> Self {
+        Self {
+            code: Vec::new(),
+            stdin: Vec::new(),
+            fuel_limit: None,
+            fuel_slice: crate::config::DEFAULT_FUEL_SLICE,
+            deadline: None,
+            output: OutputConfig::default(),
+            override_fuel: false,
+            override_deadline: false,
+            override_output: false,
+        }
+    }
 }
 
 /// Output of one completed session turn.
@@ -330,6 +355,7 @@ impl SessionMachine {
         parent_sha256: Option<String>,
         made_at: String,
     ) -> Result<Snapshot, CoreError> {
+        process().check_not_forked()?;
         self.check_bounds()?;
         if self.phase != SessionPhase::Open {
             return Err(CoreError::SessionEnded {
@@ -342,11 +368,13 @@ impl SessionMachine {
 
         let open_fds = live.store.data().wasi.open_guest_fds();
         if open_fds > 0 {
+            let noun = if open_fds == 1 { "file" } else { "files" };
             return Err(CoreError::SnapshotFailed {
                 reason: "open file".to_string(),
                 message: format!(
-                    "cannot checkpoint session while {open_fds} guest file(s) remain open; close them first"
+                    "cannot checkpoint session: left {open_fds} {noun} open; close them first"
                 ),
+                output: None,
             });
         }
 
@@ -384,6 +412,7 @@ impl SessionMachine {
                         return Err(CoreError::SnapshotFailed {
                             reason: "trapped".to_string(),
                             message: format!("checkpoint(1) trapped: {e:#}"),
+                            output: None,
                         });
                     }
                 };
@@ -395,6 +424,7 @@ impl SessionMachine {
                         Err(CoreError::SnapshotFailed {
                             reason: "exit".to_string(),
                             message: format!("checkpoint(1) returned non-zero status {rc}"),
+                            output: None,
                         }),
                     ));
                 }
@@ -412,6 +442,7 @@ impl SessionMachine {
                     return Err(CoreError::SnapshotFailed {
                         reason: "trapped".to_string(),
                         message: format!("checkpoint(0) trapped: {e:#}"),
+                        output: None,
                     });
                 }
 
@@ -470,6 +501,10 @@ impl SessionMachine {
         if self.phase == SessionPhase::Ended {
             return;
         }
+        if process().check_not_forked().is_err() {
+            self.mark_ended_and_drop("forked", ShutdownOutcome::Skipped);
+            return;
+        }
         if self.phase == SessionPhase::InTurn {
             self.close_requested = true;
             self.cancel.cancel();
@@ -492,13 +527,18 @@ impl SessionMachine {
             return ShutdownOutcome::Skipped;
         }
         self.cancel.clear();
+        let shutdown_fuel = self.default_fuel_limit;
+        let shutdown_slice = self.fuel_slice;
         arm_store_epoch(&mut live.store, Some(self.shutdown_timeout));
         let slot = Arc::clone(&self.slot);
         let res = poll_sync_future(
             &slot,
             Box::pin(async move {
-                let _ = live.store.set_fuel(SETUP_FUEL_BUDGET);
-                let _ = live.store.fuel_async_yield_interval(None);
+                if shutdown_fuel == Some(0) {
+                    finish_open_handles(&mut live.store, false).await;
+                    return Ok(ShutdownOutcome::Trapped("out of fuel".to_string()));
+                }
+                let _ = arm_guest_fuel(&mut live.store, shutdown_fuel, shutdown_slice)?;
                 let outcome = if let Ok(f) = live
                     .instance
                     .get_typed_func::<(), i32>(&mut live.store, "shutdown")
@@ -561,6 +601,7 @@ impl SessionMachine {
     /// returned `TurnStepFinished` back to [`SessionMachine::finish_turn_step`] so `(Store, Instance)`
     /// returns to the session and idle sessions hold zero fiber stacks.
     pub fn start_turn_step(&mut self, turn: TurnConfig) -> Result<TurnStepMachine, CoreError> {
+        process().check_not_forked()?;
         self.check_bounds()?;
         if self.phase != SessionPhase::Open {
             return Err(CoreError::SessionEnded {
@@ -583,18 +624,38 @@ impl SessionMachine {
             reason: "closed".to_string(),
         })?;
 
-        let fuel_limit = turn.fuel_limit.or(self.default_fuel_limit);
+        let fuel_limit = if turn.override_fuel {
+            turn.fuel_limit
+        } else {
+            turn.fuel_limit.or(self.default_fuel_limit)
+        };
         let fuel_slice = if turn.fuel_slice > 0 {
             turn.fuel_slice
         } else {
             self.fuel_slice
         };
-        let deadline = turn.deadline.or(self.default_deadline);
+        let mut deadline = if turn.override_deadline {
+            turn.deadline
+        } else {
+            turn.deadline.or(self.default_deadline)
+        };
+        if let Some(life) = self.lifetime {
+            let rem = life.saturating_sub(self.opened_at.elapsed());
+            deadline = Some(match deadline {
+                Some(d) => d.min(rem),
+                None => rem,
+            });
+        }
+        let output_limit = if turn.override_output {
+            turn.output.limit_bytes
+        } else {
+            turn.output.limit_bytes.or(self.default_output.limit_bytes)
+        };
 
         live.store.data_mut().wasi.reset_turn_io(
             turn.stdin.clone(),
-            turn.output.limit_bytes.or(self.default_output.limit_bytes),
-            turn.output.limit_bytes.or(self.default_output.limit_bytes),
+            output_limit,
+            output_limit,
             turn.output.keep,
             turn.output.stream_to_host,
         );
@@ -703,6 +764,8 @@ impl SessionMachine {
 
             if ended_reason.is_some() && ended_reason.as_deref() != Some("quit") {
                 finish_open_handles(&mut live.store, false).await;
+            } else if ended_reason.is_none() {
+                flush_dirty_host_handles(&mut live.store).await;
             }
 
             let output = TurnOutput {
@@ -833,6 +896,7 @@ impl TurnStepMachine {
     }
 
     pub fn step(&mut self, reply: Option<HostReply>) -> Result<TurnStep, CoreError> {
+        process().check_not_forked()?;
         match (self.phase, reply) {
             (StepPhase::Done, _) => {
                 return Err(CoreError::ProtocolViolation(
@@ -991,6 +1055,21 @@ where
             } else {
                 Some(arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?)
             };
+            let capture_out =
+                |store: &mut Store<StoreState>, term: Termination, fuel_opt: Option<u64>| {
+                    Box::new(RunOutput {
+                        termination: term,
+                        stdout: store.data().wasi.stdout_bytes(),
+                        stderr: store.data().wasi.stderr_bytes(),
+                        stdout_truncated: store.data().wasi.stdout_truncated(),
+                        stderr_truncated: store.data().wasi.stderr_truncated(),
+                        stdout_dropped_bytes: store.data().wasi.stdout_dropped_bytes(),
+                        stderr_dropped_bytes: store.data().wasi.stderr_dropped_bytes(),
+                        fuel_used: fuel_opt,
+                        peak_memory_bytes: store.data().limiter.peak_memory_bytes(),
+                        file_record: store.data_mut().wasi.take_file_record(),
+                    })
+                };
             let instance = pre.instantiate_async(&mut store).await.map_err(|e| {
                 if is_pool_exhausted_error(&e) {
                     CoreError::PoolExhausted
@@ -1002,12 +1081,15 @@ where
                     } else {
                         0
                     };
-                    let (term, _) = classify_error(&e, mem_hit, used);
+                    let (term, fuel_opt) = classify_error(&e, mem_hit, used);
+                    let reason = term
+                        .trapped_string()
+                        .unwrap_or_else(|| "trapped".to_string());
+                    let output = Some(capture_out(&mut store, term, fuel_opt));
                     CoreError::SnapshotFailed {
-                        reason: term
-                            .trapped_string()
-                            .unwrap_or_else(|| "trapped".to_string()),
+                        reason,
                         message: format!("prepare instantiate failed: {e:#}"),
+                        output,
                     }
                 }
             })?;
@@ -1032,18 +1114,27 @@ where
                         let mem_hit = store.data().limiter.memory_limit_hit();
                         let rem = store.get_fuel().unwrap_or(0);
                         let used = budget.saturating_sub(rem);
-                        let (term, _) = classify_error(&e, mem_hit, used);
+                        let (term, fuel_opt) = classify_error(&e, mem_hit, used);
+                        let reason = term
+                            .trapped_string()
+                            .unwrap_or_else(|| "trapped".to_string());
+                        let output = Some(capture_out(&mut store, term, fuel_opt));
                         CoreError::SnapshotFailed {
-                            reason: term
-                                .trapped_string()
-                                .unwrap_or_else(|| "trapped".to_string()),
+                            reason,
                             message: format!("host_alloc(prepare) failed: {e:#}"),
+                            output,
                         }
                     })?;
                 if p == 0 {
+                    let output = Some(capture_out(
+                        &mut store,
+                        Termination::MemoryLimitExceeded,
+                        None,
+                    ));
                     return Err(CoreError::SnapshotFailed {
                         reason: "memory".to_string(),
                         message: "guest host_alloc returned null for prepare prelude".to_string(),
+                        output,
                     });
                 }
                 write_guest_bytes(&mut store, &instance, p as u32, &prelude_bytes)?;
@@ -1057,7 +1148,7 @@ where
                     let mem_hit = store.data().limiter.memory_limit_hit();
                     let rem = store.get_fuel().unwrap_or(0);
                     let used = budget.saturating_sub(rem);
-                    let (term, _) = classify_error(&e, mem_hit, used);
+                    let (term, fuel_opt) = classify_error(&e, mem_hit, used);
                     let reason = term
                         .trapped_string()
                         .unwrap_or_else(|| "trapped".to_string());
@@ -1068,15 +1159,18 @@ where
                         .rev()
                         .find(|l| !l.trim().is_empty())
                         .unwrap_or("")
-                        .trim();
+                        .trim()
+                        .to_string();
                     let msg = if last_line.is_empty() {
                         format!("prepare failed ({reason}): {e:#}")
                     } else {
                         format!("prepare failed ({reason}): {last_line}")
                     };
+                    let output = Some(capture_out(&mut store, term, fuel_opt));
                     CoreError::SnapshotFailed {
                         reason,
                         message: msg,
+                        output,
                     }
                 })?;
             let rem = store.get_fuel().unwrap_or(0);
@@ -1090,22 +1184,32 @@ where
                     .rev()
                     .find(|l| !l.trim().is_empty())
                     .unwrap_or("")
-                    .trim();
+                    .trim()
+                    .to_string();
                 let msg = if last_line.is_empty() {
                     format!("prepare exited with status {rc}")
                 } else {
                     format!("prepare exited with status {rc}: {last_line}")
                 };
+                let output = Some(capture_out(
+                    &mut store,
+                    Termination::Exited((rc & 0xff) as u8),
+                    Some(used),
+                ));
                 return Err(CoreError::SnapshotFailed {
                     reason: "exit".to_string(),
                     message: msg,
+                    output,
                 });
             }
             let open_fds = store.data().wasi.open_guest_fds();
             if open_fds > 0 {
+                let noun = if open_fds == 1 { "file" } else { "files" };
+                let output = Some(capture_out(&mut store, Termination::Exited(0), Some(used)));
                 return Err(CoreError::SnapshotFailed {
                     reason: "open file".to_string(),
-                    message: format!("prepare left {open_fds} guest file(s) open"),
+                    message: format!("prepare left {open_fds} {noun} open"),
+                    output,
                 });
             }
             let mem = instance

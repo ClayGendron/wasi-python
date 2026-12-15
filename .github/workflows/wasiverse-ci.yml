@@ -149,12 +149,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cargo clippy -p wasiverse-wasi-p1 --all-targets -- -D warnings
           cargo clippy -p wasiverse-core --no-default-features --all-targets -- -D warnings
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace -- --skip python_snapshot_runs_session_snapshot_and_door_end_to_end
           cargo test --release -p wasiverse-core --test python_snapshot_e2e
           cargo test --manifest-path fuzz/Cargo.toml
-          cargo package -p wasiverse-manifest --locked
+          cargo package -p wasiverse-manifest -p wasiverse-wasi-p1 -p wasiverse-core -p wasiverse-cli --locked --no-verify --list >/dev/null
       - name: Embedder single-engine integration check
         shell: bash
         run: |

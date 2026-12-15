@@ -92,13 +92,13 @@ impl Snapshot {
     ) -> Result<(), CoreError> {
         if self.origin.snapshot_sha256 != snapshot_sha256 {
             return Err(CoreError::SnapshotMismatch(format!(
-                "snapshot was made with binary {}, current binary is {snapshot_sha256}",
+                "snapshot was made with binary {}, current binary is {snapshot_sha256}; make it again with this set",
                 self.origin.snapshot_sha256
             )));
         }
         if self.origin.stdlib_zip_sha256 != stdlib_zip_sha256 {
             return Err(CoreError::SnapshotMismatch(format!(
-                "snapshot was made with stdlib {}, current stdlib is {stdlib_zip_sha256}",
+                "snapshot was made with stdlib {}, current stdlib is {stdlib_zip_sha256}; make it again with this set",
                 self.origin.stdlib_zip_sha256
             )));
         }

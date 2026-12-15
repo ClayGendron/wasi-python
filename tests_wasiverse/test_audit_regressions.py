@@ -190,7 +190,7 @@ def test_sync_sleep_enforces_deadline() -> None:
 
 
 def test_readonly_grant_and_mount_raise_eperm_and_colon_allowed_on_posix(tmp_path: Path) -> None:
-    """Read-only grants and mounts refuse writes with EPERM (PermissionError); POSIX allows ':'."""
+    """Read-only grants/mounts return EPERM; virtual mounts refuse ':', POSIX grants allow ':'."""
     try:
         wasiverse.artifacts()
     except wasiverse.ArtifactsMissing:
@@ -207,15 +207,15 @@ def test_readonly_grant_and_mount_raise_eperm_and_colon_allowed_on_posix(tmp_pat
         def stat(self, p: str) -> wasiverse.Stat | wasiverse.Errno:
             if p == "/":
                 return wasiverse.Stat("dir", 0, 0)
-            if p == "/a:b.txt":
+            if p == "/ok.txt":
                 return wasiverse.Stat("file", 2, 0)
             return wasiverse.Errno.ENOENT
 
         def list(self, _p: str) -> list[tuple[str, str]]:
-            return [("a:b.txt", "file")]
+            return [("ok.txt", "file")]
 
         def read(self, p: str) -> bytes | wasiverse.Errno:
-            return b"ok" if p == "/a:b.txt" else wasiverse.Errno.ENOENT
+            return b"ok" if p == "/ok.txt" else wasiverse.Errno.ENOENT
 
     code = (
         "import errno\n"
@@ -225,7 +225,12 @@ def test_readonly_grant_and_mount_raise_eperm_and_colon_allowed_on_posix(tmp_pat
         "        raise SystemExit(10)\n"
         "    except PermissionError as e:\n"
         "        assert e.errno == errno.EPERM, (path, e.errno)\n"
-        "assert open('/virt/a:b.txt').read() == 'ok'\n"
+        "assert open('/virt/ok.txt').read() == 'ok'\n"
+        "try:\n"
+        "    open('/virt/C:x')\n"
+        "    raise SystemExit(11)\n"
+        "except OSError as e:\n"
+        "    assert e.errno == errno.EINVAL, e.errno\n"
     )
     if os.name != "nt":
         code += (
@@ -287,3 +292,124 @@ def test_unclosed_session_cleans_up_private_root_on_gc() -> None:
     del sess
     gc.collect()
     assert not root_path.exists()
+
+
+def test_session_turn_none_overrides_and_lifetime_cap() -> None:
+    """Explicit None on Session.run() lifts session defaults while lifetime_s still caps turns."""
+    try:
+        wasiverse.artifacts()
+    except wasiverse.ArtifactsMissing:
+        pytest.skip("Python guest artifacts not staged")
+
+    with wasiverse.Session(deadline_s=0.15) as sess:
+        # Default turn inherits session deadline_s=0.15 and traps.
+        bounded = sess.run("from time import sleep as _s; _s(5)")
+        assert bounded.exit_code is None
+        assert bounded.trapped == "deadline"
+
+    with wasiverse.Session(deadline_s=0.15) as sess:
+        # Explicit deadline_s=None lifts the session's 0.15s default so a 0.25s sleep completes.
+        lifted = sess.run(
+            "from time import sleep as _s; _s(0.25); print('lifted')", deadline_s=None
+        )
+        assert lifted.exit_code == 0, lifted.stderr
+        assert lifted.stdout.strip() == b"lifted"
+
+    with wasiverse.Session(lifetime_s=0.25, deadline_s=5.0) as sess:
+        # Even with explicit deadline_s=None, remaining session lifetime_s still bounds the turn.
+        capped = sess.run("from time import sleep as _s; _s(5)", deadline_s=None)
+        assert capped.exit_code is None
+        assert capped.trapped == "deadline"
+
+    with wasiverse.Session(fuel=50_000) as sess:
+        trapped = sess.run("sum(range(50_000))")
+        assert trapped.exit_code is None
+        assert trapped.trapped == "out of fuel"
+
+    with wasiverse.Session(fuel=50_000) as sess:
+        uncapped = sess.run("print(sum(range(50_000)))", fuel=None)
+        assert uncapped.exit_code == 0, uncapped.stderr
+        assert uncapped.stdout.strip() == b"1249975000"
+
+
+def test_abandoned_session_runs_guest_shutdown_on_gc(tmp_path: Path) -> None:
+    """Garbage-collecting an unclosed Session runs guest shutdown so atexit handlers flush."""
+    try:
+        wasiverse.artifacts()
+    except wasiverse.ArtifactsMissing:
+        pytest.skip("Python guest artifacts not staged")
+    import gc
+
+    out = tmp_path / "out"
+    out.mkdir()
+    sess = wasiverse.Session(grants=[wasiverse.Grant(out, "/out", writable=True)])
+    res = sess.run(
+        "import atexit\n"
+        "def _flush():\n"
+        "    open('/out/atexit.txt', 'w').write('flushed')\n"
+        "atexit.register(_flush)\n"
+    )
+    assert res.exit_code == 0, res.stderr
+    assert not (out / "atexit.txt").exists()
+    del sess
+    gc.collect()
+    assert (out / "atexit.txt").read_text(encoding="utf-8") == "flushed"
+
+
+def test_post_fork_refuses_inherited_step_machine_and_session(tmp_path: Path) -> None:
+    """In a forked child on POSIX, inherited StepMachine and Session refuse execution cleanly."""
+    import os
+
+    if not hasattr(os, "fork"):
+        pytest.skip("os.fork not available on this platform")
+
+    wasm_path = tmp_path / "noop.wasm"
+    wasm_path.write_bytes(_minimal_wasm_with_initial_pages(1))
+    eng = _native.NativeEngine(
+        pooling=False,
+        max_instances=1,
+        max_memory_bytes=16 * 1024 * 1024,
+        cache_dir=None,
+        disable_cache=True,
+        canonicalize_nans=False,
+    )
+    pre = eng.load_or_compile_file(str(wasm_path), None, False)
+    machine = eng.start_step_machine(pre, {"args": ["prog"]}, [], {})
+
+    sess: wasiverse.Session | None = None
+    try:
+        wasiverse.artifacts()
+        sess = wasiverse.Session()
+    except wasiverse.ArtifactsMissing:
+        sess = None
+
+    pid = os.fork()
+    if pid == 0:
+        code = 0
+        try:
+            machine.step(None)
+            code = 11
+        except RuntimeError as exc:
+            if "fork" not in str(exc).lower():
+                code = 12
+        except BaseException:
+            code = 13
+        if code == 0 and sess is not None:
+            try:
+                sess.run("1")
+                code = 21
+            except RuntimeError as exc:
+                if "fork" not in str(exc).lower():
+                    code = 22
+            except BaseException:
+                code = 23
+        os._exit(code)
+
+    try:
+        _, status = os.waitpid(pid, 0)
+        assert os.WIFEXITED(status), f"child did not exit cleanly: status={status}"
+        assert os.WEXITSTATUS(status) == 0, f"child failed with code {os.WEXITSTATUS(status)}"
+    finally:
+        if sess is not None:
+            sess.close()
+        machine.close()
