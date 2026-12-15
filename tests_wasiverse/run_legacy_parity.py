@@ -161,6 +161,7 @@ def install_guest_driver_shim() -> None:
     from wasiverse._process import process
 
     from harness import guest as legacy_guest
+    from harness import litter
 
     peak_mem_tls = threading.local()
     orig_build_completed = _runner._build_completed
@@ -203,6 +204,19 @@ def install_guest_driver_shim() -> None:
             return True, False, found
         return False, False, None
 
+    def _watched(
+        root: Path,
+        root_writable: bool,
+        preopens: list[tuple[str, Path, bool]] | None,
+        preopens_first: bool,
+    ) -> list[tuple[str, str, bool]]:
+        # The folders a run is given, as (host folder, guest path, writable): a file a desktop
+        # process drops into one changes what the guest lists and its fuel, so the run is
+        # refused and named instead of measured.
+        top = (str(root), "/", root_writable)
+        extra = [(str(host_dir), guest_path, w) for guest_path, host_dir, w in preopens or ()]
+        return [*extra, top] if preopens_first else [top, *extra]
+
     def _wasiverse_guest_run(
         wasm: Path,
         argv: list[str],
@@ -225,7 +239,7 @@ def install_guest_driver_shim() -> None:
         image: bytes | None = None,
         memory_limit: int | None = None,
     ) -> Any:
-        del own, measured, host_roots, preopens_first
+        del own, measured, host_roots
         base = workdir / f"wv-run-{next(_RUN_IDS)}"
         root = base / "root"
         root.mkdir(parents=True, exist_ok=True)
@@ -255,6 +269,7 @@ def install_guest_driver_shim() -> None:
                 for guest_path, host_dir, writable in (preopens or ())
             ]
             peak_mem_tls.last = 0
+            watch = litter.Watch(_watched(root, True, preopens, preopens_first))
             completed = wasiverse.run(
                 argv,
                 root=str(root),
@@ -280,7 +295,7 @@ def install_guest_driver_shim() -> None:
             exit_code = completed.exit_code
             if completed.trapped == "out of fuel":
                 exit_code = None
-            return legacy_guest.Result(
+            result = legacy_guest.Result(
                 exit_code=exit_code,
                 stdout=completed.stdout,
                 stderr=completed.stderr,
@@ -290,8 +305,11 @@ def install_guest_driver_shim() -> None:
                 trap_cause=completed.trapped,
                 memory_size=int(getattr(peak_mem_tls, "last", 0)),
             )
+            watch.after()
+            return result
 
         grants: list[wasiverse.Grant] = []
+        runtime_dirs: list[tuple[str, str, bool]] = []
         if stdlib is not None:
             if python_version is None:
                 raise ValueError("a stdlib needs the python version that names it")
@@ -307,15 +325,12 @@ def install_guest_driver_shim() -> None:
                 except OSError:
                     shutil.copyfile(stdlib, lib_dir / dest_name)
             grants.append(wasiverse.Grant(str(lib_dir), "/usr/local/lib", writable=False))
+            runtime_dirs.append((str(lib_dir), "/usr/local/lib", False))
             if mpl_data and stdlib.is_file():
                 mpl_dir = legacy_guest.mpl_data_dir(stdlib, workdir)
-                grants.append(
-                    wasiverse.Grant(
-                        str(mpl_dir),
-                        f"/usr/local/lib/{dest_name}/matplotlib/mpl-data",
-                        writable=False,
-                    )
-                )
+                mpl_guest = f"/usr/local/lib/{dest_name}/matplotlib/mpl-data"
+                grants.append(wasiverse.Grant(str(mpl_dir), mpl_guest, writable=False))
+                runtime_dirs.append((str(mpl_dir), mpl_guest, False))
 
         for guest_path, host_dir, writable in preopens or ():
             grants.append(wasiverse.Grant(str(host_dir), guest_path, writable=writable))
@@ -386,6 +401,9 @@ def install_guest_driver_shim() -> None:
             tool_request_bytes=16 * 1024 * 1024,
             open_files=4096,
         )
+        watch = litter.Watch(
+            [*runtime_dirs, *_watched(root, root_writable, preopens, preopens_first)]
+        )
         ctx = _runner._start_prepared_run(
             target=target,
             fs_layout=fs_layout,
@@ -423,7 +441,7 @@ def install_guest_driver_shim() -> None:
         exit_code = out.get("exit_code")
         if trapped == "out of fuel":
             exit_code = None
-        return legacy_guest.Result(
+        result = legacy_guest.Result(
             exit_code=exit_code,
             stdout=bytes(out.get("stdout", b"")),
             stderr=bytes(out.get("stderr", b"")),
@@ -433,6 +451,8 @@ def install_guest_driver_shim() -> None:
             trap_cause=trapped,
             memory_size=int(out.get("peak_memory_bytes") or 0),
         )
+        watch.after()
+        return result
 
     legacy_guest.run = _wasiverse_guest_run  # type: ignore[assignment]
 
