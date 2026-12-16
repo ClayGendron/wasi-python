@@ -37,13 +37,12 @@ DIFFERENCES
     transpile TypeScript and JSX, SQLite 3.54.1, and a curated set of
     Node and Bun interfaces. It is not Node.js, V8 or Bun. It runs in a
     WebAssembly sandbox with one thread. It can read and write only files
-    in folders granted to the run. It refuses processes, sockets and the
-    network: node:child_process, node:net, node:http, node:https,
-    node:dgram, node:tls, node:dns, node:worker_threads, node:cluster,
-    fetch, Bun.spawn, Bun.serve and Bun.$ throw an error that names the
-    sandbox. There is no npm and no node_modules lookup by package name.
-    The guest catalogue in the wasiverse documentation
-    (docs/wasiverse/guests.md) lists the modules it provides.
+    in folders granted to the run. It refuses processes, threads,
+    sockets and the network: an interface that needs one throws an error
+    that names the sandbox, or is not defined. There is no npm and no
+    node_modules lookup by package name. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists the modules
+    it provides and those it refuses.
     Bun.hash returns a 64-bit FNV-1a digest, not Wyhash.
 
 EXIT STATUS

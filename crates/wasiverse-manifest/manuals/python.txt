@@ -25,14 +25,14 @@ OPTIONS
 DIFFERENCES
     This is upstream CPython built for WebAssembly (wasm32-wasip1),
     running in a sandbox. It has one thread: starting a thread raises
-    RuntimeError. It starts no process: subprocess and os.fork fail. It
-    has no sockets, ssl or network, and no ctypes or mmap. NumPy's
-    default integer is 32-bit. Compiled packages other than those built
-    in cannot be installed; pure-Python ones on a granted path can be
-    imported. It reads and writes only files in folders granted to the
-    run. Full lists of what is built in and what is not are in the
-    documentation (docs/reference/limitations.md and
-    docs/reference/packages.md).
+    RuntimeError. It refuses processes, sockets and the network, loading
+    compiled code at run time, and mapping memory: those calls raise
+    OSError, and a module that needs them may be missing. NumPy's
+    default integer is 32-bit. Only the compiled packages built in are
+    available; pure-Python ones on a granted path can be imported. It
+    reads and writes only files in folders granted to the run. Full
+    lists of what is built in and what is not are in the documentation
+    (docs/reference/limitations.md and docs/reference/packages.md).
 
 EXIT STATUS
     0   The program finished.

@@ -542,8 +542,12 @@ def manual(name: str) -> str:
     """
     if not isinstance(name, str):
         raise TypeError(f"name must be a str, not {type(name).__name__}")
-    text: str | None = process().load_native().native_manual(name)
+    cat = _catalog()
+    manuals = (cat.by_name.get(name) or {}).get("manuals")
+    file = manuals.get(name) if isinstance(manuals, dict) else None
+    text: str | None = None
+    if isinstance(file, str):
+        text = process().load_native().native_manual_text(file)
     if text is None:
-        known = ", ".join(_catalog().names)
-        raise ValueError(f"unknown name {name!r}; known names: {known}")
+        raise ValueError(f"unknown name {name!r}; known names: {', '.join(cat.names)}")
     return text

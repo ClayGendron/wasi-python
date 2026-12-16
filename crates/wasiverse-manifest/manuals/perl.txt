@@ -33,12 +33,12 @@ OPTIONS
 DIFFERENCES
     This is upstream Perl built for WebAssembly, running in a sandbox. It
     can read and write only files in folders granted to the run. It
-    refuses processes and signals: fork, wait, waitpid, exec, system,
-    backticks, piped open, pipe, alarm and %SIG handlers die with an
-    error that names the sandbox. It opens no network connection. It
-    cannot load compiled extensions at run time, so only the XS modules
-    built in are available. The guest catalogue in the wasiverse
-    documentation (docs/wasiverse/guests.md) lists the bundled modules.
+    refuses processes, signals and timers: a call that needs one dies
+    with an error that names the sandbox. It opens no network
+    connection. It cannot load compiled extensions at run time, so only
+    the XS modules built in are available. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists the bundled
+    modules.
 
 EXIT STATUS
     0    The program finished.

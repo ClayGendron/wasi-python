@@ -208,7 +208,26 @@ def test_installed_is_true_exactly_when_a_default_run_finds_its_files(
                     wasiverse.run(["-c", "pass"] if name == "python" else [], program=name)
 
 
-def test_the_catalogue_is_parsed_once_across_runs_and_catalog_calls(
+class _NativeSpy:
+    """Stands in for the native module and records each native call with its arguments."""
+
+    def __init__(self, real: Any) -> None:
+        self._real = real
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    def __getattr__(self, attr: str) -> Any:
+        target = getattr(self._real, attr)
+        if not callable(target):
+            return target
+
+        def recorded(*args: Any, **kwargs: Any) -> Any:
+            self.calls.append((attr, args))
+            return target(*args, **kwargs)
+
+        return recorded
+
+
+def test_the_catalogue_is_parsed_once_across_runs_catalog_and_manual_calls(
     monkeypatch: pytest.MonkeyPatch, stub_roots: Path, fresh_catalog: None
 ) -> None:
     parses = {"n": 0}
@@ -218,12 +237,45 @@ def test_the_catalogue_is_parsed_once_across_runs_and_catalog_calls(
         return tomllib.loads(text)
 
     monkeypatch.setattr(_artifacts, "tomllib", types.SimpleNamespace(loads=counting_loads))
+    spy = _NativeSpy(process().load_native())
+    monkeypatch.setattr(process(), "_native_mod", spy)
+    names = sorted(n for m in manual_examples.manual_map().values() for n in m)
     for i in range(100):
+        wasiverse.manual(names[i % len(names)])
         with pytest.raises(wasiverse.ArtifactsMissing):
             wasiverse.run(["-c", "pass"] if i % 2 else [], program="python" if i % 2 else "rev")
-    for _ in range(100):
         wasiverse.catalog()
     assert parses["n"] == 1
+
+    # A parse inside the native module is invisible to the Python spy, so the manual lookup must
+    # reach the native side only by a manual's file name, through a function that cannot parse.
+    files = set(manual_examples.names_by_file())
+    spy.calls.clear()
+    for name in names:
+        wasiverse.manual(name)
+    assert spy.calls, "manual() reached no native function"
+    assert {attr for attr, _ in spy.calls} == {"native_manual_text"}
+    assert all(len(args) == 1 and args[0] in files for _, args in spy.calls)
+    assert not hasattr(_native, "native_manual")
+    assert _native.native_manual_text("python") is None
+
+
+def test_the_packaged_manifest_crate_carries_every_manual_and_fixture() -> None:
+    crate = manual_examples.MANUALS_DIR.parent
+    listed = subprocess.run(
+        ["cargo", "package", "-p", "wasiverse-manifest", "--list", "--allow-dirty", "--offline"],
+        cwd=crate,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    on_disk = {
+        p.relative_to(crate).as_posix()
+        for p in manual_examples.MANUALS_DIR.rglob("*")
+        if p.is_file()
+    }
+    assert len(on_disk) >= 27 + 2
+    assert on_disk - set(listed) == set()
 
 
 def test_manual_answers_every_name_and_refuses_an_unknown_one(stub_roots: Path) -> None:

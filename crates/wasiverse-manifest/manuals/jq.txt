@@ -50,9 +50,10 @@ DIFFERENCES
 EXIT STATUS
     0   Success.
     1   With -e, the last value was false or null.
-    2   A usage error, or input that could not be read or parsed.
+    2   A usage error, or a file that could not be read.
     3   The filter does not compile.
-    5   The filter raised an error.
+    4   With -e, no value was produced.
+    5   The filter raised an error, or the input could not be parsed.
 
 EXAMPLES
     Pick a field.

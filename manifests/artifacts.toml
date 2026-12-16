@@ -16,7 +16,7 @@ supports_snapshots = true
 release_tag = "wasiverse-v0.1.0"
 description = "Statically linked CPython 3.15 with NumPy, Pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and office packages."
 manuals = { "python" = "python.txt", "python3" = "python.txt" }
-manual_sha256 = { "python.txt" = "964978d01a83841d93b7cd4534df2a5b31f1eecaf344489812357ff58357552a" }
+manual_sha256 = { "python.txt" = "7dc53306665e0a65f2bb7cf9c4a7e0180e17fc8a5c5548a7a12a295a090ba538" }
 
 [[programs.files]]
 role = "snapshot"
@@ -66,7 +66,7 @@ supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "JavaScript and TypeScript runtime built on QuickJS-ng 0.18.0, OXC 0.162 transpiler, SQLite 3.54.1, and curated Web/Node/Bun APIs."
 manuals = { "bun" = "bun.txt", "js" = "js.txt", "node" = "node.txt", "qjs" = "js.txt" }
-manual_sha256 = { "bun.txt" = "b82b072b0538468a0b92cc32eb8e25f90e3c77c4fcf05aa654c8ba219f0f7623", "js.txt" = "a26ff11362a16b3e8a9bafa3091a7dda3bd103b481e9262895360d2f6a76b4b5", "node.txt" = "a0fa4f429b8f71ac2ea0ea56c8b090cf4b14dee347c9a27957e32aa5119c6188" }
+manual_sha256 = { "bun.txt" = "d752d8c58b5d8c22b754672563d39c92e863eea8912b9635ee5fdff81e5e7d74", "js.txt" = "588491b75a4a0aa92be54be9fcc19c3151e987bd000e1bf36a9740fa03c22d99", "node.txt" = "db10e533e46c44805e758dd654751ad8fb5106864b94525d05191fab0e4f921b" }
 
 [[programs.files]]
 role = "plain"
@@ -97,7 +97,7 @@ supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "Perl 5.42.3 with core XS modules, Cpanel::JSON::XS, Text::CSV_XS, MIME::Base64, pure-Perl CPAN, and Host::Door bridge."
 manuals = { "perl" = "perl.txt" }
-manual_sha256 = { "perl.txt" = "1069a6b360d09fed94db1afca687fe20f3082f5612327c37c3d08ef214ebcaea" }
+manual_sha256 = { "perl.txt" = "abcd7a7f05c1c0deaacd273c7ad47aac1cb0a0569ac6ba694826b04194b51e56" }
 
 [[programs.files]]
 role = "plain"
@@ -144,7 +144,7 @@ supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "JSON, YAML, TOML, XML, CSV, TSV, CBOR, and raw stream processor powered by jaq 3.2.0."
 manuals = { "jaq" = "jq.txt", "jq" = "jq.txt" }
-manual_sha256 = { "jq.txt" = "f10b670379fe2b034a33b9bec5483dc2c45dd027a0b2e503d021530ed89d3f86" }
+manual_sha256 = { "jq.txt" = "5a209e6f211f8cfae008c05cf38809c5bc4d4254a0656dbb658e588e13967048" }
 
 [[programs.files]]
 role = "plain"

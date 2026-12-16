@@ -80,12 +80,13 @@ fn native_catalog_manifest_toml() -> &'static str {
     wasiverse_manifest::EMBEDDED_MANIFEST_TOML
 }
 
-/// Return the compiled-in manual of any name the catalogue answers to, or `None` for an unknown name.
+/// Return the compiled-in manual stored under a manual file name such as `jq.txt`, or `None`.
+///
+/// It takes the file name, not a program name, and reads only the compiled-in table, so it never
+/// parses the manifest; the caller maps a name to its file through the catalogue it already holds.
 #[pyfunction]
-fn native_manual(name: &str) -> PyResult<Option<&'static str>> {
-    let manifest = wasiverse_manifest::CatalogManifest::embedded()
-        .map_err(|e| PyRuntimeError::new_err(format!("embedded manifest: {e}")))?;
-    Ok(manifest.manual(name))
+fn native_manual_text(file: &str) -> Option<&'static str> {
+    wasiverse_manifest::manual_text(file)
 }
 
 /// Return the host-platform default persistent artifacts directory, if computable.
@@ -265,7 +266,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_set_tool_threads_delta, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_warning_callback, m)?)?;
     m.add_function(wrap_pyfunction!(native_catalog_manifest_toml, m)?)?;
-    m.add_function(wrap_pyfunction!(native_manual, m)?)?;
+    m.add_function(wrap_pyfunction!(native_manual_text, m)?)?;
     m.add_function(wrap_pyfunction!(native_default_artifacts_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;
     m.add_function(wrap_pyfunction!(native_reset_stats_for_test, m)?)?;
