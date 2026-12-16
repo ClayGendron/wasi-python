@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-16
 - **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHH8rHm6TApnVz8VM4; not the author
-- **Reviewed:** `f2fb282..12f19de` on `claude/gracious-thompson-oz1qg2` (`c8d13f3`, `3f944db`, `dcf6fd2`, `12f19de`), the whole diff, against specification 224, its pre-build review, `AGENTS.md`, this folder's README and the 2026-12-16 decisions. Read in place: `python/wasiverse/_artifacts.py`, `_process.py`, `_runner.py` (the Python and catalogue lookups, the library mount), `crates/wasiverse-manifest/src/lib.rs`, `crates/wasiverse-cli/src/catalog.rs`, `crates/wasiverse-py/src/lib.rs`, `release/generate_wasiverse_manifest.py`, `release/ci_classifier.py`, both workflows, `crates/wasiverse-core/tests/repo_hygiene.rs`.
+- **Reviewed:** `f2fb282..12f19de` (round 1: `c8d13f3`, `3f944db`, `dcf6fd2`, `12f19de`) and the fix commit `b4225f4` (round 2) on `claude/gracious-thompson-oz1qg2`, the whole diff, against specification 224, its pre-build review, `AGENTS.md`, this folder's README and the 2026-12-16 decisions. Read in place: `python/wasiverse/_artifacts.py`, `_process.py`, `_runner.py` (the Python and catalogue lookups, the library mount), `crates/wasiverse-manifest/src/lib.rs`, `crates/wasiverse-cli/src/catalog.rs`, `crates/wasiverse-py/src/lib.rs`, `release/generate_wasiverse_manifest.py`, `release/ci_classifier.py`, both workflows, `crates/wasiverse-core/tests/repo_hygiene.rs`.
 - **Run:** none; the branch has no pull request run. Nothing dispatched, no `gh`.
 - **Box:** 45 minutes (build-class); exceeded for probes.
 - **Re-ran:** (EXECUTED) `pytest tests_wasiverse -q` → 131 passed, 1 skipped (built guests absent for `test_audit_regressions.py:78`), exit 0; `ruff check python tests_wasiverse release` and `ruff format --check` → clean; `mypy --strict python/wasiverse` → 0 issues in 19 files; `pytest tests/lint -q` → 14 passed; `cargo fmt --all --check` → 0; `cargo clippy -p wasiverse-manifest -p wasiverse-cli -p wasiverse-py -p wasiverse-core --all-targets -- -D warnings` → 0; `cargo test -p wasiverse-manifest -p wasiverse-cli` → 16 passed; `cargo test -p wasiverse-core --test repo_hygiene` → 2 passed; `cargo package -p wasiverse-manifest --list --offline` → 50 files, all 27 manuals and 17 fixtures; `cargo package -p wasiverse-manifest --offline --locked` (verified) → built. Example runner: `--programs utils --guests build/guests-unpinned --floor 34` → 43 from 17 manuals; `awk,sed,sqlite3,perl` on `build/guests` → 14; `js,jq,rg` on `build/guests-unpinned` → 16; Python's test with `-s` → 4 from 1 manual. Probes and mutants in `build/review-224/`.
@@ -48,11 +48,30 @@ Rules: no module-level mutable or lock added under `python/`; the cache is on th
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
 
-1.
-2.
-3.
-4.
+1. Fixed in `b4225f4`. `python.txt` no longer names ctypes or mmap. It says loading compiled code and mapping memory raise OSError. `jq.txt` EXIT STATUS reads 2 usage error or unreadable file, 4 `-e` with no value, 5 raised error or input that could not be parsed. I ran every EXIT STATUS line of all 27 manuals and the refusal claims of every DIFFERENCES section against the guests (OSError messages for ctypes, mmap, subprocess and socket; 4 and 5 from jq; `sed -i.bak` with a writable grant). The rest held as written. Both manifest digests were regenerated.
+2. Fixed in `b4225f4`. DIFFERENCES in `python.txt`, `js.txt`, `node.txt` and `bun.txt` now names classes: processes, threads, sockets and the network, loading compiled code, mapping memory. It points to the documentation and lists no module. `perl.txt` lost its list of refused calls for the same reason. These were left as they are: `awk.txt`'s missing gawk functions (an implementation difference, not a refusal), and the refused commands and options in sed, sqlite3 and rg (options, not modules). Examples still name a refused module or call where they show one.
+3. Fixed in `b4225f4`. The native module's `native_manual(name)` is replaced by `native_manual_text(file)`, which returns `manual_text(file)` and parses nothing. `manual()` maps the name to its file through the cached catalogue. `_native.pyi` is updated to match. `CatalogManifest::manual` stays for the command line. The parse-once test now covers `manual()` calls. A spy on the native module also requires that `manual()` reaches only `native_manual_text`, always with a manual file name, and that `native_manual` is gone. The unknown-name error is unchanged.
+4. Fixed in `b4225f4`. `test_the_packaged_manifest_crate_carries_every_manual_and_fixture` runs `cargo package -p wasiverse-manifest --list --allow-dirty --offline`. It requires every file under `manuals/`, manuals and fixtures, to be in the list. I saw it fail with a temporary `exclude = ["manuals/examples/"]`, then removed that line again. The workflow is unchanged.
+
+Reviewer, round 2: dispositions 1 to 4 confirmed, and the four texts left unchanged are accepted (below).
+
+## Round 2
+
+- **Reviewed:** `git show b4225f4` whole: six manuals, both manifest copies (still byte-identical, EXECUTED `cmp`), `crates/wasiverse-py/src/lib.rs`, `python/wasiverse/_artifacts.py` (`manual()`), `_native.pyi`, `tests_wasiverse/test_catalog_and_manuals.py`. `a082833` is a separate draft and was not read.
+- **Re-ran:** (EXECUTED) `pytest tests_wasiverse -q` → 132 passed, 1 skipped, exit 0; the installed `_native` has `native_manual_text` and no `native_manual`; `ruff check`, `ruff format --check` → clean; `mypy --strict` → 0 issues; `tests/lint` → 14 passed; `cargo fmt --check`, clippy on the manifest, CLI and Python crates → 0; `cargo test -p wasiverse-manifest -p wasiverse-cli` → 16 passed; `repo_hygiene` → 2 passed. Mutants (`build/review-224/mutants.py`): `r2_parse_per_manual` (`manual()` parses the manifest TOML on each call) and `r2_native_by_name` (`manual()` hands the native module a program name first) each turn the parse-once test red. A temporary `exclude = ["manuals/examples/project/"]` in `crates/wasiverse-manifest/Cargo.toml` turned the packaging test red, naming `manuals/examples/project/src/parser.txt`. The file was restored from a copy, `cmp` and `git diff` were clean, and the test passed again.
+
+Finding 1, closed (EXECUTED). Python: subprocess and `socket.socket()` raise `OSError`; `ctypes.CDLL` and `mmap.mmap` raise `OSError`; `ssl` is a missing module; starting a thread raises `RuntimeError`. The new text says each of these. jq: 2 for a usage error and for an unreadable file, 4 for `-e` with no value, 5 for unparsable input. The new lines match.
+
+Finding 2, closed (READ, EXECUTED). `DIFFERENCES` in `python.txt`, `js.txt`, `node.txt`, `bun.txt` and `perl.txt` names classes and points to the documentation. The claims hold on the guests. `node:worker_threads`, `node:net` and `Bun.spawn` throw errors that name the sandbox, `fetch` fails the same way, and `Worker` is undefined (unpinned `js.wasm`). Perl's `fork`, `alarm`, `kill`, `system` and a `%SIG` handler die naming the sandbox (pinned Perl). I accept the four texts left as they are, on Decision 9's own words. The rule covers `DIFFERENCES` only, so the node and bun `DESCRIPTION` lists stand, and so do the examples that name a module to show a refusal. Decision 9 forbids enumerating modules. awk's missing gawk functions, and the refused commands and options in sed, sqlite3 and rg, are not modules.
+
+Finding 3, closed (READ, EXECUTED). `native_manual_text(file)` only calls `manual_text`, a lookup in the compiled-in table. `manual()` maps a name to its file through the cached catalogue. The test now counts `manual()` calls in the one parse, and a spy holds the native side to that one function, always called with a file name. `CatalogManifest::manual` remains for the command line, which parses once per process anyway.
+
+Finding 4, closed (EXECUTED). The check is a test in the suite, not a workflow step, and the Python CI job runs it. That job builds the Rust crates first, so `--offline` finds its dependencies (INFERRED).
+
+Nothing was left half done. A catalogue name with no `manuals` entry would raise the unknown-name `ValueError`, whose list would include that name. The Rust test `every_catalogue_name_has_a_manual` makes that unreachable (READ). The `.pyi` matches the native module.
+
+No new finding.
 
 ## Verdict
 
-Lands: every criterion is met with a test that a mutation turns red, the one lookup is shared by `run` and `catalog()`, the judge is not weakened, and the four Lows (two manual texts, one per-call parse, one missing packaging check) need fix text or a written answer only.
+Lands: all four round-1 Lows are closed in `b4225f4`. Each fix is held by a test that a mutation turns red. The rewritten manuals are true of the guests and keep to Decision 9. No new finding stands.
