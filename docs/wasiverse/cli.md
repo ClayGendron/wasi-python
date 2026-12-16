@@ -13,6 +13,15 @@ wasiverse catalog
 wasiverse catalog --json
 ```
 
+### `wasiverse manual`
+
+Prints the manual of a catalogue program or alias. Every name has one, whether or not the program is downloaded. An unknown name lists every name on standard error and exits 2.
+
+```bash
+wasiverse manual jq
+wasiverse manual sha256sum
+```
+
 ### `wasiverse download`
 
 Downloads one or more guest programs from the pinned release and verifies every file's SHA-256 digest before placing it in the local artifact store. When a portable precompiled module (`.cwasm`) matches the current platform and engine compatibility hash, it is verified and placed into the private cache directory automatically.

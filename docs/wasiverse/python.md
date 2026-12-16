@@ -18,6 +18,19 @@ wasiverse-py download --programs python
 
 Downloaded files are verified against the SHA-256 digests embedded in the wheel's manifest. Re-running `download()` against a verified store performs zero HTTP requests.
 
+## The catalogue and manuals
+
+`wasiverse.catalog()` returns a tuple of `Program`, one per catalogue program, ordered by tier and then name. Each has the manifest's fields: `name`, `aliases`, `tier`, `version`, `licence`, `description`, `exec_model`, `has_host_door`, `supports_sessions` and `supports_snapshots`. `installed` is true when a default `run` of the program would find its files. Checking it opens no file, makes no network request and compiles nothing. `run` still verifies the files' digests.
+
+`wasiverse.manual(name)` returns the manual of any name the catalogue answers to, programs and aliases alike, as a `str`. It works whether or not the program is installed. An unknown name raises `ValueError` listing every name.
+
+```python
+import wasiverse
+
+ready = [p.name for p in wasiverse.catalog() if p.installed]
+print(wasiverse.manual("jq"))
+```
+
 ## One-shot execution
 
 `wasiverse.run()` runs a program synchronously and returns a `Completed` object with `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `files`, `tools`, `image_sha256`, `value`, and `displays`.

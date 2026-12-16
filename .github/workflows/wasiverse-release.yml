@@ -277,8 +277,14 @@ jobs:
             uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
             if [ -n "$TARGET_GUEST" ]; then
               uv run --no-sync python guests/verify_all.py --require-upstream "$TARGET_GUEST"
+              if [ "$TARGET_GUEST" != "utils" ]; then
+                uv run --no-sync python -m tests_wasiverse.manual_examples \
+                  --programs "$TARGET_GUEST" --guests build/guests
+              fi
             else
               uv run --no-sync python guests/verify_all.py --require-upstream
+              uv run --no-sync python -m tests_wasiverse.manual_examples \
+                --programs js,perl,jq,awk,sqlite3,rg,sed --guests build/guests --floor 18
             fi
             while IFS= read -r art; do
               [ -f "$art" ] || continue

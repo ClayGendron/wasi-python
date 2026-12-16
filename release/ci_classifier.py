@@ -46,6 +46,11 @@ PYTHON_PREFIXES: tuple[str, ...] = (
     "tests_wasiverse/",
 )
 
+# The program manuals, their example files and the runner of those examples: a change to any of
+# them must run the examples, which the guest job does for the utilities.
+MANUAL_PREFIXES: tuple[str, ...] = ("crates/wasiverse-manifest/manuals/",)
+MANUAL_EXACT: frozenset[str] = frozenset({"tests_wasiverse/manual_examples.py"})
+
 DOCS_TOP_DIRS: frozenset[str] = frozenset({"docs", "context"})
 
 DOCS_EXACT: frozenset[str] = frozenset(
@@ -128,6 +133,8 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         if path in FAIL_CLOSED_EXACT or path.startswith(FAIL_CLOSED_PREFIXES):
             _mark_full(tracks)
             continue
+        if path in MANUAL_EXACT or path.startswith(MANUAL_PREFIXES):
+            tracks["guests"] = True
         if path in CORE_FANOUT_EXACT or path.startswith(CORE_FANOUT_PREFIXES):
             tracks["rust_core"] = True
             tracks["cli"] = True

@@ -28,6 +28,22 @@ Every guest in the Wasiverse catalog compiles to `wasm32-wasip1` from pinned ups
 - **`js`** transpiles TypeScript and JSX via `oxc`, exposes `node:fs`, `node:path`, `node:buffer`, `node:crypto`, `node:zlib`, `node:url`, `node:util`, `node:assert`, `node:events`, `node:querystring`, `node:os`, `bun:sqlite`, `bun:test`, `wasiverse:host`, and `Bun` utilities, and refuses `node:child_process`, `node:net`, `Bun.spawn`, `Bun.serve`, and `fetch`.
 - **`utils`** dispatches 16 POSIX file and text utilities (`base64`, `cmp`, `column`, `comm`, `df`, `diff`, `du`, `less`, `ln`, `md5sum`, `paste`, `readlink`, `realpath`, `rev`, `sha256sum`, `yes`) from one small binary.
 
+## Manuals
+
+Every catalogue name has a manual: what that name does in the sandbox, the options this build accepts, how it differs from the native tool, its exit status and examples. Read one with `wasiverse manual <name>` or `wasiverse.manual(name)`. Names that behave alike share a text, so 31 names have 27 manuals.
+
+A manual has seven sections in this order: `NAME`, `SYNOPSIS`, `DESCRIPTION`, `OPTIONS`, `DIFFERENCES`, `EXIT STATUS` and `EXAMPLES`. It is at most 8,192 bytes.
+
+Each example is run in the project's checks. It reads files from a fixed read-only folder at `/examples`, with deterministic settings and no working directory. It is laid out like this:
+
+```
+    $ printf 'hello\n' | rev
+    olleh
+    [exit 0]
+```
+
+The `$` line is a shell command. A leading `printf '...' |` gives the standard input. The lines after it are the exact standard output. The bracket line is the exit status. A program that writes without end, such as `yes`, ends with `[stopped after N bytes]` instead: its output is compared up to N bytes and the run is then stopped.
+
 ## Precompiled native modules
 
 Release builds precompile and pin portable `.cwasm` modules for every catalog program across six desktop platforms (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`, `windows-x86_64`, `windows-aarch64`) inside the published catalog manifest so verified release downloads execute with zero local JIT compilation.

@@ -54,6 +54,26 @@ def _all_true() -> dict[str, bool]:
             _expected(),
         ),
         (
+            "manual_and_example_file",
+            [
+                "crates/wasiverse-manifest/manuals/jq.txt",
+                "crates/wasiverse-manifest/manuals/examples/people.csv",
+            ],
+            _expected(
+                rust_core=True,
+                cli=True,
+                python_binding=True,
+                node_binding=True,
+                conformance=True,
+                guests=True,
+            ),
+        ),
+        (
+            "manual_example_runner",
+            ["tests_wasiverse/manual_examples.py"],
+            _expected(python_binding=True, conformance=True, guests=True),
+        ),
+        (
             "core_crate_fanout",
             ["crates/wasiverse-core/src/step.rs"],
             _expected(
