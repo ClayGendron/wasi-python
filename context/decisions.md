@@ -791,3 +791,11 @@ Asked by AskUserQuestion on 2026-12-13 when the owner instructed building the fu
 - **Branch workflow**: "Write focused specs, run fresh sub-agent reviews per milestone, commit milestone-by-milestone, and push incrementally to `origin/wasiverse-build`". Work stays off `dev` and `main`.
 - **Python artifact and Android scope**: "Run the fuel benchmark and W2 Python parity against pinned v0.1.8 `python.wasm`, upgrade the 28-step Python build scripts, compile and test all other guests (`awk`, `sed`, `utils`, `sqlite3`, `rg`, `jq`, `perl`, `js`/`node`/`bun`) locally, write the multi-platform CI/precompile workflows, and test Android cross-compile if time permits".
 
+## What a shell embedder needs in the code (2026-12-16)
+
+Asked on 2026-12-16, in conversation and by AskUserQuestion, when the owner asked for a work record and specifications on `wasiverse-build` saying what the code must add before the first embedder builds its program host on it. The record is `research/2026-12-16-what-a-shell-embedder-needs-in-the-code.md`; specifications 222 to 225 follow from it.
+
+- **What the work covers**: "I don't care about the release pipelines, news, guest liceneses, etc, I only care about the core items needed within the code itself." The record and the four specifications cover code only.
+- **An async call for a stored module**: "Add the async twin (Recommended)". Specification 225.
+- **Stored files import one another**: "can we also make sure that code modules are importable in wasiverse? Like for the files I store in vfs, I can write a python file that imports another python file, and wasiverse is designed to make that work". Specification 223 adds it as a switch that is off by default, so no default is loosened (constitution §4.15). With the switch on, a mount may serve the program's own folder, which specification 054 refused for an `import_path` entry; that rule stands for `import_path`.
+- **Standard input handed over as a stream**: no ruling. The owner answered "I need to understand this more and how I should make the decision. My main criteria is what is the best long term design." The record's section 6 sets out the choice. Specifications 222 to 225 leave `stdin=` as bytes; widening it later breaks no caller.
