@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
-//! Standalone `wasiverse` CLI entry point dispatching catalog, download, run, compile, and verify.
+//! Standalone `wasiverse` CLI entry point dispatching catalog, manual, download, run, compile, and
+//! verify.
 
 mod args;
 mod catalog;
@@ -24,6 +25,7 @@ fn main() -> ExitCode {
     let rest = &raw[1..];
     let code = match sub {
         "catalog" => catalog::cmd_catalog(rest),
+        "manual" => catalog::cmd_manual(rest),
         "download" => download::cmd_download(rest),
         "run" => run::cmd_run(rest),
         "compile" => compile::cmd_compile(rest),
@@ -44,6 +46,7 @@ USAGE:\n\
     wasiverse <SUBCOMMAND> [OPTIONS]\n\n\
 SUBCOMMANDS:\n\
     catalog     List available catalog programs, aliases, and sizes\n\
+    manual      Print the manual of a catalog program or alias\n\
     download    Download and SHA-256 verify pinned guest programs and precompiled modules\n\
     run         Execute a staged catalog program or arbitrary .wasm file inside the sandbox\n\
     compile     Compile a verified catalog program into the cache or cross-compile to --out\n\

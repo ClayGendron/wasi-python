@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
-//! `wasiverse catalog` subcommand printing tier-sorted programs, aliases, roles, and sizes.
+//! `wasiverse catalog` subcommand printing tier-sorted programs, aliases, roles, and sizes, and
+//! `wasiverse manual` printing the compiled-in manual of one catalogue name.
 
 use crate::args::{format_bytes, load_manifest, next_val};
 use serde_json::json;
+use std::io::Write;
 use std::path::PathBuf;
 use wasiverse_manifest::{CatalogManifest, ExecModel};
 
@@ -121,4 +123,47 @@ fn print_catalog_json(manifest: &CatalogManifest) {
         "programs": items,
     });
     println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+}
+
+/// Print the manual of any catalogue name; an unknown name lists every name and exits 2.
+pub fn cmd_manual(args: &[String]) -> u8 {
+    let name = match args {
+        [flag] if flag == "-h" || flag == "--help" => {
+            eprintln!("Usage: wasiverse manual <name>");
+            return 0;
+        }
+        [name] => name.as_str(),
+        _ => {
+            eprintln!("Usage: wasiverse manual <name>");
+            return 2;
+        }
+    };
+    let manifest = match CatalogManifest::embedded() {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: failed to parse embedded manifest: {e}");
+            return 1;
+        }
+    };
+    match manifest.manual(name) {
+        Some(text) => {
+            let mut out = std::io::stdout().lock();
+            if out
+                .write_all(text.as_bytes())
+                .and_then(|()| out.flush())
+                .is_err()
+            {
+                return 1;
+            }
+            0
+        }
+        None => {
+            let names: Vec<&str> = manifest.alias_map().keys().copied().collect();
+            eprintln!(
+                "error: unknown name '{name}'; known names: {}",
+                names.join(", ")
+            );
+            2
+        }
+    }
 }
