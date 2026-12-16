@@ -1,6 +1,6 @@
 # 226: Every interpreter loads the files beside its program
 
-- **Status:** drafted 2026-12-16 on `wasiverse-build`; reviewed the same day (`context/reviews/226-every-interpreter-loads-the-files-beside-its-program-spec-2026-12-16.md`) and rewritten against its eleven findings; round 2 added one Medium and two Low notes, written in. Not built.
+- **Status:** drafted 2026-12-16 on `wasiverse-build`; reviewed the same day (`context/reviews/226-every-interpreter-loads-the-files-beside-its-program-spec-2026-12-16.md`) and rewritten against its eleven findings; round 2 added one Medium and two Low notes, written in, and then said it lands. Not built.
 - **Owner:** Clay Gendron
 - **Kind:** build-class: one compiler definition in the Perl guest's recipe, and the module resolver in `guests/js/c/bootstrap.js`, so both guests' bytes change. Checks for the JavaScript, Perl and jq guests; documentation. No change to the public API. Not structural.
 - **Depends on:** Specification 222 (the working directory, which the relative forms below resolve against), 223 (the Python program), 224 (the manuals, which gain one example each).

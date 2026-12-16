@@ -107,3 +107,9 @@ Decision 4's cost, "at most eight more file calls", holds as a bound (INFERRED f
 ### Verdict, round 2
 
 Does not land yet: Finding 6 (the owner's ruling on the central reading, which has no entry in `context/decisions.md` yet) and Medium R2-1 (Decision 3's refusal must be placed so a relative script name on the command line still runs, with a criterion for it) stand; every other round-1 finding is fixed, R2-2 and R2-3 are Lows whose fix text needs no third signing, and once the ruling is recorded and R2-1's text is in, nothing else stands.
+
+### Round 2, after the write-ins
+
+Read at `a2f1844` (READ). Finding 6 is closed: `context/decisions.md:804` records the owner's choice of "Language's own rules (Recommended)" over the switch for Perl and jq, and the specification's Research line (line 7) cites it. R2-1 is closed: Decision 3 (line 13) puts the refusal in the specifier resolver and in `require`, ahead of the file resolver, and keeps a command-line script a path from the working directory; Criterion 1 (line 48) runs `node main.mjs`, `bun run app.ts` and `bun test x.test.ts` under `cwd="/work"`. R2-2 is closed: Decision 4 (line 14) lets a file win over a folder's index as Node does, refuses ambiguity among the six extensions and between two index files, and states the in-place TypeScript cost; Criterion 2 (line 49) pins `lib.js` beside `lib/`; "at most seven more file calls" holds (INFERRED: with the match at `.ts` at the earliest, the five later extensions and the two index files remain). R2-3 is closed: Decision 5 (line 15) and Criterion 1 take `with { type: "json" }` and the plain form.
+
+Lands: every finding of both rounds is closed in the specification at `a2f1844`, and the owner's ruling on the central reading is recorded; the specification may be built.
