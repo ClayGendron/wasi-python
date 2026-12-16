@@ -1,0 +1,61 @@
+NAME
+    js, qjs - run JavaScript and TypeScript in the sandbox
+
+SYNOPSIS
+    js FILE
+    js -e CODE
+    js -p CODE
+    js --version
+    js < FILE
+
+DESCRIPTION
+    js runs a script FILE, or the CODE given with -e. With no argument it
+    runs the program read from standard input. A file ending in .ts,
+    .tsx or .jsx is transpiled first. A script may use ES modules or
+    CommonJS (require). Relative imports resolve against the importing
+    file. qjs is the same program under another name.
+
+OPTIONS
+    -e CODE, --eval CODE
+        Run CODE.
+    -p CODE, --print CODE
+        Run CODE and print its value.
+    -v, --version
+        Print the runtime's name and version.
+
+DIFFERENCES
+    This runtime is wasiverse-js: QuickJS-ng 0.18.0 with OXC to
+    transpile TypeScript and JSX, SQLite 3.54.1, and a curated set of
+    Node and Bun interfaces. It is not Node.js, V8 or Bun. It runs in a
+    WebAssembly sandbox with one thread. It can read and write only files
+    in folders granted to the run. It refuses processes, sockets and the
+    network: node:child_process, node:net, node:http, node:https,
+    node:dgram, node:tls, node:dns, node:worker_threads, node:cluster,
+    fetch, Bun.spawn, Bun.serve and Bun.$ throw an error that names the
+    sandbox. There is no npm and no node_modules lookup by package name.
+    The guest catalogue in the wasiverse documentation
+    (docs/wasiverse/guests.md) lists the modules it provides.
+
+EXIT STATUS
+    0   The program finished.
+    1   It threw an error that nothing caught, or a file could not be read.
+    N   The program called process.exit(N).
+
+EXAMPLES
+    Run a script file.
+
+        $ js /examples/sum.js
+        total: 6
+        [exit 0]
+
+    Print the value of an expression.
+
+        $ qjs -p '[3, 1, 2].sort().join(" ")'
+        1 2 3
+        [exit 0]
+
+    Report the runtime.
+
+        $ js --version
+        wasiverse-js 0.1.0 (QuickJS-ng 0.18.0 + OXC; sandboxed js compatibility)
+        [exit 0]

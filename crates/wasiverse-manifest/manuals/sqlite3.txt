@@ -1,0 +1,66 @@
+NAME
+    sqlite3 - run SQL against a SQLite database
+
+SYNOPSIS
+    sqlite3 [OPTION]... [DATABASE] [SQL]...
+
+DESCRIPTION
+    sqlite3 opens DATABASE, a file or :memory:, and runs each SQL
+    argument in turn: a statement, or a dot-command such as .import,
+    .read, .tables, .schema or .mode. With no SQL argument it reads
+    statements from standard input. The build has FTS5, JSON functions,
+    R-Tree, math functions and readfile().
+
+OPTIONS
+    The shell's own options, among them:
+    -csv, -json, -line, -list, -column, -table, -markdown, -box
+                   Set the output mode.
+    -header        Print column names.
+    -separator SEP Set the column separator for list mode.
+    -cmd COMMAND   Run COMMAND before the SQL arguments.
+    -bail          Stop at the first error.
+    -batch         Force batch mode (it is on: a run has no terminal).
+    -readonly      Open the database read-only.
+    -version       Print the version.
+
+DIFFERENCES
+    This is the SQLite 3.54.1 command-line shell built for WebAssembly
+    with no file locking, so two runs must not write one database at
+    once. It reads and writes only files in folders granted to the run;
+    a database in a read-only folder can be read, not written. It
+    refuses to run commands: .shell, .system and output pipes fail with
+    a message naming the sandbox. It cannot load extensions. There is no
+    home folder, so it reads no ~/.sqliterc and says so on standard
+    error. The guest catalogue in the wasiverse documentation
+    (docs/wasiverse/guests.md) has more.
+
+EXIT STATUS
+    0   Every statement ran.
+    1   A statement failed, or the database could not be opened.
+
+EXAMPLES
+    Evaluate an expression.
+
+        $ sqlite3 :memory: 'SELECT 6 * 7;'
+        42
+        [exit 0]
+
+    Import a CSV file, its first row naming the columns, and query it.
+
+        $ sqlite3 :memory: '.import --csv /examples/people.csv people' 'SELECT name FROM people WHERE CAST(year AS INTEGER) > 1900;'
+        Grace
+        Guido
+        [exit 0]
+
+    Run a SQL file, then query its table.
+
+        $ sqlite3 -cmd '.read /examples/langs.sql' :memory: 'SELECT name FROM langs ORDER BY year;'
+        Python
+        JavaScript
+        [exit 0]
+
+    Read a JSON file with readfile() and json_extract().
+
+        $ sqlite3 :memory: "SELECT json_extract(readfile('/examples/data.json'), '$.count');"
+        3
+        [exit 0]

@@ -1,0 +1,59 @@
+NAME
+    diff - show how two files differ
+
+SYNOPSIS
+    diff [-u] [-q] FILE1 FILE2
+
+DESCRIPTION
+    diff compares two files and, when they differ, prints a unified diff:
+    a --- line naming FILE1, a +++ line naming FILE2, then hunks of lines
+    marked - (only in FILE1), + (only in FILE2) or a space (in both). It
+    uses the histogram algorithm. Either file may be -, for standard
+    input.
+
+OPTIONS
+    -u, --unified
+        Accepted. The output is always unified.
+    -q, --brief
+        Print only that the files differ.
+    -U N, -UN
+        Accepted and ignored.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+    It compares two files, not folders, and has no context or ed formats.
+
+EXIT STATUS
+    0   The files are the same.
+    1   The files differ.
+    2   A file could not be read, or the arguments were wrong.
+
+EXAMPLES
+    Show the difference between two files.
+
+        $ diff /examples/words.txt /examples/more.txt
+        --- /examples/words.txt
+        +++ /examples/more.txt
+        @@ -1,3 +1,3 @@
+        -alpha
+         beta
+         gamma
+        +delta
+        [exit 1]
+
+    Only say whether they differ.
+
+        $ diff -q /examples/words.txt /examples/more.txt
+        Files /examples/words.txt and /examples/more.txt differ
+        [exit 1]
+
+    The same file prints nothing.
+
+        $ diff /examples/words.txt /examples/words.txt
+        [exit 0]

@@ -1,0 +1,64 @@
+NAME
+    python, python3 - run Python 3.15 with its scientific packages
+
+SYNOPSIS
+    python [OPTION]... [-c CODE | -m MODULE | FILE | -] [ARG]...
+
+DESCRIPTION
+    python is CPython 3.15.2 with its standard library and a set of
+    packages built in, among them NumPy, pandas, SciPy, scikit-learn,
+    statsmodels and Matplotlib. It runs FILE, the CODE given with -c,
+    the MODULE given with -m, or the program read from standard input.
+    It starts from a snapshot taken after the interpreter has started,
+    so a run begins quickly. python3 is the same program.
+
+OPTIONS
+    CPython's own options, among them:
+    -c CODE     Run CODE.
+    -m MODULE   Run MODULE as a script.
+    -I, -E, -s  Isolate from the environment and the user folder.
+    -u          Do not buffer output.
+    -W ARG      Control warnings.
+    -X OPTION   Set an implementation option.
+    -V          Print the version and what this build lacks.
+
+DIFFERENCES
+    This is upstream CPython built for WebAssembly (wasm32-wasip1),
+    running in a sandbox. It has one thread: starting a thread raises
+    RuntimeError. It starts no process: subprocess and os.fork fail. It
+    has no sockets, ssl or network, and no ctypes or mmap. NumPy's
+    default integer is 32-bit. Compiled packages other than those built
+    in cannot be installed; pure-Python ones on a granted path can be
+    imported. It reads and writes only files in folders granted to the
+    run. Full lists of what is built in and what is not are in the
+    documentation (docs/reference/limitations.md and
+    docs/reference/packages.md).
+
+EXIT STATUS
+    0   The program finished.
+    1   An exception was raised that nothing caught.
+    N   The program called sys.exit(N).
+
+EXAMPLES
+    Run code.
+
+        $ python -c 'print(6 * 7)'
+        42
+        [exit 0]
+
+    Run a script that reads a file.
+
+        $ python /examples/report.py
+        wasiverse 2
+        [exit 0]
+
+    Use pandas on a CSV file.
+
+        $ python3 -c 'import pandas as pd; print(pd.read_csv("/examples/people.csv")["year"].max())'
+        1991
+        [exit 0]
+
+    A subprocess is refused.
+
+        $ python -c 'import subprocess; subprocess.run(["ls"])'
+        [exit 1]

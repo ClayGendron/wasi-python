@@ -1,0 +1,67 @@
+NAME
+    perl - run Perl 5 programs in the sandbox
+
+SYNOPSIS
+    perl [SWITCHES] [-e CODE | FILE] [ARG]...
+
+DESCRIPTION
+    perl is Perl 5.42.3 with its core modules, the core XS extensions,
+    Cpanel::JSON::XS, JSON::MaybeXS, Text::CSV_XS, Text::CSV,
+    MIME::Base64, Algorithm::Diff and Host::Door. It runs FILE, or the
+    CODE given with -e, and reads its library from the archive that
+    ships beside it. One-liners with -n, -p, -l, -a and -0 work as in
+    Perl. Host::Door::call(BYTES) sends bytes to the program that started
+    the run and returns its answer; it dies when no answer is offered.
+
+OPTIONS
+    Perl's own switches, among them:
+    -e CODE     Run CODE. Repeat to add lines.
+    -E CODE     Run CODE with the newest features, such as say.
+    -n          Loop over input lines without printing them.
+    -p          Loop over input lines and print each one.
+    -l          Strip and add line ends.
+    -a          Split each line into @F (with -n or -p).
+    -F PATTERN  Split -a fields on PATTERN.
+    -0[DIGITS]  Set the input record separator; -0777 reads whole files.
+    -i[EXT]     Edit files in place; needs a writable folder.
+    -M MODULE   Load MODULE first.
+    -I DIR      Add DIR to the module search path.
+    -w          Turn on warnings.
+    -c          Check the syntax and stop.
+    -v          Print the version.
+
+DIFFERENCES
+    This is upstream Perl built for WebAssembly, running in a sandbox. It
+    can read and write only files in folders granted to the run. It
+    refuses processes and signals: fork, wait, waitpid, exec, system,
+    backticks, piped open, pipe, alarm and %SIG handlers die with an
+    error that names the sandbox. It opens no network connection. It
+    cannot load compiled extensions at run time, so only the XS modules
+    built in are available. The guest catalogue in the wasiverse
+    documentation (docs/wasiverse/guests.md) lists the bundled modules.
+
+EXIT STATUS
+    0    The program finished.
+    255  It died with an error that nothing caught.
+    N    The program called exit(N).
+
+EXAMPLES
+    Print the second field of each line.
+
+        $ perl -lane 'print $F[1]' /examples/table.txt
+        1
+        22
+        333
+        [exit 0]
+
+    Decode JSON with Cpanel::JSON::XS.
+
+        $ perl -MCpanel::JSON::XS -e 'print decode_json(q({"a":[1,2,3]}))->{a}[2], "\n"'
+        3
+        [exit 0]
+
+    A refused call dies; eval catches it.
+
+        $ perl -e 'eval { system("ls") }; print $@ =~ /sandbox/ ? "refused\n" : "ran\n"'
+        refused
+        [exit 0]

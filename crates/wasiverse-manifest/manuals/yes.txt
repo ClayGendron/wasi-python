@@ -1,0 +1,45 @@
+NAME
+    yes - print a line again and again
+
+SYNOPSIS
+    yes [WORD]...
+
+DESCRIPTION
+    yes writes its words, joined by spaces, followed by a newline, again
+    and again until it cannot write. With no word it writes y.
+
+OPTIONS
+    yes takes no options. Every argument is a word to print.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+    It stops, with status 0, when standard output is closed. A run of yes
+    goes on until the run's output, fuel or time limit ends it, so give it
+    one.
+
+EXIT STATUS
+    0   Standard output was closed.
+    1   A write failed for another reason.
+
+EXAMPLES
+    The first lines of yes, read until 8 bytes have arrived.
+
+        $ yes
+        y
+        y
+        y
+        y
+        [stopped after 8 bytes]
+
+    Repeat words.
+
+        $ yes ok go
+        ok go
+        ok go
+        [stopped after 12 bytes]

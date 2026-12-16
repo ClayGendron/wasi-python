@@ -1,0 +1,42 @@
+NAME
+    rev - reverse the characters of each line
+
+SYNOPSIS
+    rev [FILE]...
+
+DESCRIPTION
+    rev writes each line of each FILE with its characters in reverse
+    order. It reverses characters, not bytes, so UTF-8 text stays valid.
+    With no FILE, or when FILE is -, it reads standard input.
+
+OPTIONS
+    rev takes no options. Every argument is a file to read.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+    An argument such as --help is read as a file name.
+
+EXIT STATUS
+    0   Every file was read.
+    1   A file could not be read.
+
+EXAMPLES
+    Reverse each line of a file.
+
+        $ rev /examples/words.txt
+        ahpla
+        ateb
+        ammag
+        [exit 0]
+
+    Reverse standard input.
+
+        $ printf 'hello\n' | rev
+        olleh
+        [exit 0]

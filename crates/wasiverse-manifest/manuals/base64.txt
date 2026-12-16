@@ -1,0 +1,53 @@
+NAME
+    base64 - encode or decode base64
+
+SYNOPSIS
+    base64 [-w COLS] [FILE]
+    base64 -d [FILE]
+
+DESCRIPTION
+    base64 encodes FILE, or standard input when FILE is absent or -, in
+    the standard base64 alphabet with = padding, and wraps the output at
+    76 columns. With -d it decodes instead; white space in the input is
+    skipped.
+
+OPTIONS
+    -d, --decode
+        Decode base64 to bytes.
+    -w COLS, -wCOLS, --wrap=COLS
+        Wrap encoded lines after COLS characters. 0 means no wrapping and
+        no final newline.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+
+EXIT STATUS
+    0   The input was encoded or decoded.
+    1   The input could not be read, or it is not valid base64.
+
+EXAMPLES
+    Encode a file.
+
+        $ base64 /examples/words.txt
+        YWxwaGEKYmV0YQpnYW1tYQo=
+        [exit 0]
+
+    Decode standard input.
+
+        $ printf 'aGVsbG8K' | base64 -d
+        hello
+        [exit 0]
+
+    Wrap at 8 columns.
+
+        $ base64 -w 8 /examples/words.txt
+        YWxwaGEK
+        YmV0YQpn
+        YW1tYQo=
+        [exit 0]

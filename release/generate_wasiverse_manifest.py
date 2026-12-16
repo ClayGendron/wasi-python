@@ -264,6 +264,13 @@ def render_manifest_toml(doc: dict[str, Any]) -> str:
         if prog.get("release_tag"):
             lines.append(f"release_tag = {_toml_str(str(prog['release_tag']))}")
         lines.append(f"description = {_toml_str(str(prog['description']))}")
+        for table_key in ("manuals", "manual_sha256"):
+            table = prog.get(table_key)
+            if table:
+                cells = ", ".join(
+                    f"{_toml_str(str(k))} = {_toml_str(str(v))}" for k, v in table.items()
+                )
+                lines.append(f"{table_key} = {{ {cells} }}")
         lines.append("")
         for f in prog.get("files", []):
             lines.append("[[programs.files]]")

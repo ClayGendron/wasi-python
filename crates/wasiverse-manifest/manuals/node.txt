@@ -1,0 +1,64 @@
+NAME
+    node - run JavaScript with Node-style modules in the sandbox
+
+SYNOPSIS
+    node FILE
+    node -e CODE
+    node -p CODE
+    node --version
+
+DESCRIPTION
+    node runs a script FILE, or the CODE given with -e, with require()
+    and import of Node's built-in modules: node:fs, node:path,
+    node:buffer, node:crypto, node:zlib, node:url, node:util,
+    node:assert, node:events, node:querystring, node:os and node:process.
+    The node: prefix is optional. A file ending in .ts, .tsx or .jsx is
+    transpiled first. With no argument it runs the program read from
+    standard input.
+
+OPTIONS
+    -e CODE, --eval CODE
+        Run CODE.
+    -p CODE, --print CODE
+        Run CODE and print its value.
+    -v, --version
+        Print the runtime's name and version.
+    No other Node option is accepted; an unknown one is read as a file.
+
+DIFFERENCES
+    This runtime is wasiverse-js: QuickJS-ng 0.18.0 with OXC to
+    transpile TypeScript and JSX, SQLite 3.54.1, and a curated set of
+    Node and Bun interfaces. It is not Node.js, V8 or Bun. It runs in a
+    WebAssembly sandbox with one thread. It can read and write only files
+    in folders granted to the run. It refuses processes, sockets and the
+    network: node:child_process, node:net, node:http, node:https,
+    node:dgram, node:tls, node:dns, node:worker_threads, node:cluster,
+    fetch, Bun.spawn, Bun.serve and Bun.$ throw an error that names the
+    sandbox. There is no npm and no node_modules lookup by package name.
+    The guest catalogue in the wasiverse documentation
+    (docs/wasiverse/guests.md) lists the modules it provides.
+    os.platform() reports wasi and os.arch() reports wasm32.
+
+EXIT STATUS
+    0   The program finished.
+    1   It threw an error that nothing caught, or a file could not be read.
+    N   The program called process.exit(N).
+
+EXAMPLES
+    Read a file with node:fs.
+
+        $ node -e 'const fs = require("node:fs"); console.log(fs.readFileSync("/examples/words.txt", "utf8").trim().split("\n").length)'
+        3
+        [exit 0]
+
+    A refused module throws an error, which the program can catch.
+
+        $ node -e 'try { require("node:child_process") } catch (e) { console.log(e.message) }'
+        node:child_process is not available in the sandbox
+        [exit 0]
+
+    Hash text with node:crypto.
+
+        $ node -p 'require("node:crypto").createHash("sha256").update("abc").digest("hex")'
+        ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+        [exit 0]

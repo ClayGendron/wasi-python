@@ -1,0 +1,45 @@
+NAME
+    paste - join lines of files side by side
+
+SYNOPSIS
+    paste [-s] [-d LIST] [FILE]...
+
+DESCRIPTION
+    paste writes line N of every FILE on one output line, separated by a
+    tab. A file that runs out of lines adds an empty field. With no FILE,
+    or when FILE is -, it reads standard input.
+
+OPTIONS
+    -d LIST
+        Separate fields with the characters of LIST, used in turn. LIST
+        may hold \t (tab), \n (newline), \0 (nothing) and \\.
+        -dLIST also works.
+    -s  Serial: join all the lines of each file into one output line.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+
+EXIT STATUS
+    0   Every file was read.
+    1   A file could not be read.
+
+EXAMPLES
+    Join two files with a comma.
+
+        $ paste -d , /examples/words.txt /examples/more.txt
+        alpha,beta
+        beta,gamma
+        gamma,delta
+        [exit 0]
+
+    Join the lines of one file into one line.
+
+        $ paste -s -d : /examples/words.txt
+        alpha:beta:gamma
+        [exit 0]

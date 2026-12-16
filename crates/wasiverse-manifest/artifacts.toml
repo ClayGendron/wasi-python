@@ -15,6 +15,8 @@ supports_sessions = true
 supports_snapshots = true
 release_tag = "wasiverse-v0.1.0"
 description = "Statically linked CPython 3.15 with NumPy, Pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and office packages."
+manuals = { "python" = "python.txt", "python3" = "python.txt" }
+manual_sha256 = { "python.txt" = "964978d01a83841d93b7cd4534df2a5b31f1eecaf344489812357ff58357552a" }
 
 [[programs.files]]
 role = "snapshot"
@@ -63,6 +65,8 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "JavaScript and TypeScript runtime built on QuickJS-ng 0.18.0, OXC 0.162 transpiler, SQLite 3.54.1, and curated Web/Node/Bun APIs."
+manuals = { "bun" = "bun.txt", "js" = "js.txt", "node" = "node.txt", "qjs" = "js.txt" }
+manual_sha256 = { "bun.txt" = "b82b072b0538468a0b92cc32eb8e25f90e3c77c4fcf05aa654c8ba219f0f7623", "js.txt" = "a26ff11362a16b3e8a9bafa3091a7dda3bd103b481e9262895360d2f6a76b4b5", "node.txt" = "a0fa4f429b8f71ac2ea0ea56c8b090cf4b14dee347c9a27957e32aa5119c6188" }
 
 [[programs.files]]
 role = "plain"
@@ -92,6 +96,8 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "Perl 5.42.3 with core XS modules, Cpanel::JSON::XS, Text::CSV_XS, MIME::Base64, pure-Perl CPAN, and Host::Door bridge."
+manuals = { "perl" = "perl.txt" }
+manual_sha256 = { "perl.txt" = "1069a6b360d09fed94db1afca687fe20f3082f5612327c37c3d08ef214ebcaea" }
 
 [[programs.files]]
 role = "plain"
@@ -137,6 +143,8 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "JSON, YAML, TOML, XML, CSV, TSV, CBOR, and raw stream processor powered by jaq 3.2.0."
+manuals = { "jaq" = "jq.txt", "jq" = "jq.txt" }
+manual_sha256 = { "jq.txt" = "f10b670379fe2b034a33b9bec5483dc2c45dd027a0b2e503d021530ed89d3f86" }
 
 [[programs.files]]
 role = "plain"
@@ -170,6 +178,8 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "POSIX AWK with UTF-8 and RFC-4180 CSV support built from onetrueawk 20261106."
+manuals = { "awk" = "awk.txt" }
+manual_sha256 = { "awk.txt" = "f3236af24a7a63e92795c6c3baac8bd10fbbdabbd65253032b270db799e7624d" }
 
 [[programs.files]]
 role = "plain"
@@ -199,6 +209,8 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "Pure-Rust 16-command multicall binary for POSIX text and file utilities."
+manuals = { "base64" = "base64.txt", "cmp" = "cmp.txt", "column" = "column.txt", "comm" = "comm.txt", "df" = "df.txt", "diff" = "diff.txt", "du" = "du.txt", "less" = "less.txt", "ln" = "ln.txt", "md5sum" = "md5sum.txt", "paste" = "paste.txt", "readlink" = "readlink.txt", "realpath" = "realpath.txt", "rev" = "rev.txt", "sha256sum" = "sha256sum.txt", "utils" = "utils.txt", "yes" = "yes.txt" }
+manual_sha256 = { "base64.txt" = "2739e764ac494991399d96315ea8ba00fd49afa50873ebf59a57a64d67c20efe", "cmp.txt" = "55d469d968586de49f350c5333ba97a46075c955ea54ff61f8aaaa98cd0b9f59", "column.txt" = "a05816cc22c88ad1e4dd3eccb47745e475e25dfff277421cba05c4b6f577dc3e", "comm.txt" = "73a36ed33e454d3b752705b3c7a7519d8725483e539bac3fb23b33584b8b74c2", "df.txt" = "8a9622a4a7ea6c024d3de415f28476b85f7f81acb728ca240fea7b70889f0c95", "diff.txt" = "1c468a0487c590b1222f61339cf44622b78e96d4b3cc73b571d63558fcdbba1e", "du.txt" = "d43e005b08edb8950ebe5a7c1dda104a5e8e28743221f37d673520ac68a261a9", "less.txt" = "565347ceb0680871d49c3760c7e06dc17bf77e4f0970b793f8441da02106333f", "ln.txt" = "b3ab0d1d1cacb6da228e744a988a83785daef95098a8cb633a8e5f16c30ab49d", "md5sum.txt" = "e9c4af8325ad278e0318555937d9c54413c792df342f72b5bbc14daf858a217f", "paste.txt" = "f89f0a654032db5d810c2e18d0a50357bdde0ee2bf27f2f396ac0e1a3e72347d", "readlink.txt" = "5edab5691cedf7383e50f36d8add765b852dcd9a0a69b996c36222d0012fa00c", "realpath.txt" = "611778b8d62b06c2ac4b891102098074450b278bf600db35614fbcfd0a695d78", "rev.txt" = "7cfa7eebfe03229d5b8e5caf0e7305de5b8f89d5abfd6cfc5b486153d04139dd", "sha256sum.txt" = "ef3e6668410ceed2f40b83dde290250732cb6900ec8a9143b645c50422560616", "utils.txt" = "a66528e45de2dd6bbbb1da61d7cca0d9e6c555e30921de8579f69b9aa2dd5e67", "yes.txt" = "0b636a8ff79c418d52ab89a50be1853142883c62d6999cc5f4ebe6851e8f8053" }
 
 [[programs.files]]
 role = "plain"
@@ -228,6 +240,8 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "SQLite 3.54.1 CLI shell compiled with unix-none locking, FTS5, JSON1, RTree, and math functions."
+manuals = { "sqlite3" = "sqlite3.txt" }
+manual_sha256 = { "sqlite3.txt" = "b2d58f3235fd872e4f3a29354abb41adaf3ad37f37b8d29fe63039115cab4d00" }
 
 [[programs.files]]
 role = "plain"
@@ -257,6 +271,8 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "Single-threaded WASI ripgrep 16.0.0 for fast gitignore-aware text search."
+manuals = { "rg" = "rg.txt", "ripgrep" = "rg.txt" }
+manual_sha256 = { "rg.txt" = "3d8f69e19756083c2acde95b3ce253d1ac6bc1e440937632754748144c12ff01" }
 
 [[programs.files]]
 role = "plain"
@@ -290,6 +306,8 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "FreeBSD 14.2.0 sed with GNU optional-argument in-place editing and sandboxed command refusals."
+manuals = { "sed" = "sed.txt" }
+manual_sha256 = { "sed.txt" = "1c2a8aad2bbb3b59966a6809047388040716c1444b1747b18b21e9538f1c0e8b" }
 
 [[programs.files]]
 role = "plain"

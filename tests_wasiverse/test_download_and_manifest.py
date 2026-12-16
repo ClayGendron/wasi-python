@@ -151,6 +151,14 @@ def test_generate_wasiverse_manifest_pins_all_guests_and_six_cwasm_platforms(
             if f["role"] == "cwasm":
                 assert f["platform"] in gen.REQUIRED_CWASM_PLATFORMS, (prog["name"], f)
 
+    # The release keeps each program's manual map and the digest of every manual it names.
+    template = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text("utf-8"))
+    for want in template["programs"]:
+        got = by_name[want["name"]]
+        assert want["manuals"] and want["manual_sha256"], want["name"]
+        assert got["manuals"] == want["manuals"], want["name"]
+        assert got["manual_sha256"] == want["manual_sha256"], want["name"]
+
     # Missing even one platform fails loudly both for full releases and sec-guest subsets.
     (cwasm_dir / "awk-windows-aarch64-portable.cwasm.zst").unlink()
     for req_all in (True, False):

@@ -1,0 +1,62 @@
+NAME
+    rg, ripgrep - search files for a regular expression
+
+SYNOPSIS
+    rg [OPTION]... PATTERN [PATH]...
+    rg [OPTION]... --files [PATH]...
+
+DESCRIPTION
+    rg searches each PATH, or the current folder, for lines that match
+    PATTERN, and prints them with the file's name. It walks folders
+    recursively, skips hidden files and binary files, and honours
+    .gitignore, .ignore and .rgignore files. ripgrep is the same program
+    under another name.
+
+OPTIONS
+    All of ripgrep 16's options except those listed under DIFFERENCES.
+    Among them:
+    -i, -S         Ignore case; smart case.
+    -w, -x         Match whole words; whole lines.
+    -F             Treat PATTERN as a literal string.
+    -n, -N         Show or hide line numbers.
+    -c, -l         Count matches per file; list matching files.
+    -o             Print only the matched parts.
+    -g GLOB        Include or exclude paths by glob.
+    -t TYPE        Search only files of TYPE, such as md or rust.
+    --sort path    Print results in path order.
+    --files        List the files that would be searched.
+    --json         Print results as JSON lines.
+    --hidden, --no-ignore
+                   Search hidden files; ignore the ignore files.
+
+DIFFERENCES
+    This is ripgrep 16.0.0 with one change for the sandbox: it searches
+    with one thread, whatever -j says. It has no PCRE2 (-P). It refuses
+    to start processes, so --pre and -z/--search-zip fail with an error
+    naming the sandbox. It reads only files in folders granted to the
+    run. The guest catalogue in the wasiverse documentation
+    (docs/wasiverse/guests.md) has more.
+
+EXIT STATUS
+    0   A line matched.
+    1   No line matched.
+    2   An error, such as a refused option.
+
+EXAMPLES
+    Search a folder, with line numbers, in path order.
+
+        $ rg -n --sort path TODO /examples/project
+        /examples/project/notes.md:2:TODO: write the release notes
+        /examples/project/src/parser.txt:2:// TODO: handle errors
+        [exit 0]
+
+    Search only Markdown files.
+
+        $ ripgrep -t md TODO /examples/project
+        /examples/project/notes.md:TODO: write the release notes
+        [exit 0]
+
+    No match exits 1.
+
+        $ rg nothinghere /examples/words.txt
+        [exit 1]

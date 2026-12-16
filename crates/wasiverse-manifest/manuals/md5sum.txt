@@ -1,0 +1,53 @@
+NAME
+    md5sum - compute or check MD5 digests
+
+SYNOPSIS
+    md5sum [FILE]...
+    md5sum -c [FILE]...
+
+DESCRIPTION
+    md5sum prints the 128-bit MD5 digest of each FILE in lowercase hex,
+    two spaces and the file's name. With no FILE, or when FILE is -, it
+    reads standard input and names it -.
+
+    With -c, each FILE is a list of lines in that same form. md5sum
+    reads each named file, compares its digest and prints NAME: OK or
+    NAME: FAILED.
+
+OPTIONS
+    -c, --check
+        Check the digests listed in each FILE.
+    -b, -t
+        Accepted and ignored. Every file is read as bytes.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+
+EXIT STATUS
+    0   Every file was read and, with -c, every digest matched.
+    1   A file could not be read, or a digest did not match.
+
+EXAMPLES
+    The digest of a file.
+
+        $ md5sum /examples/words.txt
+        6c7831c26f0d0a5f807006854aa682f4  /examples/words.txt
+        [exit 0]
+
+    The digest of standard input.
+
+        $ printf 'abc' | md5sum
+        900150983cd24fb0d6963f7d28e17f72  -
+        [exit 0]
+
+    Check a list of digests.
+
+        $ md5sum -c /examples/words.md5
+        /examples/words.txt: OK
+        [exit 0]
