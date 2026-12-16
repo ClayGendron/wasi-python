@@ -89,3 +89,49 @@ No criterion pins decision 9 (output while the call runs, `OutputFeed`), decisio
 ## Verdict
 
 Does not land yet: Findings 1 and 2 (High: decision 3's async `host=` contradicts the code and specification 053; criterion 4's unknown entrypoint cannot be checked before the compile, and three argument checks would move to the executor) and Findings 3 to 6 (Medium: cancel during the compile, decision 6's methods and predicate, the shared async path and `OutputFeed`, criterion 7's counter).
+
+## Round 2
+
+- **Date:** 2026-12-16
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHCgwxD28BML2GbrPY; not the author
+- **Reviewed:** revised `context/specifications/225-a-stored-module-runs-async.md` at `ec43638` (60 lines, 1,432 words) against every round-1 finding and the Disposition, and against `python/wasiverse/_runner.py`, `_validate.py`, `_wasm_run.py`, `crates/wasiverse-wasi-p1/src/state.rs` and `context/specifications/222-a-call-names-its-working-directory.md`.
+- **Run:** none (a review before build; nothing dispatched, no `gh`).
+- **Box:** 15 minutes (round-2 verification); finished within box.
+- **Re-ran:** `build/review-225/scan_spec.py` on the revision (EXECUTED) → `spec_shape_errors` `[]`, `open_question_hits` `[]`; `grep -iwF -f` of `context/embedders.txt`'s names → no hit (EXECUTED). Round 1's probes stand for the behaviour the revision now cites (`probe1.py` to `probe5.py`); no new probe was needed.
+
+### Round 1's findings against the revision
+
+1. Finding 1 (High, async `host=`): fixed (READ, Decision 3, line 13; Depends on, line 6; Criterion 4, line 49). `host=` stays synchronous under the check every entry uses, as `_validate.py:341-349` does; the out-of-scope item that described a missing refusal is gone.
+2. Finding 2 (High, criterion 4 and the checks inside the executor's step): fixed (READ, Design, line 32; Criterion 4, line 49). The calling-thread list names `entrypoint` as a non-empty `str`, `wasm` bytes-like or path-like and `allow_host_door` a `bool`; the missing file and the missing export are said to raise from the executor's work; "an unknown `entrypoint`" is dropped. R2-4 notes one small change of behaviour this brings to `run_wasm`.
+3. Finding 3 (Medium, cancel during the compile): fixed (READ, Decision 5, line 15; Criterion 6, line 51). The shielded wait matches spec 218's drain (`_runner.py:688-697`) and the criterion counts a test-owned executor's futures and calls of the start function. R2-3 notes one case it leaves open.
+4. Finding 4 (Medium, decision 6's methods and predicate): fixed (READ, Decisions 6 and 7, lines 16-17; Criteria 9 and 10, lines 54-55). `Mount` follows `_check_mounts` (`_validate.py:125-132`), the predicate is `_is_async_callable` (`_types.py:445-448`), the read-only mount with an async write half keeps running, and the reason now reads "every call of that method". R2-2 asks that the `HandleMount` list be named.
+5. Finding 5 (Medium, shared async path and `OutputFeed`): fixed (READ, Decision 2, line 12; Decision 9, line 19; Criterion 7, line 52). The helper's `finally` holds the four cleanups `_run_async_impl` has today (`_runner.py:1201-1207`). R2-1 notes a misplaced word in the Design.
+6. Finding 6 (Medium, criterion 7's counter): fixed (READ, Design, line 34; Criterion 9, line 54). `run` counts zero calls of the function that resolves its program, and the check sits before it in `_validate_and_prepare_run`, gated on the sync entry.
+7. Finding 7 (Low, the intent): fixed (READ, Intent, line 23; Scope, line 42).
+8. Finding 8 (Low, decision 4's words): fixed (READ, Decision 4, line 14; Scope, line 42).
+9. Finding 9 (Low, the cache per engine): fixed (READ, Decision 8, line 18; Criterion 8, line 53). Only `canonicalize_nans` among the determinism fields picks the engine (`_process.py:134`), so "the same `determinism`" is stricter than needed and still correct.
+10. Finding 10 (Low, the shared compile): fixed (READ, Decision 8, line 18; Scope, line 42).
+11. Finding 11 (Low, criterion 2): fixed (READ, Criterion 2, line 47).
+12. Finding 12 (Low, criterion 3's seam): fixed (READ, Criterion 3, line 48).
+13. Finding 13 (Low, the snapshot line): fixed (READ, Kind, line 5; Criterion 11, line 56). The line is given as `run_wasm`'s with `kw:executor=None` in `kw:cancel=None`'s place, which fixes it exactly.
+
+Specification 222: no matching sentence is missing. 225's Depends on line (line 6) already says "whichever lands second gives `run_wasm_async` the `cwd` argument", the same rule 222 states (222, line 6), and neither is built at `ec43638` (`run_wasm` has no `cwd`, READ). R2-5 asks that the second to land also carry the argument into the snapshot line and criterion 2.
+
+### Findings, round 2
+
+No High, no Medium. Five Low notes, each answerable in writing or in `context/` alone, need no third signing (constitution §5.6):
+
+1. **Low (R2-1): the `asynchronous` flag belongs to `on_output`'s check, not the mounts'** (`225:32`). `_check_on_output(value, asynchronous=...)` is what accepts an `OutputFeed` (`_validate.py:251-261`); `_check_mounts` takes no such flag. Fix text: "the mounts; the limits; `on_output`, with `asynchronous=True` for the twin so that an `OutputFeed` is accepted."
+2. **Low (R2-2): name the `HandleMount` methods decision 6 checks** (`225:16`). "Those that change files" leaves `sync`, `set_flags` and `close` (whose `commit` writes) to the builder. A read-only mount's descriptors lack the write rights (`crates/wasiverse-wasi-p1/src/state.rs:372`, READ), so the provider's write methods are not reached there (INFERRED). Fix text: "always `open`, `read_at`, `stat_handle`, `close`, `readdir_page`, `stat_path` and `set_flags`; when writable also `write`, `set_size`, `sync`, `mkdir`, `unlink`, `rmdir` and `rename`", adjusted to what the rights table shows at build.
+3. **Low (R2-3): say what a compile error after a cancel raises** (`225:15`). A compile that fails while the cancel waits could surface either error. `_drain_in_flight` drops the slice's error and the cancel is re-raised (`_runner.py:688-697`). Fix text: "If the compile fails while the cancel waits, `CancelledError` is raised and the compile's error is dropped."
+4. **Low (R2-4): the shared checks change `run_wasm`'s error for an empty or non-`str` `entrypoint`** (`225:32`). Today `entrypoint=""` becomes a named export and fails after the compile with `RuntimeError` (`convert.rs:290-294`, READ; `probe1.py` showed the same path for `"bogus"`). Fix text: the Design adds "a non-`str` `entrypoint` raises `TypeError` and an empty one `ValueError`, from both entries, before the compile."
+5. **Low (R2-5): the second of 222 and 225 to land carries `cwd` everywhere 225 lists arguments** (`225:5-6`, `225:47`). Fix text: the Depends on sentence adds "and adds `kw:cwd=None` to the snapshot line and a `cwd` check to criterion 2's list."
+
+### Constitution checks
+
+- §4.4, §4.5, §4.9, §4.10, §4.13, §4.15, §5.2, §5.6 and §7 hold on the revision (READ): `host=` keeps 053's refusal, no embedder name (EXECUTED), every criterion counts and none times, the cancel during the compile is decided, and the claim that no review before build is required stays right.
+- Writing rules: header and sections present, no open question (EXECUTED), 1,432 words, under the 1,500.
+
+### Verdict, round 2
+
+Lands: both High and all four Medium findings of round 1 are closed in the revised specification, and the seven Lows with them; the five round-2 Lows (R2-1 to R2-5) are written-in text that needs no third signing.

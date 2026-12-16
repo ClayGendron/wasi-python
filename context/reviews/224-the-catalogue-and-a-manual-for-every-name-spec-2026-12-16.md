@@ -75,3 +75,45 @@ Decisions no criterion pins: Decision 2's "read afresh on each call" (no criteri
 ## Verdict
 
 Does not land yet: Highs 1 to 3 (the release generator drops the manual map and digests, a top-level `manuals/` cannot be compiled into the published crate, and `installed` is undefined and wrong for Python) and Mediums 4 and 5 (an example layout and placement that cannot run as written, and a hygiene check that never reads the manuals) must be written into the specification before it is built.
+
+## Round 2
+
+- **Date:** 2026-12-16
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHCgwxD28BML2GbrPY; not the author
+- **Reviewed:** revised `context/specifications/224-the-catalogue-and-a-manual-for-every-name.md` (65 lines, 1,724 words) and the Disposition above, on `wasiverse-build` at `ec43638`, against every round-1 finding, `context/specifications/226-every-interpreter-loads-the-files-beside-its-program.md` (Decision 9), `python/wasiverse/{_artifacts,_types}.py`, `release/{generate_wasiverse_manifest,ci_classifier}.py`, `.github/workflows/wasiverse-ci.yml` (the `guests` job), `crates/wasiverse-cli/src/run.rs` and `crates/wasiverse-core/tests/repo_hygiene.rs`.
+- **Run:** none (a review before build; nothing dispatched, no `gh`).
+- **Box:** 15 minutes (round-2 verification); finished within it.
+- **Re-ran:** `git diff --stat 47396e9 ec43638 -- manifests crates python release guests` → empty, so round 1's EXECUTED facts about the code stand (among them: the built `wasiverse-utils.wasm` does not match the manifest's pin, and `run` then raises `ArtifactsMissing`); `wc -w` on the spec → 1,724 words.
+
+### Round 1's findings against the revision
+
+1. Finding 1 (High, the release drops the map and digests): fixed (READ, Decision 8, line 18; Design, line 35; Scope, line 45; Criterion 7, line 57). The generator keeps the keys in its dict for both selected and unselected programs today and loses them only in `render_manifest_toml`, so the fix is in the renderer, and Criterion 7's round trip pins it.
+2. Finding 2 (High, a top-level folder in a published crate): fixed (READ, Decision 7, line 17; Design, lines 32 to 33; Criterion 8, line 58). The manuals and fixtures live in the crate, the `include_str!` table is held equal to the map by a check, and a verified `cargo package` must build. The classifier rule of Design line 39 must sit before the crate's fan-out branch, which `continue`s, and Criterion 10 catches it if it does not.
+3. Finding 3 (High, `installed` undefined and wrong for Python): partly fixed (READ, Decision 2, line 12; Criteria 2 and 3, lines 52 to 53). The file list per program, the roots and the one shared function are now decided, and Criterion 2 covers the `MANIFEST`-only Python store and `perl` without its library. Criterion 3 contradicts Decision 2's presence-only rule when a file is present with the wrong bytes (R2-1).
+4. Finding 4 (Medium, the example check cannot run as designed): partly fixed (READ, Decisions 10 and 11, lines 20 to 21; Criterion 9, line 59). The layout gains the status, the cap and the fixture folder, and the three places are named. The runner, the determinism settings and the per-place count are still open (R2-2).
+5. Finding 5 (Medium, hygiene vacuous): fixed for the manuals (READ, Decision 12, line 22; Criterion 10, line 60). The scan already walks `crates/`, so `.txt` is the only addition the manuals need; the fixtures are not covered (R2-3).
+6. Finding 6 (Low, where the catalogue is held): fixed (READ, Decision 3, line 13; Kind, line 5).
+7. Finding 7 (Low, `Program`'s fields and order): fixed (READ, Decision 1, line 11; Criterion 1, line 51; Scope, line 45).
+8. Finding 8 (Low, the unknown-name message): fixed (READ, Decisions 4 and 13, lines 14 and 23; Criteria 5 and 11). "As `wasiverse run` does" holds for the exit status; `run` prints no list, which the decision does not claim.
+9. Finding 9 (Low, Kind line, review claim, scope): fixed (READ, Status and Kind, lines 3 and 5; Design, line 39; Scope, line 45).
+10. Finding 10 (Low, the bound unmeasured): fixed as written-in text (READ, Decision 9, line 19): `DIFFERENCES` names classes and points to the documentation, and the shape check enforces the bound on every manual; measuring it waits for the first draft, which the build writes.
+
+### Findings, round 2
+
+1. **Medium (R2-1): Criterion 3 cannot hold beside Decision 2's presence-only rule** (line 53 against line 12). Decision 2 hashes nothing, so a file present with the wrong bytes reads as installed; `run` then raises `ArtifactsMissing` from its digest check (round 1, EXECUTED: the utilities guest built on this machine does not match the manifest's pin, and the manifest's pins are the release's). Failure: Criterion 3 fails on any placed file whose bytes are not the pinned ones, and a builder who makes it pass must hash in `catalog()`, breaking Criterion 2. Fix text for Criterion 3: "For each of the nine programs, on the same stubbed roots, `installed` is true exactly when a default `run` gets past the file lookup: it raises no `ArtifactsMissing` that names a file not found. A placed file with the wrong bytes reads as installed, and `run` still refuses it."
+
+2. **Medium (R2-2): who runs the examples, under which settings, and the count by place** (lines 20, 21, 59; `.github/workflows/wasiverse-ci.yml:346-375`; `python/wasiverse/_types.py:323-356`). "The default determinism settings" names nothing: `DeterminismConfig()` leaves `sort_readdir` and `normalize_filestat` off, `determinism=None` sets none, and only `DeterminismConfig.deterministic(seed)` sorts folders and normalises file times, which `du` and any listing of `/examples` need. The pull request's `guests` job has no wheel and runs the utilities guest through `wasiverse-cli run --wasm`, whose flags offer `--seed`, `--virtual-clock` and `--grant` but no sorted folders or normalised times (READ `run.rs:243`), so the runner there is either the command line, with fewer settings than the other two places, or the job gains a wheel build, which the scope does not list. "The three places together report at least 54" is never one run: the places are a pull request job, a release step and the Python host's checks. Fix text for Decision 10: "Every example runs with `DeterminismConfig.deterministic` at the all-zero seed, through the Python host; the pull request's guest job builds the wheel to do so." Fix text for Criterion 9: "Each place reports its count and meets its own floor: the utilities' 17 texts at least 34, the other seven guests' 9 texts at least 18, Python's text at least 2; 54 in all."
+
+3. **Low (R2-3): the fixtures are not all scanned** (Decision 12, line 22; `repo_hygiene.rs:41-55`). Fixture files for `perl`, `jq`, `sqlite3` and the utilities will be `.pl`, `.jq`, `.json`, `.csv` or `.sql`, none in the scan's twelve extensions plus `.txt`. Fix text: "The scan reads every file under the manuals' fixture folder, whatever its extension."
+
+4. **Low (R2-4): spec 226's examples fit 224 only in their absolute forms** (226 Decision 9, line 19; 224 Decision 10, line 20). An example states its arguments and runs with `/examples` granted read-only, so `perl -I/examples /examples/main.pl`, `jq -L /examples …` and `node /examples/main.mjs` importing `./helper.mjs` (resolved against the importing file) can each run, and 226's ask is met (INFERRED from 226's criteria 1, 2 and 4, which show these forms working without `cwd`). The layout has no working directory, so the relative forms that need 222's `cwd` cannot be shown; Perl's examples also need `perl-lib.zip` granted, which the runner must supply as `run` does. Fix text for Decision 10: "An example does not depend on a working directory; the runner supplies a program's library file as `run` does."
+
+### Round 2 verdict
+
+Does not land yet: Medium R2-1 (Criterion 3 contradicts the presence-only rule for a file with the wrong bytes) and Medium R2-2 (the examples' runner, determinism settings and per-place count are unnamed) need their fix text written into the specification; Lows R2-3 and R2-4 are write-ins that need no further signing.
+
+### Round 2, after the write-ins
+
+Read in the working tree (READ): Criterion 3 (line 53) now compares `installed` with `run` getting past the file lookup, so R2-1 is closed; Decision 10 (line 20) names `DeterminismConfig.deterministic` at the all-zero seed through the Python host, no working directory and the runner supplying the library file, Decision 11 (line 21) has the guest job build the wheel, and Criterion 9 (line 59) gives each place its floor (34, 18, 2), so R2-2 is closed; Decision 12 (line 22) scans every fixture file, closing R2-3; R2-4 is closed by Decision 10 and 226's Decision 9 (line 19), which names the absolute forms. One write-in remains, needing no signing: the Scope (line 45) should name `.github/workflows/wasiverse-ci.yml`, the file Decision 11's wheel build changes.
+
+Lands: no High or Medium stands, and the specification may be built once the Scope names the workflow file.

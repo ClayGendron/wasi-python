@@ -71,3 +71,39 @@ The revision is 1,944 words, under the 2,000-word warning.
 ## Verdict
 
 Does not land yet: High findings 1 (`cwd="/"` and any uncovered `cwd` exit 125 in the default layout) and 2 (the `rg` and `jq` patches are avoidable, against §4.1), and Medium findings 3 (the Perl reactor's double step), 4 (the Python step's place and the wasi-python product), 5 (sessions and images) and 6 (the rule across hosts and criterion 7) must be closed in the specification before it is built.
+
+## Round 2
+
+- **Date:** 2026-12-16
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHCgwxD28BML2GbrPY; not the author
+- **Reviewed:** revised `context/specifications/222-a-call-names-its-working-directory.md` at `ec43638` (69 lines, 1,944 words), against every round-1 finding, the author's Disposition, and the code it names.
+- **Run:** none (pre-build build-class re-review; nothing dispatched, no `gh`).
+- **Box:** 15 minutes (round-2 verification); finished within box.
+- **Re-ran:** EXECUTED, scripts under `build/review-222/`: `wc -w` on the specification → 1,944. `start_dir2.c` (the round-1 constructor plus Decision 7's no-call restore of `/` through `extern char *__wasilibc_cwd`), linked into the unmodified Rust probe with `-C link-arg` → links against the Rust target's own wasi-libc; with `PWD=/` and a grant at `/data` only the step passes and the program runs (exit 1 from its own relative read, not 125). `r2.py`: in the unmodified Python set with a grant at `/data` and no root, `os.chdir('/')` raises `FileNotFoundError: [Errno 44] No such file or directory: '/'`.
+
+### Round 1's findings against the revision
+
+1. Finding 1 (High, `cwd="/"` and an uncovered `cwd`): fixed (READ, Decision 3, line 13; Decision 7, line 17; Design, line 43; Criterion 2, line 56). The no-call restore of `/` is buildable in the C and Rust guests (EXECUTED, `start_dir2.c`); the Python guest's mechanism is R2-1.
+2. Finding 2 (High, avoidable `rg` and `jq` patches): fixed (READ, Decision 8, line 18; Scope, line 51; Criterion 10, line 64).
+3. Finding 3 (Medium, the Perl reactor's double step): fixed (READ, Decision 8, line 18; Decision 9, line 19; Criterion 1, line 55).
+4. Finding 4 (Medium, the Python step's place): fixed by a decision with its reason (READ, Decision 9, line 19; Decision 10, line 20; Criterion 1's `import_path` case, line 55; Criterion 10, line 64). The bootstrap is chosen over the host prelude, the nested run is excluded, and the `wasi_python` consequence is in scope.
+5. Finding 5 (Medium, sessions and images): fixed (READ, Decision 1, line 11; Decision 2, line 12; Decision 5, line 15; Decision 11, line 21; Criteria 5 and 6, lines 59-60).
+6. Finding 6 (Medium, the rule across hosts and criterion 7): fixed (READ, Decision 2, line 12; Criterion 5, line 59; Criterion 8, line 62). Which mounts "serve" a `cwd` is R2-2.
+7. Finding 7 (Low, 125 not unique): fixed (READ, Decision 6, line 16).
+8. Finding 8 (Low, edges of the counted `stat`): fixed (READ, Decision 1, line 11; Decision 7, line 17; Criterion 4, line 58).
+9. Finding 9 (Low, public-API and documentation lists): fixed (READ, Kind, line 5; Design, line 45; Scope, line 49).
+10. Finding 10 (Low, code from the directory, stale `PWD`): fixed (READ, Decision 11, line 21; Decision 13, line 23; Criteria 6 and 9, lines 60 and 63). "That holds today for all nine" is a claim Criterion 9 will test, not one shown yet.
+11. Finding 11 (Low, criterion 1 double-counts): fixed (READ, Criterion 1, line 55).
+
+### Findings, round 2
+
+No High, no Medium. Four Low notes need no third signing (constitution §5.6):
+
+1. **Low (R2-1): the Python guest cannot restore `/` from Python code** (Decision 7, line 17; Decision 9, line 19). EXECUTED: `os.chdir('/')` raises errno 44 when nothing is granted at `/`, so the bootstrap's step for `cwd="/"` in an instance from an image or a checkpoint that its maker left elsewhere needs the `forget_cwd` assignment in C. `recipes/reactor_main.c` is in scope and already exports functions to the bootstrap (`reactor_functions`, `reactor_main.c:282`), so it is buildable, but the specification does not say it. Fix text for Decision 9: "For `/`, the bootstrap calls a function `reactor_main.c` exports that restores wasi-libc's starting value, as `forget_cwd` does; `os.chdir('/')` fails when no grant is at `/`." Criterion 6 may add a checkpoint left in `/work` and restored with `cwd="/"`.
+2. **Low (R2-2): Decision 3 and Decision 7 disagree on built-in mounts** (lines 13 and 17). Decision 3 serves a `cwd` by "the matching that already finds the server of an `import_path` entry", which sees only the call's root, grants and mounts (`python/wasiverse/_validate.py:137-158`), so a `cwd` under the Perl library at `/usr/local` or under `/dev` is refused in the Python host; the core's `RunConfig.mounts` holds those built-in mounts, so a core check that counts every mount would accept it, and Decision 7's "a `cwd` under a built-in mount costs no counted call" is reachable only then. Fix text for Decision 3: "Only the call's own root, grants and mounts serve a `cwd`; a built-in mount does not", and drop the built-in edge from Decision 7, or say the reverse in both.
+3. **Low (R2-3): how the host tells a session's failed step from a turn's `exit(125)` is unsaid** (Decision 11, line 21). The first turn's `SystemExit` becomes its status today (`recipes/reactor_bootstrap.py:456-457`), and the host raises `SessionEnded` only from what the guest reports. Criterion 6 pins the outcome, so a builder will find a signal; fix text: "the bootstrap ends the session (`quit`) with status 125 when the step fails in the first turn's setup, and the host raises `SessionEnded` with the line for that case alone".
+4. **Low (R2-4): the revision is 1,944 words** against `context/README.md`'s "about 1,500"; the lint warns only past 2,000. Fix: none required; Decisions 12 and 14 restate the round-1 text and may be shortened at the build.
+
+### Round 2 verdict
+
+Lands: both High findings, all four Medium findings and the five Low findings of round 1 are closed in the revised specification, and the four round-2 Low notes (R2-1 to R2-4) need no third signing; the specification is fit to build.
