@@ -28,6 +28,22 @@ if TYPE_CHECKING:
 
 ZIP_GUEST = "/usr/local/lib"
 
+# The provider methods a run can reach, by mount kind: the first group always, the second only
+# when the mount is writable. A read-only mount's descriptors carry no write rights, so the
+# methods that change files, sync them or set their size are never called through it.
+_MOUNT_READ_METHODS = ("stat", "list", "read")
+_MOUNT_WRITE_METHODS = ("write", "mkdir", "remove", "rmdir", "rename")
+_HANDLE_READ_METHODS = (
+    "open",
+    "read_at",
+    "stat_handle",
+    "close",
+    "readdir_page",
+    "stat_path",
+    "set_flags",
+)
+_HANDLE_WRITE_METHODS = ("write", "set_size", "sync", "mkdir", "unlink", "rmdir", "rename")
+
 
 def _check_guest_path(
     where: str, value: Any, *, allow_root: bool = False, reserve_stdlib: bool = True
@@ -123,15 +139,35 @@ def _check_mounts(
             raise ValueError(f"mounts[{i}]: duplicate guest path {guest!r}")
         seen.add(guest)
         if isinstance(m, Mount):
-            for req in ("stat", "list", "read"):
+            for req in _MOUNT_READ_METHODS:
                 if not callable(getattr(m.provider, req, None)):
                     raise TypeError(f"mounts[{i}].provider is missing method {req!r}")
             if m.writable:
-                for req in ("write", "mkdir", "remove", "rmdir", "rename"):
+                for req in _MOUNT_WRITE_METHODS:
                     if not callable(getattr(m.provider, req, None)):
                         raise TypeError(f"writable mounts[{i}].provider is missing method {req!r}")
         out.append(m)
     return tuple(out)
+
+
+def _check_sync_providers(mounts: tuple[Mount | HandleMount, ...], *, async_entry: str) -> None:
+    """Refuse a provider method that a synchronous run can reach but can never await.
+
+    Every call of such a method would fail, so the run is refused before any work, naming the
+    entry that awaits it. A method that is optional, or one the mount cannot reach, is not read.
+    """
+    for i, m in enumerate(mounts):
+        if isinstance(m, HandleMount):
+            names = _HANDLE_READ_METHODS + (_HANDLE_WRITE_METHODS if m.writable else ())
+        else:
+            names = _MOUNT_READ_METHODS + (_MOUNT_WRITE_METHODS if m.writable else ())
+        for name in names:
+            fn = getattr(m.provider, name, None)
+            if callable(fn) and _is_async_callable(fn):
+                raise TypeError(
+                    f"mounts[{i}] at {m.guest!r}: provider method {name!r} is async, and a "
+                    f"synchronous call cannot await it; use {async_entry}"
+                )
 
 
 def _match_import_server(
@@ -246,6 +282,28 @@ def _check_argv(argv: Any) -> tuple[str, ...]:
     if isinstance(argv, (str, bytes, bytearray)) or not isinstance(argv, Iterable):
         raise TypeError(f"argv must be an iterable of str, not {type(argv).__name__}")
     return tuple(_check_text(f"argv[{i}]", a) for i, a in enumerate(argv))
+
+
+def _check_entrypoint(value: Any) -> str:
+    entry = _check_text("entrypoint", value)
+    if not entry:
+        raise ValueError("entrypoint must not be empty")
+    return entry
+
+
+def _check_wasm_source(wasm: Any) -> bytes | str:
+    """Return a bytes-like module as a private copy, or a path to read it from, as a `str`."""
+    if isinstance(wasm, (bytes, bytearray, memoryview)):
+        return bytes(wasm)
+    try:
+        path = os.fspath(wasm)
+    except TypeError:
+        raise TypeError(
+            f"wasm must be bytes-like or a str or os.PathLike[str], not {type(wasm).__name__}"
+        ) from None
+    if not isinstance(path, str):
+        raise TypeError("wasm path must be a str or os.PathLike[str], not bytes")
+    return path
 
 
 def _check_on_output(value: Any, *, asynchronous: bool) -> Callable[[OutputChunk], object] | None:

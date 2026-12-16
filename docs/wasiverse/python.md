@@ -36,6 +36,14 @@ Pass `program=` to run any other downloaded catalog guest (`"awk"`, `"sed"`, `"s
 
 `wasiverse.run_async()` and `Session.run_async()` yield back to the event loop across guest fuel slices, async tools, and virtual filesystem providers without holding worker threads across `await`. Pass `on_output=` (a synchronous callback or an `OutputFeed` async iterator) to read stdout and stderr chunks while the guest runs.
 
+`wasiverse.run_wasm_async(wasm, ...)` is the async form of `run_wasm`. It takes the same arguments, with `executor=` in place of `cancel=`, and returns the same `Completed`. It reads and compiles the module on the executor, then runs it on the loop. Cancelling the task ends the guest; a cancel during the compile waits for the compile to finish and then raises `CancelledError`.
+
+```python
+res = await wasiverse.run_wasm_async(wasm_bytes, ["prog", "data.txt"], mounts=[mount])
+```
+
+Mount providers may define `async def` methods in either async entry. `host=` stays synchronous in every entry; async work through the Host Door goes through `tools=`. The synchronous `run` and `run_wasm` raise `TypeError` at once when a provider method the run can reach is `async def`, and the message names the async entry to use instead.
+
 ## Grants, virtual mounts, and limits
 
 Guests start with no writable directories and no host paths visible. Use `Grant(host_path, guest_path, writable=False)` to expose a host directory, or `Mount(provider, guest_path, writable=False)` and `HandleMount` to serve in-memory or custom Python providers.

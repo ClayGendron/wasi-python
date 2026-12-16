@@ -1,9 +1,9 @@
 """Core sync/async execution engine driving `wasiverse._native` step machines.
 
-Implements `run`, `run_async`, `run_wasm`, `stats`, `defaults`, and `set_defaults` with full
-argument checking, host-door routing (`host=` / `tools=` / `results=` / `figures=`), streaming
-`OutputChunk` / `OutputFeed` delivery, `cancel` / `Ctrl-C` / `asyncio.CancelledError` draining,
-and virtual mount dispatch (`Mount` / `HandleMount`).
+Implements `run`, `run_async`, `run_wasm`, `run_wasm_async`, `stats`, `defaults`, and
+`set_defaults` with full argument checking, host-door routing (`host=` / `tools=` / `results=` /
+`figures=`), streaming `OutputChunk` / `OutputFeed` delivery, `cancel` / `Ctrl-C` /
+`asyncio.CancelledError` draining, and virtual mount dispatch (`Mount` / `HandleMount`).
 """
 
 from __future__ import annotations
@@ -82,6 +82,9 @@ from wasiverse._validate import (
 )
 from wasiverse._validate import (
     _check_sync_host as _check_sync_host,
+)
+from wasiverse._validate import (
+    _check_sync_providers as _check_sync_providers,
 )
 from wasiverse._validate import (
     _check_tools as _check_tools,
@@ -685,14 +688,21 @@ def _drive_step_machine_sync(
             signal.signal(signal.SIGINT, prev_sigint)
 
 
-async def _drain_in_flight(in_flight: asyncio.Future[dict[str, Any]], cancel_handle: Any) -> None:
-    """Wait until the active executor slice exits, resisting repeated `CancelledError`."""
-    cancel_handle.cancel()
+async def _drain_in_flight(in_flight: asyncio.Future[Any], cancel_handle: Any | None) -> None:
+    """Wait until the active executor work exits, resisting repeated `CancelledError`.
+
+    With a machine's cancel handle, the guest is asked to stop first; without one (a compile, which
+    cannot be stopped) the wait alone keeps the work from outliving the cancelled call. An error
+    the work raises meanwhile is dropped, since the caller re-raises the cancel.
+    """
+    if cancel_handle is not None:
+        cancel_handle.cancel()
     while not in_flight.done():
         try:
             await asyncio.shield(in_flight)
         except asyncio.CancelledError:
-            cancel_handle.cancel()
+            if cancel_handle is not None:
+                cancel_handle.cancel()
         except BaseException:
             break
 
@@ -949,6 +959,8 @@ def _validate_and_prepare_run(
     checked_mounts = _check_mounts(
         p["mounts"], checked_grants, checked_root, reserve_stdlib=is_python
     )
+    if not asynchronous:
+        _check_sync_providers(checked_mounts, async_entry="run_async")
     checked_import_path = _check_import_path(
         p["import_path"], checked_grants, checked_mounts, root=checked_root
     )
@@ -1177,11 +1189,10 @@ def _run_sync_impl(params: Mapping[str, Any]) -> Completed:
             ctx["private_root"].cleanup()
 
 
-async def _run_async_impl(
-    params: Mapping[str, Any], executor: concurrent.futures.Executor | None
+async def _drive_async_and_clean_up(
+    ctx: dict[str, Any], executor: concurrent.futures.Executor | None
 ) -> Completed:
-    loop = asyncio.get_running_loop()
-    ctx = _validate_and_prepare_run(params, asynchronous=True, loop=loop)
+    """Drive a started run on the loop to its end, then close all it opened, however it ends."""
     machine = ctx["machine"]
     try:
         done = await _drive_step_machine_async(
@@ -1205,6 +1216,14 @@ async def _run_async_impl(
             ctx["feed_to_end"]._end()
         if ctx["private_root"] is not None:
             ctx["private_root"].cleanup()
+
+
+async def _run_async_impl(
+    params: Mapping[str, Any], executor: concurrent.futures.Executor | None
+) -> Completed:
+    loop = asyncio.get_running_loop()
+    ctx = _validate_and_prepare_run(params, asynchronous=True, loop=loop)
+    return await _drive_async_and_clean_up(ctx, executor)
 
 
 def run(
@@ -1282,3 +1301,4 @@ async def run_async(
 
 
 from wasiverse._wasm_run import run_wasm as run_wasm  # noqa: E402,F401
+from wasiverse._wasm_run import run_wasm_async as run_wasm_async  # noqa: E402,F401

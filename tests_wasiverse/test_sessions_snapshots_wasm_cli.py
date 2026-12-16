@@ -14,6 +14,7 @@ from wasiverse._process import process
 from wasiverse.tools import tool
 
 from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+from tests_wasiverse._stored_modules import raises_both, run_wasm_both
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -172,7 +173,7 @@ def test_run_wasm_arbitrary_binary_and_import_sealing(tmp_path: Path) -> None:
             0x0B,
         ]
     )
-    done = wasiverse.run_wasm(wasm_exit_7)
+    done = run_wasm_both(wasm_exit_7)
     assert done.exit_code == 7
     assert done.trapped is None
 
@@ -211,8 +212,7 @@ def test_run_wasm_arbitrary_binary_and_import_sealing(tmp_path: Path) -> None:
             0x00,
         ]
     )
-    with pytest.raises(RuntimeError, match="disallowed guest import"):
-        wasiverse.run_wasm(wasm_bad_import)
+    raises_both(RuntimeError, "disallowed guest import", wasm_bad_import)
 
 
 def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -400,12 +400,11 @@ def test_run_wasm_protects_artifacts_and_validates_memory_and_determinism(
             0x0B,
         ]
     )
-    with pytest.raises(ValueError, match="overlap"):
-        wasiverse.run_wasm(
-            minimal_wasm,
-            grants=[wasiverse.Grant(artifacts_ready, "/bad", writable=True)],
-        )
-    with pytest.raises(ValueError, match="4 GiB"):
-        wasiverse.run_wasm(minimal_wasm, memory_bytes=(4 << 30) + 1)
-    with pytest.raises(TypeError, match="DeterminismConfig"):
-        wasiverse.run_wasm(minimal_wasm, determinism="bad")  # type: ignore[arg-type]
+    raises_both(
+        ValueError,
+        "overlap",
+        minimal_wasm,
+        grants=[wasiverse.Grant(artifacts_ready, "/bad", writable=True)],
+    )
+    raises_both(ValueError, "4 GiB", minimal_wasm, memory_bytes=(4 << 30) + 1)
+    raises_both(TypeError, "DeterminismConfig", minimal_wasm, determinism="bad")

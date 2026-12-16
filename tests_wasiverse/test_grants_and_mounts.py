@@ -10,6 +10,7 @@ import pytest
 import wasiverse
 
 from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+from tests_wasiverse._stored_modules import raises_both, run_wasm_both
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -546,12 +547,11 @@ def test_missing_host_root_overlap_and_atomic_validation(
     )
     monkeypatch.setenv("WASIVERSE_CACHE", str(missing_cache))
     sibling_root = sib_parent / "sibling_missing_root"
-    ok_sib = wasiverse.run_wasm(minimal_wasm, root=sibling_root)
+    ok_sib = run_wasm_both(minimal_wasm, root=sibling_root)
     assert ok_sib.exit_code == 0
     assert sibling_root.is_dir()
 
     bad_nested = missing_cache / "sub"
-    with pytest.raises(ValueError, match="overlap"):
-        wasiverse.run_wasm(minimal_wasm, root=bad_nested)
+    raises_both(ValueError, "overlap", minimal_wasm, root=bad_nested)
     assert not bad_nested.exists()
     assert not missing_cache.exists()
