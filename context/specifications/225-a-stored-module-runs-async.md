@@ -1,6 +1,6 @@
 # 225: A stored module runs async
 
-- **Status:** drafted 2026-12-16 on `wasiverse-build`; reviewed before build the same day (`../reviews/225-a-stored-module-runs-async-spec-2026-12-16.md`, "Does not land yet": two High, four Medium, seven Low); revised against all thirteen findings, and the review's Disposition says where each went. Round 2 of the review says it lands; its five Low notes are folded in. Not built.
+- **Status:** drafted 2026-12-16 on `wasiverse-build`; reviewed before build the same day (`../reviews/225-a-stored-module-runs-async-spec-2026-12-16.md`, "Does not land yet": two High, four Medium, seven Low); revised against all thirteen findings, and the review's Disposition says where each went. Round 2 of the review says it lands; its five Low notes are folded in. Built and reviewed 2026-12-16 on `claude/gracious-thompson-oz1qg2` (see Landing notes); not yet merged into `wasiverse-build`.
 - **Owner:** Clay Gendron
 - **Kind:** the Python host (`python/wasiverse/_wasm_run.py`, `_runner.py`, `_validate.py`). **Changes the public API:** it adds one line to `tests_wasiverse/public_api.txt`, `async def run_wasm_async(...)`, which is `run_wasm`'s line with `kw:executor=None` in the place of `kw:cancel=None`. And `run` and `run_wasm` now raise for one mistake over which a run completes today (decision 6). Not build-class. Not structural.
 - **Depends on:** Specifications 053 (an async door goes through `tools=`; `host=` is synchronous) and 218 (the Python host; decision 7 there, a cancel waits for the slice in flight). It does not depend on 222; whichever lands second gives `run_wasm_async` the `cwd` argument, its snapshot line and a `cwd` check in criterion 2's list.
@@ -57,4 +57,11 @@ Out of scope: the Node binding, which already has `runWasmAsync`; one compile sh
 
 ## Landing notes
 
-Not landed.
+Built on 2026-12-16 on the branch `claude/gracious-thompson-oz1qg2`, made from `wasiverse-build` at `b79f2eb`. Not yet merged into `wasiverse-build`.
+
+- **Commits:** `48fcff1` (the build) and `994524e` (the review's fix round).
+- **Review:** `context/reviews/225-a-stored-module-runs-async-pr-2026-12-16.md`, by an agent that did not write the change. Round 1 found four Lows and no High or Medium. All four were fixed in `994524e`. Round 2 says "Lands", with no new finding.
+- **Run:** none. No workflow runs on this branch. Run here instead (EXECUTED by the builder, the reviewer and the orchestrator): `pytest tests_wasiverse` 120 passed and 2 skipped (the two skips need built guests), `mypy --strict python/wasiverse` clean, `ruff check` and `ruff format --check` clean, `pytest tests/lint` 14 passed, the repository hygiene test passed. The Windows legs were not run.
+- **What the fix round changed beyond the findings' text:** an `OutputFeed` is now claimed on the calling thread after the other argument checks, in `run_async` as well as `run_wasm_async`, and a call that fails after the claim ends its feed. A feed that a failed call claimed is used up; a retry makes a new feed.
+- **Left for later:** a private root is not removed if `_start_prepared_run` fails between making the layout and starting the machine. The reviewer read that window and found no input that reaches it. It is older than this change.
+- **Not built here, by design:** `cwd` on `run_wasm_async`. Specification 222 adds it, as the Depends line says.
