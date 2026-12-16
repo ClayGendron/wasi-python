@@ -804,3 +804,10 @@ Asked on 2026-12-16, in conversation and by AskUserQuestion, when the owner aske
 - **Perl and jq, by the language's own rules or by the switch**: asked by AskUserQuestion after the review of specification 226 found the choice unruled. The owner chose "Language's own rules (Recommended)" over "Switch covers Perl and jq too". A Perl or jq program writes the line its language asks for; `local_imports` stays the Python program's alone.
 - **Standard input, asked again**: in the same dialog the owner answered "Sorry, can you state it again? Pause and I will answer". The question was stated again, with whole bytes recommended.
 - **Standard input stays whole bytes**: "Keep whole bytes". `stdin=` stays bytes handed over before the program starts. Handing it over as a stream is not specified; if it is taken up later it is designed in one piece with streamed output and a rule for the deadline while a program waits.
+
+## Linux host packages are built for glibc 2.28 (2026-12-16)
+
+Said by the owner on 2026-12-16, in conversation, while specifications 222 to 226 were being built on `claude/gracious-thompson-oz1qg2`: "Also, out CICD needs to build for glib 2.28 not 2.38 to increase compatibility".
+
+- **What it was taken to mean**: the Linux glibc files the wasiverse release builds (the Python wheel, the Node addon and the command line binary, on x86-64 and arm64) must run on glibc 2.28 and later, where today they take the floor of the runner that builds them. The wheel's tag becomes `manylinux_2_28`. The musl, macOS and Windows files are untouched.
+- **What follows**: specification 227. The choice of how (a linker that targets an older glibc, on the runners as they are) and the check that reads the floor from the built file are the specification's, not the owner's words.
