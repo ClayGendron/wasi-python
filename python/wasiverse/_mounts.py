@@ -29,6 +29,8 @@ from wasiverse._types import (
 
 _MAX_FAULTS = 1000
 _MAX_REFUSED = 1000
+# The methods `_PathMountAdapter` calls on a `Mount` provider: the first group on every mount, the
+# second only on a writable one.
 _READ_METHODS = ("stat", "list", "read")
 _WRITE_METHODS = ("write", "mkdir", "remove", "rmdir", "rename")
 _ALL_METHODS = (*_READ_METHODS, *_WRITE_METHODS)
@@ -945,6 +947,21 @@ class _PathMountAdapter:
         if err is not None:
             return _err_reply(seq, err)
         return {"seq": seq, "kind": "fs", "reply": "unit"}
+
+
+# The methods `_HandleMountAdapter` calls on a `HandleMount` provider by name: the first group on
+# every mount, the second only on a writable one, whose descriptors alone carry the rights to
+# write, sync, resize, create, remove or rename. Any other operation is optional.
+_HANDLE_READ_METHODS = (
+    "open",
+    "read_at",
+    "stat_handle",
+    "close",
+    "readdir_page",
+    "stat_path",
+    "set_flags",
+)
+_HANDLE_WRITE_METHODS = ("write", "set_size", "sync", "mkdir", "unlink", "rmdir", "rename")
 
 
 class _HandleMountAdapter:

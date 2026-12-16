@@ -7,6 +7,9 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from wasiverse._mounts import _HANDLE_READ_METHODS, _HANDLE_WRITE_METHODS
+from wasiverse._mounts import _READ_METHODS as _MOUNT_READ_METHODS
+from wasiverse._mounts import _WRITE_METHODS as _MOUNT_WRITE_METHODS
 from wasiverse._types import (
     _UNSET,
     MAX_MEMORY_BYTES,
@@ -27,22 +30,6 @@ if TYPE_CHECKING:
     from wasiverse.tools import Tool, ToolCall
 
 ZIP_GUEST = "/usr/local/lib"
-
-# The provider methods a run can reach, by mount kind: the first group always, the second only
-# when the mount is writable. A read-only mount's descriptors carry no write rights, so the
-# methods that change files, sync them or set their size are never called through it.
-_MOUNT_READ_METHODS = ("stat", "list", "read")
-_MOUNT_WRITE_METHODS = ("write", "mkdir", "remove", "rmdir", "rename")
-_HANDLE_READ_METHODS = (
-    "open",
-    "read_at",
-    "stat_handle",
-    "close",
-    "readdir_page",
-    "stat_path",
-    "set_flags",
-)
-_HANDLE_WRITE_METHODS = ("write", "set_size", "sync", "mkdir", "unlink", "rmdir", "rename")
 
 
 def _check_guest_path(
@@ -317,6 +304,19 @@ def _check_on_output(value: Any, *, asynchronous: bool) -> Callable[[OutputChunk
         raise TypeError("OutputFeed requires run_async or Session.run_async")
     fn: Callable[[OutputChunk], object] = value
     return fn
+
+
+def _claim_output_feed(on_output: Callable[[OutputChunk], object] | None) -> OutputFeed | None:
+    """Claim an `OutputFeed` for this call, refusing one that has served a call already.
+
+    It runs on the calling thread after every other argument check, so a reused feed is refused
+    before any folder is made or any work is scheduled, and a feed is not used up by a call that
+    an argument check refuses.
+    """
+    if not isinstance(on_output, OutputFeed):
+        return None
+    on_output._claim()
+    return on_output
 
 
 def _check_output_keep(value: Any) -> Literal["head", "tail"]:

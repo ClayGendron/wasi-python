@@ -122,19 +122,23 @@ def _open(path_len: int, fd_slot: int, exit_code: int) -> bytes:
 
 
 def cat_module(
-    path: str = "data.txt", *, spin_after: bool = False, open_twice: bool = False
+    path: str = "data.txt",
+    *,
+    spin_after: bool = False,
+    open_twice: bool = False,
+    repeat: bool = False,
 ) -> bytes:
     """Open `path` under file descriptor 3, print what one read returns, then exit 0 or spin.
 
     It exits 1 when the open fails and 2 when the read fails, so a test sees which call a limit
     refused. With `open_twice` it first opens the file once more and keeps that descriptor, so a
     limit of one open file refuses the second open. With `spin_after` it loops forever once it has
-    printed.
+    printed. With `repeat` it opens, reads and prints again and again, never closing what it
+    opened, so it calls its provider until a limit or a cancel ends it.
     """
     raw_path = path.encode()
-    body = b"".join(
+    open_read_print = b"".join(
         [
-            _open(len(raw_path), _SPARE_FD, 3) if open_twice else b"",
             _open(len(raw_path), _OPENED_FD, 1),
             _store(_READ_IOV, _i32(_BUFFER)),
             _store(_READ_IOV + 4, _i32(_BUFFER_LEN)),
@@ -152,6 +156,14 @@ def cat_module(
             _i32(_NWRITTEN),
             _call(_FD_WRITE),
             b"\x1a",
+        ]
+    )
+    if repeat:
+        open_read_print = b"\x03\x40" + open_read_print + b"\x0c\x00\x0b"
+    body = b"".join(
+        [
+            _open(len(raw_path), _SPARE_FD, 3) if open_twice else b"",
+            open_read_print,
             b"\x03\x40\x0c\x00\x0b" if spin_after else b"",
             _i32(0),
             _call(_PROC_EXIT),

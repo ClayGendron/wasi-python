@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import os
 import secrets
 import shutil
@@ -18,7 +19,7 @@ import tempfile
 import threading
 import time
 import warnings
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -91,6 +92,9 @@ from wasiverse._validate import (
 )
 from wasiverse._validate import (
     _CheckedLimits as _CheckedLimits,
+)
+from wasiverse._validate import (
+    _claim_output_feed as _claim_output_feed,
 )
 from wasiverse._validate import (
     _import_path_protected_dirs as _import_path_protected_dirs,
@@ -943,6 +947,17 @@ def _resolve_run_target(
     )
 
 
+@contextlib.contextmanager
+def _ending_feed_on_failure(feed: OutputFeed | None) -> Iterator[None]:
+    """End a feed this call claimed when the call fails before its run starts, so `follow` ends."""
+    try:
+        yield
+    except BaseException:
+        if feed is not None:
+            feed._end()
+        raise
+
+
 def _validate_and_prepare_run(
     p: Mapping[str, Any],
     *,
@@ -973,48 +988,49 @@ def _validate_and_prepare_run(
     checked_keep = _check_output_keep(p["output_keep"])
     cl = _check_limits(p, defaults())
     det: DeterminismConfig | None = p["determinism"]
-    target = _resolve_run_target(
-        program=program,
-        argv=checked_argv,
-        snapshot=p["snapshot"],
-        artifacts=p["artifacts"],
-        tools=checked_tools,
-        results_mode=results_mode,
-        import_path=checked_import_path,
-        memory_bytes=cl.memory_bytes,
-        cache_dir=p["cache_dir"],
-        determinism=det,
-    )
-    from wasiverse._snapshot import Snapshot
+    with _ending_feed_on_failure(_claim_output_feed(checked_on_output)):
+        target = _resolve_run_target(
+            program=program,
+            argv=checked_argv,
+            snapshot=p["snapshot"],
+            artifacts=p["artifacts"],
+            tools=checked_tools,
+            results_mode=results_mode,
+            import_path=checked_import_path,
+            memory_bytes=cl.memory_bytes,
+            cache_dir=p["cache_dir"],
+            determinism=det,
+        )
+        from wasiverse._snapshot import Snapshot
 
-    fixed_home = p["snapshot"].origin.home if isinstance(p["snapshot"], Snapshot) else None
-    fs_layout = _prepare_filesystem_layout(
-        root=checked_root,
-        grants=checked_grants,
-        mounts=checked_mounts,
-        python_stdlib_zip=target.stdlib_zip,
-        python_version_tag=target.ver_tag,
-        memory_bytes=cl.memory_bytes,
-        fixed_home=fixed_home,
-        perl_stdlib_zip=target.perl_stdlib_zip,
-    )
-    return _start_prepared_run(
-        target=target,
-        fs_layout=fs_layout,
-        checked_env=checked_env,
-        checked_stdin=checked_stdin,
-        checked_on_output=checked_on_output,
-        checked_keep=checked_keep,
-        host=host,
-        tools=checked_tools,
-        gate=checked_gate,
-        results_mode=results_mode,
-        limits=cl,
-        determinism=det,
-        cancel=p.get("cancel"),
-        loop=loop,
-        extra_protected_dirs=_import_path_protected_dirs(checked_import_path, checked_grants),
-    )
+        fixed_home = p["snapshot"].origin.home if isinstance(p["snapshot"], Snapshot) else None
+        fs_layout = _prepare_filesystem_layout(
+            root=checked_root,
+            grants=checked_grants,
+            mounts=checked_mounts,
+            python_stdlib_zip=target.stdlib_zip,
+            python_version_tag=target.ver_tag,
+            memory_bytes=cl.memory_bytes,
+            fixed_home=fixed_home,
+            perl_stdlib_zip=target.perl_stdlib_zip,
+        )
+        return _start_prepared_run(
+            target=target,
+            fs_layout=fs_layout,
+            checked_env=checked_env,
+            checked_stdin=checked_stdin,
+            checked_on_output=checked_on_output,
+            checked_keep=checked_keep,
+            host=host,
+            tools=checked_tools,
+            gate=checked_gate,
+            results_mode=results_mode,
+            limits=cl,
+            determinism=det,
+            cancel=p.get("cancel"),
+            loop=loop,
+            extra_protected_dirs=_import_path_protected_dirs(checked_import_path, checked_grants),
+        )
 
 
 def _build_run_config(
@@ -1110,9 +1126,8 @@ def _start_prepared_run(
     extra_protected_dirs: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     native_grants, inline_mounts, dispatcher, guest_home, private_root = fs_layout
+    # The caller claimed the feed while it checked its arguments; this run ends it.
     feed_to_end = checked_on_output if isinstance(checked_on_output, OutputFeed) else None
-    if feed_to_end is not None:
-        feed_to_end._claim()
     machine_ref: list[Any] = []
 
     def _update_cap(new_cap: int | None) -> None:

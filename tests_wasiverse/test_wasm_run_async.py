@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -149,25 +150,36 @@ def test_a_missing_file_and_a_missing_export_raise_from_the_executors_work(
 
 def test_cancelling_a_running_guest_leaves_nothing_behind() -> None:
     provider = AsyncProvider(DATA)
+    unlimited: dict[str, Any] = {"max_file_calls": None, "max_open_files": None}
 
-    async def _cancel_after_output() -> list[tuple[str, str]]:
+    async def _cancel_after_output() -> tuple[list[tuple[str, str]], wasiverse.Completed]:
         printed = asyncio.Event()
         task = asyncio.create_task(
             wasiverse.run_wasm_async(
-                cat_module(spin_after=True),
+                cat_module(repeat=True),
                 mounts=[Mount(provider, "/")],
                 on_output=lambda _chunk: printed.set(),
                 deadline_s=60.0,
+                **unlimited,
             )
         )
         await printed.wait()
-        calls_at_cancel = list(provider.calls)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        return calls_at_cancel
+        calls_at_cancel = list(provider.calls)
+        # More work on the same loop and the same pool: twenty file calls of another run, each a
+        # round trip through the executor, give a guest that kept running every chance to call.
+        later = await wasiverse.run_wasm_async(
+            cat_module(repeat=True),
+            mounts=[Mount(AsyncProvider(DATA), "/")],
+            max_file_calls=20,
+            max_open_files=None,
+        )
+        return calls_at_cancel, later
 
-    calls_at_cancel = asyncio.run(_cancel_after_output())
+    calls_at_cancel, later = asyncio.run(_cancel_after_output())
+    assert later.trapped == "out of file calls"
     assert ("read", "/data.txt") in calls_at_cancel
     assert provider.calls == calls_at_cancel
     stats = wasiverse.stats()
@@ -242,6 +254,56 @@ def test_an_output_feed_follows_a_stored_module() -> None:
     assert done.exit_code == 0
     assert b"".join(c.data for c in chunks if c.stream == "stdout") == done.stdout
     assert done.stdout == b"hello world\n"
+
+
+@pytest.mark.parametrize("entry", ["run_wasm_async", "run_async"])
+def test_a_reused_output_feed_is_refused_before_any_work(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    entry: str,
+) -> None:
+    if entry == "run_async":
+        request.getfixturevalue("artifacts_ready")
+    # A private root is made by tempfile under its default folder; point that at this test's own.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    feed = wasiverse.OutputFeed()
+    pool = CountingExecutor()
+
+    def _call() -> Any:
+        if entry == "run_wasm_async":
+            return wasiverse.run_wasm_async(
+                spin_module(), fuel=1_000, root=True, on_output=feed, executor=pool
+            )
+        return wasiverse.run_async(["-c", "pass"], root=True, on_output=feed, executor=pool)
+
+    async def _twice() -> tuple[list[Path], int]:
+        await _call()
+        roots_after_first = sorted(tmp_path.glob("wasiverse-root-*"))
+        work_after_first = len(pool.futures)
+        with pytest.raises(TypeError, match="OutputFeed"):
+            await _call()
+        return roots_after_first, work_after_first
+
+    try:
+        roots_after_first, work_after_first = asyncio.run(_twice())
+    finally:
+        pool.shutdown(wait=True)
+    assert len(pool.futures) == work_after_first
+    assert sorted(tmp_path.glob("wasiverse-root-*")) == roots_after_first == []
+
+
+def test_a_failed_call_ends_the_feed_it_claimed() -> None:
+    async def _follow_a_failure() -> list[wasiverse.OutputChunk]:
+        feed = wasiverse.OutputFeed()
+        task = asyncio.create_task(wasiverse.run_wasm_async(_bad_import_module(), on_output=feed))
+        chunks = [chunk async for chunk in feed.follow(task)]
+        with pytest.raises(RuntimeError, match="disallowed guest import"):
+            await task
+        assert feed._ended
+        return chunks
+
+    assert asyncio.run(_follow_a_failure()) == []
 
 
 def test_the_compiled_module_cache_is_shared_by_both_entries() -> None:

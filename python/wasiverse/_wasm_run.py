@@ -26,6 +26,7 @@ from wasiverse._types import (
     HandleMount,
     Mount,
     OutputChunk,
+    OutputFeed,
 )
 from wasiverse._validate import (
     _check_argv,
@@ -42,6 +43,7 @@ from wasiverse._validate import (
     _check_sync_providers,
     _check_wasm_source,
     _CheckedLimits,
+    _claim_output_feed,
 )
 
 
@@ -68,9 +70,9 @@ class _WasmCall:
 def _check_wasm_call(p: Mapping[str, Any], *, asynchronous: bool) -> _WasmCall:
     """Check every argument on the calling thread, before anything is read, compiled or started.
 
-    A synchronous call also refuses a provider method it could never await. Only two mistakes are
-    left for the work that follows: a path that does not exist, and an entrypoint the module does
-    not export.
+    A synchronous call also refuses a provider method it could never await. Last, an `OutputFeed`
+    is claimed, so a reused one is refused here too. Only two mistakes are left for the work that
+    follows: a path that does not exist, and an entrypoint the module does not export.
     """
     from wasiverse import _runner
 
@@ -85,7 +87,7 @@ def _check_wasm_call(p: Mapping[str, Any], *, asynchronous: bool) -> _WasmCall:
     mounts = _check_mounts(p["mounts"], grants, root, reserve_stdlib=False)
     if not asynchronous:
         _check_sync_providers(mounts, async_entry="run_wasm_async")
-    return _WasmCall(
+    call = _WasmCall(
         argv=argv,
         entrypoint=entrypoint,
         wasm=wasm,
@@ -101,6 +103,8 @@ def _check_wasm_call(p: Mapping[str, Any], *, asynchronous: bool) -> _WasmCall:
         limits=_check_limits(p, _runner.defaults()),
         determinism=p["determinism"],
     )
+    _claim_output_feed(call.on_output)
+    return call
 
 
 def _load_wasm_bytes(wasm: bytes | str) -> bytes:
@@ -211,15 +215,17 @@ async def _run_wasm_async_impl(
     loop = asyncio.get_running_loop()
     call = _check_wasm_call(p, asynchronous=True)
     pool = executor if executor is not None else process().get_executor()
-    # The compile cannot be stopped, so a cancel waits for it (shielded, as a run's own slices
-    # are), starts no machine and then raises: no worker outlives the cancelled call.
-    work = loop.run_in_executor(pool, _prepare_wasm_target, call)
-    try:
-        target = await asyncio.shield(work)
-    except asyncio.CancelledError:
-        await _runner._drain_in_flight(work, None)
-        raise
-    ctx = _start_wasm_run(call, target, cancel=None, loop=loop)
+    feed = call.on_output if isinstance(call.on_output, OutputFeed) else None
+    with _runner._ending_feed_on_failure(feed):
+        # The compile cannot be stopped, so a cancel waits for it (shielded, as a run's own slices
+        # are), starts no machine and then raises: no worker outlives the cancelled call.
+        work = loop.run_in_executor(pool, _prepare_wasm_target, call)
+        try:
+            target = await asyncio.shield(work)
+        except asyncio.CancelledError:
+            await _runner._drain_in_flight(work, None)
+            raise
+        ctx = _start_wasm_run(call, target, cancel=None, loop=loop)
     return await _runner._drive_async_and_clean_up(ctx, executor)
 
 
