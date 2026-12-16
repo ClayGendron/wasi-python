@@ -1,0 +1,285 @@
+"""The public catalogue, `installed` as a default run sees it, and every name's manual."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tomllib
+import types
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+import wasiverse
+from wasiverse import _artifacts, _native
+from wasiverse._process import process
+
+from tests_wasiverse import manual_examples
+from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+
+__all__ = ["_wasiverse_test_env", "artifacts_ready"]
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# What a default run of each program needs, written out here rather than read from the code
+# under test, so the check compares the lookup against an independent list.
+NEEDED: dict[str, tuple[str, ...]] = {
+    "python": ("MANIFEST", "SHA256SUMS", "python-stdlib.zip", "python-snapshot.wasm"),
+    "js": ("js.wasm",),
+    "perl": ("perl-reactor.wasm", "perl-lib.zip"),
+    "jq": ("jq.wasm",),
+    "awk": ("awk.wasm",),
+    "utils": ("wasiverse-utils.wasm",),
+    "sqlite3": ("sqlite3.wasm",),
+    "rg": ("rg.wasm",),
+    "sed": ("sed.wasm",),
+}
+
+_AUDIT: dict[str, Any] = {"on": False, "open": 0, "connect": 0}
+
+
+def _audit(event: str, args: tuple[Any, ...]) -> None:
+    if not _AUDIT["on"]:
+        return
+    if event == "open":
+        _AUDIT["open"] += 1
+    elif event == "socket.connect":
+        _AUDIT["connect"] += 1
+
+
+sys.addaudithook(_audit)
+
+
+def _manifest() -> dict[str, Any]:
+    return tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text(encoding="utf-8"))
+
+
+def _cli() -> Path:
+    """Build the command line (a no-op when it is fresh) and return its path."""
+    subprocess.run(
+        ["cargo", "build", "-q", "-p", "wasiverse-cli"],
+        cwd=REPO_ROOT,
+        check=True,
+        env={**os.environ, "CARGO_BUILD_JOBS": "2"},
+    )
+    name = "wasiverse.exe" if sys.platform == "win32" else "wasiverse"
+    return REPO_ROOT / "target" / "debug" / name
+
+
+@pytest.fixture
+def fresh_catalog() -> Iterator[None]:
+    process().reset_catalog()
+    yield
+    process().reset_catalog()
+
+
+@pytest.fixture
+def stub_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Point every root a run searches at an empty folder; return the artifacts-variable root."""
+    process().load_native()
+    env_root = tmp_path / "env"
+    repo = tmp_path / "repo"
+    for d in (env_root, tmp_path / "store", tmp_path / "pkg", repo / "build" / "guests"):
+        d.mkdir(parents=True)
+    (repo / "build" / "artifacts").mkdir()
+    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(env_root))
+    monkeypatch.delenv("WASI_PYTHON_ARTIFACTS", raising=False)
+    monkeypatch.setattr(_artifacts, "_default_store_dir", lambda: (tmp_path / "store").resolve())
+    monkeypatch.setattr(_artifacts, "_REPO_ROOT", repo)
+    monkeypatch.setattr(_artifacts, "_CHECKOUT_ARTIFACT_DIR", repo / "build" / "artifacts")
+    monkeypatch.setattr(_artifacts, "_PACKAGE_ARTIFACT_DIR", tmp_path / "pkg")
+    return env_root
+
+
+def _place(root: Path, names: tuple[str, ...]) -> None:
+    for name in names:
+        (root / name).write_bytes(b"not the pinned bytes of " + name.encode())
+
+
+def _clear(root: Path) -> None:
+    for p in root.iterdir():
+        p.unlink()
+
+
+def _installed() -> dict[str, bool]:
+    return {p.name: p.installed for p in wasiverse.catalog()}
+
+
+def _run_gets_past_lookup(name: str) -> bool:
+    """True unless `run` raises `ArtifactsMissing` naming a file it did not find."""
+    argv = ["-c", "pass"] if name == "python" else []
+    try:
+        wasiverse.run(argv, program=name)
+    except wasiverse.ArtifactsMissing as exc:
+        return "not found" not in str(exc)
+    return True
+
+
+def test_catalog_returns_the_manifest_programs_in_the_command_line_order(
+    stub_roots: Path, fresh_catalog: None
+) -> None:
+    progs = wasiverse.catalog()
+    assert len(progs) == 9 and all(isinstance(p, wasiverse.Program) for p in progs)
+    out = subprocess.run(
+        [str(_cli()), "catalog", "--json"], capture_output=True, check=True, cwd=REPO_ROOT
+    )
+    assert [p.name for p in progs] == [p["name"] for p in json.loads(out.stdout)["programs"]]
+    by_name = {p["name"]: p for p in _manifest()["programs"]}
+    for p in progs:
+        want = by_name[p.name]
+        assert p.aliases == tuple(want["aliases"])
+        for field in ("tier", "version", "licence", "description", "exec_model"):
+            assert getattr(p, field) == want[field], (p.name, field)
+        for field in ("has_host_door", "supports_sessions", "supports_snapshots"):
+            assert getattr(p, field) is bool(want.get(field, False)), (p.name, field)
+        assert p.installed is False
+    assert hash(progs[0]) == hash(progs[0])
+
+
+def test_installed_reads_presence_only(
+    monkeypatch: pytest.MonkeyPatch, stub_roots: Path, fresh_catalog: None
+) -> None:
+    digests = {"n": 0}
+    real_digest, real_hash = _artifacts._digest, _artifacts._hash_stream
+
+    def counting_digest(path: Path) -> str:
+        digests["n"] += 1
+        return real_digest(path)
+
+    def counting_hash(f: Any) -> str:
+        digests["n"] += 1
+        return real_hash(f)
+
+    monkeypatch.setattr(_artifacts, "_digest", counting_digest)
+    monkeypatch.setattr(_artifacts, "_hash_stream", counting_hash)
+    engines = (len(process()._run_engines), len(process()._session_engines))
+    _native.native_reset_stats_for_test()
+    root = stub_roots
+    cases: list[tuple[str, tuple[str, ...], set[str]]] = [
+        ("empty", (), set()),
+        ("utilities guest", ("wasiverse-utils.wasm",), {"utils"}),
+        ("python MANIFEST only", ("MANIFEST",), set()),
+        ("full python set", NEEDED["python"], {"python"}),
+        ("perl without its library", ("perl.wasm", "perl-reactor.wasm"), set()),
+    ]
+    _AUDIT.update(open=0, connect=0)
+    for label, files, want in cases:
+        _clear(root)
+        _place(root, files)
+        _AUDIT["on"] = True
+        try:
+            got = {name for name, ok in _installed().items() if ok}
+        finally:
+            _AUDIT["on"] = False
+        assert got == want, label
+    assert (_AUDIT["open"], _AUDIT["connect"], digests["n"]) == (0, 0, 0)
+    stats = wasiverse.stats()
+    assert stats["compiled"] == 0 and stats["loaded"] == 0
+    assert (len(process()._run_engines), len(process()._session_engines)) == engines
+
+
+def test_installed_is_true_exactly_when_a_default_run_finds_its_files(
+    stub_roots: Path, fresh_catalog: None
+) -> None:
+    root = stub_roots
+    cases: list[tuple[str, dict[str, tuple[str, ...]]]] = [
+        ("empty", {}),
+        ("every needed file, wrong bytes", NEEDED),
+        ("python MANIFEST only", {"python": ("MANIFEST",)}),
+        ("perl without its library", {"perl": ("perl-reactor.wasm",)}),
+        ("perl library without its guest", {"perl": ("perl-lib.zip",)}),
+    ]
+    for label, placed in cases:
+        _clear(root)
+        for names in placed.values():
+            _place(root, names)
+        installed = _installed()
+        assert set(installed) == set(NEEDED)
+        for name in NEEDED:
+            process()._pre_modules.clear()
+            assert installed[name] is _run_gets_past_lookup(name), (label, name)
+            if label == "every needed file, wrong bytes":
+                assert installed[name] is True
+                with pytest.raises(wasiverse.ArtifactsMissing):
+                    wasiverse.run(["-c", "pass"] if name == "python" else [], program=name)
+
+
+def test_the_catalogue_is_parsed_once_across_runs_and_catalog_calls(
+    monkeypatch: pytest.MonkeyPatch, stub_roots: Path, fresh_catalog: None
+) -> None:
+    parses = {"n": 0}
+
+    def counting_loads(text: str) -> dict[str, Any]:
+        parses["n"] += 1
+        return tomllib.loads(text)
+
+    monkeypatch.setattr(_artifacts, "tomllib", types.SimpleNamespace(loads=counting_loads))
+    for i in range(100):
+        with pytest.raises(wasiverse.ArtifactsMissing):
+            wasiverse.run(["-c", "pass"] if i % 2 else [], program="python" if i % 2 else "rev")
+    for _ in range(100):
+        wasiverse.catalog()
+    assert parses["n"] == 1
+
+
+def test_manual_answers_every_name_and_refuses_an_unknown_one(stub_roots: Path) -> None:
+    names = sorted(n for m in manual_examples.manual_map().values() for n in m)
+    assert len(names) == 31
+    for name in names:
+        text = wasiverse.manual(name)
+        assert text.startswith("NAME\n"), name
+    assert wasiverse.manual("jaq") == wasiverse.manual("jq")
+    _AUDIT.update(on=True, open=0, connect=0)
+    try:
+        with pytest.raises(ValueError) as info:
+            wasiverse.manual("nosuch")
+    finally:
+        _AUDIT["on"] = False
+    assert _AUDIT["open"] == 0
+    message = str(info.value)
+    assert all(name in message.split("known names: ")[1].split(", ") for name in names)
+
+
+def test_every_manual_has_the_shape_and_its_pinned_digest() -> None:
+    by_file = manual_examples.names_by_file()
+    assert len(by_file) == 27
+    on_disk = {p.name for p in manual_examples.MANUALS_DIR.glob("*.txt")}
+    assert on_disk == set(by_file)
+    copies = (manual_examples.MANIFEST_PATH, manual_examples.CRATE_MANIFEST_PATH)
+    for path in copies:
+        assert manual_examples.manual_digests(path).keys() == by_file.keys()
+    errors: list[str] = []
+    total = 0
+    for file, names in sorted(by_file.items()):
+        raw = (manual_examples.MANUALS_DIR / file).read_bytes()
+        text = raw.decode("utf-8")
+        errors.extend(manual_examples.shape_errors(file, text, names))
+        total += len(manual_examples.parse_examples(file, text))
+        for path in copies:
+            assert manual_examples.manual_digests(path)[file] == hashlib.sha256(raw).hexdigest()
+        assert wasiverse.manual(sorted(names)[0]) == text
+    assert errors == []
+    assert total >= 54
+
+
+def test_python_manual_examples_run_against_the_built_set(artifacts_ready: Path) -> None:
+    files = manual_examples.files_for(["python"])
+    ran, failures = manual_examples.run_manuals(files, None)
+    print(f"ran {ran} examples from {len(files)} manuals (python)")
+    assert failures == []
+    assert ran >= 2
+
+
+def test_command_line_manual_prints_the_same_bytes_and_refuses_unknown_names() -> None:
+    cli = _cli()
+    done = subprocess.run([str(cli), "manual", "jq"], capture_output=True, check=True)
+    assert done.stdout == wasiverse.manual("jq").encode("utf-8")
+    bad = subprocess.run([str(cli), "manual", "nosuch"], capture_output=True)
+    assert bad.returncode == 2 and bad.stdout == b""
+    names = sorted(n for m in manual_examples.manual_map().values() for n in m)
+    listed = bad.stderr.decode().split("known names: ")[1].strip().split(", ")
+    assert listed == names

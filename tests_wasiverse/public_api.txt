@@ -36,6 +36,7 @@ exports:
     __init__()
     def follow(task)
   dataclass Package (frozen): name, version, imports
+  dataclass Program (frozen): name, aliases, tier, version, licence, description, exec_model, has_host_door, supports_sessions, supports_snapshots, installed
   dataclass RefusedWrite (frozen): mount, method, paths, errno, at, cause
   class Session
     __init__(kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:host=None, kw:snapshot=True, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:idle_s=<unset>, kw:lifetime_s=<unset>, kw:shutdown_s=<unset>, kw:results=False, kw:figures=False, kw:determinism=None)
@@ -61,10 +62,12 @@ exports:
     def write(path, data)
   def artifact_dir()
   def artifacts()
+  def catalog()
   def defaults()
   def download(programs='python', kw:dir=None, kw:cache_dir=None, kw:cpu_profile='portable', kw:base_url=None, kw:manifest=None, kw:allow_unattested_test_manifest=False)
   def make_package_snapshot(packages=None, kw:root=True, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:host=None, kw:fuel=None, kw:deadline_s=600.0, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:max_file_calls=<unset>, kw:max_open_files=<unset>)
   def make_snapshot(code, kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:host=None, kw:fuel=None, kw:deadline_s=600.0, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:max_file_calls=<unset>, kw:max_open_files=<unset>)
+  def manual(name)
   def packages(artifacts=None)
   def run(argv, kw:program='python', kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:stdin=None, kw:host=None, kw:snapshot=True, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:cancel=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:on_output=None, kw:output_keep='head', kw:results=False, kw:figures=False, kw:determinism=None)
   async def run_async(argv, kw:program='python', kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:stdin=None, kw:host=None, kw:snapshot=True, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:executor=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:on_output=None, kw:output_keep='head', kw:results=False, kw:figures=False, kw:determinism=None)

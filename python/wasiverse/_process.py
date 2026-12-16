@@ -66,6 +66,7 @@ class _Process:
         self.versions: dict[tuple[str, int, int, int, int, int], str] = {}
         self.guest_packages: dict[str, tuple[tuple[int, int, int, int, int], bool]] = {}
         self.packages: dict[tuple[str, int, int, int, int, int], tuple[Any, ...]] = {}
+        self._catalog: Any = None
         self._tool_threads_running: int = 0
         self._abandoned_tool_threads: int = 0
         self._warning_installed: bool = False
@@ -84,6 +85,18 @@ class _Process:
             if self._tool_threads_running > 0:
                 native.native_set_tool_threads_delta(self._tool_threads_running)
         return native
+
+    def catalog(self, parse: Callable[[], Any]) -> Any:
+        """Return the parsed catalogue, parsing it with `parse` on the first call in a process."""
+        with self.lock:
+            if self._catalog is None:
+                self._catalog = parse()
+            return self._catalog
+
+    def reset_catalog(self) -> None:
+        """Forget the parsed catalogue, so a check that supplies another manifest is read afresh."""
+        with self.lock:
+            self._catalog = None
 
     def get_defaults(self) -> Defaults:
         with self.lock:

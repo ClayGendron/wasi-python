@@ -317,6 +317,26 @@ class SnapshotOrigin:
 
 
 @dataclass(frozen=True)
+class Program:
+    """One catalogue program, named as the manifest names its fields.
+
+    `installed` is true when a default `run` of the program would find its files on this machine.
+    """
+
+    name: str
+    aliases: tuple[str, ...]
+    tier: int
+    version: str
+    licence: str
+    description: str
+    exec_model: str
+    has_host_door: bool
+    supports_sessions: bool
+    supports_snapshots: bool
+    installed: bool
+
+
+@dataclass(frozen=True)
 class DeterminismConfig:
     """WASI-boundary determinism configuration for repeatable guest replay."""
 
