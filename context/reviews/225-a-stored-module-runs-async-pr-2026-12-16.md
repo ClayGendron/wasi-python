@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-16
 - **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHH8rHm6TApnVz8VM4; not the author
-- **Reviewed:** `48fcff1` on `claude/gracious-thompson-oz1qg2`, against specification 225, its pre-build review, `AGENTS.md` and this folder's README; the code read in place: `python/wasiverse/_wasm_run.py`, `_runner.py`, `_validate.py`, `_mounts.py`, `_types.py`, and `crates/wasiverse-wasi-p1/src/{state,types}.rs`, `syscalls/path.rs`, `syscalls/fd/lifecycle.rs`.
+- **Reviewed:** `48fcff1` (round 1) and the fix commit `994524e` (round 2) on `claude/gracious-thompson-oz1qg2`, against specification 225, its pre-build review, `AGENTS.md` and this folder's README; the code read in place: `python/wasiverse/_wasm_run.py`, `_runner.py`, `_validate.py`, `_mounts.py`, `_types.py`, and `crates/wasiverse-wasi-p1/src/{state,types}.rs`, `syscalls/path.rs`, `syscalls/fd/lifecycle.rs`.
 - **Run:** none; the branch has no pull request run. Nothing dispatched, no `gh`.
 - **Box:** 25 minutes (parallel-safe); exceeded for probes.
 - **Re-ran:** (EXECUTED) `pytest tests_wasiverse -q` → 117 passed, 2 skipped (built guests absent), exit 0; `mypy --strict python/wasiverse` → 0 issues in 19 files; `ruff check` and `ruff format --check` on `python/` and `tests_wasiverse/` → clean; `pytest tests/lint -q` → 14 passed. Probes in `build/review-225/`: `probe_leaks.py`, `probe_root.py`, `probe_refusal.py`, `probe_unretrieved.py` (under `-X dev`), and `mutants.py`, a pytest plugin that applies one mutation and reruns `test_wasm_run_async.py`.
@@ -44,11 +44,28 @@ Scope and rules: no `cwd`; nothing in scope missing; the docs say what the Desig
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
 
-1. Finding 1 —
-2. Finding 2 —
-3. Finding 3 —
-4. Finding 4 —
+1. Finding 1 — fixed in `994524e`: criterion 5's test now drives `cat_module(repeat=True)`, which opens and reads in a loop. It takes the provider's record when `CancelledError` reaches the caller and then runs a second guest to twenty file calls on the same loop and pool, so a guest left running fails it; under the mutation that left the drive detached, it went red with 11 more reads.
+2. Finding 2 — fixed in `994524e`: `_validate._claim_output_feed` claims the feed on the calling thread, after every other argument check and before anything is resolved, compiled, laid out or scheduled, in `_check_wasm_call` and `_validate_and_prepare_run`. `_start_prepared_run` no longer claims, a call that fails after claiming ends its feed (`_runner._ending_feed_on_failure`), and `Session.run_async` claims in `_start_turn_machine` as before. New checks: `test_a_reused_output_feed_is_refused_before_any_work[run_wasm_async, run_async]` (no work for a test-owned executor, no `wasiverse-root-*` under a `tmp_path` set as `tempfile.tempdir`) and `test_a_failed_call_ends_the_feed_it_claimed`.
+3. Finding 3 — fixed in `994524e`: the async entry runs on its own missing `sibling_missing_root_async`, which the test asserts does not exist before and is a directory after.
+4. Finding 4 — fixed in `994524e`: the Mount names (`_READ_METHODS`, `_WRITE_METHODS`) and the new `_HANDLE_READ_METHODS` and `_HANDLE_WRITE_METHODS` are defined once in `_mounts.py`, next to the adapters that call them. `_validate.py` imports them (no import cycle), and its copies are gone.
+
+Reviewer, round 2: dispositions 1 to 4 confirmed (below).
+
+## Round 2
+
+- **Reviewed:** `git show 994524e` whole, and every path that takes an `OutputFeed`: `_validate_and_prepare_run` (`run_async`), `_check_wasm_call` and `_run_wasm_async_impl` (`run_wasm_async`), `_session.py:735-737` (`Session.run_async`, unchanged), and the two callers of `_start_prepared_run`.
+- **Re-ran:** (EXECUTED) `pytest tests_wasiverse -q` → 121 passed, 1 skipped, exit 0 (the skip count differs from the builder's because guests were appearing under `build/guests/` meanwhile; a later rerun failed only `test_embedded_catalog_resolves`, on a SHA-256 mismatch of a `wasiverse-utils.wasm` being rebuilt by other work at 22:06, a test this change does not touch); `mypy --strict` → 0 issues; `ruff check`, `ruff format --check` → clean; `tests/lint` → 14 passed. Mutants (`build/review-225/mutants.py`): `detach` (the drive left running as a shielded detached task) turns the criterion-5 test red, reproducing the builder's report; `lateclaim` (the round-1 order, claim inside `_start_prepared_run`) turns both cases of `test_a_reused_output_feed_is_refused_before_any_work` red; `noendfail` (`_ending_feed_on_failure` a no-op) turns `test_a_failed_call_ends_the_feed_it_claimed` red. Each new or reworked test can fail.
+
+The feed (READ): it is claimed once per call, on the calling thread, after every argument check. A reused feed raises from the claim, outside the `with`, so a call never ends a feed another call owns. The `with` covers only the work before the run starts. The drive, which feeds the feed, runs after the `with` has closed, and the one helper ends the feed when the run ends. `_start_machine_or_cleanup` may also end it on a failed start; `_end` is idempotent. The sync entries refuse an `OutputFeed` in `_check_on_output`, so no sync path claims. `Session.run_async` still claims in its own turn start. No feed is left unclaimed, claimed twice or ended mid-run.
+
+Behaviour change (INFERRED, accepted): a call that fails after the claim now uses its feed up and ends it. That covers missing artifacts, a compile error, a refused grant and a cancel during the compile. Before, a failure before the start left the feed unused and `follow` ended only on the task. A feed serves one call, as `_claim`'s message says, and a retry makes a new feed. Nothing documented changes.
+
+Method tuples (READ): defined once in `_mounts.py`, beside the adapters, and imported into `_validate.py`. `_mounts.py` imports only `_types`, so there is no cycle.
+
+The builder's residual (READ): between `_prepare_filesystem_layout` and `start_step_machine`, `_build_door_router` and `_build_run_config` contain no `raise` and read only checked values. The round-1 trigger, the late claim, is gone. No input to either entry reaches that window. It is a note for later, not a gap the specification should have closed. One trivial window remains: `process().get_executor()` runs after the claim and outside the `with` in `_run_wasm_async_impl`, and it raises only if a thread pool cannot be built.
+
+No new finding.
 
 ## Verdict
 
-Lands: every decision and all eleven criteria are met at `48fcff1`, and the cancel, compile-failure and refusal paths hold under probe and mutation; Findings 1 to 4 are Lows, each with its fix text, and any fixed in code go into the round's one fix commit for me to read.
+Lands: all four round-1 Lows are closed in `994524e`; each fix is tested by a check that a mutation turns red, the feed is claimed once and ended once on every path, and no new finding stands.
