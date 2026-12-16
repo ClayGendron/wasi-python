@@ -42,6 +42,7 @@ build_one() {
       "-ffile-prefix-map=$RECIPES=/sed-recipes"
       "-fmacro-prefix-map=$workdir=/sed-src"
       "-fmacro-prefix-map=$RECIPES=/sed-recipes"
+      "-ffile-prefix-map=$REPO_ROOT/guests/common=/wasiverse-common"
     )
     local srcs=(compile.c main.c misc.c process.c)
     local objs=()
@@ -56,6 +57,11 @@ build_one() {
       "-fmacro-prefix-map=$RECIPES=/sed-recipes" \
       -c "$RECIPES/wasi_err.c" -o wasi_err.o
     objs+=(wasi_err.o)
+    # The working-directory step every guest takes before main: the function and its constructor.
+    "$SDK/bin/clang" "${cflags[@]}" -c "$REPO_ROOT/guests/common/start_dir.c" -o start_dir.o
+    "$SDK/bin/clang" "${cflags[@]}" -DWASIVERSE_START_DIR_CONSTRUCTOR \
+      -c "$REPO_ROOT/guests/common/start_dir.c" -o start_dir_ctor.o
+    objs+=(start_dir.o start_dir_ctor.o)
     "$SDK/bin/clang" --target=wasm32-wasip1 "--sysroot=$SDK/share/wasi-sysroot" \
       --no-wasm-opt -Wl,--strip-all -Wl,-z,stack-size=1048576 \
       "${objs[@]}" -lwasi-emulated-getpid -lwasi-emulated-mman -o "$workdir/sed.wasm"

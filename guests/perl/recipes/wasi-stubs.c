@@ -46,16 +46,6 @@ int execl(const char *path, const char *arg, ...) { (void)path; (void)arg; errno
 pid_t wait(int *status) { (void)status; errno = ENOSYS; return -1; }
 int PerlProc_pipe_cloexec(int *pipefd) { (void)pipefd; errno = ENOSYS; return -1; }
 
-/* An embedder gives the program a working directory by setting PWD to an absolute path:
- * WASI preview1 has no current directory of its own, so wasi-libc starts at "/" and resolves
- * relative names against it. This runs before main(). */
-__attribute__((constructor)) static void wasi_perl_chdir_to_pwd(void)
-{
-    const char *pwd = getenv("PWD");
-    if (pwd && pwd[0] == '/')
-        (void)chdir(pwd);
-}
-
 /* The exit status, kept where the embedder can read it.
  *
  * wasmtime refuses a WASI exit status of 126 or more and reports an error in place of the

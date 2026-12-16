@@ -39,6 +39,7 @@ build_one() {
       "-ffile-prefix-map=$RECIPES=/awk-recipes"
       "-fmacro-prefix-map=$workdir=/awk-src"
       "-fmacro-prefix-map=$RECIPES=/awk-recipes"
+      "-ffile-prefix-map=$REPO_ROOT/guests/common=/wasiverse-common"
     )
     local srcs=(awkgram.tab.c b.c main.c parse.c proctab.c tran.c lib.c run.c lex.c math.c)
     local objs=()
@@ -49,6 +50,11 @@ build_one() {
     done
     "$SDK/bin/clang" "${cflags[@]}" -c "$RECIPES/wasi_stubs.c" -o wasi_stubs.o
     objs+=(wasi_stubs.o)
+    # The working-directory step every guest takes before main: the function and its constructor.
+    "$SDK/bin/clang" "${cflags[@]}" -c "$REPO_ROOT/guests/common/start_dir.c" -o start_dir.o
+    "$SDK/bin/clang" "${cflags[@]}" -DWASIVERSE_START_DIR_CONSTRUCTOR \
+      -c "$REPO_ROOT/guests/common/start_dir.c" -o start_dir_ctor.o
+    objs+=(start_dir.o start_dir_ctor.o)
     "$SDK/bin/clang" --target=wasm32-wasip1 "--sysroot=$SDK/share/wasi-sysroot" \
       --no-wasm-opt -Wl,--strip-all -Wl,-z,stack-size=1048576 \
       "${objs[@]}" -lsetjmp -lwasi-emulated-signal -lm -o "$workdir/awk.wasm"

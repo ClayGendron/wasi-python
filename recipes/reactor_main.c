@@ -279,8 +279,29 @@ let_go(PyObject *module, PyObject *unused)
     return PyBool_FromLong(held);
 }
 
+/* wasi-libc's working directory: "/" at start, replaced by chdir with a copy it allocates and
+ * frees the one before (wasi-libc's chdir.c and getcwd.c). A call that names "/" as its working
+ * directory finds it here with no file call: os.chdir("/") fails when nothing is granted at "/",
+ * and an instance from an image or a checkpoint may hold its maker's directory. */
+extern char *__wasilibc_cwd;
+
+static PyObject *
+forget_cwd(PyObject *module, PyObject *unused)
+{
+    if (strcmp(__wasilibc_cwd, "/") != 0) {
+        char *root = strdup("/");
+        if (root == NULL) {
+            return PyErr_NoMemory();
+        }
+        free(__wasilibc_cwd);
+        __wasilibc_cwd = root;
+    }
+    Py_RETURN_NONE;
+}
+
 static PyMethodDef reactor_functions[] = {
     {"_let_go", let_go, METH_NOARGS, "Let the turn's reserve go: True if one was held."},
+    {"_forget_cwd", forget_cwd, METH_NOARGS, "Put the working directory back to '/', no file call."},
     {NULL, NULL, 0, NULL},
 };
 

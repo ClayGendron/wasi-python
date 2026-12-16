@@ -57,6 +57,7 @@ Path('$workdir/obj/bootstrap_data.c').write_text(out, encoding='utf-8')
     "-ffile-prefix-map=$JS_ROOT=/js-src"
     "-fmacro-prefix-map=$workdir=/js-build"
     "-fmacro-prefix-map=$JS_ROOT=/js-src"
+    "-ffile-prefix-map=$REPO_ROOT/guests/common=/wasiverse-common"
   )
 
   # 2. Compile QuickJS-ng C core (zero upstream patches)
@@ -90,6 +91,10 @@ Path('$workdir/obj/bootstrap_data.c').write_text(out, encoding='utf-8')
     "$SDK/bin/clang" "${cflags[@]}" -Wall -Wextra -c "$JS_ROOT/c/$src" -o "$workdir/obj/${src%.c}.o"
   done
   "$SDK/bin/clang" "${cflags[@]}" -c "$workdir/obj/bootstrap_data.c" -o "$workdir/obj/bootstrap_data.o"
+  # The working-directory step every guest takes before main: the function and its constructor.
+  "$SDK/bin/clang" "${cflags[@]}" -c "$REPO_ROOT/guests/common/start_dir.c" -o "$workdir/obj/start_dir.o"
+  "$SDK/bin/clang" "${cflags[@]}" -DWASIVERSE_START_DIR_CONSTRUCTOR \
+    -c "$REPO_ROOT/guests/common/start_dir.c" -o "$workdir/obj/start_dir_ctor.o"
 
   # 5. Link js.wasm cleanly with 8 MiB stack (>= 4 * 2 MiB JS stack limit) and export host_alloc
   "$SDK/bin/clang" --target=wasm32-wasip1 "--sysroot=$SYSROOT" \
@@ -99,6 +104,8 @@ Path('$workdir/obj/bootstrap_data.c').write_text(out, encoding='utf-8')
     "$workdir/obj/sqlite_bridge.o" \
     "$workdir/obj/fs_io.o" \
     "$workdir/obj/bootstrap_data.o" \
+    "$workdir/obj/start_dir.o" \
+    "$workdir/obj/start_dir_ctor.o" \
     "$workdir/obj/libqjs.a" \
     "$workdir/obj/libsqlite3.a" \
     "$workdir/rust-target/wasm32-wasip1/release/libwasiverse_js_native.a" \

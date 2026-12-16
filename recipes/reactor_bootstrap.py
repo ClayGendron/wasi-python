@@ -52,6 +52,27 @@ _MODES = {"-Xhost-results": "results", "-Xhost-results=figures": "figures"}
 _FIGURES = "module://host.figures"  # matplotlib's backend in figures mode
 _mode = None  # this start's results mode: None, "results" or "figures"
 _shown = None  # host.display, once results mode imported it
+_depth = 0  # the host's run, turn or prepare in progress: a run its code starts takes no step
+
+
+def _enter_start_dir():
+    """Enter the working directory the call names, as every guest built here does at its start:
+    PWD when it is an absolute path. "/" is put back with no file call; any other directory costs
+    the one stat of os.chdir. A directory that cannot be entered gets one line on stderr and the
+    status 125, never a fall back to "/". Returns that status, or None to go on."""
+    pwd = os.environ.get("PWD")
+    if not pwd or not pwd.startswith("/"):
+        return None
+    if pwd == "/":
+        _forget_cwd()  # noqa: F821 -- reactor_main.c adds it to this module
+        return None
+    try:
+        os.chdir(pwd)
+    except OSError as exc:
+        line = f"wasiverse: cannot enter working directory {pwd}: {exc.strerror}\n"
+        os.write(2, line.encode("utf-8", "surrogateescape"))
+        return 125
+    return None
 
 
 def _fresh_main():
@@ -253,10 +274,23 @@ def _cell_end():
 
 
 def run(argv, environ):
+    global _depth
+    _depth += 1
+    try:
+        return _run(argv, environ, _depth == 1)
+    finally:
+        _depth -= 1
+
+
+def _run(argv, environ, outermost):
     results, argv = _take_mode(argv)
     sys.orig_argv = list(argv)
     os.environ.clear()
     os.environ.update(environ)
+    if outermost:
+        failed = _enter_start_dir()
+        if failed is not None:
+            return failed
     args = argv[1:]
     mode, target, rest, unbuffered = "stdin", None, [], False
     i = 0
@@ -437,12 +471,16 @@ def turn(source, environ, stdin=None):
     turn's stdin bytes, None when the host gave none (`sys.stdin` is left as it is), or False
     when it had no memory for them. A given stdin is `sys.stdin` for the turn, and the old reader
     comes back at its end unless the turn replaced it."""
-    global _turns
+    global _turns, _depth
     status = 0
     old = given = None
+    _depth += 1
     try:
         if environ is not None:
             _setup(environ)
+            failed = _enter_start_dir()
+            if failed is not None:  # the session ends before its first turn's code runs
+                return (failed, True)
         _turns += 1
         if source is None:
             raise MemoryError("no memory for this turn's code")
@@ -463,6 +501,7 @@ def turn(source, environ, stdin=None):
         sys.last_type, sys.last_value, sys.last_traceback = type(exc), exc, exc.__traceback__
         status = 1
     finally:
+        _depth -= 1
         if given is not None and sys.stdin is given:
             sys.stdin = old
         _cell_end()
@@ -481,10 +520,11 @@ def prepare(source, environ):
     """Run the host's code in __main__ as the start of a starting image: its exit status. The
     making call's environment and import path serve the code alone: `sys.path` and the importer
     cache are restored after it on every path, so a call from the image imports from its own."""
-    global _MAIN_NAMES, _prepared, _image_underscore, _image_main
+    global _MAIN_NAMES, _prepared, _image_underscore, _image_main, _depth
     argv, env = environ
     path = list(sys.path)
     status = 0
+    _depth += 1
     try:
         os.environ.clear()
         os.environ.update(env)
@@ -508,6 +548,7 @@ def prepare(source, environ):
         _report(exc, False)
         status = 1
     finally:
+        _depth -= 1
         sys.path = path
         for key in [k for k in sys.path_importer_cache if k not in path]:
             del sys.path_importer_cache[key]
