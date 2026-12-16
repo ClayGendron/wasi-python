@@ -120,7 +120,7 @@ Each line was run here unless it says READ. None needs a specification.
 
 A streamed input would let the host hand over a reader, and the guest's reads would pull from it as they happen. Three things need it: an input larger than the embedder is willing to hold in memory, a pipeline whose stages run at the same time so that a later stage can stop an earlier one, and a program a person types into. The embedder plans none of the three: it captures each stage's input whole, up to a bound, before the stage starts, and a large input reaches a program as a file through the mount.
 
-**INFERRED.** Widening `stdin=` later breaks no caller, because everything but bytes is refused today. Its right shape depends on how stages are scheduled, and it belongs in one design with output: a pipe between two runs, with a rule for the deadline while a guest waits. Specifications 222 to 226 leave it out and say so. The owner asked to understand the choice before ruling on it; no ruling is recorded.
+**INFERRED.** Widening `stdin=` later breaks no caller, because everything but bytes is refused today. Its right shape depends on how stages are scheduled, and it belongs in one design with output: a pipe between two runs, with a rule for the deadline while a guest waits. Specifications 222 to 226 leave it out and say so. The owner asked to understand the choice before ruling on it, and then ruled on 2026-12-16: "Keep whole bytes".
 
 ## 7. What else was left out, and why
 
