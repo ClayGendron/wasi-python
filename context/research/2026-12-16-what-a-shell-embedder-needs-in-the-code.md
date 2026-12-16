@@ -1,10 +1,10 @@
 # What a shell embedder needs from wasiverse in the code
 
-- **Status:** research, 2026-12-16. A work record at the owner's request: what the code on `wasiverse-build` must add or change before the first embedder can build its program host on it. Specifications 222 to 225 follow from it. It commits the project to nothing beyond those four.
+- **Status:** research, 2026-12-16. A work record at the owner's request: what the code on `wasiverse-build` must add or change before the first embedder can build its program host on it. Specifications 222 to 226 follow from it. It commits the project to nothing beyond those five. Specifications 222 to 225 were each reviewed on 2026-12-16 by an agent that did not write them, and revised; the reviews are in `context/reviews/`.
 - **Owner:** Clay Gendron
 - **Researcher:** an agent (Claude), session https://claude.ai/code/session_01BD1pVHCgwxD28BML2GbrPY.
 - **Stands on:** [the plan after the owner's rulings](2026-12-13-wasiverse-the-plan-after-the-owners-rulings.md); specifications 054 (read-only code on the import path), 217 to 221; the owner's rulings of 2026-12-16 in [decisions.md](../decisions.md).
-- **Sources:** `wasiverse-build` at `923fbb2` (2026-12-15), read and run on 2026-12-16 on Linux x86-64 with cargo 1.97 and CPython 3.13. The wheel was built from that commit with maturin in release mode. The utilities guest was built from `guests/utils` for `wasm32-wasip1`. The Python guest is the `v0.1.8` release set, SHA-256 `643b8c25f532ddfdeb078aba2f23082a8d26847ec0f0852e14e8188296f3a332`, fetched by `fetch_python_set.py`. Upstream wasi-libc was read at its `main` branch on 2026-12-16 (`libc-bottom-half/sources/getcwd.c` and `chdir.c`). The embedder's plans were read in the `vfs` repository at `29591618` and on its branch `a-tool-is-a-file-a-grant-names-and-exec-runs`.
+- **Sources:** `wasiverse-build` at `923fbb2` (2026-12-15), read and run on 2026-12-16 on Linux x86-64 with cargo 1.97 and CPython 3.13. The wheel was built from that commit with maturin in release mode. The utilities guest was built from `guests/utils` for `wasm32-wasip1`. The Python guest is the `v0.1.8` release set, SHA-256 `643b8c25f532ddfdeb078aba2f23082a8d26847ec0f0852e14e8188296f3a332`, fetched by `fetch_python_set.py`. For section 8 the Perl guest (Perl 5.42) and the jq guest (jaq 3.2.0 with this repository's one patch) were built from `guests/perl` and `guests/jq` with wasi-sdk 34; a guest built here does not carry the catalogue's pinned digest, so jq was run as a stored module. The JavaScript guest was not built: its build needs SQLite's sources, and `sqlite.org` cannot be reached from this machine. Upstream wasi-libc was read at its `main` branch on 2026-12-16 (`libc-bottom-half/sources/getcwd.c` and `chdir.c`). The embedder's plans were read in the `vfs` repository at `29591618` and on its branch `a-tool-is-a-file-a-grant-names-and-exec-runs`.
 
 Labels: **EXECUTED** means run here, with the script and its output in [the evidence folder](2026-12-16-what-a-shell-embedder-needs-in-the-code/). **READ** means read in the named file. **INFERRED** means reasoned from the two. Every script runs as `uv run --no-sync python <script>` from the repository root; each `pN_*.py` has its output beside it as `pN_*.txt`.
 
@@ -20,6 +20,8 @@ Four things in the code stand in its way. Each is small. None is a defect in the
 4. **A stored module has no async call.** `run_wasm` is sync only, and a sync call given an async provider runs to the end with every file call failing; the cause is one line deep in the result.
 
 Everything else the embedder planned for already works. Section 5 lists it, so that nobody specifies it twice.
+
+A fifth piece of work came from the owner's later ruling that imports work in every interpreter, not Python alone. Section 8 holds it. The short version: JavaScript, Perl and jq each already have a rule of their own that reaches the file beside a program, the rule works through a mount, and Perl has one hazard of the kind Python has, a planted file that runs in place of the source.
 
 Release pipelines, news files and guest licence work are left out by the owner's ruling of 2026-12-16. This record covers the code alone.
 
@@ -78,6 +80,8 @@ It also assumed, wrongly, that a provider could make a relative operand absolute
 
 **READ** (`guests/js/c/bootstrap.js`, `__resolve_module_specifier`). The JavaScript guest resolves a specifier that begins with `.` or `/` against the importing file and reads it through the file system, so `import "./b.js"` from a stored file should work through a mount with no change. It was not run here: `js.wasm` is not built on this machine. A bare specifier resolves to nothing.
 
+**EXECUTED** (`p8_names_a_package_looks_for.py`). A folder placed last on the path is asked for every top-level name the runtime lacks. `import pandas` asks it for 13 such names, 23 times in all, on both binaries: `pyarrow`, `numexpr`, `bottleneck`, `fcntl`, `grp`, `pwd`, `nt`, `msvcrt`, `_decimal`, `_hashlib`, `_interpreters`, `_winapi` and `_wmi`. A stored `pyarrow.py` is imported by `import pandas` and breaks it (`AttributeError: module 'pyarrow' has no attribute '__version__'`). From a starting image made by `import pandas` the folder is asked for nothing. The runtime ships `pytz`, so a stored `pytz.py` is never reached.
+
 ## 3. Nothing public lists the catalogue, and no program has a manual
 
 **EXECUTED** (`p1_surface_and_utils.py`, parts A, D and G).
@@ -116,7 +120,7 @@ Each line was run here unless it says READ. None needs a specification.
 
 A streamed input would let the host hand over a reader, and the guest's reads would pull from it as they happen. Three things need it: an input larger than the embedder is willing to hold in memory, a pipeline whose stages run at the same time so that a later stage can stop an earlier one, and a program a person types into. The embedder plans none of the three: it captures each stage's input whole, up to a bound, before the stage starts, and a large input reaches a program as a file through the mount.
 
-**INFERRED.** Widening `stdin=` later breaks no caller, because everything but bytes is refused today. Its right shape depends on how stages are scheduled, and it belongs in one design with output: a pipe between two runs, with a rule for the deadline while a guest waits. Specifications 222 to 225 leave it out and say so. The owner asked to understand the choice before ruling on it; no ruling is recorded.
+**INFERRED.** Widening `stdin=` later breaks no caller, because everything but bytes is refused today. Its right shape depends on how stages are scheduled, and it belongs in one design with output: a pipe between two runs, with a rule for the deadline while a guest waits. Specifications 222 to 226 leave it out and say so. The owner asked to understand the choice before ruling on it; no ruling is recorded.
 
 ## 7. What else was left out, and why
 
@@ -124,6 +128,35 @@ A streamed input would let the host hand over a reader, and the guest's reads wo
 - **A bound on compiling a stored module.** `run_wasm` compiles before the deadline starts (READ). An embedder can refuse a module by its size before the call.
 - **A catalogue function in the Node binding.** No Node embedder asks for one, and the command line's `catalog --json` serves a script.
 - **Release, news and licence work**, by the owner's ruling.
+
+## 8. The other interpreters and the file beside a program
+
+The owner ruled on 2026-12-16 that imports work in every code interpreter. Three catalogue programs besides Python load code from other files: Perl, jq and the JavaScript guest. Each was asked one thing: can a stored program load the file beside it, through a mount, and by what rule?
+
+**EXECUTED** (`p7_other_interpreters_import.py`, Perl section). A provider is mounted at `/` and holds `/work/main.pl`, `/work/Helper.pm` and a nested `/work/Pkg/Tool.pm`.
+
+- `@INC` holds the runtime's four folders and nothing else. `perl /work/main.pl` with a bare `use Helper;` fails with `Can't locate Helper.pm in @INC`. Perl on any machine does the same: it has never put the program's folder in `@INC`.
+- Every form Perl itself offers works: `perl -I/work`, `PERL5LIB=/work` in `env=`, `use lib '/work'`, and `use FindBin; use lib $FindBin::Bin;`. With `PWD=/work`, which the Perl guest already honours, `perl -I. main.pl` and `FindBin` with a relative script name work too.
+- `require './old.pl'` resolves against the working directory: it fails with no directory set (the guest asks for `/old.pl`) and works with `PWD=/work`.
+- A file planted at `/work/Helper.pmc` **runs in place of `Helper.pm`**: the program printed `PLANTED tool+shared`. Perl looks for a `.pmc` beside every module first. This is the hazard section 2 found for Python's `__pycache__`.
+- The four-module layout under `-I/work` costs 21 provider calls, 17 of them `stat`; part of that is the `.pmc` lookup.
+
+**READ** (`pp_ctl.c` and `perl.c` in the Perl 5.42 sources). The `.pmc` lookup is compiled out when Perl is built with `PERL_DISABLE_PMC`, and `perl -V` then lists the name among its compile-time options. It was not built that way here.
+
+**INFERRED.** `PERL5LIB` and `PERL5OPT` in `env=` load code ahead of or beside the runtime's library. That is the caller's own choice, but an embedder that forwards a user's variables forwards these with them.
+
+**EXECUTED** (`p7`, jq section). The provider holds `/work/main.jq`, `/work/helper.jq`, `/work/inc.jq` and a sub-folder.
+
+- jq's own way to say "beside this file" works with no change: `import "helper" as h {search: "./"};` and `include "inc" {search: "./"};` in `/work/meta.jq` print `41`, and a file in `/work/sub` imports beside itself and from `"../"`. In a filter given on the command line the key resolves against the working directory.
+- `-L /work` adds a search folder, and a bare module name is found there.
+- A path such as `import "./helper"` with no `search` key is looked for in the search folders, not beside the importing file: `/work/sub/main.jq` under `-L /work` read `/work/helper.jq`. With no `-L` it fails with `file not found`.
+- With no `-L`, an import that is not found asks the provider for `/~` and `/$ORIGIN`: the default search folders, whose prefixes nothing here expands. A filter with no import asks for neither.
+
+**READ** (`jaq-core/src/load/mod.rs` at the jaq 3.2.0 tag). Search folders from the `search` key are joined to the importing file's folder; search folders from `-L` are not. That is the behaviour run above.
+
+**READ** (`guests/js/c/bootstrap.js`). A specifier that begins with `.` or `/`, and a `require` of one, resolve against the importing file, trying the name as given, then `.ts`, `.tsx`, `.js`, `.mjs`, `.cjs`, `.json`, then `/index.ts` and `/index.js`. Code given with `-e` resolves against the working directory. A bare specifier resolves to nothing: there is no `node_modules` search. None of this was run; the probe's JavaScript cases are written and wait for a built guest.
+
+**INFERRED.** The three need no switch and no new search path. Each language already has a rule that reaches the file beside a program, and the rule works through a mount today, or will once a call can name its working directory. What is missing is proof kept as tests, one line of documentation per language, and for Perl the build switch that stops a planted `.pmc`. Adding the program's folder to Perl's `@INC`, or to jq's search folders, would make programs that run here and fail on every other machine. Python is different only because CPython itself adds the folder and the isolated runtime here takes it away.
 
 ## The specifications that follow
 
@@ -133,5 +166,6 @@ A streamed input would let the host hand over a reader, and the guest's reads wo
 | 223 | `local_imports=`: a Python program imports the files beside it | Python |
 | 224 | `catalog()` and `manual()`: the catalogue and a manual for every name | none |
 | 225 | `run_wasm_async`, and a loud refusal of an async provider in a sync call | none |
+| 226 | proof that JavaScript, Perl and jq load the file beside a program by their own rules; Perl built never to load a `.pmc` | Perl |
 
-223 depends on 222, because `python -c` and `python -m` import from the working directory. The other two stand alone.
+223 depends on 222, because `python -c` and `python -m` import from the working directory. 226 depends on 222 for the forms that resolve against the working directory, and on 224 for the manuals that gain an example. 224 and 225 stand alone. 222 and 223 both change the Python guest's bootstrap, and 222 and 226 both change the Perl guest, so each pair can share one rebuild.

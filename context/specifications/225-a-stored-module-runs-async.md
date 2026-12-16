@@ -1,58 +1,59 @@
 # 225: A stored module runs async
 
-- **Status:** drafted 2026-12-16 on `wasiverse-build`. Not reviewed, not built. No review before build is required: it changes no guest's bytes, imports or recipe.
+- **Status:** drafted 2026-12-16 on `wasiverse-build`; reviewed before build the same day (`../reviews/225-a-stored-module-runs-async-spec-2026-12-16.md`, "Does not land yet": two High, four Medium, seven Low); revised against all thirteen findings, and the review's Disposition says where each went. Not built.
 - **Owner:** Clay Gendron
-- **Kind:** the Python host (`python/wasiverse/_wasm_run.py`, `_runner.py`, `_validate.py`). **Changes the public API:** one function, `run_wasm_async`; and `run` and `run_wasm` refuse one mistake they accept today (decision 6). Not build-class. Not structural.
-- **Depends on:** Specification 218 (the Python host, `run_async` and `run_wasm`). It does not depend on 222; whichever lands second gives `run_wasm_async` the `cwd` argument.
-- **Research it stands on:** `context/research/2026-12-16-what-a-shell-embedder-needs-in-the-code.md`, section 4, and its evidence (`p1_surface_and_utils`, parts A and F, and `p3_errors_async_cancel`, EXECUTED on `923fbb2`). The owner's ruling of 2026-12-16 in `context/decisions.md`: "Add the async twin".
+- **Kind:** the Python host (`python/wasiverse/_wasm_run.py`, `_runner.py`, `_validate.py`). **Changes the public API:** it adds one line to `tests_wasiverse/public_api.txt`, `async def run_wasm_async(...)`, which is `run_wasm`'s line with `kw:executor=None` in the place of `kw:cancel=None`. And `run` and `run_wasm` now raise for one mistake over which a run completes today (decision 6). Not build-class. Not structural.
+- **Depends on:** Specifications 053 (an async door goes through `tools=`; `host=` is synchronous) and 218 (the Python host; decision 7 there, a cancel waits for the slice in flight). It does not depend on 222; whichever lands second gives `run_wasm_async` the `cwd` argument.
+- **Research it stands on:** `context/research/2026-12-16-what-a-shell-embedder-needs-in-the-code.md`, section 4, and its evidence (`p1_surface_and_utils`, parts A and F, and `p3_errors_async_cancel`, EXECUTED on `923fbb2`); the pre-build review's probes (EXECUTED there). The owner's ruling of 2026-12-16 in `context/decisions.md`: "Add the async twin".
 
 ## Decisions
 
-1. **The surface is `run_wasm_async`.** It takes `run_wasm`'s arguments with `executor` in place of `cancel`, which is exactly how `run_async` differs from `run`. It returns the same `Completed`. Why: an embedder whose file store is async can run every catalogue program today and no stored module (the memo, EXECUTED).
-2. **One implementation, two entries.** The async entry prepares its target with the function `run_wasm` uses, and then takes the path `run_async` takes. No check, limit or default is written a second time. Why: a twin that is a copy drifts from its sibling at the first fix.
-3. **Providers and the host function may be sync or async**, as with `run_async`. A mount's provider may define `async def` methods, and `host=` may be a coroutine function.
-4. **The event loop never does work that grows with the module.** Reading the module's bytes from a path, checking its imports and compiling it all happen on the executor. Why: a stored module can be megabytes, compiling it takes as long as it takes, and an embedder's loop serves other callers meanwhile.
-5. **Cancelling the task ends the guest.** It raises `CancelledError` and leaves no session, no thread and no open handle behind, as `run_async` does today (the memo, EXECUTED). No provider method is called after the cancellation completes.
-6. **A sync call refuses a provider it can never use.** `run` and `run_wasm` raise `TypeError` before any work when a method of a mount's provider is a coroutine function. The message names the mount, the method and the async call to use. Why: every file call of such a run is certain to fail before the guest starts, and today the guest runs to its end on files it cannot read while the cause sits in `Completed.files.faults` as `bad answer: coroutine` (the memo, EXECUTED). `Session` is not changed: one session may be driven by `Session.run_async`, for which an async provider is right.
-7. **A plain function that returns an awaitable keeps today's result.** That cannot be known before the call, so it stays a recorded fault and `EIO` in the guest. Why: decision 6 refuses only what is certain.
-8. **The compiled-module cache is shared.** A module compiled by either entry is found by the other. A second call with the same bytes compiles nothing.
+1. **The surface is `run_wasm_async`.** It takes `run_wasm`'s arguments with `executor` in place of `cancel`, exactly as `run_async` differs from `run`, and returns the same `Completed`. Why: an embedder whose file store is async can run every catalogue program today and no stored module (the memo, EXECUTED).
+2. **One helper drives an async run and cleans up after it.** It is taken out of `_run_async_impl`: it drives a started run on the loop and, in one `finally`, closes the machine and the router, ends an `OutputFeed`, and removes a private root. `run_async` and `run_wasm_async` both call it. Why: the cleanup exists in three copies today, and a fourth written for the twin would be the first that must remember the feed (the review).
+3. **Providers may be sync or async; `host=` stays synchronous.** A mount's provider may define `async def` methods, as with `run_async`. An async `host=` is refused by the check every entry already uses; async work through the door goes through `tools=`, which neither `run_wasm` entry takes (specification 053).
+4. **The work that grows with the module runs on the executor.** Reading a module from a path, checking its imports and compiling it happen there. A bytes-like module is copied on the calling thread first, so the module that runs is the one that was passed. The native step still hashes the bytes while it holds the interpreter's lock; this specification does not change that. Why: a stored module can be megabytes, and an embedder's loop serves other callers meanwhile.
+5. **Cancelling the task ends the guest and leaves nothing behind.** A cancel while the guest runs behaves as `run_async` does today (the memo, EXECUTED). A cancel during the compile waits for the compile to finish, shielded as a run's own slices are, starts no machine, and then raises `CancelledError`. Why wait: a compile cannot be stopped, and raising at once leaves a worker running that no counter shows (the review, EXECUTED). No provider method is called after `CancelledError` reaches the caller.
+6. **A sync one-shot call refuses a provider method it can never use.** `run` and `run_wasm` raise `TypeError` before any work when a method the run can reach is async. For a `Mount` the methods are those the mount check already requires: `stat`, `list`, `read`, and the write half only when the mount is writable. For a `HandleMount` they are the methods of `HandleFileProvider`, with those that change files only when writable; optional methods are not checked. The test is the host's existing `_is_async_callable`, which also catches an object whose `__call__` is `async def`. The message names the mount, the method and the async entry to use. Why: every call of that method is certain to fail, and today the guest runs to its end while the cause sits in `Completed.files.faults` as `bad answer: coroutine` (the memo, EXECUTED). A read-only mount whose provider has an async write half still runs, as it does today.
+7. **What cannot be known beforehand keeps today's result.** A plain function that returns an awaitable, and a sync wrapper around an async function, stay a recorded fault and `EIO` in the guest.
+8. **The compiled-module cache is shared between the two entries.** A second call with the same bytes compiles nothing when both calls select the same engine, that is the same class of `memory_bytes` and the same `determinism`. Two calls that arrive at once with new bytes each compile, and the cache keeps one; that is safe today (the review, EXECUTED) and is not changed.
 9. **Output while the call runs works as in `run_async`.** `on_output=` takes a callback or an `OutputFeed`.
 
 ## Intent
 
-An embedder with an async file store runs a stored module the way it already runs a catalogue program: awaited, cancellable, with the same limits and the same result. And a caller who passes an async provider to a sync call is told so at once, in words.
+An embedder with an async file store runs a stored module the way it already runs a catalogue program: awaited, cancellable, with the same limits and the same result. And a caller who passes an async provider to `run` or `run_wasm` is told so at once, in words.
 
 ## Design
 
 ```
-run_wasm(...)        -> check args -> prepare target (bytes, imports, compile) -> sync run   -> Completed
-run_wasm_async(...)  -> check args -> [executor] prepare target               -> async run  -> Completed
-                                      same function                              run_async's path
+run_wasm(...)        check on the caller's thread -> prepare target (read, imports, compile) -> sync drive
+run_wasm_async(...)  check on the caller's thread -> [executor, shielded] prepare target      -> decision 2's helper
 ```
 
-`_run_wasm_impl` in `python/wasiverse/_wasm_run.py` is split at the point where the target is ready. The argument checks are one function both entries call on the calling thread, so a bad argument raises before anything is scheduled. `_prepare_wasm_target` runs on the executor for the async entry. From there the async entry hands the target to the machinery `run_async` uses, including its mount router for async providers and its handling of a cancelled task.
+The checks made on the calling thread, before anything is scheduled, are one function both entries call: `argv`; `entrypoint` a non-empty `str`; `wasm` bytes-like or path-like; `allow_host_door` a `bool`; `host` synchronous; the mounts, with `asynchronous=True` for the twin so that an `OutputFeed` is accepted; the limits; `on_output`. Two failures are known only from the executor's work and raise from there: a path that does not exist, and an `entrypoint` that names no export of the module. The type checks that sit inside `_load_wasm_bytes` and `_prepare_wasm_target` today move into that function.
 
-Decision 6 is one check in `python/wasiverse/_validate.py`, called by the two sync entries after the mounts are checked: for each mount, for each method name of the protocol the provider implements, `inspect.iscoroutinefunction`. It runs before the store is touched and before anything is compiled.
+Decision 6 is one check in `python/wasiverse/_validate.py`. `run_wasm` calls it after its mounts are checked. `run` reaches it inside `_validate_and_prepare_run`, which `run_async` shares, so it is gated on the sync entry and placed before the program is resolved.
 
-`docs/wasiverse/python.md` gains the function beside `run_wasm` and one sentence on decision 6.
+`docs/wasiverse/python.md` gains the function beside `run_wasm`, decision 3's sentence on `host=`, and one sentence on decision 6.
 
 ## Scope
 
 In scope: `python/wasiverse/_wasm_run.py`, `_runner.py`, `_validate.py`, `__init__.py`, `tests_wasiverse/public_api.txt`, the stored-module checks, `docs/wasiverse/python.md`.
 
-Out of scope: the Node binding, which already has `runWasmAsync`; one compile shared by calls that arrive at the same moment with the same bytes; a bound on how long a compile may take; a refusal of an async `host=` in a sync call; any change to `Session`.
+Out of scope: the Node binding, which already has `runWasmAsync`; one compile shared by calls that arrive together; a bound on how long a compile may take; the hash made under the interpreter's lock; the same refusal in `Session.run`, `make_snapshot` and `make_package_snapshot`, where one object may serve a sync and an async driver.
 
 ## Acceptance criteria
 
 1. A fixture module run through `run_wasm_async`, with a provider whose methods are `async def` mounted at `/`, reads a file and prints it; the provider's record holds the one read.
-2. Every existing check of `run_wasm` also runs through `run_wasm_async` and gives the same `Completed`: exit codes, output, the import refusal, `allow_host_door`, and each limit (`fuel`, `deadline_s`, `memory_bytes`, `output_bytes`, `max_file_calls`, `max_open_files`).
-3. A spy on the compile step records the thread it ran on. For `run_wasm_async` that thread is never the event loop's thread; the same holds for reading a module given as a path.
-4. A bad argument (a wrong type for `argv`, an unknown `entrypoint`) raises from `run_wasm_async` before the executor is given any work, counted by a spy on the executor.
+2. Each existing `run_wasm` check, and one new check for each of `fuel`, `deadline_s`, `output_bytes`, `max_file_calls` and `max_open_files`, runs through both entries and gives equal `exit_code`, `stdout`, `stderr`, `trapped` and `fuel_used`.
+3. A wrapper around `_wasm_run._prepare_wasm_target` and `_wasm_run._load_wasm_bytes` records the thread it ran on; for `run_wasm_async` it never equals the loop's thread.
+4. A wrong type for `argv`, a non-`str` `entrypoint`, `wasm=5`, `allow_host_door=1` and an `async def` `host=` each raise from `run_wasm_async` before a test-owned executor is given any work, counted by its submissions.
 5. Cancelling a running `run_wasm_async` task raises `CancelledError`; afterwards `stats()` shows no open session and no running tool thread, and the provider's record grows by no call.
-6. After a module has run through one entry, a run of the same bytes through the other leaves the compiled count in `stats()` unchanged.
-7. `run` and `run_wasm`, each given a mount whose provider has an `async def` method, raise `TypeError` whose message names the method; the provider's record is empty and `stats()` shows nothing compiled. A provider whose plain method returns an awaitable still completes with the recorded fault.
-8. A `Session` opened with an async provider and driven by `Session.run_async` works as it does today.
-9. `tests_wasiverse/public_api.txt` shows `run_wasm_async`, and `uv run pytest tests/lint` passes. No test asserts on elapsed time.
+6. A cancel made while a test-owned executor holds the compile on a `threading.Event`: when `CancelledError` reaches the caller every future that executor was given is done, and the function that starts a prepared run was called zero times.
+7. `run_wasm_async` with an `OutputFeed`: the chunks its `follow` yields join to `Completed.stdout`, and `follow` ends.
+8. After a module has run through one entry, a run of the same bytes through the other, with the same `memory_bytes` and `determinism`, leaves the compiled count in `stats()` unchanged.
+9. `run_wasm`, given bytes not run before and a mount whose provider has an `async def` `read`, raises `TypeError` naming the method; the provider's record is empty and the compiled count is unchanged. `run`, given the same mount, raises the same error with zero calls to the function that resolves its program.
+10. A read-only mount whose provider has an `async def` `write` still completes through `run_wasm`. A provider whose plain method returns an awaitable still completes with the recorded fault. A `Session` opened with an async provider and driven by `Session.run_async` works as today.
+11. `tests_wasiverse/public_api.txt` shows the new line, and `uv run pytest tests/lint` passes. No test asserts on elapsed time.
 
 ## Landing notes
 
