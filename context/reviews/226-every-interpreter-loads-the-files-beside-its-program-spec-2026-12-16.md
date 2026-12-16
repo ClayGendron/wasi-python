@@ -65,3 +65,45 @@ Decisions no criterion pins: Decision 7 (nothing records the default folders' as
 ## Verdict
 
 Does not land yet: High finding 1 (a bare JavaScript name resolves through the file system, against Decision 3 and criterion 1) and Medium findings 2 (an imported `.json` runs as code), 3 (jq's default folders name code through `HOME` and the working directory), 4 (the JavaScript repair is outside the Kind, Scope and criteria), 5 (a planted `.ts` runs in place of `.js`) and 6 (the owner's ruling on the central reading) must be closed in the specification before it is built.
+
+## Round 2
+
+- **Date:** 2026-12-16
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHCgwxD28BML2GbrPY; not the author
+- **Reviewed:** the rewritten `context/specifications/226-every-interpreter-loads-the-files-beside-its-program.md` at `eb0db03` (59 lines, 1,803 words), the author's Disposition above, the memo's corrected sections 2 and 8, the last section of `context/decisions.md`, `guests/js/c/bootstrap.js`, and the JavaScript checks in `guests/verify_all.py` and `guests/_verify_oracles.py`.
+- **Run:** none (a pre-build re-review; nothing dispatched, no `gh`).
+- **Box:** 15 minutes; finished within the box. The JavaScript guest is still not built here; everything about it below is READ.
+- **Re-ran:** `wc -lw` on the specification → 59 lines, 1,803 words; a case-insensitive grep for the name in `context/embedders.txt` → no hit; a search of `context/decisions.md` for an owner's answer on 226's reading → none yet (the entry ends with "the author's reading of the ruling, not a ruling"). No guest was run in this round; the round-1 probes stand.
+
+### Round 1's findings against the revision
+
+1. Finding 1 (High, a bare JavaScript name resolves through the file system): fixed (READ, Decision 3, line 13; Design, line 32; Criterion 2, line 49, with `cwd="/work"` and no file call). The memo's sections 2 and 8 now carry the corrected reading (lines 81 and 159). Where the refusal is placed is open; see R2-1.
+2. Finding 2 (Medium, an imported `.json` runs as code): fixed (READ, Decision 5, line 15; Criterion 2, line 49). See R2-3 for the form Node requires.
+3. Finding 3 (Medium, jq's default folders name code): fixed by description (READ, Decision 10, line 20, which states `HOME`, the `~/.jq` folder under the working directory and the unexpanded `$ORIGIN`; Decision 11, line 21, adds `HOME` and `PERLLIB`; Criterion 7, line 54, runs `HOME`). Leaving the defaults unpatched is sound under §4.1, since the repair is upstream code. No criterion runs the `<cwd>/~/.jq` case; that is a write-in, not a finding.
+4. Finding 4 (Medium, the JavaScript repair was open-ended): fixed (READ, Kind, line 5; Decision 2's last sentence, line 12; Scope, line 42; Criterion 8, line 55).
+5. Finding 5 (Medium, a planted `.ts` runs in place of `.js`): fixed with the recommended choice (READ, Decision 4, line 14; Criterion 2, line 49). Its reach is wider than its reason states; see R2-2.
+6. Finding 6 (Medium, the owner's ruling on the central reading): open. The Disposition says the answer "is recorded in `context/decisions.md`", but no such entry exists at `eb0db03`; it closes when the entry is written and the specification's Research line cites it.
+7. Finding 7 (Low, `-L` serves keyed names): fixed (READ, Decision 9, line 19).
+8. Finding 8 (Low, which Perl forms mean the working directory): fixed (READ, Decision 7, line 17; Criterion 3, line 50).
+9. Finding 9 (Low, criterion 3's count): fixed (READ, Criterion 4, line 51: 12 `stat` and 4 `read` with `-I/work` and no `cwd`).
+10. Finding 10 (Low, `.js` for a `.ts` file): fixed (READ, Decision 6, line 16; Criterion 2, line 49).
+11. Finding 11 (Low, loose names): fixed (READ, Decision 11, line 21, names `docs/wasiverse/security.md`; Decision 7, line 17, says `PWD=/work`; Criterion 7, line 54).
+
+Decision 4's cost, "at most eight more file calls", holds as a bound (INFERRED from `bootstrap.js:1042-1055`): nine candidates; when the name as given is a file it wins and nothing more is checked; otherwise a successful load matches one candidate, at the earliest the second, so at most seven more are each tested by one `stat`.
+
+### Findings, round 2
+
+1. **Medium (R2-1): the bare-name refusal must not reach the command line's script name** (`226…:13,38`; `bootstrap.js:1124,1146`). READ: `runScriptFile` resolves the script named on the command line through the same `resolveFilePath` that `makeRequire` uses, and `bun test` resolves its targets through it too. `node main.mjs`, `bun run app.ts` and `bun test sample.test.ts` under `cwd` pass a name that does not begin with `.` or `/`. Node and bun take such a name as a path relative to the working directory. Failure: a builder who puts Decision 3's check in `resolveFilePath`, the one place both import paths share, makes every relative script name fail with `Cannot find module`; no criterion runs a relative script name, and the guest's own checks name scripts absolutely (`guests/verify_all.py:613,623`), so nothing would catch it. Fix text, for Decision 3: "The refusal is made in `__resolve_module_specifier` and in `require`, before `resolveFilePath`; a script or test file named on the command line is a path, resolved from the working directory as today"; and for Criterion 1: "`node main.mjs`, `bun run main.mjs` and `bun test sample.test.ts` with `cwd="/work"` run the files under `/work`".
+2. **Low (R2-2): Decision 4 also refuses two common layouts, and says so only for the planted case** (`226…:14`). READ: the candidates include `<name>/index.ts` and `<name>/index.js` beside the file forms, so `./lib` with `lib.js` and a folder `lib/` holding `index.js` matches two candidates and is refused, where Node's `require` loads `lib.js`; a TypeScript project compiled in place (`helper.ts` beside its emitted `helper.js`) has every extensionless import refused; `index.ts` beside `index.js` is refused, as intended. Fix text, for Decision 4's cost: "It also refuses a file beside a folder of the same name that holds an index, and a TypeScript file beside the `.js` compiled from it; such a program names the extension". If the author prefers Node's order (files before a folder's index), Decision 4 says so instead and Criterion 2 pins `lib.js` loading.
+3. **Low (R2-3): Criterion 1's JSON import is one that Node refuses** (`226…:15,48`; `guests/js/c/main.c:390`). READ and INFERRED: Node requires `with { type: "json" }` on a JSON import, so `import cfg from './cfg.json'` as written runs here and fails under Node, against Decision 1's reason; the guest registers its loader with `JS_SetModuleLoaderFunc`, which receives no import attributes, and whether the attribute form parses and loads in this QuickJS-ng build was not run. Fix text, for Criterion 1: "the module also imports `./cfg.json` with `with { type: "json" }`, and both forms print `cfg`".
+
+### Constitution checks, round 2
+
+- §4.1, §4.3, §4.4, §4.5, §4.9, §4.15: hold as in round 1; Decision 8 is still a recipe line, and Decisions 3 to 5 tighten.
+- §4.6: now holds; the `js` digests are in scope and in Criterion 8.
+- §4.10: now holds; the JavaScript decisions are labelled READ and the memo's wrong line is corrected.
+- §5.2: holds for the text, with Finding 6's ruling outstanding.
+
+### Verdict, round 2
+
+Does not land yet: Finding 6 (the owner's ruling on the central reading, which has no entry in `context/decisions.md` yet) and Medium R2-1 (Decision 3's refusal must be placed so a relative script name on the command line still runs, with a criterion for it) stand; every other round-1 finding is fixed, R2-2 and R2-3 are Lows whose fix text needs no third signing, and once the ruling is recorded and R2-1's text is in, nothing else stands.
