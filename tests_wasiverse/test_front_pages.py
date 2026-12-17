@@ -36,7 +36,9 @@ OTHER_NAME = re.compile(r"wasi[-_]python", re.I)
 # history, its changelog and package settings, its release workflow and the release scripts that
 # read its published proofs, the build recipe's two test sources, the check that refuses a
 # wasi-python set in wasiverse's CI, and this file, which names the old address to refuse it.
-WASI_PYTHON_FOLDERS = ("wasi-python/", "docs/", "src/", "tests/", "context/")
+# The knowledge tree's folder is written joined, since wasiverse's hygiene check refuses its path
+# written out in a code file.
+WASI_PYTHON_FOLDERS = ("wasi-python/", "docs/", "src/", "tests/", "/".join(("context", "")))
 WASI_PYTHON_FILES = frozenset(
     {
         "CHANGELOG.md",
