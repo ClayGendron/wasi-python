@@ -293,25 +293,31 @@ $WasiverseInstall = {
     # written back as an expandable string, so entries such as %USERPROFILE%\... stay as they
     # are. Setting and clearing a throwaway user variable through .NET then tells running
     # programs (Explorer among them) that the environment changed, with no compiled code.
-    $envKey = Get-Item -LiteralPath 'HKCU:\Environment'
-    $userPath = [string]$envKey.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-    $entries = @($userPath.Split(';') | Where-Object { $_ } |
-        ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') })
-    if ($entries -notcontains $dir.TrimEnd('\')) {
-        if ($AddToPath) {
-            if ($userPath) {
-                $newPath = "$dir;$userPath"
+    # The command is installed by now; a refused read or write of the Path is reported as that
+    # and the script still succeeds.
+    try {
+        $envKey = Get-Item -LiteralPath 'HKCU:\Environment'
+        $userPath = [string]$envKey.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+        $entries = @($userPath.Split(';') | Where-Object { $_ } |
+            ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') })
+        if ($entries -notcontains $dir.TrimEnd('\')) {
+            if ($AddToPath) {
+                if ($userPath) {
+                    $newPath = "$dir;$userPath"
+                } else {
+                    $newPath = $dir
+                }
+                New-ItemProperty -LiteralPath 'HKCU:\Environment' -Name 'Path' -Value $newPath -PropertyType ExpandString -Force | Out-Null
+                [Environment]::SetEnvironmentVariable('WASIVERSE_INSTALL_PATH_CHANGED', '1', 'User')
+                [Environment]::SetEnvironmentVariable('WASIVERSE_INSTALL_PATH_CHANGED', $null, 'User')
+                $env:Path = "$dir;$env:Path"
+                Write-Host "added $dir to your user Path; programs started from now on find wasiverse."
             } else {
-                $newPath = $dir
+                Write-Host "$dir is not on your user Path. Run this script again with -AddToPath, or add the folder in Settings under 'Edit environment variables for your account'."
             }
-            New-ItemProperty -LiteralPath 'HKCU:\Environment' -Name 'Path' -Value $newPath -PropertyType ExpandString -Force | Out-Null
-            [Environment]::SetEnvironmentVariable('WASIVERSE_INSTALL_PATH_CHANGED', '1', 'User')
-            [Environment]::SetEnvironmentVariable('WASIVERSE_INSTALL_PATH_CHANGED', $null, 'User')
-            $env:Path = "$dir;$env:Path"
-            Write-Host "added $dir to your user Path; programs started from now on find wasiverse."
-        } else {
-            Write-Host "$dir is not on your user Path. Run this script again with -AddToPath, or add the folder in Settings under 'Edit environment variables for your account'."
         }
+    } catch {
+        Write-Host "wasiverse is installed in $dir; its folder on your user Path was not checked: $($_.Exception.Message)"
     }
 }
 

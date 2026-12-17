@@ -5,7 +5,9 @@ text as the install page's line does; it stops before unpacking on any digest it
 on a body too large; a copy cut short runs nothing; and `-AddToPath` keeps the user's stored
 `Path` as it was, adding the folder. Each check skips, naming what is absent, where a shell is
 missing or the machine is not Windows. The `-AddToPath` check rewrites the user's `Path` (and
-puts it back), so it runs only where `WASIVERSE_TEST_USER_PATH` is 1."""
+puts it back), so it runs only where `WASIVERSE_TEST_USER_PATH` is 1. Where
+`WASIVERSE_REQUIRE_POWERSHELL` is 1, as on the Windows CI leg, every one of those skips is a
+failure instead, so a leg that ran nothing cannot look green."""
 
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -40,7 +43,15 @@ from tests_wasiverse.test_install_sh import (
 SCRIPT = REPO_ROOT / "release" / "install" / "install.ps1"
 SHELLS = ("powershell", "pwsh")
 USER_PATH_VARIABLE = "WASIVERSE_TEST_USER_PATH"
+REQUIRE_VARIABLE = "WASIVERSE_REQUIRE_POWERSHELL"
 LAST_LINE_START = "if ($true) { & $WasiverseInstall"
+
+
+def absent(reason: str) -> NoReturn:
+    """Skip, naming what is absent; a failure where the run asked for every check to run."""
+    if os.environ.get(REQUIRE_VARIABLE) == "1":
+        pytest.fail(f"{reason}, and {REQUIRE_VARIABLE} is 1", pytrace=False)
+    pytest.skip(reason)
 
 
 def windows_target() -> str:
@@ -56,9 +67,9 @@ def ps(request: pytest.FixtureRequest) -> str:
     name = str(request.param)
     found = shutil.which(name)
     if found is None:
-        pytest.skip(f"{name} is absent")
+        absent(f"{name} is absent")
     if sys.platform != "win32":
-        pytest.skip("install.ps1 installs the Windows command; this check runs on Windows")
+        absent("install.ps1 installs the Windows command; this check runs on Windows")
     return found
 
 
@@ -221,11 +232,9 @@ def test_a_script_cut_short_runs_nothing(release: Release, ps: str) -> None:
     assert not release.dest.exists()
 
 
-@pytest.mark.skipif(
-    os.environ.get(USER_PATH_VARIABLE) != "1",
-    reason=f"{USER_PATH_VARIABLE} is not 1: this check rewrites the user's Path; CI asks for it",
-)
 def test_add_to_path_keeps_the_stored_path(release: Release, ps: str) -> None:
+    if os.environ.get(USER_PATH_VARIABLE) != "1":
+        absent(f"{USER_PATH_VARIABLE} is not 1: this check rewrites the user's Path")
     import winreg  # Windows only, as the fixture `ps` ensures
 
     stored = r"%USERPROFILE%\wasiverse-check-entry;C:\wasiverse-check-plain"
@@ -246,10 +255,13 @@ def test_add_to_path_keeps_the_stored_path(release: Release, ps: str) -> None:
             with pytest.raises(FileNotFoundError):
                 winreg.QueryValueEx(key, "WASIVERSE_INSTALL_PATH_CHANGED")
         finally:
-            if found is None:
+            # The script sets and clears a throwaway variable to announce the change; an install
+            # stopped between the two would leave it behind.
+            for name in ("Path", "WASIVERSE_INSTALL_PATH_CHANGED"):
+                if name == "Path" and found is not None:
+                    winreg.SetValueEx(key, "Path", 0, found[1], found[0])
+                    continue
                 try:
-                    winreg.DeleteValue(key, "Path")
+                    winreg.DeleteValue(key, name)
                 except FileNotFoundError:
                     pass
-            else:
-                winreg.SetValueEx(key, "Path", 0, found[1], found[0])

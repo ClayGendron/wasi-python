@@ -5,8 +5,10 @@ attest and verify, then one draft GitHub release published once whole, then the 
 Every test job is in the attest job's `needs`, so a red test publishes nothing. A dispatch run
 publishes nothing; a `sec-runner-*` tag signs as a release tag does; a `sec-guest-*` tag builds,
 signs and packs no host file. Images are pinned by digest, the Android rows are linked and
-checked for 16 KB pages, and the crates are named exactly. The linters' check runs actionlint
-(which runs shellcheck on every `run:` step) and shellcheck on the release's shell scripts.
+checked for 16 KB pages, and the crates are named exactly. The CI workflow's Windows leg runs
+the closed-pipe check and install.ps1's checks, where a skip is a failure. The linters' check
+runs actionlint (which runs shellcheck on every `run:` step) on both workflows and shellcheck on
+the release's shell scripts.
 
 PyYAML, actionlint and shellcheck come from the `release-lint` dependency group. Where they are
 absent the checks skip, naming what is missing; where `WASIVERSE_REQUIRE_RELEASE_LINT` is 1, as
@@ -30,6 +32,7 @@ import pytest
 from tests_wasiverse._fixtures import REPO_ROOT
 
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "wasiverse-release.yml"
+CI_WORKFLOW = WORKFLOW.with_name("wasiverse-ci.yml")
 REQUIRE = "WASIVERSE_REQUIRE_RELEASE_LINT"
 TEST_JOBS = (
     "test-built-guests",
@@ -341,6 +344,37 @@ def test_the_device_record_is_read_on_a_release_tag_only(wf: dict[str, Any]) -> 
     assert attest["steps"][i]["if"] == "startsWith(github.ref, 'refs/tags/wasiverse-v')"
 
 
+def test_the_ci_windows_leg_runs_install_ps1_where_a_skip_fails(wf: dict[str, Any]) -> None:
+    import yaml  # present, as the fixture `wf` ensures
+
+    ci = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    core = job(ci, "rust-core")
+    assert "windows-2025" in core["strategy"]["matrix"]["os"]
+    windows = [s for s in core["steps"] if s.get("if") == "matrix.os == 'windows-2025'"]
+    text = scripts({"steps": windows})
+    assert "release/check_broken_pipe.py target/debug/wasiverse.exe" in text
+    ps1 = [s for s in windows if "tests_wasiverse/test_install_ps1.py" in s.get("run", "")]
+    assert len(ps1) == 1
+    assert ps1[0]["env"] == {"WASIVERSE_TEST_USER_PATH": "1", "WASIVERSE_REQUIRE_POWERSHELL": "1"}
+    # The checks' own file turns each skip into a failure under that variable, and puts back
+    # the throwaway variable the script sets, should an install stop between set and clear.
+    check = (REPO_ROOT / "tests_wasiverse" / "test_install_ps1.py").read_text(encoding="utf-8")
+    assert 'REQUIRE_VARIABLE = "WASIVERSE_REQUIRE_POWERSHELL"' in check
+    assert "pytest.skip(" in check and check.count("pytest.skip(") == 1
+    assert "skipif" not in check
+    assert '("Path", "WASIVERSE_INSTALL_PATH_CHANGED")' in check.split("finally:")[-1]
+    # A refused read of the user's Path after a good install says so and still succeeds.
+    script = (REPO_ROOT / "release" / "install" / "install.ps1").read_text(encoding="utf-8")
+    path_step = script.split("    try {\n        $envKey = Get-Item", 1)
+    assert len(path_step) == 2, "the Path step is not wrapped in try"
+    assert in_order(
+        path_step[1],
+        "New-ItemProperty -LiteralPath 'HKCU:\\Environment'",
+        "    } catch {\n",
+        "its folder on your user Path was not checked",
+    )
+
+
 def _tool(name: str) -> str:
     found = shutil.which(name) or shutil.which(name, path=str(Path(sys.executable).parent))
     if found is None:
@@ -354,7 +388,11 @@ def test_actionlint_and_shellcheck_pass() -> None:
     actionlint = _tool("actionlint")
     env = {**os.environ, "PATH": f"{Path(shellcheck).parent}{os.pathsep}{os.environ['PATH']}"}
     done = subprocess.run(
-        [actionlint, str(WORKFLOW)], cwd=REPO_ROOT, env=env, capture_output=True, text=True
+        [actionlint, str(WORKFLOW), str(CI_WORKFLOW)],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
     )
     assert done.returncode == 0, done.stdout + done.stderr
     shell = sorted((REPO_ROOT / "release").glob("*.sh"))

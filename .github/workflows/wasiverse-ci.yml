@@ -244,6 +244,38 @@ jobs:
               exit 1
             fi
           done
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        if: matrix.os == 'windows-2025'
+        with:
+          version: "0.13.5"
+          checksum: "a38b8d1902b7cfbc76b423ba1bb456f623f42064cdc72628b6075b89afd1019a"
+          enable-cache: false
+      - name: Windows - the command on a closed pipe
+        if: matrix.os == 'windows-2025'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p wasiverse
+          uv run --no-project python -I release/check_broken_pipe.py target/debug/wasiverse.exe
+      - name: Windows - install.ps1 under Windows PowerShell and PowerShell 7
+        if: matrix.os == 'windows-2025'
+        shell: bash
+        env:
+          # The check rewrites the user's Path and puts it back; a skip here is a failure.
+          WASIVERSE_TEST_USER_PATH: "1"
+          WASIVERSE_REQUIRE_POWERSHELL: "1"
+        run: |
+          set -euo pipefail
+          py() { uv run --no-project python -I "$@"; }
+          uv sync --group dev
+          # The checks' shared fixtures import the binding, so it is built and installed first.
+          cargo fetch --locked
+          py release/third_party_notices.py --target x86_64-pc-windows-msvc --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
+          uv venv build/maturin-venv
+          uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
+          (cd python && ../build/maturin-venv/Scripts/maturin.exe build --locked -o ../build/wheels)
+          uv pip install --no-deps --no-index build/wheels/wasiverse-*.whl
+          uv run --no-sync pytest tests_wasiverse/test_install_ps1.py -q
       - name: Save Cargo cache
         if: github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -482,7 +514,7 @@ jobs:
           UTILS_WASM="guests/utils/target/wasm32-wasip1/release/wasiverse-utils.wasm"
           cargo run -p wasiverse-tools --bin guest_tool -- inspect "$UTILS_WASM" false
           out="$(printf 'abc' | cargo run -p wasiverse -- run --wasm "$UTILS_WASM" -- sha256sum)"
-          printf '%s\n' "$out" | grep -q "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+          grep -q "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" <<< "$out"
           # The guest enters --cwd and reads a relative name there; a missing folder ends with 125.
           cwd_dir="$(mktemp -d)"
           mkdir -p "$cwd_dir/work"
@@ -492,7 +524,7 @@ jobs:
           status=0
           err="$(cargo run -q -p wasiverse -- run --wasm "$UTILS_WASM" --grant "$cwd_dir:/data" --cwd /data/missing -- rev data.txt </dev/null 2>&1 >/dev/null)" || status=$?
           [ "$status" -eq 125 ] || { echo "missing cwd exited $status: $err" >&2; exit 1; }
-          printf '%s\n' "$err" | grep -qx "wasiverse: cannot enter working directory /data/missing: No such file or directory"
+          grep -qx "wasiverse: cannot enter working directory /data/missing: No such file or directory" <<< "$err"
           python3 -I guests/check_licenses.py --static-only
           python3 -I guests/verify_patches.py --drafts-only
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
