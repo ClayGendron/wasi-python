@@ -1,0 +1,64 @@
+# Review of 233 — The wasiverse command is signed for macOS and Windows
+
+- **Date:** 2026-12-17
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHH8rHm6TApnVz8VM4; not the author
+- **Reviewed:** `bd363e7..e327f7b` on `spec/233-signing` (five commits, 14 files), with the specification, `AGENTS.md`, the constitution and the decisions of 2026-12-16 and 2026-12-17
+- **Run:** none; the branch is not pushed and no run exists. Box: 45 minutes (build-class), overrun by reading the workflow around the sign jobs.
+- **Re-ran:** `pytest tests_wasiverse/test_release_workflow.py test_release_publish.py test_release_signing.py test_install_page.py` → 88 passed, exit 0; `pytest tests/lint` → 14 passed; `ruff check` and `ruff format --check` on `release/signing` and the two test files → clean; `mypy --strict release/signing/*.py` → no issues in 3 files; `shellcheck release/signing/*.sh` and `actionlint` on the workflow → clean (all EXECUTED). `run_signed.sh` against a stand-in that replays the real `--json` output, under dash and bash → `FAIL: jq -n 1 did not print 1 when compiled` (EXECUTED). `verify_windows.ps1` under PowerShell 7.5.5 with a stubbed `Get-AuthenticodeSignature` → exit 0 for a stranger's valid signature, exit 1 for no timestamp and for `NotSigned` (EXECUTED). Seven mutations, listed under criterion 2 and 3. `tests_wasiverse` whole was not run (the brief forbids it).
+
+## Acceptance criteria against evidence
+1. The entitlements file holds exactly `allow-unsigned-executable-memory`, true — met: `test_the_entitlements_hold_exactly_unsigned_executable_memory` passes (EXECUTED).
+2. `check_secrets.py` and the `CDHash` check, each seen failing — met. Mutations (EXECUTED, each restored and its SHA-256 compared): `empty()` returning nothing → 9 failed; a dispatch exiting 1 → 3 failed; the `CDHash` membership test disabled → 3 failed.
+3. `sign_windows.py <service>` with its own secrets alone, against a fake signer; an unknown service fails — met for the plumbing: the child given every secret → 3 failed; the unknown-service refusal disabled → 1 failed (EXECUTED). For `ca-cloud-hsm` the test holds only `argv[0] == "sign"`, a command line nobody wrote (finding 4). Two mutations survived: `verify_windows.ps1` accepting any status (53 passed) and a pin's `https` refusal removed (53 passed).
+4. The workflow as YAML — met: the five new tests in `test_release_workflow.py` pass (EXECUTED), and READ against the jobs: the sign jobs name `signing`, run no build tool, check out `/release/signing/` alone, hold `contents: read` (Windows also `id-token: write`, a reported departure: a job's permissions cannot follow a variable, and the child's environment drops the token-request variables); the signed runs name no environment; pack needs `success` of `sign-macos`, `run-signed-macos` and `sign-windows` on a tag.
+5. `tests_wasiverse` and the lint tier stay green — the lint tier and the four release files are green (EXECUTED); the rest of `tests_wasiverse` was not run here.
+
+## What I read beyond the criteria
+Decisions 1, 3 and 5 hold as written (READ). Decision 2's entitlement is right, but its run is broken by finding 1. Decision 4 has (a) and (c) written, and (b) is a placeholder (finding 4). Decision 6 judges form, not identity (finding 3).
+
+Secrets (READ): each macOS secret reaches only the step that needs it. The P12 and the key are written under a `mktemp -d` that an `EXIT` trap removes. The keychain password is masked before first use. The keychain step has `if: always()`. No secret-holding job runs the built command: `run-signed-macos`, `pack` and `test-hosted` run it, and none holds one. The Windows check step and the sign step hold all eleven Windows names; only the chosen service's names reach the child, and the OIDC request variables never do (EXECUTED by the test). The OIDC token and the metadata live in a `TemporaryDirectory` removed on every path.
+
+Fail closed (READ): on either tag pattern, an empty secret, an empty or mistyped service, a missing pin, a refused notarization, a bad signature or a failed signed run turns its job red. A skipped or cancelled sign job or signed run leaves `pack` skipped. `stage2-attest-and-verify` then refuses the lane, and nothing publishes. On a dispatch both sign jobs skip, no step reads `secrets.*`, and the summary carries the unsigned line from `check_secrets.py` and from each signed pack row.
+
+Bytes (READ): `pack` takes `incoming/signed/` on a tag. Archive, bare asset, npm package and wheel are copied from that one file and held equal by `archives.py same`. Nothing strips or re-signs it. The confirmation judges the bytes of the published archive against the notary log the run kept.
+
+## Findings, most severe first
+1. **High: the signed macOS run can never pass** (`release/signing/run_signed.sh:37`, `:43`). The command prints pretty JSON, `"stdout": "1\n"`, with a space (EXECUTED with the main tree's built command). The grep wants `"stdout":"1\\n"`. Kin: `echo "$compiled"` under dash turns the `\n` into a newline, so the grep fails even once the space is allowed (EXECUTED). macOS's `/bin/sh` does the same (INFERRED: bash 3.2 with `xpg_echo` in POSIX mode). The `compiled` greps match. Failure: the first tag, after both commands are signed and notarized, is red at `run-signed-macos`. Close it by reading the JSON with `python3 -I`, as 231's fix round now does for the published `awk` run: `stdout == "1\n"` both times, `stats.compiled` 1 then 0, `stats.loaded` 1. Add a check that runs `run_signed.sh` against a stand-in command printing the real `--json` shape. With a `printf`-and-optional-space copy, both shells print `ok` (EXECUTED).
+2. **Medium: no signing step runs before the first tag** (spec lines 27–38; workflow `:1009`, `:1116`, `:1169`). A dispatch skips both sign jobs, so the tag is the first execution of every signing step. Two things need no change of risk. (i) A dispatch leg could ad-hoc sign each macOS command, `codesign --force --options runtime --entitlements … -s -`, and run `run_signed.sh` on both runners. That needs no certificate, so it would have caught finding 1 and tested Decision 2's entitlement (INFERRED: the hardened runtime is enforced under an ad-hoc signature that carries the runtime flag). (ii) Publishing stays off until step 11. So a rehearsal `sec-runner-*` tag pushed after steps 1–4 and 10 runs every sign, notarize, signed-run and packed-judge step with the real certificates and publishes nothing. Only the confirmation job waits for the real tag. Close it with (i) as a dispatch-only job, and a step 10a in the owner's list for (ii), or failing that a plain sentence that the tag is the first execution.
+3. **Medium: after the sign job, nothing judges whose signature it is** (`release/signing/check_signature.py:57-61`; workflow `:1596`, `:2513`; `release/signing/verify_windows.ps1:14-28`). `test-hosted` and `post-publish-confirm` call `judge_macos.sh` without `--team-id`, so any team's Developer ID passes. `verify_windows.ps1` passes a `Valid` signature from any signer: stubbed with `CN=Anyone Else, O=Other Corp`, it exits 0 (EXECUTED). Decision 6 names "the team id" and "the signer". The team id and the Windows subject are public, since every signature shows them. Close it with two repository variables, passed as `--team-id` and as a `-Signer` subject. `install.md` would then name both, so a reader compares against them. Otherwise Decision 6 should say plainly that the later judges check form only.
+4. **Medium: (b) runs a command line nobody wrote once a file is pinned** (`release/signing/sign_windows.py:261-267`). It runs `<tool> sign <file>`, under the name `ca-signing-tool`, which has no `.exe`. Certificate authorities ship installers, zips or Java tools with their own arguments (INFERRED). Failure: an owner who picks (b) and supplies a pin gets a red run, or a tool run with unknown arguments while holding its secrets. Close it by making (b) fail before any pin lookup or download, in one line saying its command line is not written yet. Test that line.
+5. **Low: a refused notarization keeps no log** (`release/signing/sign_macos.sh:94-97`; workflow `:1102-1111`). If `notarytool submit --wait` exits non-zero on `Invalid` (INFERRED), `set -e` stops before `notarytool log`. That contradicts `check_signature.py`'s "so its log can be fetched whatever its status". The log uploads also lack `if: always()`. Close it by recording the exit status, fetching the log, uploading it always, and then failing.
+6. **Low: secrets on command lines** (`sign_macos.sh:54-55`, `-P`; `sign_windows.py:273`, `-kva`). Both are masked in the log and visible only to the same short-lived runner. Answer in writing.
+7. **Low: the owner's steps miss three things** (spec lines 27–30). For (b) or (c), a pull request must pin the tool, and for (b) also write its command line, before the tag. For (c), the identity needs a role on the vault (INFERRED: Key Vault Certificate User and Crypto User). `AZURE_SUBSCRIPTION_ID` is required (`check_secrets.py:46`) and read by nothing. Either say why or drop it.
+8. **Low: two scripts have no executed check.** `verify_windows.ps1` and the `https` refusal at `sign_windows.py:115` survived mutation. A check could run the script under `pwsh` where one is installed, with a stubbed `Get-AuthenticodeSignature`, as this review did, and skip otherwise.
+9. **Low: a reader cannot check notarization** (`docs/wasiverse/install.md`, "Signatures"). The notary log is a run artifact, not a release asset, and `spctl` is not judged. Close it by publishing the two logs as assets, or by giving a reader's line that does check, such as `spctl -a -vvv -t install` or `codesign --check-notarization` (both INFERRED, to be read on the first tag).
+10. **Low: rebase note.** The hunk at workflow `:2451-2487` edits the step that 231's fix round rewrites (a Python reader and a `chmod`). After the rebase, check that `id: published` and its `command` output survive.
+
+## Not determined
+- The rest of `tests_wasiverse`.
+- Whether `notarytool submit --wait` exits non-zero on `Invalid`.
+- On a `sec-runner-*` tag with no Stage 1, which release `run_signed.sh`'s fallback `download jq` reads. That is the same dependency as 231's `sec-runner` finding.
+- Whether the Trusted Signing client honours `AZURE_FEDERATED_TOKEN_FILE`.
+
+## INFERRED facts the first tag tests
+- The shapes of `codesign -dvvv` output: `Authority=`, `TeamIdentifier=`, `flags=0x10000(runtime)` alone, `Timestamp=` versus `Signed Time=`, `CDHash=`.
+- The notary log's `status` and `ticketContents[].cdhash`, and that it is the same truncated hash `codesign` prints.
+- `notarytool log <id> <file>`.
+- That `allow-unsigned-executable-memory` admits Wasmtime's `mprotect`.
+- Gatekeeper's online check, and an offline refusal.
+- `spctl`'s answer on a bare binary.
+- The Trusted Signing client's `bin/x64/Azure.CodeSigning.Dlib.dll`, its metadata keys, its .NET runtime on `windows-2025`, and Microsoft's timestamp address.
+- `signtool` 10.0.22621 or later on the runner.
+- AzureSignTool's `-kvu`, `-kvc`, `-kva`, `-tr`, `-td` and `-fd`.
+- The OIDC audience and the federated subject `repo:…:environment:signing`.
+- That the `pwsh` step's `exit 1` fails the step.
+
+## Constitution checks
+- §4: no upstream patch. The one new pin carries a SHA-256 and an `https` address. Downloads stay under `RUNNER_TEMP`. No code file names a specification, review or `context/` path (EXECUTED grep). No test counts wall-clock. No proof of origin is dropped.
+- §7: nothing tripped. `release/signing/__pycache__/` is ignored bytecode from the test runs. No `.venv` appeared.
+
+## Disposition (filled in by the author, then confirmed by the reviewer)
+1. —
+
+## Verdict
+Does not land yet: finding 1 (High) and findings 2 to 4 (Medium) stand.
