@@ -159,6 +159,22 @@ Each specification's claim about a review before its build holds by `AGENTS.md` 
 
 **Second round: does not land yet; both may be built after named changes: Mediums 21 (criterion 8 cannot fail on a closed stream), 22 (`latest` is not wasiverse's release) and 23 (which bytes the device check covers); the Lows may be answered in writing.**
 
+### Disposition (second round)
+
+21. Fixed as worded, with the owner's ruling: 229 criterion 8 now reads `/dev/full` (the error, exit 1), a pipe whose reader has exited (nothing printed, exit 1) and a closed fd 1 (the guest's status); 229 Decision 6 adds the quiet broken pipe and the closed-stream rule, and says Windows gives the same broken-pipe exit and has no `/dev/full` (INFERRED, read in the first release run); 231 Decision 5 checks the broken pipe on the Windows rows.
+22. Fixed as worded, with the owner's ruling: 231 Decision 12 creates the release with "latest" off (`--latest=false`), and criterion 5 holds it; 232 Decision 1 gives the one URL, `…/releases/download/wasiverse-v<version>/install.sh`, says the script attached to a release installs that release, and chooses the install page's line rewritten at each version bump over the script reading tags by prefix (no rate-limited API, no paging past wasi-python's tags, an attested script installs its own release), held by 232 criterion 7; 232 Decision 4's `--version` names the `wasiverse-v<v>` tag; 232 Decision 6 gives Homebrew a `livecheck` regex and Scoop a `checkver` regex on `wasiverse-v`, and winget `InstallerUrl`s naming the tag; 232 criterion 6 checks the regexes against a `v0.2.1` tag; 229 Decision 4 says no package or page uses `releases/latest`.
+23. Fixed as worded, with the owner's ruling: 231 Decision 7 has the owner's record name the dispatch run's id and the SHA-256 of each archive and npm tarball that ran on the device, in the release pull request's description and the landed specification's notes; the tag's run prints per Android file whether its digest equals the recorded one; a difference is written into the release's record, not a red run; no tag waits on a mechanism. 231 criterion 5 holds the summary step.
+24. Fixed as worded: 230 Decision 1's `drive` answers `Sleep` itself, bounded by the deadline and cancel handle it makes, and passes every other request to `host`; the command and `Wasiverse::run` pass the command's replies.
+25. Fixed as worded: 229 Decision 8 writes each download to a uniquely named temporary file in the destination folder and renames it into place once its pin matches; a second run that finds the file checks it and uses it.
+26. Fixed as worded: 229 Decision 3 finds the binary through the distribution's `RECORD` (`importlib.metadata.files("wasiverse")`); on Windows the parent ignores Ctrl-C while the child runs and exits with the child's status.
+27. Fixed as worded: 229 Decision 2 names `@wasiverse/native-linux-x86_64-musl` and `@wasiverse/native-linux-aarch64-musl` with `"libc": ["musl"]`; 231 Decision 2 gives `-C target-feature=-crt-static` to the addon's build alone and keeps the command static.
+28. Fixed as worded: 229 Decision 2 sets `"preferUnplugged": true` on each platform package, marked READ, not run.
+29. Fixed as worded: 231 criterion 6 fails on a binary linked here with `-z max-page-size=4096` and passes on one linked with `16384`, no NDK needed.
+30. Fixed as worded: 229 Decision 4's `pkg-url` ends in `.tar.gz` written out, with an override per Windows target whose `pkg-url` ends in `.zip` (`pkg-fmt = "zip"`).
+31. Fixed as worded: 232 Decision 2 names `release/render_install_scripts.py`, and 231 Decision 8 runs it after the archives exist and before the attest step (231 criterion 5 holds the order); 232 Decision 6 names `PackageIdentifier: ClayGendron.Wasiverse` and puts `PortableCommandAlias` in a `NestedInstallerFiles` entry with `RelativeFilePath: wasiverse.exe` (INFERRED, winget's 1.6 schema).
+32. Fixed as worded: 231's Status says its review also reads 232's Decisions 1 to 5; 232's Kind says the same.
+33. Fixed as worded: 232 Decision 1 reads `ldd --version` on glibc and refuses below 2.28, naming the floor and `cargo install`; 232 criterion 3 refuses glibc 2.17.
+
 ## Verdict
 
 Does not land yet; 229 to 232 may be built after named changes: Mediums 21 (criterion 8 cannot fail on a closed stream), 22 (`latest` is not wasiverse's release) and 23 (which bytes the owner's device check covers) must be answered in the specifications; every first-round disposition is confirmed.
