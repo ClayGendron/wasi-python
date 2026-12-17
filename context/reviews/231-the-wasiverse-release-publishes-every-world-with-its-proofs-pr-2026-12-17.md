@@ -302,3 +302,20 @@ Lands: findings 1 to 18 are closed, by a fix read and in most cases executed or 
 - The first `## Verdict` line, which `release/ci_plan.py`'s `_verdict` reads for the `review` check, now begins "Lands" and keeps the first round's words after it. The second round's `### Verdict` was not read by that check (READ, `release/ci_plan.py:730-740`).
 
 No new findings. The verdict stands: Lands.
+
+## After the joined run, 2026-12-17
+
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHH8rHm6TApnVz8VM4; not the author
+- **Reviewed:** `2a2a94e` on `claude/gracious-thompson-oz1qg2` (234, then 231, then 233, then this fix), in the main tree, which I changed in nothing but this file and where I mutated nothing.
+
+**The parse is unchanged** (READ): `from email.parser import BytesParser` and `from email.policy import HTTP as HTTP_POLICY` bind the same class and the same policy object that `email.parser.BytesParser` and `email.policy.HTTP` named, and the one use, `BytesParser(policy=HTTP_POLICY).parsebytes(raw)`, is the same call. `test_release_publish.py`, which drives the loopback registries' PyPI upload through that parse, passes (EXECUTED, 53 passed).
+
+**The curl line is stricter, nothing else** (READ): the plan step's registry probe gains `--proto-redir '=https'` beside `--proto '=https' --tlsv1.2`; a redirect to `http://` now fails the request, and the step already refuses any answer but 404.
+
+**What the two rules scan** (READ, `tests/checks/test_rules.py:25-30` and `:2102-2110`): the duplicate-name rule reads `.py` files under `tests/`, `src/`, `scripts/` and `release/`; the curl rule reads `scripts/` and `.github/workflows/*.y*ml`. Both pass on the joined tree (EXECUTED: `tests/checks/test_rules.py`, 152 passed, 4 skipped).
+
+**Outside their reach, nothing they would refuse**: `duplicate_name_hits` run on the 72 `.py` files under `tests_wasiverse/`, `guests/`, `conformance/` and `python/` finds none (EXECUTED, from a script in the scratchpad); every other `curl` in 231's or 233's files (`release/install/install.sh:406`, `:409`, and `guests/download.sh:62`) already carries `--proto-redir '=https'` and `--tlsv1.2` (READ).
+
+**Ran** (EXECUTED): the two files above with `WASI_PYTHON_ARTIFACTS=/home/user/wasi-python/build/artifacts`, `--no-sync`, `-p no:cacheprovider` and a private basetemp, deleted after; `tests/lint` after this edit. `2a2a94e`'s trailer names the coordinating session's model, which is the coordinator's to judge (READ).
+
+No new findings. The verdict stands: Lands.
