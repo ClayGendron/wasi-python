@@ -204,7 +204,7 @@ def test_every_npm_package_names_the_repository_that_publishes_it(tmp_path: Path
     # The case, a `git+` prefix and a `.git` suffix do not matter; a string form is read too.
     folder = _set_with_repository(tmp_path, {"wasiverse": "https://github.com/o/r"})
     assert npm.repository_problems(folder, NODE, "O/r") == []
-    other = "https://github.com/ClayGendron/wasi-python.git"
+    other = "https://github.com/someone-else/wasiverse.git"
     (tmp_path / "b").mkdir()
     folder = _set_with_repository(
         tmp_path / "b", {"@wasiverse/native-linux-x86_64": {"url": other}}
@@ -221,6 +221,23 @@ def test_every_npm_package_names_the_repository_that_publishes_it(tmp_path: Path
     assert problems[0] in summary.read_text(encoding="utf-8")
     done = run_script("npm_release", *args, "--strict")
     assert done.returncode == 1 and f"FAIL: {problems[0]}" in done.stdout
+
+
+def tree_repositories(root: Path) -> dict[str, Any]:
+    """Each npm package's `repository` field, as the tree's own `package.json` files give it."""
+    found = {}
+    for doc in [root / "package.json", *sorted(root.glob("npm/*/package.json"))]:
+        manifest = json.loads(doc.read_text(encoding="utf-8"))
+        found[manifest["name"]] = manifest.get("repository")
+    return found
+
+
+def test_the_tree_s_npm_packages_name_the_repository_that_releases_them(tmp_path: Path) -> None:
+    npm = load("npm_release")
+    urls = tree_repositories(NODE)
+    assert set(urls) == {name for name, _ in npm.package_set(NODE)}
+    folder = _set_with_repository(tmp_path, urls)
+    assert npm.repository_problems(folder, NODE, "ClayGendron/wasiverse") == []
 
 
 def test_npm_skips_a_version_held_with_the_attested_bytes(tmp_path: Path) -> None:
@@ -428,7 +445,11 @@ def test_pypi_wasiverse_rehearsal_passes_and_each_case_names_the_wheel() -> None
 
 
 def pypi_case(
-    tmp: Path, held: str = "", fault: str = "", attest: bool = True
+    tmp: Path,
+    held: str = "",
+    fault: str = "",
+    attest: bool = True,
+    listing: tuple[str, int] | None = None,
 ) -> tuple[int, list[str], list[str]]:
     pypi = load("pypi_readback")
     reg = load("loopback_registries")
@@ -447,6 +468,7 @@ def pypi_case(
             server.held[(names[0], "1.0.0")] = reg.Held(data, {"attested": True})
         if fault:
             server.faults[names[0]] = fault
+        server.listing = listing
         code = pypi.wasiverse_publish(
             tmp, sums, "1.0.0", index=server.url, upload=pypi._post_like_uv(server.url, "1.0.0"),
             out=lines.append,
@@ -492,6 +514,36 @@ def test_pypi_skips_the_same_bytes_stops_on_others_and_needs_each_attestation(
     code, lines, uploads = pypi_case(tmp_path / "unattested", attest=False)
     assert code == 1 and uploads == []
     assert "has no wasiverse-1.0.0-cp311-abi3-win_amd64.whl.publish.attestation" in lines[-1]
+
+
+LISTING_FAULTS = {
+    "shape": "the registry's answer is not in the shape it documents (AttributeError)",
+    "redirect": "off its scheme or host",
+    "big": "answered with more than 1024 bytes",
+}
+
+
+@pytest.mark.parametrize("kind", sorted(LISTING_FAULTS))
+def test_pypi_publish_names_a_listing_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    monkeypatch.setattr(load("publish_common"), "MAX_BODY", 1024)
+    code, lines, uploads = pypi_case(tmp_path, listing=(kind, 1))
+    assert code == 1 and uploads == [], lines
+    assert lines[-1].startswith("FAIL: ") and LISTING_FAULTS[kind] in lines[-1], lines
+
+
+@pytest.mark.parametrize("kind", sorted(LISTING_FAULTS))
+def test_pypi_read_back_names_a_last_listing_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    # The upload lists once and the read-back once per wheel; the fourth listing is the one that
+    # gives the confirmed wheels' addresses.
+    monkeypatch.setattr(load("publish_common"), "MAX_BODY", 1024)
+    code, lines, uploads = pypi_case(tmp_path, listing=(kind, 4))
+    assert code == 1 and len(uploads) == 2, lines
+    assert sum(line.startswith("ok: ") for line in lines) == 2, lines
+    assert lines[-1].startswith("FAIL: ") and LISTING_FAULTS[kind] in lines[-1], lines
 
 
 # The 16 KB page check.

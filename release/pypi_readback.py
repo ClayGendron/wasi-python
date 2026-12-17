@@ -341,6 +341,9 @@ def wasiverse_publish(
     except common.Wrong as error:
         out(f"FAIL: {error}")
         return 1
+    except common.SHAPE_ERRORS as error:
+        out(f"FAIL: PyPI's list of {version}: {common._shape(error)}; nothing was published")
+        return 1
     others = sorted(set(listed) - set(wheels))
     if others:
         out(f"FAIL: PyPI lists {', '.join(others)} for {version}, which this release did not build")
@@ -427,10 +430,20 @@ def wasiverse_readback(
         return 1
     judge = wasiverse_judge(fetch, index, version, wheels, repository)
     code = int(common.read_back(list(wheels), judge, wait=wait, sleep=sleep, out=out))
-    if code == 0:
+    if code != 0:
+        return code
+    # Each wheel was confirmed above; its address is read from one more listing, which can still
+    # fail, and then names why rather than ending in a traceback.
+    try:
         listed = _listed(fetch, index, version) or {}
         keep("\n".join(str(listed[w].get("url")) for w in wheels))
-    return code
+    except common.Wrong as error:
+        out(f"FAIL: the confirmed wheels' addresses could not be read: {error}")
+        return 1
+    except common.SHAPE_ERRORS as error:
+        out(f"FAIL: the confirmed wheels' addresses could not be read: {common._shape(error)}")
+        return 1
+    return 0
 
 
 def _post_like_uv(index: str, version: str) -> Callable[[Any], None]:

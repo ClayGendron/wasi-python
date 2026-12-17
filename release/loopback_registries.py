@@ -14,6 +14,9 @@ it, "provenance" serves it without its provenance, and "missing" answers 404 for
 uploaded. "repository", "ref", "workflow" and "environment" serve its provenance as made by
 another repository, at another ref, by another workflow file, or (PyPI) in another environment.
 "shape" serves npm's package document with its versions as a list, not the documented object.
+`listing = (kind, n)` makes PyPI's listing of a version wrong from its n-th request on, counted
+from 1: "shape" lists strings, not file objects; "redirect" moves it to another host; "big"
+answers a body of 64 KiB, past a lowered cap.
 `held` puts a version on the registry before the run, as an earlier run would have. Every upload
 is recorded in order in `uploads`. No request leaves the machine: the server binds
 127.0.0.1 and the scripts are pointed at it. Standard library only.
@@ -78,6 +81,8 @@ class Loopback:
         self.workflow = workflow
         self.held: dict[tuple[str, str], Held] = {}
         self.faults: dict[str, str] = {}
+        self.listing: tuple[str, int] | None = None
+        self.listings = 0
         self.uploads: list[str] = []
         self.requests = 0
         self.lock = threading.Lock()
@@ -120,8 +125,11 @@ class Loopback:
                 status, out = getattr(self, f"_{self.kind}")(method, h.path, body, h.headers)
             except (ValueError, KeyError, struct.error) as e:
                 status, out = 400, {"error": str(e)}
-        data = json.dumps(out).encode() if out is not None else b""
+        moved = 300 <= status < 400
+        data = json.dumps(out).encode() if out is not None and not moved else b""
         h.send_response(status)
+        if moved:
+            h.send_header("Location", str(out))
         h.send_header("Content-Type", "application/json")
         h.send_header("Content-Length", str(len(data)))
         h.end_headers()
@@ -245,6 +253,14 @@ class Loopback:
         parts = path.strip("/").split("/")
         if method == "GET" and len(parts) == 4 and parts[0] == "pypi" and parts[3] == "json":
             version = parts[2]
+            self.listings += 1
+            if self.listing and self.listings >= self.listing[1]:
+                kind = self.listing[0]
+                if kind == "redirect":
+                    return 302, f"http://localhost:{self.httpd.server_address[1]}{path}"
+                if kind == "big":
+                    return 200, {"urls": [], "padding": "x" * 65536}
+                return 200, {"urls": ["not a file object"]}
             urls = []
             for (filename, v), held in sorted(self.held.items()):
                 if v != version or self.faults.get(filename) == "missing":
