@@ -727,6 +727,12 @@ def _verify_js_module_names(wasm: bytes) -> None:
             "near.mjs": 'import { f } from "./helper.mjs";\nconsole.log(f());\n',
             "bare.mjs": 'import { f } from "helper.mjs";\nconsole.log(f());\n',
             "bare.cjs": 'console.log(require("helper.mjs"));\n',
+            ".hidden.mjs": "export const f = () => 42;\n",
+            ".hidden.cjs": "module.exports = 42;\n",
+            "hidden.mjs": 'import { f } from ".hidden.mjs";\nconsole.log(f());\n',
+            "hidden.cjs": 'console.log(require(".hidden.cjs"));\n',
+            "dots.mjs": 'import { f } from "...";\nconsole.log(f());\n',
+            "dots.cjs": 'console.log(require("..."));\n',
             "two.mjs": 'import { f } from "./helper";\nconsole.log(f());\n',
             "data.mjs": 'import cfg from "./cfg.json" with { type: "json" };\nconsole.log(cfg);\n',
         }
@@ -740,6 +746,10 @@ def _verify_js_module_names(wasm: bytes) -> None:
         for main, said in (
             ("bare.mjs", b"Cannot find module 'helper.mjs'"),
             ("bare.cjs", b"Cannot find module 'helper.mjs'"),
+            ("hidden.mjs", b"Cannot find module '.hidden.mjs'"),
+            ("hidden.cjs", b"Cannot find module '.hidden.cjs'"),
+            ("dots.mjs", b"Cannot find module '...'"),
+            ("dots.cjs", b"Cannot find module '...'"),
             ("two.mjs", b"/work/helper.ts and /work/helper.mjs"),
             ("data.mjs", b"SyntaxError"),
         ):

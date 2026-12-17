@@ -66,16 +66,16 @@ supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "JavaScript and TypeScript runtime built on QuickJS-ng 0.18.0, OXC 0.162 transpiler, SQLite 3.54.1, and curated Web/Node/Bun APIs."
 manuals = { "bun" = "bun.txt", "js" = "js.txt", "node" = "node.txt", "qjs" = "js.txt" }
-manual_sha256 = { "bun.txt" = "d752d8c58b5d8c22b754672563d39c92e863eea8912b9635ee5fdff81e5e7d74", "js.txt" = "11b8847705b06b898e8bf779fe5bd08ad0af2972adbdea0d4d068bd61a283df2", "node.txt" = "db10e533e46c44805e758dd654751ad8fb5106864b94525d05191fab0e4f921b" }
+manual_sha256 = { "bun.txt" = "d752d8c58b5d8c22b754672563d39c92e863eea8912b9635ee5fdff81e5e7d74", "js.txt" = "1d468bd6d00429b8d1ace02865f8187254e743dca99912ce204b6be8f35eeaf6", "node.txt" = "db10e533e46c44805e758dd654751ad8fb5106864b94525d05191fab0e4f921b" }
 
 [[programs.files]]
 role = "plain"
 local_path = "js/js.wasm"
 asset_name = "js.wasm.zst"
-sha256 = "ecf3c29fd1d2b1b30db9f750e4eb8bdff07e3127720da134206a7c4f5e25f8c1"
-size_bytes = 4523054
-compressed_sha256 = "a7160e1614ffcbe05ea12ca6c134bd1d83b0f3d99bc733c19b98ce4f84737b36"
-compressed_size_bytes = 1271530
+sha256 = "ed88181542d575b1f7334cbd97018a81b35e6958bde3c68f0001f2032f3518f4"
+size_bytes = 4524078
+compressed_sha256 = "5409efbf8b611c997bfb27c42e253acbe4bf992272098a39a62e0cbaa3b94cc5"
+compressed_size_bytes = 1271971
 
 [[programs.files]]
 role = "notices"

@@ -12,10 +12,10 @@ DESCRIPTION
     js runs a script FILE, or the CODE given with -e. With no argument it
     runs the program read from standard input. A file ending in .ts,
     .tsx or .jsx is transpiled first. A script may use ES modules or
-    CommonJS (require). A module name begins with ./, ../ or / and
-    resolves against the importing file; any other name that is not a
-    built-in module is refused. qjs is the same program under another
-    name.
+    CommonJS (require). A module name that begins with ./, ../ or /,
+    or is . or .. alone, is a path and resolves against the importing
+    file; any other name that is not a built-in module is refused. qjs
+    is the same program under another name.
 
 OPTIONS
     -e CODE, --eval CODE

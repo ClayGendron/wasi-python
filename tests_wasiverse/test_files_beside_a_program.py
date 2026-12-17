@@ -205,13 +205,33 @@ def test_a_script_named_on_the_command_line_is_a_path_from_the_working_directory
 BARE = {
     "/work/helper.mjs": b'console.log("PLANTED"); export const f = () => 1;\n',
     "/work/helper.cjs": b'console.log("PLANTED"); module.exports = { n: 1 };\n',
+    "/work/.hidden.mjs": b'console.log("PLANTED"); export const f = () => 1;\n',
+    "/work/.hidden.cjs": b'console.log("PLANTED"); module.exports = { n: 1 };\n',
+    "/work/...": b'console.log("PLANTED"); export const f = () => 1;\n',
     "/work/bare.mjs": b'import { f } from "helper.mjs";\nconsole.log("RAN", f());\n',
     "/work/bare.cjs": b'const h = require("helper.cjs");\nconsole.log("RAN", h.n);\n',
+    "/work/hidden.mjs": b'import { f } from ".hidden.mjs";\nconsole.log("RAN", f());\n',
+    "/work/hidden.cjs": b'const h = require(".hidden.cjs");\nconsole.log("RAN", h.n);\n',
+    "/work/dots.mjs": b'import { f } from "...";\nconsole.log("RAN", f());\n',
+    "/work/dots.cjs": b'const h = require("...");\nconsole.log("RAN", h.n);\n',
+    "/work/dynamic.mjs": b'const m = await import(".hidden.mjs");\nconsole.log("RAN", m.f());\n',
+    "/work/reexport.mjs": b'export { f } from ".hidden.mjs";\nconsole.log("RAN");\n',
 }
+# A name is a path only when it begins with "./", "../" or "/", or is "." or ".." alone.
+BARE_NAMES = [
+    ("bare.mjs", "helper.mjs"),
+    ("bare.cjs", "helper.cjs"),
+    ("hidden.mjs", ".hidden.mjs"),
+    ("hidden.cjs", ".hidden.cjs"),
+    ("dots.mjs", "..."),
+    ("dots.cjs", "..."),
+    ("dynamic.mjs", ".hidden.mjs"),
+    ("reexport.mjs", ".hidden.mjs"),
+]
 
 
 @pytest.mark.parametrize("cwd", [None, "/work"], ids=["no-cwd", "cwd"])
-@pytest.mark.parametrize(("main", "name"), [("bare.mjs", "helper.mjs"), ("bare.cjs", "helper.cjs")])
+@pytest.mark.parametrize(("main", "name"), BARE_NAMES)
 def test_a_bare_name_is_refused_with_no_file_call(
     main: str, name: str, cwd: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -224,6 +244,25 @@ def test_a_bare_name_is_refused_with_no_file_call(
     # The program's own folder and file, and nothing the bare name could have named.
     allowed = {("read", f"/work/{main}"), ("stat", f"/work/{main}"), ("stat", "/work")}
     assert set(served.calls) <= allowed, served.calls
+
+
+FOLDERS = {
+    "/work/c/index.js": b'module.exports = "c/index.js";\n',
+    "/work/c/main.cjs": b'console.log(require("."), require("./sub/up.cjs"));\n',
+    "/work/c/sub/up.cjs": b'module.exports = require("..");\n',
+    "/work/e/index.js": b'export default "e/index.js";\n',
+    "/work/e/main.mjs": b'import a from ".";\nimport b from "./sub/up.mjs";\nconsole.log(a, b);\n',
+    "/work/e/sub/up.mjs": b'import a from "..";\nexport default a;\n',
+}
+
+
+def test_a_dot_or_two_dots_alone_names_the_folder_and_loads_its_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ready("js", monkeypatch)
+    served = _serve("read-only mount", FOLDERS, tmp_path)
+    assert _out(_js("node", ["/work/c/main.cjs"], served)) == (0, b"c/index.js c/index.js\n")
+    assert _out(_js("node", ["/work/e/main.mjs"], served)) == (0, b"e/index.js e/index.js\n")
 
 
 AMBIGUOUS = {
@@ -240,7 +279,23 @@ AMBIGUOUS = {
     "/work/esm-two.mjs": b'import { w } from "./two";\nconsole.log("RAN", w);\n',
     "/work/cjs-two.cjs": b'console.log("RAN", require("./two"));\n',
     "/work/named.mjs": b'import { w } from "./helper.js";\nconsole.log(w);\n',
-    "/work/uses-lib.cjs": b'console.log(require("./lib"));\n',
+    "/work/uses-lib.cjs": b'console.log(require("./lib"), require("./lib/"));\n',
+    "/work/m.js": b"export default 'm.js';\n",
+    "/work/m/index.js": b"export default 'm/index.js';\n",
+    "/work/uses-m.mjs": b'import a from "./m";\nimport b from "./m/";\nconsole.log(a, b);\n',
+    "/work/bom.json": b'\xef\xbb\xbf{"name": "bom"}\n',
+    "/work/bom-import.mjs": (
+        b'import cfg from "./bom.json" with { type: "json" };\nconsole.log(cfg.name);\n'
+    ),
+    "/work/bom-require.cjs": b'console.log(require("./bom.json").name);\n',
+    "/work/json-twice.cjs": (
+        b"for (const i of [1, 2]) {\n"
+        b'  try { console.log("RAN", require("./cfg.json")); }\n'
+        b"  catch (e) { console.log(i, e.name); }\n}\n"
+    ),
+    "/work/cycle.cjs": b'console.log(require("./cycle-a.cjs").seen);\n',
+    "/work/cycle-a.cjs": b'exports.x = 1;\nexports.seen = require("./cycle-b.cjs").seen;\n',
+    "/work/cycle-b.cjs": b'exports.seen = require("./cycle-a.cjs").x;\n',
     "/work/json-plain.mjs": b'import cfg from "./cfg.json";\nconsole.log("RAN", cfg);\n',
     "/work/json-attr.mjs": (
         b'import cfg from "./cfg.json" with { type: "json" };\nconsole.log("RAN", cfg);\n'
@@ -283,8 +338,28 @@ def test_a_name_given_whole_or_a_file_beside_a_folder_loads_that_file(
     _ready("js", monkeypatch)
     served = _serve("read-only mount", AMBIGUOUS, tmp_path)
     assert _out(_js("node", ["/work/named.mjs"], served)) == (0, b"js\n")
-    assert _out(_js("node", ["/work/uses-lib.cjs"], served)) == (0, b"lib.js\n")
-    assert ("read", "/work/lib/index.js") not in served.calls
+    assert _out(_js("node", ["/work/uses-lib.cjs"], served)) == (0, b"lib.js lib/index.js\n")
+    assert _out(_js("node", ["/work/uses-m.mjs"], served)) == (0, b"m.js m/index.js\n")
+
+
+def test_a_json_file_may_begin_with_a_byte_order_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ready("js", monkeypatch)
+    served = _serve("read-only mount", AMBIGUOUS, tmp_path)
+    assert _out(_js("node", ["/work/bom-import.mjs"], served)) == (0, b"bom\n")
+    assert _out(_js("node", ["/work/bom-require.cjs"], served)) == (0, b"bom\n")
+
+
+def test_a_module_that_failed_to_load_is_not_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ready("js", monkeypatch)
+    served = _serve("read-only mount", AMBIGUOUS, tmp_path)
+    twice = _js("node", ["/work/json-twice.cjs"], served)
+    assert _out(twice) == (0, b"1 SyntaxError\n2 SyntaxError\n"), twice.stderr
+    # A module that requires itself in a cycle still sees the exports made so far.
+    assert _out(_js("node", ["/work/cycle.cjs"], served)) == (0, b"1\n")
 
 
 @pytest.mark.parametrize("main", ["json-plain.mjs", "json-attr.mjs", "json-require.cjs"])
@@ -404,12 +479,13 @@ def test_perls_working_directory_forms_work_under_cwd_and_fail_without_it(
         assert without.exit_code != 0 and b"42" not in without.stdout, (form, without.stdout)
 
 
+@pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize("module", PERL_MODULES)
 def test_a_bare_use_fails_and_names_only_the_runtimes_four_folders(
-    module: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    module: str, layout: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _ready("perl", monkeypatch)
-    served = _serve("read-only mount", PERL_FILES, tmp_path)
+    served = _serve(layout, PERL_FILES, tmp_path)
     done = _perl(module, ["/work/bare.pl"], served, tmp_path, cwd="/work")
     assert done.exit_code != 0 and done.stdout == b""
     checked = re.search(rb"\(@INC entries checked: ([^)]*)\)", done.stderr)
