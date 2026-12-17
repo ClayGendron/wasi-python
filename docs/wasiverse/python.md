@@ -67,7 +67,7 @@ Pass `cwd=` to name the working directory. It is an absolute guest path that the
 res = wasiverse.run(["-c", "print(open('data.csv').read())"], grants=[wasiverse.Grant("./data", "/data")], cwd="/data")
 ```
 
-A relative path, a `..` part, a trailing `/`, a folder nothing serves, or `PWD` in `env=` raises `ValueError` before anything runs. A folder that is missing, or a file, ends the run with exit status 125 and one line on standard error: `wasiverse: cannot enter working directory <path>: <reason>`. A session raises `SessionEnded` with that line at its first `run`. With no `cwd`, a program starts at `/` and has no `PWD`.
+A relative path, a `..` part, a trailing `/`, a folder nothing serves, or `PWD` in `env=` raises `ValueError` before anything runs. A folder that is missing, or a file, ends the run with exit status 125 and one line on standard error: `wasiverse: cannot enter working directory <path>: <reason>`. A session raises `SessionEnded` with that line at its first `run`. With no `cwd`, the environment holds no `PWD`. A fresh instance starts at `/`, and one from an image or a checkpoint starts where its maker left it.
 
 Resource limits are set per call or globally via `set_defaults(Defaults(...))`: `fuel`, `deadline_s`, `memory_bytes`, `output_bytes`, `output_keep`, `max_file_calls`, `max_open_files`, `max_tool_calls`, `max_host_request_bytes`, and `max_tool_request_bytes`.
 

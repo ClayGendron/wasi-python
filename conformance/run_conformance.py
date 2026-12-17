@@ -127,6 +127,22 @@ def _refused_row(case_id: str) -> dict[str, Any]:
     }
 
 
+def _run_case(
+    run: Any, case: dict[str, Any], results: list[dict[str, Any]], *args: Any, **kwargs: Any
+) -> Any:
+    """Run one case with its `cwd`; when the host refuses a case that expects the refusal, record
+    the case's refused row and return `None`."""
+    if "cwd" in case:
+        kwargs["cwd"] = case["cwd"]
+    try:
+        return run(*args, **kwargs)
+    except ValueError:
+        if not case["expected"].get("refused"):
+            raise
+        results.append(_refused_row(case["id"]))
+        return None
+
+
 def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, Any]]:
     import wasiverse
 
@@ -199,26 +215,23 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
         if "max_file_calls" in case:
             extra_kw["max_file_calls"] = case["max_file_calls"]
 
-        if "cwd" in case:
-            extra_kw["cwd"] = case["cwd"]
-        try:
-            completed = wasiverse.run_wasm(
-                wasm_bytes,
-                argv=case.get("args") or [case["id"]],
-                env=case.get("env") or {},
-                stdin=base64.b64decode(case["stdin_b64"]) if case.get("stdin_b64") else b"",
-                fuel=case.get("fuel_limit"),
-                host=_host_cb if door_enabled else None,
-                mounts=mounts,
-                grants=grants,
-                determinism=det_cfg,
-                cancel=cancel_ev,
-                **extra_kw,
-            )
-        except ValueError:
-            if not case["expected"].get("refused"):
-                raise
-            results.append(_refused_row(case["id"]))
+        completed = _run_case(
+            wasiverse.run_wasm,
+            case,
+            results,
+            wasm_bytes,
+            argv=case.get("args") or [case["id"]],
+            env=case.get("env") or {},
+            stdin=base64.b64decode(case["stdin_b64"]) if case.get("stdin_b64") else b"",
+            fuel=case.get("fuel_limit"),
+            host=_host_cb if door_enabled else None,
+            mounts=mounts,
+            grants=grants,
+            determinism=det_cfg,
+            cancel=cancel_ev,
+            **extra_kw,
+        )
+        if completed is None:
             continue
 
         fs_after: dict[str, str] = {}

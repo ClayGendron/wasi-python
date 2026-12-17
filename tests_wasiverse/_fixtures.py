@@ -41,3 +41,44 @@ def artifacts_ready() -> Path:
     if not (TEST_ARTIFACTS_DIR / "python-snapshot.wasm").is_file():
         pytest.skip("build/artifacts/python-snapshot.wasm not present")
     return TEST_ARTIFACTS_DIR
+
+
+# The two recipe files whose bytes decide how the Python guest starts a run: its argument
+# handling and its entry points. A staged set records the SHA-256 of each in its MANIFEST.
+PYTHON_START_RECIPES = ("recipes/reactor_bootstrap.py", "recipes/reactor_main.c")
+
+
+def python_set_predates_tree(manifest: Path, tree: Path = REPO_ROOT) -> str | None:
+    """Say why the Python set beside `manifest` was not built from this tree's start recipes, or
+    return `None` when its MANIFEST records the same SHA-256 for both as the files here."""
+    import hashlib
+
+    recorded: dict[str, str] = {}
+    if manifest.is_file():
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[0] == "recipe" and parts[2] in PYTHON_START_RECIPES:
+                recorded[parts[2]] = parts[1]
+    for rel in PYTHON_START_RECIPES:
+        here = hashlib.sha256((tree / rel).read_bytes()).hexdigest()
+        if recorded.get(rel) != here:
+            return (
+                f"the staged Python set was built from another {rel} than this tree's; "
+                "a Python set built from this tree, staged in its place, runs this test"
+            )
+    return None
+
+
+def require_python_from_this_tree(manifest: Path = TEST_ARTIFACTS_DIR / "MANIFEST") -> None:
+    """Skip, with the reason, unless the staged Python set was built from this tree's start
+    recipes: a check of how the guest starts means nothing on a set built from other ones."""
+    reason = python_set_predates_tree(manifest)
+    if reason is not None:
+        pytest.skip(reason)
+
+
+@pytest.fixture
+def python_from_this_tree(artifacts_ready: Path) -> Path:
+    """The staged Python set, when it was built from this tree's start recipes; else a skip."""
+    require_python_from_this_tree(artifacts_ready / "MANIFEST")
+    return artifacts_ready

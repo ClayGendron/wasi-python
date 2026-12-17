@@ -1178,7 +1178,11 @@ fn cwd_flag_sets_pwd_and_a_built_guest_reads_a_relative_name_there() {
     let utils =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/guests/wasiverse-utils.wasm");
     if !utils.is_file() {
-        return; // the guest is built by its own script; without it only the flag is checked
+        eprintln!(
+            "not run: the relative read through --cwd, since {} is not built (guests/utils/build.sh builds it)",
+            utils.display()
+        );
+        return;
     }
     let reversed = Command::new(cli_bin())
         .args(["run", "--wasm", utils.to_str().unwrap()])

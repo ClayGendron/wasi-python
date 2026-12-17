@@ -546,6 +546,12 @@ fn grant_overlaps_mount(grants: &[HostGrant], mount: &str) -> bool {
     })
 }
 
+/// Whether a guest path is the folder a Python run mounts its standard library at, or under it:
+/// neither a grant nor the working directory may name it.
+fn reserved_for_python(guest_path: &str) -> bool {
+    guest_path == "/usr/local/lib" || guest_path.starts_with("/usr/local/lib/")
+}
+
 fn attach_program_stdlib(
     entry: &ProgramEntry,
     verified: &[VerifiedFile],
@@ -557,12 +563,13 @@ fn attach_program_stdlib(
     };
     match entry.name.as_str() {
         "python" => {
-            if let Some(bad) = grants.iter().find(|g| {
-                g.guest_path == "/usr/local/lib" || g.guest_path.starts_with("/usr/local/lib/")
-            }) {
+            let named = grants.iter().map(|g| g.guest_path.as_str());
+            if let Some(bad) = named
+                .chain(cfg.cwd.as_deref())
+                .find(|p| reserved_for_python(p))
+            {
                 return Err(format!(
-                    "guest path '{}' is reserved for the Python runtime (/usr/local/lib)",
-                    bad.guest_path
+                    "guest path '{bad}' is reserved for the Python runtime (/usr/local/lib)"
                 ));
             }
             let mut parts = entry.version.split('.');
@@ -675,4 +682,44 @@ fn emit_run_output(opts: &RunOpts, label: &str, out: RunOutput) -> u8 {
         }
     }
     cli_exit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasiverse_manifest::CatalogManifest;
+
+    fn python_attach(grants: &[HostGrant], cwd: Option<&str>) -> Result<(), String> {
+        let catalog = CatalogManifest::embedded().unwrap();
+        let entry = catalog.resolve_program("python").unwrap().clone();
+        let stdlib = VerifiedFile {
+            program: "python".to_string(),
+            role: "stdlib".to_string(),
+            // Any readable file stands in: only the refusals are under test.
+            path: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+            sha256: String::new(),
+            size_bytes: 0,
+        };
+        let mut cfg = RunConfig {
+            cwd: cwd.map(str::to_string),
+            ..RunConfig::default()
+        };
+        attach_program_stdlib(&entry, &[stdlib], grants, &mut cfg)
+    }
+
+    #[test]
+    fn a_python_run_refuses_cwd_where_it_refuses_a_grant() {
+        let grant = |guest: &str| HostGrant {
+            host_path: PathBuf::from("/tmp"),
+            guest_path: guest.to_string(),
+            writable: false,
+        };
+        for reserved in ["/usr/local/lib", "/usr/local/lib/python315.zip"] {
+            let by_grant = python_attach(&[grant(reserved)], None).unwrap_err();
+            let by_cwd = python_attach(&[grant("/")], Some(reserved)).unwrap_err();
+            assert_eq!(by_cwd, by_grant);
+        }
+        assert!(python_attach(&[grant("/")], Some("/usr/local")).is_ok());
+        assert!(python_attach(&[grant("/")], Some("/usr/local/libx")).is_ok());
+    }
 }

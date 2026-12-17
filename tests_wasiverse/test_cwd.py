@@ -10,6 +10,7 @@ directory nothing serves is refused before any module is compiled or loaded.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -20,10 +21,19 @@ import pytest
 import wasiverse
 from wasiverse import Grant, Mount, _artifacts
 
-from tests_wasiverse._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
+from tests_wasiverse._fixtures import (
+    PYTHON_START_RECIPES,
+    REPO_ROOT,
+    TEST_ARTIFACTS_DIR,
+    _wasiverse_test_env,
+    artifacts_ready,
+    python_from_this_tree,
+    python_set_predates_tree,
+    require_python_from_this_tree,
+)
 from tests_wasiverse._stored_modules import SyncProvider, cat_module, with_nonce
 
-__all__ = ["_wasiverse_test_env", "artifacts_ready"]
+__all__ = ["_wasiverse_test_env", "artifacts_ready", "python_from_this_tree"]
 
 GUESTS = REPO_ROOT / "build" / "guests"
 ENV_PRINT = REPO_ROOT / "conformance" / "fixtures" / "env_print.wat"
@@ -124,6 +134,12 @@ def _start(
     return wasiverse.run(list(argv), program=v.read.program, grants=grants, **kwargs)
 
 
+def _needs_the_step(v: Variant) -> None:
+    """A Python variant shows the step only on a Python set built from this tree's start recipes."""
+    if v.read.program == "python":
+        require_python_from_this_tree()
+
+
 def _provider(v: Variant, folder: str = "/work") -> SyncProvider:
     return SyncProvider({f"{folder}/data.txt": v.read.content})
 
@@ -149,6 +165,7 @@ def _assert_entered_once(calls: list[tuple[str, str]], cwd: str = "/work") -> No
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
 def test_a_relative_name_resolves_under_cwd_with_one_stat(v: Variant, catalogue: Path) -> None:
+    _needs_the_step(v)
     provider = _provider(v)
     done = _start(v, v.read.argv, catalogue, mounts=[Mount(provider, "/")], cwd="/work")
     assert (done.exit_code, done.trapped, done.stdout) == (0, None, v.read.stdout), done.stderr
@@ -162,6 +179,7 @@ def test_a_relative_name_resolves_under_cwd_with_one_stat(v: Variant, catalogue:
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
 def test_the_read_works_under_a_grant_and_under_a_root(v: Variant, catalogue: Path) -> None:
+    _needs_the_step(v)
     data = catalogue / "data" / "work"
     data.mkdir(parents=True)
     (data / "data.txt").write_bytes(v.read.content)
@@ -177,7 +195,7 @@ def test_the_read_works_under_a_grant_and_under_a_root(v: Variant, catalogue: Pa
     assert (under_root.exit_code, under_root.stdout) == (0, v.read.stdout), under_root.stderr
 
 
-def test_a_cwd_inside_a_fresh_root_serves_a_relative_name(artifacts_ready: Path) -> None:
+def test_a_cwd_inside_a_fresh_root_serves_a_relative_name(python_from_this_tree: Path) -> None:
     code = "open('/tmp/d.txt', 'w').write('abc'); print(open('d.txt').read())"
     done = wasiverse.run(["-c", code], root=True, cwd="/tmp")
     assert (done.exit_code, done.stdout) == (0, b"abc\n"), done.stderr
@@ -185,6 +203,7 @@ def test_a_cwd_inside_a_fresh_root_serves_a_relative_name(artifacts_ready: Path)
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
 def test_cwd_root_beside_one_grant_costs_no_file_call(v: Variant, catalogue: Path) -> None:
+    _needs_the_step(v)
     (catalogue / "data").mkdir()
     grant = [Grant(str(catalogue / "data"), "/data")]
     stdin = v.read.quiet_stdin
@@ -268,7 +287,7 @@ def test_cwd_unset_reads_from_root_with_no_step(v: Variant, catalogue: Path) -> 
     assert ("stat", "/") not in provider.calls
 
 
-def test_python_sees_no_pwd_without_cwd_and_pwd_with_it(artifacts_ready: Path) -> None:
+def test_python_sees_no_pwd_without_cwd_and_pwd_with_it(python_from_this_tree: Path) -> None:
     code = "import os; print(os.environ.get('PWD'), os.getcwd())"
     assert wasiverse.run(["-c", code]).stdout == b"None /\n"
     assert wasiverse.run(["-c", code], cwd="/").stdout == b"/ /\n"
@@ -288,6 +307,7 @@ def test_python_sees_no_pwd_without_cwd_and_pwd_with_it(artifacts_ready: Path) -
 def test_a_missing_folder_or_a_file_ends_the_run_with_125(
     v: Variant, cwd: str, reason: bytes, catalogue: Path
 ) -> None:
+    _needs_the_step(v)
     provider = _provider(v)
     done = _start(v, v.read.argv, catalogue, mounts=[Mount(provider, "/")], cwd=cwd)
     assert (done.exit_code, done.trapped, done.stdout) == (125, None, b"")
@@ -299,6 +319,7 @@ def test_a_missing_folder_or_a_file_ends_the_run_with_125(
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
 def test_no_file_calls_at_all_traps_before_the_step_reports(v: Variant, catalogue: Path) -> None:
+    _needs_the_step(v)
     provider = _provider(v)
     done = _start(
         v, v.read.argv, catalogue, mounts=[Mount(provider, "/")], cwd="/work", max_file_calls=0
@@ -336,18 +357,63 @@ def _entries(provider: SyncProvider) -> dict[str, Callable[..., Any]]:
     }
 
 
-@pytest.mark.parametrize("entry", ["run", "run_async", "run_wasm", "run_wasm_async", "Session"])
+ENTRIES = ["run", "run_async", "run_wasm", "run_wasm_async", "Session"]
+
+
+class _Reached(Exception):
+    """A spy on the path that resolves, compiles or loads a module was called."""
+
+
+@pytest.fixture
+def module_work(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Spy on each call that finds the guest's files, compiles a module or loads one: the
+    Python set's lookup, a catalogue run's target, and a stored module's compile. Each records
+    its name and raises, so a run that reaches one cannot go on, whatever ran before it."""
+    from wasiverse import _runner, _wasm_run
+
+    reached: list[str] = []
+
+    def spy(name: str) -> Callable[..., Any]:
+        def called(*args: Any, **kwargs: Any) -> Any:
+            reached.append(name)
+            raise _Reached(name)
+
+        return called
+
+    monkeypatch.setattr(_artifacts, "_found_and_checked", spy("python set lookup"))
+    monkeypatch.setattr(_runner, "_resolve_run_target", spy("run target"))
+    monkeypatch.setattr(_wasm_run, "_prepare_wasm_target", spy("module compile"))
+    return reached
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
 @pytest.mark.parametrize(("cwd", "env", "exc", "words"), REFUSED)
 def test_each_bad_cwd_is_refused_with_no_call_and_no_module(
-    entry: str, cwd: Any, env: dict[str, str] | None, exc: type[Exception], words: str
+    entry: str,
+    cwd: Any,
+    env: dict[str, str] | None,
+    exc: type[Exception],
+    words: str,
+    module_work: list[str],
 ) -> None:
     provider = SyncProvider({"/work/data.txt": b"abc\n"})
     before = wasiverse.stats()
     with pytest.raises(exc, match=words):
         _entries(provider)[entry](cwd=cwd, env=env)
     after = wasiverse.stats()
+    assert module_work == []
     assert provider.calls == []
     assert (after["compiled"], after["loaded"]) == (before["compiled"], before["loaded"])
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_the_spies_sit_on_the_path_an_accepted_cwd_takes(
+    entry: str, module_work: list[str]
+) -> None:
+    provider = SyncProvider({"/work/data.txt": b"abc\n"})
+    with pytest.raises(_Reached):
+        _entries(provider)[entry](cwd="/work")
+    assert len(module_work) == 1, module_work
 
 
 def test_the_counters_do_see_a_stored_module_compiled() -> None:
@@ -377,7 +443,7 @@ def test_the_snapshot_makers_refuse_pwd(maker: str) -> None:
 
 
 def test_a_session_keeps_its_directory_across_turns_and_checkpoints(
-    artifacts_ready: Path,
+    python_from_this_tree: Path,
 ) -> None:
     provider = SyncProvider({"/work/data.txt": b"abc", "/work/sub/x": b""})
     mounts = [Mount(provider, "/")]
@@ -394,7 +460,7 @@ def test_a_session_keeps_its_directory_across_turns_and_checkpoints(
         assert at_root.run("import os; print(os.getcwd())").stdout == b"/\n"
 
 
-def test_a_session_on_a_missing_folder_ends_at_its_first_run(artifacts_ready: Path) -> None:
+def test_a_session_on_a_missing_folder_ends_at_its_first_run(python_from_this_tree: Path) -> None:
     provider = SyncProvider({"/work/data.txt": b"abc"})
     s = wasiverse.Session(mounts=[Mount(provider, "/")], cwd="/nowhere")
     with pytest.raises(wasiverse.SessionEnded) as caught:
@@ -492,6 +558,7 @@ PLANT_RUNS = {
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
 def test_no_program_loads_code_from_its_working_directory(v: Variant, catalogue: Path) -> None:
+    _needs_the_step(v)
     family = "python" if v.name.startswith("python") else "perl" if "perl" in v.name else v.name
     files = {f"/work/{name}": body for name, body in PLANTS[family].items()}
     provider = SyncProvider(files)
@@ -507,3 +574,35 @@ def test_no_program_loads_code_from_its_working_directory(v: Variant, catalogue:
 
 def test_the_planted_names_cover_all_nine() -> None:
     assert set(PLANTS) == set(PLANT_RUNS) == set(NINE)
+
+
+# The provenance check the Python step tests rely on.
+
+
+def test_a_python_set_from_other_start_recipes_skips_with_the_reason(tmp_path: Path) -> None:
+    staged = TEST_ARTIFACTS_DIR / "MANIFEST"
+    built_here = [
+        f"recipe {hashlib.sha256((REPO_ROOT / rel).read_bytes()).hexdigest()} {rel}"
+        for rel in PYTHON_START_RECIPES
+    ]
+    lines = built_here
+    if staged.is_file() and python_set_predates_tree(staged) is None:
+        lines = staged.read_text(encoding="utf-8").splitlines()  # the real format, whole
+    same = tmp_path / "same" / "MANIFEST"
+    same.parent.mkdir()
+    same.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert python_set_predates_tree(same) is None
+    other = tmp_path / "other" / "MANIFEST"
+    other.parent.mkdir()
+    bootstrap = PYTHON_START_RECIPES[0]
+    changed = [
+        f"recipe {'0' * 64} {bootstrap}" if line.endswith(" " + bootstrap) else line
+        for line in lines
+    ]
+    other.write_text("\n".join(changed) + "\n", encoding="utf-8")
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        require_python_from_this_tree(other)
+    assert str(skipped.value) == (
+        f"the staged Python set was built from another {bootstrap} than this tree's; "
+        "a Python set built from this tree, staged in its place, runs this test"
+    )
