@@ -361,117 +361,116 @@ def _cell_end():
 
 
 def run(argv, environ):
+    # One function, not a wrapper around the run, so a program sees no extra frame: the depth
+    # is counted here and restored on every way out.
     global _depth
     _depth += 1
+    outermost = _depth == 1
     try:
-        return _run(argv, environ, _depth == 1)
-    finally:
-        _depth -= 1
-
-
-def _run(argv, environ, outermost):
-    results, local, argv = _take_flags(argv)
-    sys.orig_argv = list(argv)
-    os.environ.clear()
-    os.environ.update(environ)
-    if outermost:
-        failed = _enter_start_dir()
-        if failed is not None:
-            return failed
-    args = argv[1:]
-    mode, target, rest, unbuffered = "stdin", None, [], False
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a in ("-c", "-m"):
-            if i + 1 >= len(args):
-                print(f"Argument expected for the {a} option", file=sys.stderr)
+        results, local, argv = _take_flags(argv)
+        sys.orig_argv = list(argv)
+        os.environ.clear()
+        os.environ.update(environ)
+        if outermost:
+            failed = _enter_start_dir()
+            if failed is not None:
+                return failed
+        args = argv[1:]
+        mode, target, rest, unbuffered = "stdin", None, [], False
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a in ("-c", "-m"):
+                if i + 1 >= len(args):
+                    print(f"Argument expected for the {a} option", file=sys.stderr)
+                    return 2
+                mode, target, rest = a, args[i + 1], args[i + 2 :]
+                break
+            if a in ("-V", "--version"):
+                print(VERSION)
+                return 0
+            if a == "-X":
+                i += 2
+                continue
+            if a.startswith("-X") or a in IGNORED:
+                i += 1
+                continue
+            if a == "-u":
+                unbuffered = True
+                i += 1
+                continue
+            if a == "-":
+                mode, target, rest = "stdin", "-", args[i + 1 :]
+                break
+            if a.startswith("-"):
+                print(f"unknown option {a}", file=sys.stderr)
                 return 2
-            mode, target, rest = a, args[i + 1], args[i + 2 :]
+            mode, target, rest = "script", a, args[i + 1 :]
             break
-        if a in ("-V", "--version"):
-            print(VERSION)
-            return 0
-        if a == "-X":
-            i += 2
-            continue
-        if a.startswith("-X") or a in IGNORED:
-            i += 1
-            continue
-        if a == "-u":
-            unbuffered = True
-            i += 1
-            continue
-        if a == "-":
-            mode, target, rest = "stdin", "-", args[i + 1 :]
-            break
-        if a.startswith("-"):
-            print(f"unknown option {a}", file=sys.stderr)
-            return 2
-        mode, target, rest = "script", a, args[i + 1 :]
-        break
-    _refresh(unbuffered)
-    try:
-        _set_mode(results)
-        _local_imports(local)
-        if local and mode != "script":
-            _add_folder(os.getcwd())
-        _cell_begin()
-        main = _image_main if _prepared else _fresh_main()
-        if mode == "-c" and results is not None:
-            sys.argv = ["-c", *rest]
-            _run_turn(target, "<string>")  # its last expression is the value
-        elif mode == "-c":
-            sys.argv = ["-c", *rest]
-            code = compile(target, "<string>", "exec")
-            import linecache  # as CPython's -c: tracebacks show the source line
+        _refresh(unbuffered)
+        try:
+            _set_mode(results)
+            _local_imports(local)
+            if local and mode != "script":
+                _add_folder(os.getcwd())
+            _cell_begin()
+            main = _image_main if _prepared else _fresh_main()
+            if mode == "-c" and results is not None:
+                sys.argv = ["-c", *rest]
+                _run_turn(target, "<string>")  # its last expression is the value
+            elif mode == "-c":
+                sys.argv = ["-c", *rest]
+                code = compile(target, "<string>", "exec")
+                import linecache  # as CPython's -c: tracebacks show the source line
 
-            linecache._register_code(code, target, "<string>")
-            exec(code, main.__dict__)
-        elif mode == "-m":
-            import runpy
-
-            sys.argv = [target, *rest]
-            runpy._run_module_as_main(target)  # CPython's own -m (spec 073, Decision 3)
-        elif mode == "script":
-            import pkgutil
-
-            sys.argv = [target, *rest]
-            if pkgutil.get_importer(target) is None:  # a file, as runpy.run_path tells it
-                if local:
-                    _add_folder(os.path.dirname(os.path.join(os.getcwd(), target)))
-                _run_file(target, main)
-            else:  # a directory or a zip, as CPython runs one (Modules/main.c)
+                linecache._register_code(code, target, "<string>")
+                exec(code, main.__dict__)
+            elif mode == "-m":
                 import runpy
 
-                sys.path.insert(0, target)
-                runpy._run_module_as_main("__main__", alter_argv=False)
-        else:
-            sys.argv = [target or "", *rest]
-            exec(compile(sys.stdin.read(), "<stdin>", "exec"), main.__dict__)
-        return 0
-    except SystemExit as exc:
-        return _exit_code(exc)
-    except OSError as exc:
-        if mode == "script" and _only_runpy(exc.__traceback__.tb_next):
-            print(
-                f"{argv[0] if argv else 'python'}: can't open file {target!r}: "
-                f"[Errno {exc.errno}] {exc.strerror}",
-                file=sys.stderr,
-            )
-            return 2
-        _report(exc, mode == "script")
-        return 1
-    except BaseException as exc:
-        _report(exc, mode == "script")
-        return 1
+                sys.argv = [target, *rest]
+                runpy._run_module_as_main(target)  # CPython's own -m (spec 073, Decision 3)
+            elif mode == "script":
+                import pkgutil
+
+                sys.argv = [target, *rest]
+                if pkgutil.get_importer(target) is None:  # a file, as runpy.run_path tells it
+                    if local:
+                        _add_folder(os.path.dirname(os.path.join(os.getcwd(), target)))
+                    _run_file(target, main)
+                else:  # a directory or a zip, as CPython runs one (Modules/main.c)
+                    import runpy
+
+                    sys.path.insert(0, target)
+                    runpy._run_module_as_main("__main__", alter_argv=False)
+            else:
+                sys.argv = [target or "", *rest]
+                exec(compile(sys.stdin.read(), "<stdin>", "exec"), main.__dict__)
+            return 0
+        except SystemExit as exc:
+            return _exit_code(exc)
+        except OSError as exc:
+            if mode == "script" and _only_runpy(exc.__traceback__.tb_next):
+                print(
+                    f"{argv[0] if argv else 'python'}: can't open file {target!r}: "
+                    f"[Errno {exc.errno}] {exc.strerror}",
+                    file=sys.stderr,
+                )
+                return 2
+            _report(exc, mode == "script")
+            return 1
+        except BaseException as exc:
+            _report(exc, mode == "script")
+            return 1
+        finally:
+            _cell_end()
+            for stream in (sys.stdout, sys.stderr):
+                try:
+                    stream.flush()
+                except Exception:
+                    pass
     finally:
-        _cell_end()
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                stream.flush()
-            except Exception:
-                pass
+        _depth -= 1
 
 
 # Sessions (spec 055, Decision 3): one interpreter across turns.
