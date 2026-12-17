@@ -50,7 +50,12 @@ Not determined: the pull request's run; the fast tier and its judge-hash lines; 
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
 
-1. —
+1. Fixed in `f2f5292`. `WORDMARK_REFUSED` adds `<script`, `<foreignObject`, `<image` and `javascript:`, matched in any case. A new `WORDMARK_ELEMENTS` allows only `svg`, `title`, `style`, `g` and `path`. The three files must be equal byte for byte once each file's one fill value is blanked. Both of the reviewer's mutations were made on scratch copies and run through the check before and after (EXECUTED). Before: both passed. After: the `<script>` in `wasiverse.svg` is refused as `('wasiverse.svg', '<script')`, and the extra `<path id="x" d="…"/>` in `wasiverse-dark.svg` as "the three files differ beyond their fill".
+2. The code owner's, in the landing notes.
+3. Fixed in `f2f5292`. The README's Platforms section now opens: the command and the npm package are published for each platform below; the Python wheel is published for each but Android; on Android, install with the install script, a release archive, `npm install wasiverse` or `cargo install wasiverse`. It is the install page's table (`docs/wasiverse/install.md`, Platforms) and its Android section, stated with no qualifier, as the owner's ruling asks. A new check, `test_the_readme_says_where_the_python_wheel_is_not_published`, reads the install page's table for the platforms whose wheel column says no. It requires the README's sentence naming them, and refuses a README line that puts one beside `pip install`. It failed first on `3021f40`'s README (EXECUTED).
+4. Fixed in `f2f5292`, in `README.md` and `docs/wasiverse/install.md`: "On another platform that Rust and Wasmtime support". No architecture is listed: wasmtime 51.0.1's README and `Cargo.toml` in cargo's registry cache name none (READ).
+5. Fixed in `f2f5292`: `SECURITY.md` names jaq, as the catalogue does.
+6. The code owner's, in the landing notes.
 
 ## Verdict
 
