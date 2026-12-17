@@ -65,6 +65,7 @@ class _Process:
         self.digests: dict[tuple[str, int, int, int, int, int], str] = {}
         self.versions: dict[tuple[str, int, int, int, int, int], str] = {}
         self.guest_packages: dict[str, tuple[tuple[int, int, int, int, int], bool]] = {}
+        self.host_features: dict[str, tuple[tuple[int, int, int, int, int], frozenset[str]]] = {}
         self.packages: dict[tuple[str, int, int, int, int, int], tuple[Any, ...]] = {}
         self._catalog: Any = None
         self._tool_threads_running: int = 0

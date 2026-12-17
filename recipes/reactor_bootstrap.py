@@ -60,6 +60,10 @@ _NOTHING = object()
 _image_underscore = _NOTHING  # builtins._ as the image holds it
 _image_main = None  # the __main__ the host's code ran in
 _MODES = {"-Xhost-results": "results", "-Xhost-results=figures": "figures"}
+# What this start step takes from the host, as the build names it on MANIFEST's x-host-features
+# line, read from this tuple: a host refuses a feature the set it found does not name. A plain
+# literal, so the build reads it without running this file.
+HOST_FEATURES = ("cwd", "local-imports", "results")
 _LOCAL = "-Xhost-local-imports"  # the host's flag for imports from the program's own folder
 _hook = None  # the source-only path hook, made at its first use
 _stock = ()  # the entries on the path when the start began: served by the stock finders
@@ -360,6 +364,44 @@ def _cell_end():
         _report(exc, False)
 
 
+def _parse_args(args):
+    """The program's options: (mode, target, rest, unbuffered), or the exit status of a run that
+    ends here (-V, or an option it cannot take). It returns before the program runs, so the
+    program sees no frame of it."""
+    mode, target, rest, unbuffered = "stdin", None, [], False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-c", "-m"):
+            if i + 1 >= len(args):
+                print(f"Argument expected for the {a} option", file=sys.stderr)
+                return 2
+            mode, target, rest = a, args[i + 1], args[i + 2 :]
+            break
+        if a in ("-V", "--version"):
+            print(VERSION)
+            return 0
+        if a == "-X":
+            i += 2
+            continue
+        if a.startswith("-X") or a in IGNORED:
+            i += 1
+            continue
+        if a == "-u":
+            unbuffered = True
+            i += 1
+            continue
+        if a == "-":
+            mode, target, rest = "stdin", "-", args[i + 1 :]
+            break
+        if a.startswith("-"):
+            print(f"unknown option {a}", file=sys.stderr)
+            return 2
+        mode, target, rest = "script", a, args[i + 1 :]
+        break
+    return mode, target, rest, unbuffered
+
+
 def run(argv, environ):
     # One function, not a wrapper around the run, so a program sees no extra frame: the depth
     # is counted here and restored on every way out.
@@ -375,38 +417,10 @@ def run(argv, environ):
             failed = _enter_start_dir()
             if failed is not None:
                 return failed
-        args = argv[1:]
-        mode, target, rest, unbuffered = "stdin", None, [], False
-        i = 0
-        while i < len(args):
-            a = args[i]
-            if a in ("-c", "-m"):
-                if i + 1 >= len(args):
-                    print(f"Argument expected for the {a} option", file=sys.stderr)
-                    return 2
-                mode, target, rest = a, args[i + 1], args[i + 2 :]
-                break
-            if a in ("-V", "--version"):
-                print(VERSION)
-                return 0
-            if a == "-X":
-                i += 2
-                continue
-            if a.startswith("-X") or a in IGNORED:
-                i += 1
-                continue
-            if a == "-u":
-                unbuffered = True
-                i += 1
-                continue
-            if a == "-":
-                mode, target, rest = "stdin", "-", args[i + 1 :]
-                break
-            if a.startswith("-"):
-                print(f"unknown option {a}", file=sys.stderr)
-                return 2
-            mode, target, rest = "script", a, args[i + 1 :]
-            break
+        parsed = _parse_args(argv[1:])
+        if isinstance(parsed, int):
+            return parsed
+        mode, target, rest, unbuffered = parsed
         _refresh(unbuffered)
         try:
             _set_mode(results)

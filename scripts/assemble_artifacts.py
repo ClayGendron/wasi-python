@@ -777,12 +777,40 @@ claim that they are met.
 
 
 # The snapshot's pre-import list has one source, the recipe's #define.
+# The start step frozen into the binaries, and the words it names for what it takes from the host.
+HOST_FEATURES_RECIPE = "recipes/reactor_bootstrap.py"
+HOST_FEATURE_WORD = re.compile(r"[a-z][a-z0-9-]*")
 PREIMPORT_RECIPE = "recipes/reactor_main.c"
 PREIMPORT_DEFINE = re.compile(r'^#define PREIMPORT "import (.*)"\s*$', re.M)
 LICENCE_NAME = re.compile(r"(LICEN[CS]E|COPYING|NOTICE)[^/]*$", re.I)
 # What a program imports to use each distribution: a starting image of every package imports it.
 SNAPSHOT_PACKAGES_RECIPE = "recipes/snapshot-packages.txt"
 DOTTED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
+
+
+def host_features(text: str) -> str:
+    """What the frozen start step takes from the host, as MANIFEST's x-host-features line names
+    it, read from the recipe's one `HOST_FEATURES = (...)` tuple of words without running the
+    file; none, more than one, or anything but plain words stops the build."""
+    found = [
+        node.value
+        for node in ast.parse(text).body
+        if isinstance(node, ast.Assign)
+        and [getattr(t, "id", None) for t in node.targets] == ["HOST_FEATURES"]
+    ]
+    if len(found) != 1:
+        raise SystemExit(f"{HOST_FEATURES_RECIPE}: {len(found)} HOST_FEATURES tuples, not one")
+    words = found[0]
+    if not isinstance(words, ast.Tuple) or not words.elts:
+        raise SystemExit(f"{HOST_FEATURES_RECIPE}: HOST_FEATURES is not a tuple of words")
+    out = []
+    for elt in words.elts:
+        if not (isinstance(elt, ast.Constant) and isinstance(elt.value, str)):
+            raise SystemExit(f"{HOST_FEATURES_RECIPE}: HOST_FEATURES holds a non-word")
+        if not HOST_FEATURE_WORD.fullmatch(elt.value):
+            raise SystemExit(f"{HOST_FEATURES_RECIPE}: {elt.value!r} is not a feature word")
+        out.append(elt.value)
+    return " ".join(out)
 
 
 def preimport_list(text: str) -> str:
@@ -1922,6 +1950,7 @@ def main() -> None:
         f"x-wizer {wizer}",
         f"x-rust {LINE['RUST_VERSION']} panic={LINE['RUST_PANIC']}",
         f"x-source-date-epoch {os.environ['SOURCE_DATE_EPOCH']}",
+        f"x-host-features {host_features((root / HOST_FEATURES_RECIPE).read_text())}",
         f"x-preimport {preimport_list((root / PREIMPORT_RECIPE).read_text())}",
         *snapshot_package_lines(
             snapshot_packages((root / SNAPSHOT_PACKAGES_RECIPE).read_text(), PACKAGES)

@@ -232,6 +232,35 @@ def _has_guest_package(manifest: Path) -> bool:
     return found
 
 
+def _host_features(manifest: Path) -> frozenset[str]:
+    """The words of MANIFEST's x-host-features line: what the set's start step takes from the
+    host. A set built before the line names none."""
+    key = str(manifest)
+    stamp = _stamp(os.stat(manifest))
+    cache = process().host_features
+    hit = cache.get(key)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    words: frozenset[str] = frozenset()
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if parts and parts[0] == "x-host-features":
+            words = frozenset(parts[1:])
+            break
+    cache[key] = (stamp, words)
+    return words
+
+
+def _require_local_imports(manifest: Path) -> None:
+    """Refuse local_imports=True on a set whose start step cannot take it: an older set would
+    read the host's flag as the program's own option and fail inside the guest instead."""
+    if "local-imports" not in _host_features(manifest):
+        raise ArtifactsMissing(
+            f"{manifest} does not name local-imports on its x-host-features line; "
+            "local_imports=True needs a Python set built with it"
+        )
+
+
 class _Checked(NamedTuple):
     binary: str
     zip: str

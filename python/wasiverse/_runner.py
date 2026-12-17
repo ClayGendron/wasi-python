@@ -875,6 +875,8 @@ def _resolve_python_target(
         raise ArtifactsMissing(
             f"{found.manifest} has no guest tools package; tools= requires a set built with it"
         )
+    if local_imports:
+        _artifacts._require_local_imports(found.manifest)
     wasm_file = found.snapshot if use_snap_bin else found.plain
     pre = process().load_pre_module(
         engine, str(wasm_file), expected_sha256=checked_bin, allow_host_door=True

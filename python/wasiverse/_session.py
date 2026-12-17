@@ -267,6 +267,8 @@ class Session:
             raise ArtifactsMissing(
                 f"{found.manifest} has no guest tools package; tools= requires a set built with it"
             )
+        if self._local_imports:
+            _artifacts._require_local_imports(found.manifest)
         return found, checked_bin, checked_zip, use_snap_bin, native_snap, parent_sha
 
     def _init_session_state(
