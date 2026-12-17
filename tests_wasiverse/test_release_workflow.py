@@ -263,6 +263,50 @@ def test_the_registries_come_after_the_release_and_each_reads_back(wf: dict[str,
     assert "gh release download" in scripts(confirm)
 
 
+def test_every_publish_job_runs_on_every_lane_that_reaches_it(wf: dict[str, Any]) -> None:
+    # A job whose `if:` holds no status function is skipped when any job before it, however far
+    # back, was skipped; a runner lane skips the guest jobs, so each publish job says `always()`
+    # and names the results it needs.
+    after = {
+        "publish-pypi": "publish-github-release",
+        "verify-pypi": "publish-pypi",
+        "publish-npm": "publish-github-release",
+        "publish-crates": "publish-github-release",
+    }
+    for name, before in after.items():
+        cond = job(wf, name)["if"]
+        assert cond.startswith("always() && "), name
+        assert f"needs.{before}.result == 'success'" in cond, name
+        assert "!contains(needs.*.result, 'failure')" in cond, name
+        assert "!contains(needs.*.result, 'cancelled')" in cond, name
+
+
+def test_the_sums_on_macos_and_windows_need_no_gnu_only_flag(wf: dict[str, Any]) -> None:
+    # macOS has `shasum`, and maybe not `sha256sum`; a step that sums falls back to it. `xargs`
+    # would run the program, not the fallback, so the files are summed in a loop.
+    fallback = 'command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }'
+    for name in ("build-runners", "pack", "test-hosted", "post-publish-confirm"):
+        j = job(wf, name)
+        assert any("macos" in str(r.get("runner", "")) for r in rows(j)), name
+        for s in j["steps"]:
+            run = str(s.get("run", ""))
+            assert "xargs" not in run, (name, s.get("name"))
+            if "sha256sum" in run:
+                assert fallback in run, (name, s.get("name"))
+
+
+def test_the_npm_set_is_checked_before_the_root_is_packed(wf: dict[str, Any]) -> None:
+    # The set is read from the tree's package files; a root that names a package no row builds
+    # stops before anything is packed, and the packed root must be the file the set names.
+    pack = scripts(job(wf, "pack"))
+    assert in_order(
+        pack,
+        "py release/npm_release.py set --root crates/wasiverse-node",
+        "npm pack ./crates/wasiverse-node",
+        '[ -f "dist/npm-root/${root_file}" ]',
+    )
+
+
 def test_each_crate_is_copied_by_its_exact_name(wf: dict[str, Any]) -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     assert not re.search(r"\*\.crate\b", text)
