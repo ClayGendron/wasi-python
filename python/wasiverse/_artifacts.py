@@ -252,8 +252,9 @@ def _host_features(manifest: Path) -> frozenset[str]:
 
 
 def _require_local_imports(manifest: Path) -> None:
-    """Refuse local_imports=True on a set whose start step cannot take it: an older set would
-    read the host's flag as the program's own option and fail inside the guest instead."""
+    """Refuse local_imports=True on a set whose start step cannot take it: an older start step
+    skips the host's flag as an option it does not know, so the program would run without its
+    folder on the import path and without the source-only rule, and nothing would say so."""
     if "local-imports" not in _host_features(manifest):
         raise ArtifactsMissing(
             f"{manifest} does not name local-imports on its x-host-features line; "

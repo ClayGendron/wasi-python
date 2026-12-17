@@ -3,7 +3,7 @@
 The set's MANIFEST carries one line, `x-host-features <words>`, written by the build from the
 start step's own tuple of words. A run asked for `local_imports=True` reads it and refuses, before
 any module is loaded and before any file is read, a set built before the start step could take
-the switch: an older start step would read the host's flag as the program's own option.
+the switch: an older start step skips the host's flag and runs the program without the rule.
 """
 
 from __future__ import annotations
