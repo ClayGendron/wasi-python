@@ -125,6 +125,9 @@ pub struct SessionMachine {
     counted_open: bool,
     close_requested: bool,
     grant_guard: Option<ActiveGrantGuard>,
+    /// The directory the session names, until its first turn finishes: that turn's setup enters
+    /// it, and a failure there ends the session with the guest's line.
+    entering_cwd: Option<String>,
 }
 
 impl SessionMachine {
@@ -137,12 +140,14 @@ impl SessionMachine {
         ticker_reg: Arc<TickerRegistration>,
         max_table_elements: usize,
         is_start_free: bool,
-        config: SessionConfig,
+        mut config: SessionConfig,
         mut host_handler: F,
     ) -> Result<Self, CoreError>
     where
         F: FnMut(u64, HostRequest) -> HostReply,
     {
+        crate::cwd::apply_cwd(config.cwd.as_deref(), &mut config.env, &config.mounts)?;
+        let entering_cwd = config.cwd.clone();
         let cancel = CancelHandle::new(Arc::clone(&engine));
         let slot: SharedStepSlot = Arc::default();
         let max_staged = config.memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024);
@@ -258,6 +263,7 @@ impl SessionMachine {
             opened_at: now,
             last_activity: now,
             counted_open: true,
+            entering_cwd,
             close_requested: false,
             grant_guard: None,
         })
@@ -814,6 +820,7 @@ impl SessionMachine {
     where
         F: FnMut(u64, HostRequest) -> HostReply,
     {
+        let entering_cwd = std::mem::take(&mut self.entering_cwd);
         if self.phase == SessionPhase::Ended {
             drop(finished.live);
             return finished.output;
@@ -828,6 +835,19 @@ impl SessionMachine {
         if let Some(reason) = finished.fatal_reason {
             if reason == "quit" {
                 let outcome = self.run_shutdown_internal(host_handler);
+                let out = &finished.output;
+                let reason = if entering_cwd.as_deref().is_some_and(|dir| {
+                    crate::cwd::is_cannot_enter(
+                        dir,
+                        out.termination.exit_code(),
+                        &out.stdout,
+                        &out.stderr,
+                    )
+                }) {
+                    String::from_utf8_lossy(&out.stderr).trim_end().to_string()
+                } else {
+                    reason
+                };
                 self.mark_ended_and_drop(&reason, outcome);
             } else {
                 self.mark_ended_and_drop(&reason, ShutdownOutcome::Skipped);
@@ -1007,6 +1027,12 @@ where
     F: FnMut(u64, HostRequest) -> HostReply,
 {
     let _keep_ticker = ticker_reg;
+    if config.cwd.is_some() {
+        return Err(CoreError::InvalidCwd(
+            "a starting image is made with no cwd: it carries no directory of a call".to_string(),
+        ));
+    }
+    crate::cwd::check_env_without_pwd(&config.env)?;
     let cancel = CancelHandle::new(Arc::clone(&engine));
     let slot: SharedStepSlot = Arc::default();
     let max_staged = config.memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024);

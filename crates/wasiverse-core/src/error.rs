@@ -75,6 +75,10 @@ pub enum CoreError {
     SessionEnded { reason: String },
     #[error("invalid grant or mount configuration: {0}")]
     InvalidGrant(String),
+    /// A working directory the core refuses: its spelling, `PWD` in the environment, or a `cwd`
+    /// that no root, grant or mount of the call serves.
+    #[error("{0}")]
+    InvalidCwd(String),
     #[error("snapshot mismatch: {0}")]
     SnapshotMismatch(String),
     #[error("snapshot failed ({reason}): {message}")]

@@ -12,6 +12,7 @@ pub use wasmtime;
 pub mod artifacts;
 pub mod cache;
 pub mod config;
+pub mod cwd;
 pub mod door;
 pub mod epoch;
 pub mod error;
