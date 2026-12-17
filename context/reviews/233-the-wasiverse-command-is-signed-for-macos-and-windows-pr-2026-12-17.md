@@ -120,7 +120,7 @@ The third read's two Lows, answered by the coordinating session, which owns this
 15. Fixed in the specification, in the commit after it. Step 2 says to read an existing environment first and gives the `gh api` line. Step 12 says to delete the tag, here and on GitHub, before pushing it again. Decision 4 (a) says again that Microsoft's identity validation is open to some countries only (INFERRED). The specification passes 2,000 words by these; the length rule names it and does not fail.
 
 ## Verdict
-Lands, as signed after the third read (the last section), at bc5b0b3 and 5a4851d. Findings 14 and 15 there are Lows with their fix text.
+Lands, as signed after the fourth read (the last section), at c565c61 and af31d8a.
 
 Round one, at e327f7b: Does not land yet: finding 1 (High) and findings 2 to 4 (Medium) stand.
 
@@ -225,3 +225,17 @@ Lands: findings 1 to 10 are closed or answered, and 11 to 13 are Lows with their
 
 ### Verdict
 Lands: findings 11 to 13 are fixed, and 14 and 15 are Lows with their fix text.
+
+## Fourth read, 2026-12-17
+
+- **Read:** `c565c61` (code) and `af31d8a` (context).
+- **Re-ran (EXECUTED):** `test_release_signing.py` with the scratch `pwsh` on PATH: 43 passed, 2 skipped. `tests/lint`: 14 passed, after this edit.
+
+14. **Fixed.**
+    - Both jq runs in `run_signed.sh` take `< /dev/null` (READ).
+    - Removing either redirect turns `test_the_signed_run_gives_jq_no_open_pipe_to_wait_on` red: 1 failed each time (EXECUTED; copied first, restored, SHA-256 equal). Unmutated, the check passes.
+    - My rehearsal with the real command, with an open pipe as standard input, now finishes: both runs print `ok` and the exit is 0 (EXECUTED).
+15. **Fixed.** Step 2 reads the environment before the `PUT`. Step 12 says "delete the tag, here and on GitHub, and push it again". Decision 4 (a) again says "open to some countries only, INFERRED" (READ).
+
+### Verdict
+Lands: findings 1 to 15 are closed or answered.
