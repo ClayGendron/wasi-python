@@ -1,6 +1,6 @@
 # 227: Linux host packages run on glibc 2.28
 
-- **Status:** drafted 2026-12-16 on `claude/gracious-thompson-oz1qg2` from the owner's instruction of the same day (`context/decisions.md`, "Linux host packages are built for glibc 2.28"). No pre-build review: it changes no guest, no artifact set and no build recipe (constitution §5.6), only how the release links three host files. Not built.
+- **Status:** drafted 2026-12-16 on `claude/gracious-thompson-oz1qg2` from the owner's instruction of the same day (`context/decisions.md`, "Linux host packages are built for glibc 2.28"). No pre-build review: it changes no guest, no artifact set and no build recipe (constitution §5.6), only how the release links three host files. Built and reviewed 2026-12-17 on `claude/gracious-thompson-oz1qg2` (see Landing notes); not yet merged into `wasiverse-build`.
 - **Owner:** Clay Gendron
 - **Kind:** the release pipeline (`.github/workflows/wasiverse-release.yml`, the wheel build in `.github/workflows/wasiverse-ci.yml`, `release/`). No change to the public API, to any guest, or to `crates/` source. Not build-class. Not structural.
 - **Depends on:** Specification 219 (the release workflow) and 218 (the Python host's wheel). Nothing in flight.
@@ -55,4 +55,23 @@ Out of scope: the musl, macOS and Windows builds; the `wasi_python` wheel, which
 
 ## Landing notes
 
-Not landed.
+Built on 2026-12-17 in a worktree on the branch `spec/227-glibc-floor` and brought onto `claude/gracious-thompson-oz1qg2` by cherry-pick. Not yet merged into `wasiverse-build`.
+
+- **Commits:** `2af4da5` (the build; `5b2a302` on the worktree's branch, which is the name the review uses) and `923cf2d` (the review's fix round; `53f38cd` there).
+- **Review:** `context/reviews/227-linux-host-packages-run-on-glibc-2-28-pr-2026-12-17.md`, by an agent that did not write the change. Round 1 said "Does not land yet" on one Medium: the check dropped glibc version names that are not numbers, so a file that needs `GLIBC_ABI_DT_RELR` (glibc 2.36) or `GLIBC_PRIVATE` could pass. It also had three Lows. Round 2 says "Lands", with no new finding.
+- **Run:** none. No workflow runs on this branch, and neither workflow was run on GitHub. Each changed `run:` block was run here by hand. Run here (EXECUTED by the builder, the reviewer and the orchestrator): `pytest tests_wasiverse` 176 passed and 1 skipped against the wheel built for the floor, the check's own 45 tests, `ruff`, `mypy --strict`, `pytest tests/lint` 14 passed, the repository hygiene test.
+- **The floor, read from the files built here** (x86-64, Rust 1.100.0, the pinned tools):
+
+  | File | Newest glibc before | After | Bytes before | After |
+  |---|---|---|---|---|
+  | the wheel | tag `manylinux_2_38`, `GLIBC_2.38` | tag `manylinux_2_28`, `GLIBC_2.28` | 7,335,435 | 7,321,734 |
+  | `wasiverse-linux-x86_64` | `GLIBC_2.38` | `GLIBC_2.28` | 19,059,800 | 19,058,520 |
+  | `wasiverse-linux-x86_64.node` | `GLIBC_2.34` | `GLIBC_2.28` | 13,938,360 | 13,963,160 |
+
+  After the change each file links only `libpthread.so.0`, `libc.so.6`, `libdl.so.2` and the loader. The ordinary build also linked `libgcc_s.so.1`.
+- **The files work:** the suite passed against the wheel built for the floor, the Node test passed with the addon built for the floor, and the binary built for the floor ran a guest.
+- **The tools:** `release/linker.txt` pins `cargo-zigbuild` 0.24.1 and `ziglang` 0.15.2 by hash, with Linux x86-64 and arm64 wheels of both. The reviewer checked all 20 hashes against PyPI.
+- **What the fix round made of the check:** it reads glibc's numbered versions, counts `GLIBC_ABI_DT_RELR` as 2.36, and refuses any other glibc name that is not a number. It also reads the libraries a file links and refuses any outside glibc's own, so glibc alone sets the floor of a file that passes. That is stricter than the specification's decision 5 asks. The reviewer ran it against `readelf` on 3,499 system files: no wrong pass and no wrong refusal.
+- **arm64 is not proven by a run.** No arm64 machine was at hand. The command line binary was cross-built here for arm64 at glibc 2.28 with the pinned tools: it links only glibc's own libraries, needs nothing newer than `GLIBC_2.28`, and passes the check. It was not run. The release's arm64 row is the first real proof.
+- **Not done, by scope:** nothing was run on a real glibc 2.28 system. In the pull request workflow only the Python job's wheel is built for the floor; the conformance and guest jobs build ordinary wheels for their own tests.
+- **What a reader of the release sees:** the two Linux glibc wheels are named `…-manylinux_2_28_<arch>.whl`. The binary and the addon keep their names. The attestations, the provenance and `SHA256SUMS` are made by the same jobs as before.
