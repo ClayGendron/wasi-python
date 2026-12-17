@@ -47,7 +47,8 @@ def _notices() -> ModuleType:
 def test_each_published_crate_packs_its_readme_and_licence() -> None:
     for name in PUBLISHED:
         done = subprocess.run(
-            ["cargo", "package", "--offline", "--locked", "--no-verify", "--list", "-p", name],
+            ["cargo", "package", "--offline", "--locked", "--no-verify", "--allow-dirty", "--list"]
+            + ["-p", name],
             cwd=REPO_ROOT,
             capture_output=True,
             check=True,
