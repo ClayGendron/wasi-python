@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -54,10 +55,27 @@ def absent(reason: str) -> NoReturn:
     pytest.skip(reason)
 
 
+# What PowerShell 7 adds to an error it wraps: colour codes, and a bar that opens each new line.
+COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+WRAP_BAR = re.compile(r"^[ \t]*\|[ \t]?", re.MULTILINE)
+
+
 def said(text: str, output: str) -> bool:
-    """Whether `output` holds `text`, all whitespace aside: Windows PowerShell wraps a long error
-    to the host's width, and a wrap may fall anywhere in a message."""
-    return "".join(text.split()) in "".join(output.split())
+    """Whether `output` holds `text`, all whitespace aside: PowerShell wraps a long error to the
+    host's width, a wrap may fall anywhere in a message, and PowerShell 7 colours the error and
+    opens each wrapped line with a bar."""
+    plain = WRAP_BAR.sub("", COLOUR.sub("", output))
+    return "".join(text.split()) in "".join(plain.split())
+
+
+def test_a_wrapped_and_coloured_error_is_still_read() -> None:
+    shown = (
+        "\x1b[31;1mWrite-Error: SHA256SUMS gives aaaa for the zip, and this script gives\x1b[0m\n"
+        "\x1b[36;1m     | \x1b[31;1mbbbb; nothing was installed.\x1b[0m\n"
+    )
+    assert said("and this script gives bbbb; nothing was installed.", shown)
+    assert said("this script gives bb bb", "this script gives\r\nbbbb")
+    assert not said("this script gives cccc", shown)
 
 
 def windows_target() -> str:

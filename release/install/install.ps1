@@ -292,7 +292,9 @@ $WasiverseInstall = {
     # The user's Path is read from the registry as stored, with its %VARIABLES% unexpanded, and
     # written back as an expandable string, so entries such as %USERPROFILE%\... stay as they
     # are. Setting and clearing a throwaway user variable through .NET then tells running
-    # programs (Explorer among them) that the environment changed, with no compiled code.
+    # programs (Explorer among them) that the environment changed, with no compiled code. It is
+    # cleared with a true null: PowerShell hands `$null` to .NET as an empty string, which
+    # PowerShell 7 on .NET 9 stores as an empty variable instead of removing it.
     # The command is installed by now; a refused read or write of the Path is reported as that
     # and the script still succeeds.
     try {
@@ -309,7 +311,7 @@ $WasiverseInstall = {
                 }
                 New-ItemProperty -LiteralPath 'HKCU:\Environment' -Name 'Path' -Value $newPath -PropertyType ExpandString -Force | Out-Null
                 [Environment]::SetEnvironmentVariable('WASIVERSE_INSTALL_PATH_CHANGED', '1', 'User')
-                [Environment]::SetEnvironmentVariable('WASIVERSE_INSTALL_PATH_CHANGED', $null, 'User')
+                [Environment]::SetEnvironmentVariable('WASIVERSE_INSTALL_PATH_CHANGED', [NullString]::Value, 'User')
                 $env:Path = "$dir;$env:Path"
                 Write-Host "added $dir to your user Path; programs started from now on find wasiverse."
             } else {
