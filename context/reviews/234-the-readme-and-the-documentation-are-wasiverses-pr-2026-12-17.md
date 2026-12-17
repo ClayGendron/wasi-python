@@ -60,3 +60,19 @@ Not determined: the pull request's run; the fast tier and its judge-hash lines; 
 ## Verdict
 
 Lands: every Decision is in the files and every criterion I could run holds, and the six Lows are write-ins, three of them in `context/` alone and three a line each in the README, the policy or the check.
+
+## Second read, 2026-12-17
+
+Read: `f2f5292` (the fix: `README.md`, `SECURITY.md`, `docs/wasiverse/install.md`, `tests_wasiverse/test_front_pages.py`) and `5c2048a` (the Disposition), on top of `8001b10`.
+
+1. Fixed (EXECUTED). The script in `wasiverse.svg` and the stray `<path id=…>` in the dark file each turn `test_the_wordmark_is_three_outline_drawings` red. A `<use>` element added to all three files, which the new element allowlist should refuse, turns it red too. A trailing newline added to all three, which it should allow, passes.
+2. Open, the code owner's: it goes into 233's owner steps when 233 is rebased (READ, Disposition). It touches `context/` alone.
+3. Fixed (READ, EXECUTED). The new sentences match the install page's table: release archive and npm on every row, no wheel on Android. They name Android's routes as facts and use no word that calls Android experimental, untested or lesser. The new check passes for the right reason. Changing the README's sentence turns it red. So does marking Android's wheel "yes" in the install page's table (EXECUTED).
+4. Fixed in both pages (READ).
+5. Fixed (READ).
+6. Open, the code owner's: it goes into 234's landing notes (READ, Disposition). It touches `context/` alone.
+7. **Low: an event-handler attribute passes the wordmark check** (`tests_wasiverse/test_front_pages.py:71`). Failure: `onload="alert(1)"` on the `<svg>` element of all three files passes all 22 tests (EXECUTED), since equality across the files cannot see a change made to all three, and the refused list names elements, not attributes. Close: refuse `on` followed by a letter and `=` in an attribute position (a pattern like `\son\w+\s*=`), in any case.
+
+Ran (EXECUTED): `tests_wasiverse/test_front_pages.py` and `test_install_page.py` → 24 passed; `tests/lint` → 14 passed. Mutated 7 times, each file copied first and restored, its SHA-256 compared and `git status` empty after: script, stray path, `<use>` in all three, `onload` in all three (missed: finding 7), a newline in all three (allowed, passes), the README's wheel sentence and the install table's Android cell. The fix introduced nothing else that I found.
+
+The verdict stands: Lands. Finding 7 is a write-in Low, and 2 and 6 are `context/` text.
