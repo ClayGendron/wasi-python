@@ -811,3 +811,10 @@ Said by the owner on 2026-12-16, in conversation, while specifications 222 to 22
 
 - **What it was taken to mean**: the Linux glibc files the wasiverse release builds (the Python wheel, the Node addon and the command line binary, on x86-64 and arm64) must run on glibc 2.28 and later, where today they take the floor of the runner that builds them. The wheel's tag becomes `manylinux_2_28`. The musl, macOS and Windows files are untouched.
 - **What follows**: specification 227. The choice of how (a linker that targets an older glibc, on the runners as they are) and the check that reads the floor from the built file are the specification's, not the owner's words.
+
+## Wasiverse's CI tests a Python set built from its own tree (2026-12-17)
+
+Said by the owner on 2026-12-17, in conversation, after reading that the pull-request CI of `wasiverse-build` stages the published v0.1.8 Python set and that the Python-guest checks of specification 222 would skip on it: "Wasiverse shouldn't test against vfs at all". Asked which of three readings was meant, the owner chose: "Not the v0.1.8 set".
+
+- **What it was taken to mean**: no job of `wasiverse-ci.yml` downloads a published Python set. A job that runs the Python guest runs a set built from the pull request's own tree (its `recipes/`, `scripts/` and pins).
+- **What follows**: specification 228. How the set is built once and kept (the set's key and cache that the main release workflow already uses) is the specification's, not the owner's words.
