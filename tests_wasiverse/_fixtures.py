@@ -36,19 +36,36 @@ def _wasiverse_test_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         process().clock = saved_clock
 
 
+# Set to "1" where the staged Python set is built from this tree and is always there, as in the
+# pull-request workflow: there a missing set, or one from other start recipes, is a broken
+# pipeline, and the skip for either is a failure.
+REQUIRE_TREE_SET = "WASIVERSE_REQUIRE_TREE_PYTHON_SET"
+
+
+def _skip_or_fail(reason: str) -> None:
+    if os.environ.get(REQUIRE_TREE_SET) == "1":
+        pytest.fail(reason, pytrace=False)
+    pytest.skip(reason)
+
+
+def require_staged_python_set(folder: Path = TEST_ARTIFACTS_DIR) -> Path:
+    """Return `folder` when a Python set is staged there; else skip, or fail where the
+    environment requires the tree's own set."""
+    snapshot = folder / "python-snapshot.wasm"
+    if not snapshot.is_file():
+        shown = snapshot.relative_to(REPO_ROOT) if snapshot.is_relative_to(REPO_ROOT) else snapshot
+        _skip_or_fail(f"{shown.as_posix()} not present")
+    return folder
+
+
 @pytest.fixture
 def artifacts_ready() -> Path:
-    if not (TEST_ARTIFACTS_DIR / "python-snapshot.wasm").is_file():
-        pytest.skip("build/artifacts/python-snapshot.wasm not present")
-    return TEST_ARTIFACTS_DIR
+    return require_staged_python_set()
 
 
 # The two recipe files whose bytes decide how the Python guest starts a run: its argument
 # handling and its entry points. A staged set records the SHA-256 of each in its MANIFEST.
 PYTHON_START_RECIPES = ("recipes/reactor_bootstrap.py", "recipes/reactor_main.c")
-# Set to "1" where the staged Python set is built from this tree, as the pull-request workflow
-# does: there a set from other start recipes is a broken pipeline, and the skip is a failure.
-REQUIRE_TREE_SET = "WASIVERSE_REQUIRE_TREE_PYTHON_SET"
 
 
 def python_set_predates_tree(manifest: Path, tree: Path = REPO_ROOT) -> str | None:
@@ -77,11 +94,8 @@ def require_python_from_this_tree(manifest: Path = TEST_ARTIFACTS_DIR / "MANIFES
     recipes: a check of how the guest starts means nothing on a set built from other ones. Where
     the environment requires the tree's own set, the same reason fails the test instead."""
     reason = python_set_predates_tree(manifest)
-    if reason is None:
-        return
-    if os.environ.get(REQUIRE_TREE_SET) == "1":
-        pytest.fail(reason, pytrace=False)
-    pytest.skip(reason)
+    if reason is not None:
+        _skip_or_fail(reason)
 
 
 @pytest.fixture

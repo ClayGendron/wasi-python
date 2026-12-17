@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import sys
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -31,6 +32,7 @@ from tests_wasiverse._fixtures import (
     python_from_this_tree,
     python_set_predates_tree,
     require_python_from_this_tree,
+    require_staged_python_set,
 )
 from tests_wasiverse._stored_modules import SyncProvider, cat_module, with_nonce
 
@@ -70,6 +72,20 @@ READS = {
 }
 
 
+# The files under `build/guests` each of the eight other programs' catalogue runs needs. Python's
+# variants need only the staged Python set.
+GUEST_FILES = {
+    "utils": ("wasiverse-utils.wasm",),
+    "awk": ("awk.wasm",),
+    "sed": ("sed.wasm",),
+    "sqlite3": ("sqlite3.wasm",),
+    "perl": ("perl.wasm", "perl-reactor.wasm", "perl-lib.zip"),
+    "js": ("js.wasm",),
+    "jq": ("jq.wasm",),
+    "rg": ("rg.wasm",),
+}
+
+
 @dataclass
 class Variant:
     """A way to start one of the nine: the catalogue entry, or another binary or module."""
@@ -78,13 +94,21 @@ class Variant:
     read: Read
     kwargs: dict[str, Any] = field(default_factory=dict)
     command_module: Path | None = None  # perl.wasm, run as a stored module with its library
+    guest_files: tuple[str, ...] = ()  # what it needs under build/guests; none for Python
 
 
 def _variants() -> list[Variant]:
-    out = [Variant(name, READS[name]) for name in NINE]
+    out = [Variant(name, READS[name], guest_files=GUEST_FILES.get(name, ())) for name in NINE]
     out.append(Variant("python-plain", READS["python"], {"snapshot": False}))
     out.append(Variant("python-import-path", READS["python"], {"import_path": ["/lib"]}))
-    out.append(Variant("perl-command", READS["perl"], command_module=GUESTS / "perl.wasm"))
+    out.append(
+        Variant(
+            "perl-command",
+            READS["perl"],
+            command_module=GUESTS / "perl.wasm",
+            guest_files=("perl.wasm", "perl-lib.zip"),
+        )
+    )
     return out
 
 
@@ -92,17 +116,40 @@ VARIANTS = _variants()
 IDS = [v.name for v in VARIANTS]
 
 
-@pytest.fixture
-def catalogue(monkeypatch: pytest.MonkeyPatch, artifacts_ready: Path, tmp_path: Path) -> Path:
-    """Find the eight guests in `build/guests` and Python in `build/artifacts`, as built here."""
-    names = ("wasiverse-utils.wasm", "awk.wasm", "sed.wasm", "sqlite3.wasm", "perl.wasm")
-    names += ("perl-reactor.wasm", "perl-lib.zip", "js.wasm", "jq.wasm", "rg.wasm")
-    if not all((GUESTS / n).is_file() for n in names):
-        pytest.skip("the eight guests are not built under build/guests/")
+def _guest(v: Variant) -> str:
+    """The one of the nine `v` starts."""
+    return next(name for name in NINE if READS[name] is v.read)
+
+
+def _guest_absent(v: Variant, guests: Path | None = None) -> str | None:
+    """Why `v` cannot start here for want of its own guest's files, or `None` when they are
+    all under `guests` (the Python variants need none there)."""
+    guests = GUESTS if guests is None else guests
+    missing = [n for n in v.guest_files if not (guests / n).is_file()]
+    if not missing:
+        return None
+    return f"the {_guest(v)} guest is not built: {', '.join(missing)} absent under build/guests/"
+
+
+def _catalogue_for(v: Variant, monkeypatch: pytest.MonkeyPatch, tmp: Path) -> Path:
+    """Find the variant's own guest in `build/guests`, or Python in `build/artifacts`, as built
+    here; a variant skips only for its own guest's files."""
+    if v.read.program == "python":
+        require_staged_python_set()
+    reason = _guest_absent(v)
+    if reason is not None:
+        pytest.skip(reason)
     monkeypatch.setattr(_artifacts, "_REPO_ROOT", REPO_ROOT)
     monkeypatch.setattr(_artifacts, "_default_store_dir", lambda: None)
-    (tmp_path / "lib").mkdir()  # the folder granted at /lib for the import-path case
-    return tmp_path
+    (tmp / "lib").mkdir(exist_ok=True)  # the folder granted at /lib for the import-path case
+    return tmp
+
+
+@pytest.fixture
+def catalogue(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> Path:
+    return _catalogue_for(request.node.callspec.params["v"], monkeypatch, tmp_path)
 
 
 def _library_grants(tmp: Path) -> list[Grant]:
@@ -611,3 +658,32 @@ def test_a_python_set_from_other_start_recipes_skips_with_the_reason(
         f"the staged Python set was built from another {bootstrap} than this tree's; "
         "a Python set built from this tree, staged in its place, runs this test"
     )
+
+
+# With no other guest built, the Python variants still run and every other variant skips,
+# naming its guest.
+
+
+def test_with_no_other_guest_built_only_the_python_variants_run(
+    python_from_this_tree: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    empty = tmp_path / "no-guests"
+    empty.mkdir()
+    monkeypatch.setattr(sys.modules[__name__], "GUESTS", empty)
+    ran, skipped = [], {}
+    for v in VARIANTS:
+        tmp = tmp_path / v.name
+        tmp.mkdir()
+        try:
+            folder = _catalogue_for(v, monkeypatch, tmp)
+        except pytest.skip.Exception as skip:
+            skipped[v.name] = (_guest(v), str(skip))
+            continue
+        provider = _provider(v)
+        done = _start(v, v.read.argv, folder, mounts=[Mount(provider, "/")], cwd="/work")
+        assert (done.exit_code, done.stdout) == (0, v.read.stdout), (v.name, done.stderr)
+        ran.append(v.name)
+    assert sorted(ran) == ["python", "python-import-path", "python-plain"]
+    assert len(skipped) == len(VARIANTS) - 3 == 9
+    for name, (guest, reason) in skipped.items():
+        assert reason.startswith(f"the {guest} guest is not built: "), (name, reason)

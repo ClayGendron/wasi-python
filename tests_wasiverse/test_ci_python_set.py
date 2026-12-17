@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -24,15 +25,18 @@ from tests_wasiverse._fixtures import (
     REPO_ROOT,
     REQUIRE_TREE_SET,
     require_python_from_this_tree,
+    require_staged_python_set,
 )
 
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CI = WORKFLOWS / "wasiverse-ci.yml"
+TAKE_ACTION = REPO_ROOT / ".github" / "actions" / "python-set" / "action.yml"
 RELEASE = WORKFLOWS / "release.yml"
 SET_JOB = "python-set"
 SET_PATH = "wasi-python-set"
 CONSUMERS = ("rust-core", "python-binding")
 MISS = "steps.restore.outputs.cache-hit != 'true'"
+VERIFY_RUN = f'uv run --no-project python -I release/set_key.py verify {SET_PATH} --key "$KEY"'
 
 
 def _load_set_key() -> ModuleType:
@@ -120,24 +124,25 @@ def _needs(lines: list[str]) -> set[str]:
     return {item.lstrip("- ").strip() for item in _block(lines, "needs", 4)}
 
 
-def _steps(lines: list[str]) -> list[dict]:
-    """A job's steps, each as its keys: a plain value as its text, `with:` and `env:` as dicts,
-    and a `run: |` script as its lines dedented."""
+def _steps(lines: list[str], dash: int = 6) -> list[dict]:
+    """A job's steps (a composite action's, with `dash` 4), each as its keys: a plain value as its
+    text, `with:` and `env:` as dicts, and a `run: |` script as its lines dedented."""
     raw: list[list[str]] = []
     inside = False
+    item = " " * dash + "- "
     for line in lines:
-        if re.fullmatch(r"    steps:\s*", line):
+        if re.fullmatch(rf"{' ' * (dash - 2)}steps:\s*", line):
             inside = True
             continue
         if not inside:
             continue
-        if line.startswith("      - "):
-            raw.append(["        " + line[len("      - ") :]])
-        elif raw and (line.startswith("       ") or not line.strip()):
+        if line.startswith(item):
+            raw.append([" " * (dash + 2) + line[len(item) :]])
+        elif raw and (line.startswith(" " * (dash + 1)) or not line.strip()):
             raw[-1].append(line)
         elif line.strip():
             break
-    return [_keys(step, 8) for step in raw]
+    return [_keys(step, dash + 2) for step in raw]
 
 
 def _keys(lines: list[str], indent: int) -> dict:
@@ -187,6 +192,15 @@ def published_set_problems(text: str) -> list[str]:
         problems.append("fetches with urlretrieve")
     if re.search(r"wasi-python-\d+\.\d+\.\d+-wasm32-wasip1", text):
         problems.append("names a published set's file")
+    if re.search(r"\bgh\s+release\s+download\b", text):
+        problems.append("downloads a release with gh")
+    for line in text.splitlines():
+        if re.search(r"ClayGendron/wasi-python(?![\w-]).*releases", line, re.IGNORECASE):
+            problems.append("names this repository's releases, on some host")
+        if re.search(r"\bwasi[-_]python\s*(?:==|~=|>=|<=|@)", line, re.IGNORECASE):
+            problems.append("pins the wasi-python distribution, which carries a published set")
+        if re.search(r"\binstall\b.*\bwasi[-_]python(?![\w-])", line, re.IGNORECASE):
+            problems.append("installs the wasi-python distribution, which carries a published set")
     return problems
 
 
@@ -231,12 +245,28 @@ def set_job_problems(jobs: dict[str, list[str]]) -> list[str]:
     if verify is None:
         problems.append("no step runs release/set_key.py verify")
     else:
-        if "if" in steps[verify]:
-            problems.append("the verify step has an if:")
-        if f'release/set_key.py verify {SET_PATH} --key "$KEY"' not in s_run(steps[verify]):
-            problems.append(f"the verify step does not check {SET_PATH} with --key")
+        if set(steps[verify]) != {"name", "env", "run"}:
+            problems.append(f"the verify step has keys {sorted(steps[verify])}, not name, env, run")
+        if s_run(steps[verify]) != VERIFY_RUN:
+            problems.append(
+                f"the verify step is not the one line that checks {SET_PATH} with --key"
+            )
         if steps[verify].get("env") != {"KEY": "${{ steps.key.outputs.key }}"}:
             problems.append("the verify step's KEY is not the key step's")
+    sums = _index(steps, lambda s: s.get("id") == "sums")
+    if (
+        sums is None
+        or "if" in steps[sums]
+        or s_run(steps[sums])
+        != (f'echo "sha256=$(sha256sum {SET_PATH}/SHA256SUMS | cut -c1-64)" >> "$GITHUB_OUTPUT"')
+    ):
+        problems.append(
+            "no step id: sums, on every path, gives the SHA-256 of the set's SHA256SUMS"
+        )
+    if _mapping(_block(lines, "outputs", 4)).get("sums-sha256") != (
+        "${{ steps.sums.outputs.sha256 }}"
+    ):
+        problems.append("the job does not hand on the SHA-256 of SHA256SUMS as sums-sha256")
     save = _index(steps, lambda s: s.get("uses", "").startswith("actions/cache/save@"))
     if save is None:
         problems.append("no step saves to the cache")
@@ -258,10 +288,29 @@ def set_job_problems(jobs: dict[str, list[str]]) -> list[str]:
             "${{ steps.upload.outputs.artifact-id }}"
         ):
             problems.append("the job does not hand on the upload's artifact id as set-id")
-    order = [key, restore, download, build, verify, save, upload]
+    order = [key, restore, download, build, verify, sums, save, upload]
     if None not in order and order != sorted(order):
-        problems.append("the steps are not key, restore, download, build, verify, save, upload")
+        problems.append(
+            "the steps are not key, restore, download, build, verify, sums, save, upload"
+        )
     return problems
+
+
+def neutering_problems(jobs: dict[str, list[str]]) -> list[str]:
+    """What could make a step of the jobs that make or take the set pass whatever it finds: a
+    continue-on-error, or a quoted key the checks would not read."""
+    problems = []
+    for name in (SET_JOB, *CONSUMERS):
+        for line in jobs.get(name, []):
+            if re.match(r"\s*(?:- )?continue-on-error\s*:", line):
+                problems.append(f"{name} has a continue-on-error")
+            if re.match(r"\s*(?:- )?[\"'][^\"']*[\"']\s*:", line):
+                problems.append(f"{name} has a quoted key: {line.strip()}")
+    return problems
+
+
+def test_no_step_that_makes_or_takes_the_set_can_be_told_to_pass() -> None:
+    assert neutering_problems(_ci()) == []
 
 
 def test_one_job_keys_restores_builds_on_a_miss_verifies_saves_and_uploads_the_set() -> None:
@@ -278,24 +327,129 @@ def consumer_problems(jobs: dict[str, list[str]]) -> list[str]:
         if SET_JOB not in _needs(lines):
             problems.append(f"{name} does not need {SET_JOB}")
         steps = _steps(lines)
-        fetch = _index(steps, lambda s: s.get("uses", "").startswith("actions/download-artifact@"))
+        checkout = _index(steps, lambda s: s.get("uses", "").startswith("actions/checkout@"))
+        take = _index(steps, lambda s: s.get("uses") == "./.github/actions/python-set")
         tests = [k for k, s in enumerate(steps) if "cargo test" in s_run(s) or "pytest" in s_run(s)]
-        if fetch is None:
-            problems.append(f"{name} downloads no artifact")
+        if any(s.get("uses", "").startswith("actions/download-artifact@") for s in steps):
+            problems.append(f"{name} downloads an artifact past the python-set action")
+        if take is None:
+            problems.append(f"{name} does not take the set through the python-set action")
             continue
-        if steps[fetch].get("with") != {
-            "artifact-ids": f"${{{{ needs.{SET_JOB}.outputs.set-id }}}}",
-            "path": "build/artifacts",
-            "digest-mismatch": "error",
-        }:
-            problems.append(f"{name} does not place the set's artifact in build/artifacts")
-        if not tests or fetch > min(tests):
-            problems.append(f"{name} downloads the set after its first test step, or has none")
+        if steps[take].get("with") != {
+            "set-id": f"${{{{ needs.{SET_JOB}.outputs.set-id }}}}",
+            "sums-sha256": f"${{{{ needs.{SET_JOB}.outputs.sums-sha256 }}}}",
+        } or set(steps[take]) - {"name", "uses", "with"}:
+            problems.append(f"{name} does not hand the action the set job's id and hash alone")
+        if checkout is None or take < checkout:
+            problems.append(f"{name} takes the set before its checkout")
+        if not tests or take > min(tests):
+            problems.append(f"{name} takes the set after its first test step, or has none")
+    return problems
+
+
+def action_problems(text: str) -> list[str]:
+    """The python-set action's three steps: the id guarded, the download by it into
+    build/artifacts, then SHA256SUMS against the handed-on hash and every file against it."""
+    lines = _uncommented(text).splitlines()
+    steps = _steps(lines, dash=4)
+    problems = []
+    if [_mapping([x]) for x in _block(lines, "inputs", 0) if x.endswith(":")] != [
+        {"set-id": ""},
+        {"sums-sha256": ""},
+    ]:
+        problems.append("the action's inputs are not set-id and sums-sha256")
+    if len(steps) != 3:
+        return [*problems, f"the action has {len(steps)} steps, not 3"]
+    guard, fetch, check = steps
+    if guard.get("env") != {"SET_ID": "${{ inputs.set-id }}"} or (
+        '"" | *[!0-9]*) echo "the set job handed on no artifact id"; exit 1 ;;' not in s_run(guard)
+    ):
+        problems.append("the first step does not refuse an id that is not all digits")
+    if not fetch.get("uses", "").startswith("actions/download-artifact@") or fetch.get("with") != {
+        "artifact-ids": "${{ inputs.set-id }}",
+        "path": "build/artifacts",
+        "digest-mismatch": "error",
+    }:
+        problems.append("the second step does not download the set by its id into build/artifacts")
+    if check.get("env") != {"SUMS_SHA256": "${{ inputs.sums-sha256 }}"}:
+        problems.append("the third step is not given the handed-on hash")
+    for needed in (
+        "$sum -c ../python-set-SHA256SUMS.sha256 && $sum -c SHA256SUMS",
+        "build/artifacts holds other files than the set job's",
+    ):
+        if needed not in s_run(check):
+            problems.append(f"the third step does not run: {needed}")
+    for k, step in enumerate(steps):
+        if "if" in step or "continue-on-error" in step:
+            problems.append(f"the action's step {k + 1} has an if: or a continue-on-error")
+        if "run" in step and step.get("shell") != "bash":
+            problems.append(f"the action's step {k + 1} is not shell: bash")
     return problems
 
 
 def test_the_python_jobs_place_the_set_in_build_artifacts_before_they_test() -> None:
     assert consumer_problems(_ci()) == []
+
+
+def test_the_action_guards_the_id_downloads_by_it_and_checks_every_file() -> None:
+    assert action_problems(TAKE_ACTION.read_text(encoding="utf-8")) == []
+
+
+def _action_scripts() -> tuple[str, str]:
+    steps = _steps(_uncommented(TAKE_ACTION.read_text(encoding="utf-8")).splitlines(), dash=4)
+    return s_run(steps[0]), s_run(steps[2])
+
+
+def _fake_set(root: Path) -> str:
+    """A small set in root/build/artifacts, with a file in a folder as LICENSES/ is; returns the
+    SHA-256 of its SHA256SUMS."""
+    folder = root / "build" / "artifacts"
+    (folder / "LICENSES").mkdir(parents=True)
+    files = {"python.wasm": b"\0asm", "MANIFEST": b"pin x\n", "LICENSES/a.txt": b"licence\n"}
+    for rel, data in files.items():
+        (folder / rel).write_bytes(data)
+    sums = "".join(f"{hashlib.sha256(d).hexdigest()}  {rel}\n" for rel, d in sorted(files.items()))
+    (folder / "SHA256SUMS").write_text(sums, encoding="utf-8")
+    return hashlib.sha256(sums.encode()).hexdigest()
+
+
+def _bash(script: str, cwd: Path, **env: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        cwd=cwd,
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash, as the action's steps do")
+def test_the_actions_steps_pass_a_whole_set_and_refuse_every_broken_one(tmp_path: Path) -> None:
+    guard, check = _action_scripts()
+    whole = tmp_path / "whole"
+    sums = _fake_set(whole)
+    assert _bash(guard, whole, SET_ID="4817").returncode == 0
+    ok = _bash(check, whole, SUMS_SHA256=sums)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    for bad_id in ("", "48x7", "-1"):
+        refused = _bash(guard, whole, SET_ID=bad_id)
+        assert refused.returncode == 1, bad_id
+        assert "the set job handed on no artifact id" in refused.stdout
+    for label, spoil, line in (
+        ("one changed byte", lambda f: f.joinpath("python.wasm").write_bytes(b"\0asn"), "FAILED"),
+        ("no SHA256SUMS", lambda f: f.joinpath("SHA256SUMS").unlink(), "no SHA256SUMS"),
+        ("another file", lambda f: f.joinpath("extra").write_bytes(b""), "other files"),
+        ("another hash", None, "FAILED"),
+    ):
+        root = tmp_path / label.replace(" ", "-")
+        got = _fake_set(root)
+        if spoil is not None:
+            spoil(root / "build" / "artifacts")
+        else:
+            got = "0" * 64
+        failed = _bash(check, root, SUMS_SHA256=got)
+        assert failed.returncode != 0, label
+        assert line in failed.stdout + failed.stderr, (label, failed.stdout, failed.stderr)
 
 
 # The set job's environment is the build's.
@@ -346,6 +500,8 @@ def condition_problems(jobs: dict[str, list[str]]) -> list[str]:
     if _needs(lines) != {"classify"}:
         problems.append(f"{SET_JOB} needs another job than classify")
     summary = jobs.get("ci-summary", [])
+    if _field(summary, "if") != "always()":
+        problems.append("ci-summary does not run always(), so a failed set job would skip it")
     if SET_JOB not in _needs(summary):
         problems.append(f"ci-summary does not need {SET_JOB}")
     script = "\n".join(s_run(s) for s in _steps(summary))
@@ -374,7 +530,8 @@ def pin_problems(text: str, jobs: dict[str, list[str]]) -> list[str]:
 
 
 def test_every_action_is_pinned_by_commit_and_the_set_job_only_reads() -> None:
-    assert pin_problems(CI.read_text(encoding="utf-8"), _ci()) == []
+    text = CI.read_text(encoding="utf-8") + TAKE_ACTION.read_text(encoding="utf-8")
+    assert pin_problems(text, _ci()) == []
 
 
 # In CI a set from another tree is a failure, not a skip.
@@ -383,6 +540,16 @@ def test_every_action_is_pinned_by_commit_and_the_set_job_only_reads() -> None:
 def test_the_python_job_turns_the_other_tree_skip_into_a_failure() -> None:
     env = _mapping(_block(_ci().get("python-binding", []), "env", 4))
     assert env.get(REQUIRE_TREE_SET) == "1"
+
+
+def _outcome(call, *args) -> BaseException | None:
+    """What `call` raised, a skip included, so a skip where a failure is wanted is a red test and
+    not a skipped one."""
+    try:
+        call(*args)
+    except BaseException as raised:  # pytest's outcomes are BaseExceptions
+        return raised
+    return None
 
 
 def _manifest_with_one_changed_hash(folder: Path) -> Path:
@@ -402,9 +569,9 @@ def test_the_skip_fails_when_ci_requires_the_trees_set(
 ) -> None:
     manifest = _manifest_with_one_changed_hash(tmp_path / "set")
     monkeypatch.setenv(REQUIRE_TREE_SET, "1")
-    with pytest.raises(pytest.fail.Exception) as failed:
-        require_python_from_this_tree(manifest)
-    assert str(failed.value).startswith(
+    failed = _outcome(require_python_from_this_tree, manifest)
+    assert isinstance(failed, pytest.fail.Exception), failed
+    assert str(failed).startswith(
         f"the staged Python set was built from another {PYTHON_START_RECIPES[0]} than this tree's"
     )
 
@@ -442,3 +609,30 @@ def test_a_pytest_run_fails_on_the_other_tree_skip_only_when_ci_requires_it(
     local = _run_the_skip(tmp_path, manifest, required=False)
     assert local.returncode == 0, local.stdout
     assert "1 skipped" in local.stdout
+
+
+def test_no_staged_set_fails_where_ci_requires_the_trees_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(REQUIRE_TREE_SET, "1")
+    failed = _outcome(require_staged_python_set, tmp_path)
+    assert isinstance(failed, pytest.fail.Exception), failed
+    assert str(failed) == f"{(tmp_path / 'python-snapshot.wasm').as_posix()} not present"
+
+
+def test_no_staged_set_skips_on_a_developers_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(REQUIRE_TREE_SET, raising=False)
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        require_staged_python_set(tmp_path)
+    assert str(skipped.value) == f"{(tmp_path / 'python-snapshot.wasm').as_posix()} not present"
+    (tmp_path / "python-snapshot.wasm").write_bytes(b"")
+    assert require_staged_python_set(tmp_path) == tmp_path
+
+
+def test_the_lint_job_runs_these_checks_without_the_set() -> None:
+    lint = _ci().get("lint-and-hygiene", [])
+    assert "needs" not in "\n".join(lint)
+    runs = "\n".join(s_run(s) for s in _steps(lint))
+    assert "uv run pytest tests_wasiverse/test_ci_python_set.py -q" in runs.splitlines()

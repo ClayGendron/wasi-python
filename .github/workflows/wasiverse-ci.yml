@@ -74,6 +74,7 @@ jobs:
           uv run ruff format --check release/ci_classifier.py release/generate_wasiverse_manifest.py release/check_glibc_floor.py python/ tests_wasiverse/ guests/ conformance/
           uv run pytest tests/lint -q
           uv run pytest tests_wasiverse/test_ci_classifier.py -q
+          uv run pytest tests_wasiverse/test_ci_python_set.py -q
       - name: Rust formatting and repository hygiene
         run: |
           set -euo pipefail
@@ -107,6 +108,8 @@ jobs:
       UV_BUILD_CONSTRAINT: release/build-constraints.txt
     outputs:
       set-id: ${{ steps.upload.outputs.artifact-id }}
+      # The SHA-256 of the checked set's SHA256SUMS: the jobs that take the set hold theirs to it.
+      sums-sha256: ${{ steps.sums.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,6 +143,9 @@ jobs:
         env:
           KEY: ${{ steps.key.outputs.key }}
         run: uv run --no-project python -I release/set_key.py verify wasi-python-set --key "$KEY"
+      - name: The SHA-256 of the set's SHA256SUMS, handed to the jobs that take the set
+        id: sums
+        run: echo "sha256=$(sha256sum wasi-python-set/SHA256SUMS | cut -c1-64)" >> "$GITHUB_OUTPUT"
       - name: Keep the set under the key
         if: steps.restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -189,12 +195,11 @@ jobs:
           key: wasiverse-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             wasiverse-cargo-${{ runner.os }}-
-      - name: The Python set built from this tree
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: The Python set built from this tree, checked
+        uses: ./.github/actions/python-set
         with:
-          artifact-ids: ${{ needs.python-set.outputs.set-id }}
-          path: build/artifacts
-          digest-mismatch: error
+          set-id: ${{ needs.python-set.outputs.set-id }}
+          sums-sha256: ${{ needs.python-set.outputs.sums-sha256 }}
       - name: Clippy, packaging, workspace tests, and fuzz corpus
         shell: bash
         run: |
@@ -282,12 +287,11 @@ jobs:
           version: "0.13.5"
           checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
           enable-cache: false
-      - name: The Python set built from this tree
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: The Python set built from this tree, checked
+        uses: ./.github/actions/python-set
         with:
-          artifact-ids: ${{ needs.python-set.outputs.set-id }}
-          path: build/artifacts
-          digest-mismatch: error
+          set-id: ${{ needs.python-set.outputs.set-id }}
+          sums-sha256: ${{ needs.python-set.outputs.sums-sha256 }}
       - name: Build cp311-abi3 wheel for glibc 2.28, check its floor, and verify Python package
         shell: bash
         run: |
