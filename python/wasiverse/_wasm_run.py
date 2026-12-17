@@ -30,6 +30,7 @@ from wasiverse._types import (
 )
 from wasiverse._validate import (
     _check_argv,
+    _check_cwd,
     _check_entrypoint,
     _check_env,
     _check_grants,
@@ -59,6 +60,7 @@ class _WasmCall:
     grants: tuple[Grant, ...]
     mounts: tuple[Mount | HandleMount, ...]
     env: dict[str, str]
+    cwd: str | None
     stdin: bytes
     host: Callable[[bytes], bytes | bytearray | memoryview] | None
     on_output: Callable[[OutputChunk], object] | None
@@ -87,6 +89,8 @@ def _check_wasm_call(p: Mapping[str, Any], *, asynchronous: bool) -> _WasmCall:
     mounts = _check_mounts(p["mounts"], grants, root, reserve_stdlib=False)
     if not asynchronous:
         _check_sync_providers(mounts, async_entry="run_wasm_async")
+    env = _check_env(p["env"])
+    cwd = _check_cwd(p["cwd"], env, grants, mounts, root, reserve_stdlib=False)
     call = _WasmCall(
         argv=argv,
         entrypoint=entrypoint,
@@ -95,7 +99,8 @@ def _check_wasm_call(p: Mapping[str, Any], *, asynchronous: bool) -> _WasmCall:
         root=root,
         grants=grants,
         mounts=mounts,
-        env=_check_env(p["env"]),
+        env=env,
+        cwd=cwd,
         stdin=_check_stdin(p["stdin"]),
         host=_check_sync_host(p["host"]),
         on_output=_check_on_output(p["on_output"], asynchronous=asynchronous),
@@ -167,6 +172,7 @@ def _start_wasm_run(
         target=target,
         fs_layout=fs_layout,
         checked_env=call.env,
+        checked_cwd=call.cwd,
         checked_stdin=call.stdin,
         checked_on_output=call.on_output,
         checked_keep=call.output_keep,
@@ -238,6 +244,7 @@ def run_wasm(
     grants: Iterable[Grant] = (),
     mounts: Iterable[Mount | HandleMount] = (),
     env: Mapping[str, str] | None = None,
+    cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
     allow_host_door: bool = False,
@@ -267,6 +274,7 @@ async def run_wasm_async(
     grants: Iterable[Grant] = (),
     mounts: Iterable[Mount | HandleMount] = (),
     env: Mapping[str, str] | None = None,
+    cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
     allow_host_door: bool = False,

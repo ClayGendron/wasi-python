@@ -1139,3 +1139,64 @@ size_bytes = 22
         String::from_utf8_lossy(&r_perl.stderr)
     );
 }
+
+/// `--cwd` names the working directory: the guest is given `PWD`, a catalogue guest enters it
+/// and reads a relative name there, and a relative spelling is refused before anything runs.
+#[test]
+fn cwd_flag_sets_pwd_and_a_built_guest_reads_a_relative_name_there() {
+    let tmp = TempDir::new().unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(data.join("work")).unwrap();
+    std::fs::write(data.join("work").join("data.txt"), b"abc\n").unwrap();
+    let env_print = tmp.path().join("env_print.wasm");
+    let wat_src = include_str!("../../../conformance/fixtures/env_print.wat");
+    std::fs::write(&env_print, wat::parse_str(wat_src).unwrap()).unwrap();
+    let grant = format!("{}:/data", data.display());
+
+    let printed = Command::new(cli_bin())
+        .args(["run", "--wasm", env_print.to_str().unwrap()])
+        .args(["--grant", &grant, "--cwd", "/data/work"])
+        .output()
+        .unwrap();
+    assert!(
+        printed.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&printed.stderr)
+    );
+    assert_eq!(printed.stdout, b"PWD=/data/work\n");
+
+    let relative = Command::new(cli_bin())
+        .args(["run", "--wasm", env_print.to_str().unwrap()])
+        .args(["--grant", &grant, "--cwd", "data/work"])
+        .output()
+        .unwrap();
+    assert!(!relative.status.success());
+    assert!(relative.stdout.is_empty());
+    let why = String::from_utf8_lossy(&relative.stderr);
+    assert!(why.contains("absolute"), "{why}");
+
+    let utils =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/guests/wasiverse-utils.wasm");
+    if !utils.is_file() {
+        return; // the guest is built by its own script; without it only the flag is checked
+    }
+    let reversed = Command::new(cli_bin())
+        .args(["run", "--wasm", utils.to_str().unwrap()])
+        .args([
+            "--grant",
+            &grant,
+            "--cwd",
+            "/data/work",
+            "--",
+            "rev",
+            "data.txt",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        reversed.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&reversed.stderr)
+    );
+    assert_eq!(reversed.stdout, b"cba\n");
+}

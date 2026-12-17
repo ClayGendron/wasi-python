@@ -62,6 +62,9 @@ _TRANSITIONS: dict[_SessionPhase, frozenset[_SessionPhase]] = {
 }
 
 
+_CANNOT_ENTER = "wasiverse: cannot enter working directory "
+
+
 def _cleanup_private_root(root: _runner._PrivateRoot) -> None:
     root.cleanup()
 
@@ -125,6 +128,7 @@ class Session:
         mounts: Iterable[Mount | HandleMount] = (),
         import_path: Iterable[str] = (),
         env: Mapping[str, str] | None = None,
+        cwd: str | None = None,
         host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
         snapshot: bool | Snapshot = True,
         fuel: int | None = None,
@@ -180,6 +184,9 @@ class Session:
             p["import_path"], checked_grants, checked_mounts, root=checked_root
         )
         checked_env = _runner._check_env(p["env"])
+        self._cwd = _runner._check_cwd(
+            p["cwd"], checked_env, checked_grants, checked_mounts, checked_root, reserve_stdlib=True
+        )
         host = _runner._check_sync_host(p["host"])
         checked_tools, checked_gate = _runner._check_tools(p["tools"], p["gate"], host)
         results_mode = _results._check_results(p["results"], p["figures"], host, ())
@@ -436,6 +443,7 @@ class Session:
                 *(str.__str__(e) for e in checked_import_path),
             ],
             "env": {**_runner.BASE_ENV, "HOME": self._guest_home, **checked_env},
+            "cwd": self._cwd,
             "mounts": inline_mounts,
             "memory_bytes": cl.memory_bytes,
             "fuel_limit": cl.fuel,
@@ -857,6 +865,10 @@ class Session:
         if ended_now is None:
             self._had_completed_turn = True
         self._release_turn_slot(native, ended_now, native.shutdown_outcome())
+        if ended_now is not None and ended_now.startswith(_CANNOT_ENTER):
+            # The guest could not enter the session's directory in the first turn's setup, so the
+            # turn's code never ran: the session ended at its opening, and the reason is the line.
+            raise SessionEnded(ended_now)
         return _runner._build_completed(
             out,
             dispatcher=self._dispatcher,

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{HostGrant, OutputConfig, PoolConfig, RunConfig};
+use wasiverse_core::error::CoreError;
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_core::step::{HostReply, HostRequest};
 use wasiverse_wasi_p1::{
@@ -36,6 +37,7 @@ struct Case {
     output_bytes: Option<usize>,
     output_keep: Option<String>,
     max_file_calls: Option<u64>,
+    cwd: Option<String>,
     #[serde(default)]
     pre_cancel: bool,
     determinism: Option<DetSpec>,
@@ -351,6 +353,7 @@ fn build_run_config(case: &Case, staged_mounts: &mut BTreeMap<u32, StagedMount>)
         },
         max_file_calls: case.max_file_calls,
         host_door_enabled: case.host_door.as_ref().is_some_and(|d| d.enabled),
+        cwd: case.cwd.clone(),
         ..RunConfig::default()
     };
     if let Some(ref det) = case.determinism {
@@ -486,6 +489,21 @@ fn snapshot_dir_b64(dir: &Path) -> BTreeMap<String, String> {
     out
 }
 
+/// The row of a case the host refused before the guest started.
+fn refused_row(id: &str) -> Value {
+    json!({
+        "id": id,
+        "exit_code": null,
+        "trapped": null,
+        "stdout_b64": "",
+        "stderr_b64": "",
+        "fuel_used": null,
+        "output_truncated": false,
+        "fs_after": {},
+        "refused": true,
+    })
+}
+
 fn run_case(engine: &SandboxEngine, wasm_dir: &Path, case: &Case) -> Value {
     let stem = Path::new(&case.fixture)
         .file_stem()
@@ -530,7 +548,11 @@ fn run_case(engine: &SandboxEngine, wasm_dir: &Path, case: &Case) -> Value {
     let pre = engine
         .prepare_arbitrary_wasm(&wasm, cfg.host_door_enabled)
         .expect("prepare wasm");
-    let mut machine = engine.start_step_machine(pre, cfg).expect("start machine");
+    let mut machine = match engine.start_step_machine(pre, cfg) {
+        Ok(machine) => machine,
+        Err(CoreError::InvalidCwd(_)) => return refused_row(&case.id),
+        Err(e) => panic!("start machine: {e}"),
+    };
     if case.pre_cancel {
         machine.cancel_handle().cancel();
     }

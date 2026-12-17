@@ -444,6 +444,31 @@ testCase("session_stateful_turns_streaming_checkpoint_and_error_abort", async ()
   brokenSess.close();
 });
 
+testCase("cwd_sets_pwd_and_a_refused_cwd_throws_before_the_guest_starts", async () => {
+  const envPrint = loadWasm("env_print");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-cwd-"));
+  fs.mkdirSync(path.join(tmp, "work"));
+  const grants = [{ hostPath: tmp, guestPath: "/data", writable: false }];
+  const res = await runWasmAsync(envPrint, { env: { FOO: "1" }, grants, cwd: "/data/work" });
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.stdout.toString("utf8"), "FOO=1\nPWD=/data/work\n");
+  const unset = runWasm(envPrint, { env: { FOO: "1" }, grants });
+  assert.equal(unset.stdout.toString("utf8"), "FOO=1\n");
+  for (const opts of [
+    { grants, cwd: "data/work" },
+    { grants, cwd: "/data/../data" },
+    { grants, cwd: "/elsewhere" },
+    { grants, env: { PWD: "/data" } },
+  ]) {
+    assert.throws(
+      () => runWasm(envPrint, opts),
+      (err) => err instanceof Error && err.code === ERROR_CODES.INVALID_GRANT,
+      JSON.stringify(opts)
+    );
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
 testCase("typed_error_codes_step_machine_dispose_and_engine_close", async () => {
   const badImportWasm = loadWasm("bad_import");
   assert.throws(

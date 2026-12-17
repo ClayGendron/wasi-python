@@ -257,6 +257,39 @@ def _check_env(env: Any) -> dict[str, str]:
     return out
 
 
+def _check_cwd(
+    cwd: Any,
+    env: Mapping[str, str],
+    grants: tuple[Grant, ...],
+    mounts: tuple[Mount | HandleMount, ...],
+    root: str | bool | None,
+    *,
+    reserve_stdlib: bool,
+) -> str | None:
+    """Check the call's working directory with the core's own rule, before any module is compiled
+    or loaded: its type, its spelling, `PWD` in `env` (`cwd` is the only way to say it), then
+    whether the call's root, a grant or a mount serves it. The core checks again at the start."""
+    if cwd is not None and not isinstance(cwd, str):
+        raise TypeError(f"cwd must be a str or None, not {type(cwd).__name__}")
+    checked = None if cwd is None else _check_text("cwd", cwd)
+    served = (["/"] if root is not False else []) + [g.guest for g in grants]
+    served += [m.guest for m in mounts]
+    from wasiverse._process import process, translate_native_error
+
+    native = process().load_native()
+    try:
+        native.native_check_cwd(checked, list(env), served)
+    except BaseException as exc:
+        raise translate_native_error(exc) from None
+    if (
+        checked is not None
+        and reserve_stdlib
+        and (checked == ZIP_GUEST or checked.startswith(ZIP_GUEST + "/"))
+    ):
+        raise ValueError(f"cwd {checked!r} is reserved for the runtime ({ZIP_GUEST})")
+    return checked
+
+
 def _check_stdin(stdin: Any) -> bytes:
     if stdin is None:
         return b""

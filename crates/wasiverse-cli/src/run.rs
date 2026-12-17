@@ -41,6 +41,7 @@ struct RunOpts {
     max_file_calls: Option<u64>,
     max_open_files: Option<usize>,
     grants: Vec<HostGrant>,
+    cwd: Option<String>,
     seed: Option<[u8; 32]>,
     virtual_clock: bool,
     json: bool,
@@ -66,6 +67,7 @@ fn default_run_opts() -> RunOpts {
         max_file_calls: d.max_file_calls,
         max_open_files: d.max_open_files,
         grants: Vec::new(),
+        cwd: None,
         seed: None,
         virtual_clock: false,
         json: false,
@@ -220,6 +222,7 @@ fn parse_run_args(args: &[String]) -> Result<RunOpts, String> {
                 let g = parse_grant_spec(&next_val(args, &mut idx, "--grant-rw")?, true)?;
                 opts.grants.push(g);
             }
+            "--cwd" => opts.cwd = Some(next_val(args, &mut idx, "--cwd")?),
             "--seed" => opts.seed = Some(parse_hex_seed(&next_val(args, &mut idx, "--seed")?)?),
             other => {
                 return Err(format!(
@@ -242,7 +245,7 @@ pub fn cmd_run(args: &[String]) -> u8 {
     };
     if opts.help {
         eprintln!(
-            "Usage: wasiverse run (--program <name> | --wasm <path>) [--dir <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--memory-mib <N>] [--deadline-s <F>] [--fuel <N>] [--output-bytes <N>] [--max-stdin-bytes <N>] [--max-file-calls <N>] [--max-open-files <N>] [--grant <host:guest>] [--grant-rw <host:guest>] [--seed <hex64>] [--virtual-clock] [--json] [-- <guest-args...>]"
+            "Usage: wasiverse run (--program <name> | --wasm <path>) [--dir <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--memory-mib <N>] [--deadline-s <F>] [--fuel <N>] [--output-bytes <N>] [--max-stdin-bytes <N>] [--max-file-calls <N>] [--max-open-files <N>] [--grant <host:guest>] [--grant-rw <host:guest>] [--cwd <guest_path>] [--seed <hex64>] [--virtual-clock] [--json] [-- <guest-args...>]"
         );
         return 0;
     }
@@ -312,6 +315,7 @@ fn build_run_config(
         max_file_calls: opts.max_file_calls,
         max_open_files: opts.max_open_files,
         host_door_enabled: false,
+        cwd: opts.cwd.clone(),
         ..RunConfig::default()
     };
     if opts.seed.is_some() || opts.virtual_clock {

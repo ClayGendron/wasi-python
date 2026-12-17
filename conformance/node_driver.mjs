@@ -70,6 +70,21 @@ function snapshotDirB64(dir) {
   return out;
 }
 
+/** The row of a case the host refused before the guest started. */
+function refusedRow(id) {
+  return {
+    id,
+    exit_code: null,
+    trapped: null,
+    stdout_b64: "",
+    stderr_b64: "",
+    fuel_used: null,
+    output_truncated: false,
+    fs_after: {},
+    refused: true,
+  };
+}
+
 const suite = JSON.parse(fs.readFileSync(casesPath, "utf8"));
 const engine = new Engine({ pooling: false, disableCache: true });
 
@@ -87,6 +102,7 @@ for (const c of suite.cases) {
   if (c.output_bytes !== undefined) opts.outputBytes = c.output_bytes;
   if (c.output_keep !== undefined) opts.outputKeep = c.output_keep;
   if (c.max_file_calls !== undefined) opts.maxFileCalls = c.max_file_calls;
+  if (c.cwd !== undefined) opts.cwd = c.cwd;
 
   if (c.determinism) {
     opts.determinism = {
@@ -148,7 +164,16 @@ for (const c of suite.cases) {
     ac.abort();
     opts.signal = ac.signal;
   }
-  const res = await engine.runWasmAsync(wasm, opts);
+  let res;
+  try {
+    res = await engine.runWasmAsync(wasm, opts);
+  } catch (err) {
+    if (err && err.code === "ERR_WASIVERSE_INVALID_GRANT" && c.expected && c.expected.refused) {
+      results.push(refusedRow(c.id));
+      continue;
+    }
+    throw err;
+  }
 
   let fsAfter = {};
   if (grantDirs.length > 0) {

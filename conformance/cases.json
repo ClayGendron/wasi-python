@@ -305,6 +305,29 @@
         "trapped": null,
         "stderr_b64": ""
       }
+    },
+    {
+      "id": "cwd_sets_pwd",
+      "fixture": "env_print.wat",
+      "args": ["env"],
+      "env": { "FOO": "1" },
+      "cwd": "/work",
+      "mounts": [{ "guest_path": "/work", "writable": false, "files": {} }],
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "Rk9PPTEKUFdEPS93b3JrCg==",
+        "stderr_b64": ""
+      }
+    },
+    {
+      "id": "cwd_relative_refused",
+      "fixture": "env_print.wat",
+      "args": ["env"],
+      "env": { "FOO": "1" },
+      "cwd": "work",
+      "mounts": [{ "guest_path": "/work", "writable": false, "files": {} }],
+      "expected": { "refused": true }
     }
   ]
 }

@@ -101,7 +101,16 @@ export declare class HandleMount {
 
 export interface RunOptions {
   args?: string[];
+  /** The guest's environment. It may not set `PWD`: name the working directory with `cwd`. */
   env?: Record<string, string>;
+  /**
+   * The guest's working directory: an absolute guest path that a grant or mount of this call
+   * serves (`"/"` always is). The guest reads it as `PWD` and enters it at its start, or exits
+   * with status 125 and one line on stderr. A bad spelling, `PWD` in `env`, or a directory
+   * nothing serves is refused before the guest starts, with `ERR_WASIVERSE_INVALID_GRANT`.
+   * Unset, the guest starts at `/` and its environment holds no `PWD`.
+   */
+  cwd?: string;
   stdin?: Buffer | Uint8Array | string;
   entrypoint?: "command" | "reactor" | string;
   memoryBytes?: number | null;

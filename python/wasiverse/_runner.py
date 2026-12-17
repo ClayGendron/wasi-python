@@ -49,6 +49,9 @@ from wasiverse._validate import (
     _check_argv as _check_argv,
 )
 from wasiverse._validate import (
+    _check_cwd as _check_cwd,
+)
+from wasiverse._validate import (
     _check_env as _check_env,
 )
 from wasiverse._validate import (
@@ -980,6 +983,8 @@ def _validate_and_prepare_run(
         p["import_path"], checked_grants, checked_mounts, root=checked_root
     )
     checked_env = _check_env(p["env"])
+    served_by = (checked_grants, checked_mounts, checked_root)
+    checked_cwd = _check_cwd(p["cwd"], checked_env, *served_by, reserve_stdlib=is_python)
     checked_stdin = _check_stdin(p["stdin"])
     host = _check_sync_host(p["host"])
     checked_tools, checked_gate = _check_tools(p["tools"], p["gate"], host)
@@ -1018,6 +1023,7 @@ def _validate_and_prepare_run(
             target=target,
             fs_layout=fs_layout,
             checked_env=checked_env,
+            checked_cwd=checked_cwd,
             checked_stdin=checked_stdin,
             checked_on_output=checked_on_output,
             checked_keep=checked_keep,
@@ -1039,6 +1045,7 @@ def _build_run_config(
     inline_mounts: list[dict[str, Any]],
     guest_home: str,
     checked_env: dict[str, str],
+    checked_cwd: str | None,
     checked_stdin: bytes,
     stream_output: bool,
     checked_keep: Literal["head", "tail"],
@@ -1056,6 +1063,7 @@ def _build_run_config(
         "entrypoint": target.entrypoint,
         "args": target.guest_args,
         "env": env_map,
+        "cwd": checked_cwd,
         "stdin": checked_stdin,
         "mounts": inline_mounts,
         "memory_bytes": limits.memory_bytes,
@@ -1112,6 +1120,7 @@ def _start_prepared_run(
     target: _RunTarget,
     fs_layout: _FsLayout,
     checked_env: dict[str, str],
+    checked_cwd: str | None,
     checked_stdin: bytes,
     checked_on_output: Callable[[OutputChunk], object] | None,
     checked_keep: Literal["head", "tail"],
@@ -1154,6 +1163,7 @@ def _start_prepared_run(
         inline_mounts=inline_mounts,
         guest_home=guest_home,
         checked_env=checked_env,
+        checked_cwd=checked_cwd,
         checked_stdin=checked_stdin,
         stream_output=checked_on_output is not None,
         checked_keep=checked_keep,
@@ -1250,6 +1260,7 @@ def run(
     mounts: Iterable[Mount | HandleMount] = (),
     import_path: Iterable[str] = (),
     env: Mapping[str, str] | None = None,
+    cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
     snapshot: bool | Snapshot = True,
@@ -1286,6 +1297,7 @@ async def run_async(
     mounts: Iterable[Mount | HandleMount] = (),
     import_path: Iterable[str] = (),
     env: Mapping[str, str] | None = None,
+    cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
     snapshot: bool | Snapshot = True,

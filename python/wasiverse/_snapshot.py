@@ -126,6 +126,10 @@ def _make_snapshot_impl(p: Mapping[str, Any]) -> Snapshot:
         p["import_path"], checked_grants, checked_mounts, root=checked_root
     )
     checked_env = _runner._check_env(p["env"])
+    # An image carries no directory of a call: `cwd` is not taken here, and `PWD` is refused.
+    _runner._check_cwd(
+        None, checked_env, checked_grants, checked_mounts, checked_root, reserve_stdlib=True
+    )
     host = _runner._check_sync_host(p["host"])
     cl = _runner._check_limits(p, _runner.defaults())
     found, bin_sha, zip_sha, checked_bin = _resolve_snapshot_artifacts(p["artifacts"])

@@ -234,6 +234,21 @@ fn native_download_programs(
 }
 
 /// Reset process-wide observability counters (for test isolation only).
+/// The core's working-directory rule, called by the Python host before it compiles or loads a
+/// module, so a refused `cwd` costs no work: the spelling, `PWD` among `env_keys`, then whether
+/// one of `served` (the guest paths of the call's root, grants and mounts) serves it.
+#[pyfunction]
+#[pyo3(signature = (cwd, env_keys, served))]
+fn native_check_cwd(
+    cwd: Option<String>,
+    env_keys: Vec<String>,
+    served: Vec<String>,
+) -> PyResult<()> {
+    let env = env_keys.into_iter().map(|k| (k, String::new())).collect();
+    wasiverse_core::cwd::check_cwd(cwd.as_deref(), &env, served.iter().map(String::as_str))
+        .map_err(convert::core_err_to_py)
+}
+
 #[pyfunction]
 fn native_reset_stats_for_test() {
     process().stats.reset();
@@ -269,6 +284,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_manual_text, m)?)?;
     m.add_function(wrap_pyfunction!(native_default_artifacts_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;
+    m.add_function(wrap_pyfunction!(native_check_cwd, m)?)?;
     m.add_function(wrap_pyfunction!(native_reset_stats_for_test, m)?)?;
     Ok(())
 }

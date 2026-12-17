@@ -112,6 +112,21 @@ def _snapshot_dir_b64(dir_path: Path) -> dict[str, str]:
     return out
 
 
+def _refused_row(case_id: str) -> dict[str, Any]:
+    """The row of a case the host refused before the guest started."""
+    return {
+        "id": case_id,
+        "exit_code": None,
+        "trapped": None,
+        "stdout_b64": "",
+        "stderr_b64": "",
+        "fuel_used": None,
+        "output_truncated": False,
+        "fs_after": {},
+        "refused": True,
+    }
+
+
 def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, Any]]:
     import wasiverse
 
@@ -184,19 +199,27 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
         if "max_file_calls" in case:
             extra_kw["max_file_calls"] = case["max_file_calls"]
 
-        completed = wasiverse.run_wasm(
-            wasm_bytes,
-            argv=case.get("args") or [case["id"]],
-            env=case.get("env") or {},
-            stdin=base64.b64decode(case["stdin_b64"]) if case.get("stdin_b64") else b"",
-            fuel=case.get("fuel_limit"),
-            host=_host_cb if door_enabled else None,
-            mounts=mounts,
-            grants=grants,
-            determinism=det_cfg,
-            cancel=cancel_ev,
-            **extra_kw,
-        )
+        if "cwd" in case:
+            extra_kw["cwd"] = case["cwd"]
+        try:
+            completed = wasiverse.run_wasm(
+                wasm_bytes,
+                argv=case.get("args") or [case["id"]],
+                env=case.get("env") or {},
+                stdin=base64.b64decode(case["stdin_b64"]) if case.get("stdin_b64") else b"",
+                fuel=case.get("fuel_limit"),
+                host=_host_cb if door_enabled else None,
+                mounts=mounts,
+                grants=grants,
+                determinism=det_cfg,
+                cancel=cancel_ev,
+                **extra_kw,
+            )
+        except ValueError:
+            if not case["expected"].get("refused"):
+                raise
+            results.append(_refused_row(case["id"]))
+            continue
 
         fs_after: dict[str, str] = {}
         if grant_dirs:
@@ -242,6 +265,10 @@ def _run_js_host(runtime: str, wasm_dir: Path) -> list[dict[str, Any]]:
 
 def _check_expected(case: dict[str, Any], host: str, row: dict[str, Any]) -> None:
     exp = case["expected"]
+    if bool(exp.get("refused")) != bool(row.get("refused")):
+        raise AssertionError(
+            f"{host}/{case['id']}: refused {row.get('refused')!r} != {exp.get('refused')!r}"
+        )
     if "exit_code" in exp and row["exit_code"] != exp["exit_code"]:
         raise AssertionError(
             f"{host}/{case['id']}: exit_code {row['exit_code']} != {exp['exit_code']}"
@@ -302,8 +329,9 @@ def main() -> int:
                 "fuel_used",
                 "output_truncated",
                 "fs_after",
+                "refused",
             ):
-                if row[field] != baseline[field]:
+                if row.get(field) != baseline.get(field):
                     raise AssertionError(
                         f"parity mismatch on {case['id']}.{field}: "
                         f"rust={baseline[field]!r} vs {host}={row[field]!r}"
