@@ -28,13 +28,19 @@ Every guest in the Wasiverse catalog compiles to `wasm32-wasip1` from pinned ups
 - **`js`** transpiles TypeScript and JSX via `oxc`, exposes `node:fs`, `node:path`, `node:buffer`, `node:crypto`, `node:zlib`, `node:url`, `node:util`, `node:assert`, `node:events`, `node:querystring`, `node:os`, `bun:sqlite`, `bun:test`, `wasiverse:host`, and `Bun` utilities, and refuses `node:child_process`, `node:net`, `Bun.spawn`, `Bun.serve`, and `fetch`.
 - **`utils`** dispatches 16 POSIX file and text utilities (`base64`, `cmp`, `column`, `comm`, `df`, `diff`, `du`, `less`, `ln`, `md5sum`, `paste`, `readlink`, `realpath`, `rev`, `sha256sum`, `yes`) from one small binary.
 
+## The working directory
+
+A call's `cwd` reaches the guest as `PWD`. Every catalogue program enters that folder before anything else, with one file call, a `stat` of the folder; `/` costs none. A folder it cannot enter ends the run with exit status 125 and the line `wasiverse: cannot enter working directory <path>: <reason>`. No program loads code from that folder as it starts.
+
+A module run with `run_wasm` gets `PWD` and nothing more. It starts in that folder only if it reads `PWD` and changes to it itself, as the catalogue's programs do.
+
 ## Manuals
 
 Every catalogue name has a manual: what that name does in the sandbox, the options this build accepts, how it differs from the native tool, its exit status and examples. Read one with `wasiverse manual <name>` or `wasiverse.manual(name)`. Names that behave alike share a text, so 31 names have 27 manuals.
 
 A manual has seven sections in this order: `NAME`, `SYNOPSIS`, `DESCRIPTION`, `OPTIONS`, `DIFFERENCES`, `EXIT STATUS` and `EXAMPLES`. It is at most 8,192 bytes.
 
-Each example is run in the project's checks. It reads files from a fixed read-only folder at `/examples`, with deterministic settings and no working directory. It is laid out like this:
+Each example is run in the project's checks. It reads files from a fixed read-only folder at `/examples`, with deterministic settings and no `cwd`, so it starts at `/`. It is laid out like this:
 
 ```
     $ printf 'hello\n' | rev

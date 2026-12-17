@@ -25,6 +25,7 @@ Both synchronous (`runWasm`) and asynchronous (`runWasmAsync`) methods are expor
 ## Options
 
 - **`args`, `env`, `stdin`** — command-line arguments, environment mapping, and stdin `Buffer`.
+- **`cwd`** — the working directory: an absolute guest path that a grant or mount serves, or `"/"`. The guest gets `PWD` set to it, and a catalogue program starts there. `env` may not set `PWD`. A refused `cwd` throws an error whose code is `ERR_WASIVERSE_INVALID_GRANT`. `openSession` takes it too.
 - **`grants`** — array of `{ hostPath, guestPath, writable }` host directory capabilities.
 - **`mounts`** — object mapping guest paths to virtual filesystems (`{ writable, files }` for static bytes, or `new Mount(...)` / `new HandleMount(...)` for custom provider callbacks).
 - **`host` and `hostDoorEnabled`** — synchronous or async callback answering Host Door frames from guests that declare the `wasiverse_host` import.

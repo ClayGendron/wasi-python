@@ -496,6 +496,20 @@ def test_runner_binds_a_host(guest_workdir) -> None:
     assert done.exit_code == 0 and "cba" in str(done.stdout), done
 
 
+def test_runner_starts_in_the_folder_pwd_names(guest_workdir) -> None:
+    run = _runner()
+    root = _root(guest_workdir)
+    (root / "work").mkdir()
+    (root / "work" / "data.txt").write_text("abc")
+    code = "import os; print(os.getcwd(), open('data.txt').read())"
+    done = run(["-c", code], root=root, env={"PWD": "/work"})
+    assert done.exit_code == 0 and "/work abc" in str(done.stdout), done
+    for missing in ("/nowhere", "/work/data.txt"):
+        refused = run(["-c", "print(1)"], root=root, env={"PWD": missing})
+        assert refused.exit_code == 125 and not refused.stdout, refused
+        assert f"cannot enter working directory {missing}: " in str(refused.stderr), refused
+
+
 def test_each_entry_limits_raw_host_requests() -> None:
     import asyncio
     from dataclasses import replace

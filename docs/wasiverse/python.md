@@ -61,6 +61,14 @@ Mount providers may define `async def` methods in either async entry. `host=` st
 
 Guests start with no writable directories and no host paths visible. Use `Grant(host_path, guest_path, writable=False)` to expose a host directory, or `Mount(provider, guest_path, writable=False)` and `HandleMount` to serve in-memory or custom Python providers.
 
+Pass `cwd=` to name the working directory. It is an absolute guest path that the call's root, a grant or a mount serves, or `/`. The guest gets `PWD` set to it, and every catalogue program enters it before anything else, so a relative name such as `data.csv` is read there. `run`, `run_async`, `run_wasm`, `run_wasm_async` and `Session` take it. A session enters it once, when it opens.
+
+```python
+res = wasiverse.run(["-c", "print(open('data.csv').read())"], grants=[wasiverse.Grant("./data", "/data")], cwd="/data")
+```
+
+A relative path, a `..` part, a trailing `/`, a folder nothing serves, or `PWD` in `env=` raises `ValueError` before anything runs. A folder that is missing, or a file, ends the run with exit status 125 and one line on standard error: `wasiverse: cannot enter working directory <path>: <reason>`. A session raises `SessionEnded` with that line at its first `run`. With no `cwd`, a program starts at `/` and has no `PWD`.
+
 Resource limits are set per call or globally via `set_defaults(Defaults(...))`: `fuel`, `deadline_s`, `memory_bytes`, `output_bytes`, `output_keep`, `max_file_calls`, `max_open_files`, `max_tool_calls`, `max_host_request_bytes`, and `max_tool_request_bytes`.
 
 ## Sessions, snapshots, and tools

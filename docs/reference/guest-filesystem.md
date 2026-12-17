@@ -72,6 +72,8 @@ The guest's environment starts from three variables. Anything you pass in `env=`
 
 There is no `PATH` variable.
 
+A `PWD` in `env=` names the working directory. The program starts in that folder, so a relative name such as `data.csv` is read there. With no `PWD` it starts at `/`. A `PWD` that names a missing folder, or a file, ends the call with exit status 125 and one line on standard error.
+
 `/tmp` is writable only when something writable serves it: a writable root (its own `tmp`) or a writable grant at `/tmp`. Where `/tmp` is writable, the runner makes `HOME` fresh inside it for each call. Where it is not, `HOME` is an empty, read-only folder of the call's own, so `~` never falls back to the working folder. A mount at `/tmp`, writable or not, gets the read-only `HOME` too. Pass `HOME` in `env=` if you need a writable one, at a folder no untrusted call writes.
 
 A `Session` makes its `HOME` once, for the whole session.

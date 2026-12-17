@@ -48,6 +48,7 @@ Key flags:
 
 - `--program <name>` or `--wasm <path>` — selects a catalog program (or alias) from the local store, or an arbitrary `.wasm` module executed in memory.
 - `--grant <host>:<guest>` and `--grant-rw <host>:<guest>` — grants a host directory read-only or read-write at `<guest>`.
+- `--cwd <guest_path>` — names the working directory, an absolute guest path a grant serves. The guest gets `PWD` set to it, and a catalogue program reads relative names there.
 - `--dir <path>`, `--cache-dir <path>`, `--system-cache`, `--cpu-profile portable|native` — selects the artifact store, private `.cwasm` cache, and CPU profile.
 - `--fuel <n>` — caps WebAssembly instruction fuel.
 - `--deadline-s <seconds>` — caps wall-clock execution time.
