@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import enum
+import importlib.metadata
 import inspect
 import json
 import re
@@ -230,13 +231,20 @@ def render_public_api_snapshot() -> str:
     for name in sorted(wv_tools.__all__):
         lines.extend(_render_symbol_lines(name, getattr(wv_tools, name)))
 
-    lines.extend(
-        [
-            "command wasiverse-py = wasiverse.cli:main",
-            "  subcommands: run packages download",
-            "  exit_codes: 0 1 2 130",
-        ]
+    # The distribution installs one command, the native `wasiverse` binary in its scripts folder,
+    # and no Python entry point; `python -m wasiverse` runs that same binary.
+    dist = importlib.metadata.distribution("wasiverse")
+    lines.append("distribution wasiverse")
+    entry_points = sorted(f"{ep.group}:{ep.name}" for ep in dist.entry_points)
+    lines.append(f"  entry_points: {' '.join(entry_points) or '(none)'}")
+    # The installer records the scripts folder relative to site-packages; the package's own files
+    # and the metadata folder are the only other rows.
+    commands = sorted(
+        f.stem
+        for f in dist.files or []
+        if f.parts[0] != "wasiverse" and not f.parts[0].endswith(".dist-info")
     )
+    lines.append(f"  commands: {' '.join(commands) or '(none)'}")
     return "\n".join(lines) + "\n"
 
 

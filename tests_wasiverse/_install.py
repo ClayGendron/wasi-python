@@ -142,3 +142,143 @@ def tool(name: str) -> str | None:
 def serving(folder: Path = GUESTS_DIR) -> Iterator[GuestServer]:
     with GuestServer(folder) as server:
         yield server
+
+
+def stocked_store(cmd: Path, store: Path) -> Path:
+    """A store holding jq, installed from this tree's built guests without a request."""
+    done = subprocess.run(
+        [str(cmd), "download", "--dir", str(store), "--from", str(GUESTS_DIR), "jq"],
+        env=clean_env(WASIVERSE_BASE_URL=dead_url()),
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    assert done.returncode == 0, done.stderr
+    return store
+
+
+def version_line(cmd: Path) -> bytes:
+    """What the built binary itself prints for `--version`."""
+    return subprocess.run(
+        [str(cmd), "--version"], capture_output=True, check=True, stdin=subprocess.DEVNULL
+    ).stdout
+
+
+def _descendants(pid: int) -> list[int]:
+    """Every process below `pid`, read from /proc's children lists."""
+    found: list[int] = []
+    queue = [pid]
+    while queue:
+        parent = queue.pop()
+        for task in Path(f"/proc/{parent}/task").glob("*"):
+            try:
+                text = (task / "children").read_text()
+            except OSError:
+                continue
+            for child in text.split():
+                found.append(int(child))
+                queue.append(int(child))
+    return found
+
+
+def _command_process(pid: int) -> int | None:
+    """The process running the native command: `pid` itself, or one below it."""
+    for candidate in [pid, *_descendants(pid)]:
+        try:
+            exe = os.readlink(f"/proc/{candidate}/exe")
+        except OSError:
+            continue
+        if Path(exe).name in ("wasiverse", "wasiverse.exe"):
+            return candidate
+    return None
+
+
+def check_the_commands(prefix: list[str], env: dict[str, str], expected_version: bytes) -> None:
+    """The commands every install route must pass, run through `prefix` (the binary, a shim, or
+    `python -m wasiverse`) against a store that already holds jq."""
+
+    def run(*args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [*prefix, *args],
+            env=env,
+            input=stdin,
+            stdin=subprocess.DEVNULL if stdin is None else None,
+            capture_output=True,
+        )
+
+    done = run("--version")
+    assert (done.returncode, done.stdout, done.stderr) == (0, expected_version, b"")
+    done = run("run", "jq", "-n", "[1,2]|add")
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"3\n", b"")
+    done = run("run", "jq", ".a", stdin=b'{"a":1}')
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"1\n", b"")
+    done = run("run", "jq", "-j", "-n", '"x"')
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"x", b"")
+
+    # Input is closed unless piped: with nothing on standard input, or with it closed, the guest
+    # sees an empty input and ends.
+    done = run("run", "jq", ".")
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"", b"")
+    closed = subprocess.run(
+        ["sh", "-c", 'exec "$@" <&-', "sh", *prefix, "run", "jq", "."],
+        env=env,
+        capture_output=True,
+    )
+    assert (closed.returncode, closed.stdout, closed.stderr) == (0, b"", b"")
+
+    _check_a_slow_pipe(prefix, env)
+    _check_sigterm(prefix, env)
+
+
+def _check_a_slow_pipe(prefix: list[str], env: dict[str, str]) -> None:
+    """1 MiB written in small pieces and read back in small pieces arrives whole."""
+    payload = bytes((i * 7 + 3) % 26 + ord("a") for i in range(1 << 20))
+    proc = subprocess.Popen(
+        [*prefix, "run", "jq", "-j", "-R", "-s", "."],
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdin and proc.stdout and proc.stderr
+
+    def feed() -> None:
+        assert proc.stdin
+        for start in range(0, len(payload), 1 << 14):
+            proc.stdin.write(payload[start : start + (1 << 14)])
+            proc.stdin.flush()
+            threading.Event().wait(0.001)
+        proc.stdin.close()
+
+    writer = threading.Thread(target=feed)
+    writer.start()
+    got = bytearray()
+    while chunk := proc.stdout.read(4096):
+        got += chunk
+    writer.join()
+    err = proc.stderr.read()
+    assert (proc.wait(), err) == (0, b"")
+    assert bytes(got) == payload
+
+
+def _check_sigterm(prefix: list[str], env: dict[str, str]) -> None:
+    """The command killed by SIGTERM ends whatever started it by SIGTERM."""
+    import signal
+
+    proc = subprocess.Popen(
+        [*prefix, "run", "jq", "."],
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    target = None
+    for _ in range(2000):
+        target = _command_process(proc.pid)
+        if target is not None:
+            break
+        threading.Event().wait(0.005)
+    assert target is not None, "the native command never started"
+    os.kill(target, signal.SIGTERM)
+    assert proc.wait() == -signal.SIGTERM
+    assert proc.stdin
+    proc.stdin.close()
