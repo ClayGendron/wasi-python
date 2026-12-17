@@ -2,7 +2,7 @@
 name = "wasi-python"
 dynamic = ["version"]
 description = "A statically linked CPython for WebAssembly hosts (wasm32-wasip1) with numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib and lxml compiled in."
-readme = "README.md"
+readme = "wasi-python/README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [{ name = "Clay Gendron" }]

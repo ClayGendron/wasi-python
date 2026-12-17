@@ -89,7 +89,7 @@ def guest_tmp() -> Path:
 REFERENCE_BUILD = BUILD / "brett-3.14.7"
 EMBEDDERS = CONTEXT / "embedders.txt"
 KNOWN_GAPS = REPO / "tests" / "known_gaps.toml"
-README = REPO / "README.md"
+README = REPO / "wasi-python" / "README.md"
 
 ARTIFACTS_ENV = "WASI_PYTHON_ARTIFACTS"
 ARTIFACT_FILES = (

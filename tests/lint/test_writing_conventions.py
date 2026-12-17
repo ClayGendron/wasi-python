@@ -229,13 +229,15 @@ def test_release_notes_name_no_context_document() -> None:
 def test_markdown_paragraphs_are_one_line_each() -> None:
     """A Markdown paragraph is written on one line: a renderer joins a paragraph's lines with
     spaces anyway, so a hard wrap at a column changes nothing a reader sees while every edit
-    re-flows its neighbours and every diff is noisier. The root's Markdown files, the public
-    pages and every document under the knowledge tree are held, the prior-art clones excepted
-    (they are not ours); code, tables, headings and HTML are never joined, and a CRLF file is
-    reported. `uv run python tests/harness/wrap.py --fix PATH` joins what this finds."""
+    re-flows its neighbours and every diff is noisier. The root's Markdown files and those of
+    wasi-python's folder, the public pages and every document under the knowledge tree are
+    held, the prior-art clones excepted (they are not ours); code, tables, headings and HTML are
+    never joined, and a CRLF file is reported. `uv run python tests/harness/wrap.py --fix PATH`
+    joins what this finds."""
     from harness import wrap
 
-    roots = [*sorted(paths.REPO.glob("*.md")), paths.REPO / "docs", paths.CONTEXT]
+    roots = [*sorted(paths.REPO.glob("*.md")), *sorted(paths.README.parent.glob("*.md"))]
+    roots += [paths.REPO / "docs", paths.CONTEXT]
     hits = wrap.findings(roots, lambda p: scan.rel(p, paths.REPO))
     assert not hits, scan.report(hits)
 
@@ -318,8 +320,9 @@ def test_src_names_no_context_document() -> None:
     assert not hits, scan.report(hits)
 
 
-# The documentation site's address, as `mkdocs.yml` names it. A pointer from the code or from a
-# page read outside the site is a full URL, since the wheel carries no `docs/` folder.
+# The documentation site's address, as wasi-python's `mkdocs.yml` names it. A pointer from the
+# code or from a page read outside the site is a full URL, since the wheel carries no `docs/`
+# folder.
 SITE = "https://claygendron.github.io/wasi-python/"
 SITE_LINK = re.compile(re.escape(SITE) + r"([A-Za-z0-9_./-]*)")
 
@@ -351,11 +354,13 @@ def test_src_points_at_the_site_not_the_readme() -> None:
     not at a section of the README, which is short and keeps no reference sections; and every
     link to the site from `src/`, the README or the security policy names a page the site has, so
     a page that moves or goes turns this red before a reader meets the dead link."""
-    site_url = re.search(r"^site_url:\s*(\S+)", (paths.REPO / "mkdocs.yml").read_text(), re.M)
-    hits = [] if site_url and site_url[1] == SITE else [f"mkdocs.yml: site_url is not {SITE}"]
+    mkdocs = paths.README.parent / "mkdocs.yml"
+    site_url = re.search(r"^site_url:\s*(\S+)", mkdocs.read_text(), re.M)
+    where = scan.rel(mkdocs, paths.REPO)
+    hits = [] if site_url and site_url[1] == SITE else [f"{where}: site_url is not {SITE}"]
     sources = sorted(p for p in scan.files_under(paths.REPO / "src", ".") if p.suffix == ".py")
     texts = [(p, line, text) for p in sources for line, text in _src_text(p)]
-    for page in (paths.README, paths.REPO / "SECURITY.md"):
+    for page in (paths.README, paths.README.parent / "SECURITY.md"):
         texts += [(page, n, text) for n, text in enumerate(page.read_text().splitlines(), 1)]
     for path, line, text in texts:
         name = scan.rel(path, paths.REPO)

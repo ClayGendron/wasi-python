@@ -298,7 +298,8 @@ def _repo(tmp_path: Path, patch: str, draft: str = GOOD_DRAFT, name: str = "0001
     (root / "recipes" / "patches" / TOP / f"{name}.patch").write_text(patch)
     (root / "context" / "upstream" / "patches" / TOP / f"{name}.md").write_text(draft)
     (root / "CHANGELOG.md").write_text(f"- carries `recipes/patches/{TOP}/{name}.patch`\n")
-    (root / "README.md").write_text("| x | upstream patches carried: 1, each … |\n")
+    (root / "wasi-python").mkdir()
+    (root / scan.CARRIED_README).write_text("| x | upstream patches carried: 1, each … |\n")
     return root
 
 
@@ -315,7 +316,7 @@ def test_a_correct_patch_folder_breaks_no_rule(tmp_path) -> None:
         (lambda r: _rm(r, f"context/upstream/patches/{TOP}/0001-two.md"), "no pull request draft"),
         (lambda r: _write(r, f"context/upstream/patches/{TOP}/0002-x.md", GOOD_DRAFT), "no patch"),
         (lambda r: _write(r, "CHANGELOG.md", "nothing\n"), "not named in CHANGELOG"),
-        (lambda r: _write(r, "README.md", "upstream patches carried: 0\n"), "carried: 1"),
+        (lambda r: _write(r, scan.CARRIED_README, "upstream patches carried: 0\n"), "carried: 1"),
         (lambda r: _sub(r, "- **Title:**", "- Title:"), "line 4 must be"),
         (lambda r: _sub(r, "drafted", "thinking about it"), "is not drafted"),
         (lambda r: _sub(r, "drafted", "released 1.2.3"), "delete the patch"),

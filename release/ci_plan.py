@@ -113,7 +113,9 @@ SUB_AGENT = "sub-agent of"
 SKIP_WORDS = ("[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]")
 # GitHub's other form: a message that ends with this trailer line, with or without the space.
 SKIP_TRAILER = re.compile(r"^[ \t]*skip-checks[ \t]*:[ \t]*true[ \t]*$", re.I | re.M)
+# The front pages: the root's, and wasi-python's own three in its folder.
 DOCS_FILES = ("README.md", "CHANGELOG.md", "SECURITY.md", "mkdocs.yml", ".gitignore")
+DOCS_FILES += ("wasi-python/README.md", "wasi-python/SECURITY.md", "wasi-python/mkdocs.yml")
 # What an agent's tool loads by itself, at the root or in the folder it works in: its settings,
 # hooks and permissions, its skills, and its instructions. A hook runs on the machine of every
 # agent that opens the repository, so a change to any of these is reviewed as code is; no shard

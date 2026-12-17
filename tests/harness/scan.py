@@ -3941,6 +3941,9 @@ PATCH_SHAPES = {  # the line's start -> why it is refused
     "copy from": "copies a file",
 }
 CARRIED_ROW = re.compile(r"upstream patches carried: (\d+)")
+# The README that says how many patches are carried: wasi-python's own, in its folder, since the
+# root's README is wasiverse's.
+CARRIED_README = "wasi-python/README.md"
 
 
 def _version(text: str) -> tuple[int, ...] | None:
@@ -4099,10 +4102,11 @@ def patch_errors(root: Path, tops: Iterable[str]) -> list[str]:
         ):
             if (draft.parent.name, draft.stem) not in made:
                 errors.append(f"{rel(draft, root)}: a draft with no patch")
-    readme = (root / "README.md").read_text() if (root / "README.md").is_file() else ""
+    page = root / CARRIED_README
+    readme = page.read_text() if page.is_file() else ""
     m = CARRIED_ROW.search(readme)
     if m is None or int(m[1]) != count:
-        errors.append(f"README.md: must say 'upstream patches carried: {count}'")
+        errors.append(f"{CARRIED_README}: must say 'upstream patches carried: {count}'")
     return errors
 
 
@@ -4961,9 +4965,10 @@ def release_note_hits(root: Path) -> list[str]:
     return [f"{w}:{n}: {rule}: {phrase}" for w, n, rule, phrase in sorted(hits)]
 
 
-# The root's pages a user reads: the README, which is also the wheel's description, and the
-# security policy, which GitHub shows to everyone who reports a problem.
-PUBLIC_FILES = ("README.md", "SECURITY.md")
+# The pages a user reads outside the site: the root's README and security policy, which GitHub
+# shows to every visitor and every reporter, and wasi-python's own two in its folder, its README
+# being its wheel's description.
+PUBLIC_FILES = ("README.md", "SECURITY.md", "wasi-python/README.md", "wasi-python/SECURITY.md")
 
 
 def public_pages(root: Path) -> list[Path]:
