@@ -70,8 +70,8 @@ jobs:
       - name: Python lint and format checks
         run: |
           set -euo pipefail
-          uv run ruff check release/ci_classifier.py release/generate_wasiverse_manifest.py python/ tests_wasiverse/ guests/ conformance/
-          uv run ruff format --check release/ci_classifier.py release/generate_wasiverse_manifest.py python/ tests_wasiverse/ guests/ conformance/
+          uv run ruff check release/ci_classifier.py release/generate_wasiverse_manifest.py release/check_glibc_floor.py python/ tests_wasiverse/ guests/ conformance/
+          uv run ruff format --check release/ci_classifier.py release/generate_wasiverse_manifest.py release/check_glibc_floor.py python/ tests_wasiverse/ guests/ conformance/
           uv run pytest tests/lint -q
           uv run pytest tests_wasiverse/test_ci_classifier.py -q
       - name: Rust formatting and repository hygiene
@@ -255,16 +255,20 @@ jobs:
           assert (out_dir / "python-snapshot.wasm").is_file()
           assert (out_dir / "python-stdlib.zip").is_file()
           PY
-      - name: Build cp311-abi3 wheel and verify Python package
+      - name: Build cp311-abi3 wheel for glibc 2.28, check its floor, and verify Python package
         shell: bash
         run: |
           set -euo pipefail
           uv sync --group dev
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
+          uv venv build/linker-venv
+          uv pip install --python build/linker-venv --require-hashes -r release/linker.txt
           cargo clippy -p wasiverse-py --all-targets -- -D warnings
           mkdir -p build/wheels
-          (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
+          (cd python && PATH="$PWD/../build/linker-venv/bin:$PATH" ../build/maturin-venv/bin/maturin build --release \
+            --target x86_64-unknown-linux-gnu --compatibility manylinux_2_28 --zig -o ../build/wheels)
+          python3 -I release/check_glibc_floor.py --floor 2.28 build/wheels/wasiverse-*.whl
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
           uv run --no-sync ruff check python/ tests_wasiverse/
           uv run --no-sync ruff format --check python/ tests_wasiverse/

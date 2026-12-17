@@ -631,6 +631,7 @@ jobs:
           - platform: linux-x86_64
             runner: ubuntu-24.04
             rust_target: x86_64-unknown-linux-gnu
+            glibc_floor: "2.28"
             build_node: "true"
             pack_crates: "true"
             is_musl: "false"
@@ -639,6 +640,7 @@ jobs:
           - platform: linux-aarch64
             runner: ubuntu-24.04-arm
             rust_target: aarch64-unknown-linux-gnu
+            glibc_floor: "2.28"
             build_node: "true"
             pack_crates: "false"
             is_musl: "false"
@@ -768,10 +770,20 @@ jobs:
           BUILD_NODE: ${{ matrix.build_node }}
           PACK_CRATES: ${{ matrix.pack_crates }}
           IS_MUSL: ${{ matrix.is_musl }}
+          GLIBC_FLOOR: ${{ matrix.glibc_floor }}
         run: |
           set -euo pipefail
           mkdir -p "dist/runners/${TARGET_PLATFORM}"
-          cargo build --release --locked --target "$RUST_TARGET" -p wasiverse-cli
+          # A glibc row links against an old glibc through zig, so its files run on that glibc
+          # and later, not only on the runner's own.
+          if [ -n "$GLIBC_FLOOR" ]; then
+            uv venv build/linker-venv
+            uv pip install --python build/linker-venv --require-hashes -r release/linker.txt
+            export PATH="$PWD/build/linker-venv/bin:$PATH"
+            cargo zigbuild --release --locked --target "${RUST_TARGET}.${GLIBC_FLOOR}" -p wasiverse-cli
+          else
+            cargo build --release --locked --target "$RUST_TARGET" -p wasiverse-cli
+          fi
           if [ -f "target/${RUST_TARGET}/release/wasiverse.exe" ]; then
             cp "target/${RUST_TARGET}/release/wasiverse.exe" "dist/runners/${TARGET_PLATFORM}/wasiverse-${TARGET_PLATFORM}.exe"
           else
@@ -788,10 +800,17 @@ jobs:
           if [ "$IS_MUSL" = "true" ]; then
             MATURIN_EXTRA+=(--compatibility musllinux_1_2)
           fi
+          if [ -n "$GLIBC_FLOOR" ]; then
+            MATURIN_EXTRA+=(--compatibility "manylinux_${GLIBC_FLOOR//./_}" --zig)
+          fi
           (cd python && "$MATURIN_BIN" build --release --locked "${MATURIN_EXTRA[@]}" -o "../dist/runners/${TARGET_PLATFORM}")
 
-          if [ "$BUILD_NODE" = "true" ]; then
+          if [ "$BUILD_NODE" = "true" ] && [ -n "$GLIBC_FLOOR" ]; then
+            cargo zigbuild -p wasiverse-node --release --locked --target "${RUST_TARGET}.${GLIBC_FLOOR}"
+          elif [ "$BUILD_NODE" = "true" ]; then
             cargo build -p wasiverse-node --release --locked --target "$RUST_TARGET"
+          fi
+          if [ "$BUILD_NODE" = "true" ]; then
             for cand in \
               "target/${RUST_TARGET}/release/libwasiverse_node.so" \
               "target/${RUST_TARGET}/release/libwasiverse_node.dylib" \
@@ -815,6 +834,19 @@ jobs:
               cp "$pkg_file" "dist/runners/${TARGET_PLATFORM}/$(basename "$pkg_file")"
             done
           fi
+      - name: Check that the Linux glibc files run on the glibc floor
+        if: matrix.glibc_floor != ''
+        shell: bash
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
+          GLIBC_FLOOR: ${{ matrix.glibc_floor }}
+        run: |
+          set -euo pipefail
+          out="dist/runners/${TARGET_PLATFORM}"
+          python3 -I release/check_glibc_floor.py --floor "$GLIBC_FLOOR" \
+            "${out}/wasiverse-${TARGET_PLATFORM}" \
+            "${out}/wasiverse-${TARGET_PLATFORM}.node" \
+            "${out}"/wasiverse-*.whl
       - name: Mandatory pre-publish test gates (workspace, CLI, wheel smoke, Node)
         if: matrix.is_cross != 'true' && matrix.is_musl != 'true'
         shell: bash

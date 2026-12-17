@@ -1,6 +1,6 @@
 # Python API
 
-The `wasiverse` Python package wraps `wasiverse-core` as a `cp311-abi3` native extension. Importing `wasiverse` loads no WebAssembly engine until you execute code, load a snapshot, or read engine statistics.
+The `wasiverse` Python package wraps `wasiverse-core` as a `cp311-abi3` native extension. Its Linux wheels need glibc 2.28 or later (`manylinux_2_28`), or musl 1.2 or later. Importing `wasiverse` loads no WebAssembly engine until you execute code, load a snapshot, or read engine statistics.
 
 ## Downloading verified artifacts
 

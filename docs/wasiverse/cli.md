@@ -1,6 +1,6 @@
 # Wasiverse CLI
 
-The `wasiverse` executable is a standalone native binary that inspects the guest catalog, downloads SHA-256-verified guest programs, precompiles native modules, verifies local stores, and executes guests inside the sandbox.
+The `wasiverse` executable is a standalone native binary that inspects the guest catalog, downloads SHA-256-verified guest programs, precompiles native modules, verifies local stores, and executes guests inside the sandbox. The Linux binaries need glibc 2.28 or later; the `-musl` binaries need no glibc.
 
 ## Subcommands
 
