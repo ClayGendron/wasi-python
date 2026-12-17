@@ -676,3 +676,20 @@ def test_a_reader_s_checks_judge_codesign_and_the_log_and_print_spctl(tmp_path: 
         ["sh", script, str(target), str(good)], capture_output=True, text=True, env=env
     )
     assert done.returncode != 0
+
+
+def test_the_install_page_gives_a_reader_the_same_checks() -> None:
+    page = (REPO_ROOT / "docs" / "wasiverse" / "install.md").read_text(encoding="utf-8")
+    lines = page.splitlines()
+    for line in (
+        "codesign --verify --strict wasiverse",
+        "codesign -dvvv wasiverse",
+        "spctl --assess --type execute -vv wasiverse",
+        "Get-AuthenticodeSignature .\\wasiverse.exe",
+    ):
+        assert line in lines, line
+    for words in ("Developer ID Application", "flags=0x10000(runtime)", "Status", "Valid"):
+        assert words in page, words
+    # No ticket is stapled to a bare command, so a downloaded copy's first launch checks online.
+    assert "offline" in page.lower() or "without a network" in page.lower()
+    assert "quarantine" not in page.lower()

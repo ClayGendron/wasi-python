@@ -122,6 +122,30 @@ tar -xzf "$archive"
 
 Windows archives end in `.zip`. The command, `wasiverse`, sits at the archive's top level; put it anywhere on your path.
 
+## Signatures
+
+The macOS and Windows commands are signed. Every route installs the same signed bytes.
+
+On macOS, `wasiverse` is signed with a Developer ID certificate, for the hardened runtime, and notarized by Apple. A bare command cannot carry Apple's ticket. So when a browser has downloaded it, macOS checks the notarization online the first time it opens. Offline, that first launch is refused.
+
+```sh
+codesign --verify --strict wasiverse
+codesign -dvvv wasiverse
+spctl --assess --type execute -vv wasiverse
+```
+
+`codesign -dvvv` shows `Authority=Developer ID Application: …`, a `TeamIdentifier` and `flags=0x10000(runtime)`. `spctl` may answer that the code does not seem to be an app, since the command is not inside one.
+
+On Windows, `wasiverse.exe` carries an Authenticode signature with a timestamp.
+
+```powershell
+Get-AuthenticodeSignature .\wasiverse.exe
+```
+
+It shows `Status` `Valid` and the signer. SmartScreen may still warn about a new release until the release has a reputation.
+
+The Linux and Android commands are not signed. `SHA256SUMS` and the attestation check them, as they check every file.
+
 ## Android
 
 In Termux, the release archive for `aarch64-linux-android` or `x86_64-linux-android` runs as it is. To build from source instead, run `pkg install rust` and then `cargo install wasiverse`. Termux's Node installs the Android npm package with `npm install wasiverse`.
