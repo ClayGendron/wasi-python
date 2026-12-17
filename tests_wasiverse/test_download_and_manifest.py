@@ -142,8 +142,10 @@ def test_generate_wasiverse_manifest_pins_all_guests_and_six_cwasm_platforms(
     assert "manifest" in py_roles and "checksums" in py_roles and "notices" in py_roles
     snap_cwasm = [f for f in py_files if f["role"] == "cwasm" and f.get("guest_role") == "snapshot"]
     plain_cwasm = [f for f in py_files if f["role"] == "cwasm" and f.get("guest_role") == "plain"]
-    assert len(snap_cwasm) == 6
-    assert len(plain_cwasm) == 6
+    # Six desktop platforms and the two Android ones.
+    assert len(snap_cwasm) == 8
+    assert len(plain_cwasm) == 8
+    assert {"android-x86_64", "android-aarch64"} <= {f["platform"] for f in snap_cwasm}
     assert {f["platform"] for f in snap_cwasm} == set(gen.REQUIRED_CWASM_PLATFORMS)
     assert {f["platform"] for f in plain_cwasm} == set(gen.REQUIRED_CWASM_PLATFORMS)
     for prog in parsed["programs"]:

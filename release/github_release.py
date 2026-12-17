@@ -1,0 +1,255 @@
+"""Make a tag's GitHub release as a draft, fill it, check it, then publish it.
+
+    python3 -I release/github_release.py upload --repo <owner>/<repo> --tag <tag>
+        --dir <assets> --sums <SHA256SUMS> --notes <file>
+    python3 -I release/github_release.py check --repo <owner>/<repo> --tag <tag>
+        --dir <assets> --sums <SHA256SUMS>
+    python3 -I release/github_release.py publish --repo <owner>/<repo> --tag <tag>
+
+The repository keeps its releases immutable once published, so a release is made whole while it
+is a draft and published once. `upload` creates the tag's release the first time, as a draft
+with "latest" off and its notes read from a file (`gh release create --draft --latest=false
+--notes-file`); a later run of the same tag reuses that draft. It then uploads every file
+SHA256SUMS lists, and SHA256SUMS itself, from the release's folder: a file the draft already
+holds with the same SHA-256 is skipped, one it holds with another is deleted and uploaded again,
+and an asset the release did not make is deleted. Nothing is ever uploaded over a file in place
+(no `--clobber`). A release that is already published is never changed: `upload` passes only
+when it already holds every file with its SHA-256, which is what a re-run after publishing
+finds.
+
+`check` reads the release's assets back and requires exactly those files, each with the SHA-256
+SHA256SUMS gives (GitHub's own digest of each asset; an asset without one is downloaded and
+hashed). `publish` turns the draft into the release with "latest" still off: the repository's
+other product holds GitHub's "latest". Every call goes through `gh`. Standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+Run = Callable[[list[str]], tuple[int, str]]
+SUMS = "SHA256SUMS"
+
+
+class ReleaseError(Exception):
+    """The release cannot be made, or is not what the run made."""
+
+
+def run_gh(args: list[str]) -> tuple[int, str]:
+    done = subprocess.run(["gh", *args], capture_output=True, text=True)
+    if done.returncode != 0:
+        sys.stderr.write(done.stderr)
+    return done.returncode, done.stdout
+
+
+@dataclass
+class Asset:
+    id: int
+    name: str
+    digest: str  # hex SHA-256, or "" where GitHub gives none
+
+
+@dataclass
+class Found:
+    id: int
+    draft: bool
+    assets: dict[str, Asset]
+
+
+def wanted(folder: Path, sums: str) -> dict[str, str]:
+    """Every file the release uploads, with its SHA-256: each SHA256SUMS lists, checked against
+    the folder, and SHA256SUMS itself."""
+    want: dict[str, str] = {}
+    for n, line in enumerate(sums.splitlines(), 1):
+        parts = line.split()
+        if not parts:
+            continue
+        if len(parts) != 2:
+            raise ReleaseError(f"SHA256SUMS line {n} is not '<sha256>  <name>'")
+        digest, name = parts[0].lower(), parts[1].lstrip("*")
+        if "/" in name or name in want or name == SUMS:
+            raise ReleaseError(f"SHA256SUMS line {n} names {name!r}, which cannot be an asset")
+        path = folder / name
+        if not path.is_file():
+            raise ReleaseError(f"{name} is in SHA256SUMS and not in {folder}")
+        got = hashlib.sha256(path.read_bytes()).hexdigest()
+        if got != digest:
+            raise ReleaseError(f"{name} has SHA-256 {got}; SHA256SUMS gives {digest}")
+        want[name] = digest
+    if not want:
+        raise ReleaseError("SHA256SUMS lists no file")
+    own = folder / SUMS
+    if not own.is_file() or own.read_text(encoding="utf-8") != sums:
+        raise ReleaseError(f"{own} is not the SHA256SUMS given")
+    want[SUMS] = hashlib.sha256(own.read_bytes()).hexdigest()
+    return want
+
+
+def find(run: Run, repo: str, tag: str) -> Found | None:
+    """The tag's release, draft or published, as GitHub's API lists it."""
+    query = (
+        f'.[] | select(.tag_name == "{tag}") | '
+        "{id, draft, assets: [.assets[] | {id, name, digest}]}"
+    )
+    code, out = run(["api", "--paginate", f"repos/{repo}/releases", "--jq", query])
+    if code != 0:
+        raise ReleaseError(f"GitHub's API would not list the releases of {repo}")
+    found = [json.loads(line) for line in out.splitlines() if line.strip()]
+    if len(found) > 1:
+        raise ReleaseError(f"{len(found)} releases carry the tag {tag}")
+    if not found:
+        return None
+    doc = found[0]
+    assets = {}
+    for a in doc["assets"]:
+        digest = str(a.get("digest") or "")
+        assets[a["name"]] = Asset(int(a["id"]), a["name"], digest.removeprefix("sha256:"))
+    return Found(int(doc["id"]), bool(doc["draft"]), assets)
+
+
+def _digest_of(run: Run, repo: str, tag: str, asset: Asset) -> str:
+    """GitHub's digest of an asset, or the SHA-256 of its bytes where GitHub gives none."""
+    if asset.digest:
+        return asset.digest
+    with tempfile.TemporaryDirectory() as tmp:
+        code, _ = run(["release", "download", tag, "--repo", repo, "-p", asset.name, "-D", tmp])
+        path = Path(tmp) / asset.name
+        if code != 0 or not path.is_file():
+            raise ReleaseError(f"{asset.name} could not be downloaded from the release")
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def upload(
+    run: Run,
+    repo: str,
+    tag: str,
+    folder: Path,
+    sums: str,
+    notes: Path,
+    out: Callable[[str], object],
+) -> None:
+    want = wanted(folder, sums)
+    release = find(run, repo, tag)
+    if release is None:
+        code, _ = run(
+            ["release", "create", tag, "--repo", repo, "--draft", "--latest=false"]
+            + ["--verify-tag", "--title", tag, "--notes-file", str(notes)]
+        )
+        if code != 0:
+            raise ReleaseError(f"the draft release of {tag} could not be created")
+        out(f"created the draft release of {tag}")
+        release = find(run, repo, tag)
+        if release is None:
+            raise ReleaseError(f"the draft release of {tag} was created and cannot be found")
+    elif not release.draft:
+        problems = check_assets(run, repo, tag, release, want)
+        if problems:
+            raise ReleaseError(
+                f"the release of {tag} is published and cannot change: " + "; ".join(problems)
+            )
+        out(f"the release of {tag} is published and already holds every file")
+        return
+    else:
+        out(f"reusing the draft release of {tag}")
+    for name, extra in sorted(release.assets.items()):
+        if name not in want:
+            _delete(run, repo, extra)
+            out(f"deleted {name} from the draft: the release did not make it")
+    for name, digest in want.items():
+        asset = release.assets.get(name)
+        if asset is not None:
+            if _digest_of(run, repo, tag, asset) == digest:
+                out(f"skip: {name} is on the draft with its SHA-256")
+                continue
+            _delete(run, repo, asset)
+            out(f"deleted {name} from the draft: its SHA-256 was not {digest}")
+        code, _ = run(["release", "upload", tag, str(folder / name), "--repo", repo])
+        if code != 0:
+            raise ReleaseError(f"{name} could not be uploaded to the draft of {tag}")
+        out(f"uploaded {name}")
+
+
+def _delete(run: Run, repo: str, asset: Asset) -> None:
+    code, _ = run(["api", "-X", "DELETE", f"repos/{repo}/releases/assets/{asset.id}"])
+    if code != 0:
+        raise ReleaseError(f"{asset.name} could not be deleted from the draft")
+
+
+def check_assets(run: Run, repo: str, tag: str, release: Found, want: dict[str, str]) -> list[str]:
+    problems = []
+    for name, digest in want.items():
+        asset = release.assets.get(name)
+        if asset is None:
+            problems.append(f"{name} is not on the release")
+            continue
+        got = _digest_of(run, repo, tag, asset)
+        if got != digest:
+            problems.append(f"{name} is on the release with SHA-256 {got}, not {digest}")
+    for name in sorted(set(release.assets) - set(want)):
+        problems.append(f"{name} is on the release and the release did not make it")
+    return problems
+
+
+def check(run: Run, repo: str, tag: str, folder: Path, sums: str) -> list[str]:
+    release = find(run, repo, tag)
+    if release is None:
+        return [f"there is no release of {tag}"]
+    return check_assets(run, repo, tag, release, wanted(folder, sums))
+
+
+def publish(run: Run, repo: str, tag: str, out: Callable[[str], object]) -> None:
+    release = find(run, repo, tag)
+    if release is None:
+        raise ReleaseError(f"there is no release of {tag} to publish")
+    if not release.draft:
+        out(f"the release of {tag} is already published")
+        return
+    code, _ = run(["release", "edit", tag, "--repo", repo, "--draft=false", "--latest=false"])
+    if code != 0:
+        raise ReleaseError(f"the draft of {tag} could not be published")
+    out(f"published the release of {tag}, not marked latest")
+
+
+def main(argv: list[str] | None = None, run: Run = run_gh) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    for verb in ("upload", "check", "publish"):
+        p = sub.add_parser(verb)
+        p.add_argument("--repo", required=True)
+        p.add_argument("--tag", required=True)
+        if verb != "publish":
+            p.add_argument("--dir", type=Path, required=True)
+            p.add_argument("--sums", type=Path, required=True)
+        if verb == "upload":
+            p.add_argument("--notes", type=Path, required=True)
+    ns = parser.parse_args(argv)
+    try:
+        if ns.command == "publish":
+            publish(run, ns.repo, ns.tag, print)
+            return 0
+        sums = ns.sums.read_text(encoding="utf-8")
+        if ns.command == "upload":
+            upload(run, ns.repo, ns.tag, ns.dir, sums, ns.notes, print)
+            return 0
+        problems = check(run, ns.repo, ns.tag, ns.dir, sums)
+    except ReleaseError as error:
+        print(f"FAIL: {error}")
+        return 1
+    for line in problems:
+        print(f"FAIL: {line}")
+    if problems:
+        return 1
+    print(f"ok: the release of {ns.tag} holds every file SHA256SUMS lists, with its SHA-256")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
