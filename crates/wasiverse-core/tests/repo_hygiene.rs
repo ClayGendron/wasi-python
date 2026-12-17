@@ -159,6 +159,9 @@ fn scan_violations(root: &Path, files: &[PathBuf], forbidden: &[String]) -> Vec<
         };
         let rel = path.strip_prefix(root).unwrap_or(path);
         let is_patch = rel.extension().and_then(|e| e.to_str()) == Some("patch");
+        // A violation names its file with forward slashes on every system, so the report reads
+        // the same wherever the scan runs.
+        let shown = rel.to_string_lossy().replace('\\', "/");
         for (idx, line) in content.lines().enumerate() {
             if is_patch && !(line.starts_with('+') && !line.starts_with("+++")) {
                 continue;
@@ -168,13 +171,12 @@ fn scan_violations(root: &Path, files: &[PathBuf], forbidden: &[String]) -> Vec<
             for name in forbidden {
                 if has_word_part_case_insensitive(&sanitized, name) {
                     violations.push(format!(
-                        "{}:{line_no}: forbidden embedder token '{name}'",
-                        rel.display()
+                        "{shown}:{line_no}: forbidden embedder token '{name}'"
                     ));
                 }
             }
             if let Some(reason) = contains_archive_citation(line) {
-                violations.push(format!("{}:{line_no}: {reason}", rel.display()));
+                violations.push(format!("{shown}:{line_no}: {reason}"));
             }
         }
     }
