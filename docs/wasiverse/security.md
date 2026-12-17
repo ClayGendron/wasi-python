@@ -28,6 +28,10 @@ With `local_imports` on, the files beside the program are code, as the program f
 
 The sandbox, the limits and the grants are the same with the switch on or off. The switch is how an embedder gets the source-only rule for stored code. Turn it on only where whoever names the program may trust the files in its folder.
 
+## A call's environment
+
+A call's environment is part of its program. `PERL5LIB`, `PERLLIB` and `PERL5OPT` load Perl code, and `HOME` names a folder jq searches for modules. An embedder that forwards a caller's variables forwards these with them.
+
 ## Resource limits and deterministic execution
 
 Every call runs under explicit bounds enforced inside Rust:

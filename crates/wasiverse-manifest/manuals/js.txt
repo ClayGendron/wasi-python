@@ -12,8 +12,10 @@ DESCRIPTION
     js runs a script FILE, or the CODE given with -e. With no argument it
     runs the program read from standard input. A file ending in .ts,
     .tsx or .jsx is transpiled first. A script may use ES modules or
-    CommonJS (require). Relative imports resolve against the importing
-    file. qjs is the same program under another name.
+    CommonJS (require). A module name begins with ./, ../ or / and
+    resolves against the importing file; any other name that is not a
+    built-in module is refused. qjs is the same program under another
+    name.
 
 OPTIONS
     -e CODE, --eval CODE
@@ -57,4 +59,10 @@ EXAMPLES
 
         $ js --version
         wasiverse-js 0.1.0 (QuickJS-ng 0.18.0 + OXC; sandboxed js compatibility)
+        [exit 0]
+
+    Run a file that imports the file beside it.
+
+        $ js /examples/uses-helper.mjs
+        hello, js
         [exit 0]

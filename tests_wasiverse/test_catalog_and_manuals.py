@@ -315,7 +315,7 @@ def test_every_manual_has_the_shape_and_its_pinned_digest() -> None:
             assert manual_examples.manual_digests(path)[file] == hashlib.sha256(raw).hexdigest()
         assert wasiverse.manual(sorted(names)[0]) == text
     assert errors == []
-    assert total >= 54
+    assert total >= 57
 
 
 def test_python_manual_examples_run_against_the_built_set(artifacts_ready: Path) -> None:

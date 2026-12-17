@@ -66,16 +66,16 @@ supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "JavaScript and TypeScript runtime built on QuickJS-ng 0.18.0, OXC 0.162 transpiler, SQLite 3.54.1, and curated Web/Node/Bun APIs."
 manuals = { "bun" = "bun.txt", "js" = "js.txt", "node" = "node.txt", "qjs" = "js.txt" }
-manual_sha256 = { "bun.txt" = "d752d8c58b5d8c22b754672563d39c92e863eea8912b9635ee5fdff81e5e7d74", "js.txt" = "588491b75a4a0aa92be54be9fcc19c3151e987bd000e1bf36a9740fa03c22d99", "node.txt" = "db10e533e46c44805e758dd654751ad8fb5106864b94525d05191fab0e4f921b" }
+manual_sha256 = { "bun.txt" = "d752d8c58b5d8c22b754672563d39c92e863eea8912b9635ee5fdff81e5e7d74", "js.txt" = "11b8847705b06b898e8bf779fe5bd08ad0af2972adbdea0d4d068bd61a283df2", "node.txt" = "db10e533e46c44805e758dd654751ad8fb5106864b94525d05191fab0e4f921b" }
 
 [[programs.files]]
 role = "plain"
 local_path = "js/js.wasm"
 asset_name = "js.wasm.zst"
-sha256 = "53de14ba5c69c46c96850a76ed64c043e76777700ebaa791e7b0a129d8a9f6cf"
-size_bytes = 4522030
-compressed_sha256 = "a64063da0336f8336ba45fce0ec8c9e473b95c08c35146ea6b32a668636d9a99"
-compressed_size_bytes = 1271189
+sha256 = "ecf3c29fd1d2b1b30db9f750e4eb8bdff07e3127720da134206a7c4f5e25f8c1"
+size_bytes = 4523054
+compressed_sha256 = "a7160e1614ffcbe05ea12ca6c134bd1d83b0f3d99bc733c19b98ce4f84737b36"
+compressed_size_bytes = 1271530
 
 [[programs.files]]
 role = "notices"
@@ -97,32 +97,32 @@ supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "Perl 5.42.3 with core XS modules, Cpanel::JSON::XS, Text::CSV_XS, MIME::Base64, pure-Perl CPAN, and Host::Door bridge."
 manuals = { "perl" = "perl.txt" }
-manual_sha256 = { "perl.txt" = "abcd7a7f05c1c0deaacd273c7ad47aac1cb0a0569ac6ba694826b04194b51e56" }
+manual_sha256 = { "perl.txt" = "b933e7372bea50508f253523980e68b11f1c923aceccc7d68f505269ce632131" }
 
 [[programs.files]]
 role = "plain"
 local_path = "perl/perl.wasm"
 asset_name = "perl.wasm.zst"
-sha256 = "24a1adb194218b4a40f5ccdfcb54ff78bbe8d5fd7c7b5d191f35f0233a89e0d8"
-size_bytes = 8676048
-compressed_sha256 = "9705066aa67ec3a764915cdefb94e5eca12c8084076c27700927f29a8fa40e9b"
-compressed_size_bytes = 2111025
+sha256 = "0464752306945a450249edc0c54e37e97fd48875c45b38d882ef3550d6ef7e48"
+size_bytes = 8675892
+compressed_sha256 = "19b26418ddfa5e8a5445eb00d0b04ec24fdf4882d1c4d5909089251fa88e012d"
+compressed_size_bytes = 2112849
 
 [[programs.files]]
 role = "reactor"
 local_path = "perl/perl-reactor.wasm"
 asset_name = "perl-reactor.wasm.zst"
-sha256 = "60567031f0eb3f90e1156e1e2ee304ad0847e4edd7703699416438a547bad9fc"
-size_bytes = 8678666
-compressed_sha256 = "deea3d2755481444fe58aab403c085408786ba58cd0e5846d5dac6245a403e91"
-compressed_size_bytes = 2115324
+sha256 = "eef7ee0361b5e78ca01468237f483873852b1ee094e82d884df423c944df9c8d"
+size_bytes = 8678510
+compressed_sha256 = "79768482b2f38f5369b08f88aa0cb19f4c07da93dc6cecc3966f01fa8e0b92ee"
+compressed_size_bytes = 2115837
 
 [[programs.files]]
 role = "stdlib"
 local_path = "perl/perl-lib.zip"
 asset_name = "perl-lib.zip"
-sha256 = "afe34ed3215382b1b00a1dd060c5e9df1c99467cc24855c9b2b041f76075b138"
-size_bytes = 23478030
+sha256 = "19a3d0cad19e7ada5435cb44155e168757f186dc03ed25ba53e9ae73d27e83b2"
+size_bytes = 23478241
 
 [[programs.files]]
 role = "notices"
@@ -144,7 +144,7 @@ supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "JSON, YAML, TOML, XML, CSV, TSV, CBOR, and raw stream processor powered by jaq 3.2.0."
 manuals = { "jaq" = "jq.txt", "jq" = "jq.txt" }
-manual_sha256 = { "jq.txt" = "5a209e6f211f8cfae008c05cf38809c5bc4d4254a0656dbb658e588e13967048" }
+manual_sha256 = { "jq.txt" = "a8c474b7eec1590e209cba8bda26dc47fd12162c2d4e0c4773ad7f879fa9f5b4" }
 
 [[programs.files]]
 role = "plain"

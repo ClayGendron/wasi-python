@@ -36,7 +36,8 @@ DIFFERENCES
     refuses processes, signals and timers: a call that needs one dies
     with an error that names the sandbox. It opens no network
     connection. It cannot load compiled extensions at run time, so only
-    the XS modules built in are available. The guest catalogue in the
+    the XS modules built in are available. It never loads a .pmc file
+    in place of a module's .pm source. The guest catalogue in the
     wasiverse documentation (docs/wasiverse/guests.md) lists the bundled
     modules.
 
@@ -64,4 +65,10 @@ EXAMPLES
 
         $ perl -e 'eval { system("ls") }; print $@ =~ /sandbox/ ? "refused\n" : "ran\n"'
         refused
+        [exit 0]
+
+    Load a module from a folder named with -I.
+
+        $ perl -I/examples -MHelper -e 'print Helper::greet("perl"), "\n"'
+        hello, perl
         [exit 0]

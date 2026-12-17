@@ -86,3 +86,9 @@ EXAMPLES
         count: 3
         ...
         [exit 0]
+
+    Import a module from a folder named with -L.
+
+        $ jq -L /examples -n -r 'import "helper" as h; "jq" | h::greet'
+        hello, jq
+        [exit 0]

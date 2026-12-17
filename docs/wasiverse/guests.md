@@ -34,6 +34,25 @@ A call's `cwd` reaches the guest as `PWD`. Every catalogue program enters that f
 
 A module run with `run_wasm` gets `PWD` and nothing more. It starts in that folder only if it reads `PWD` and changes to it itself, as the catalogue's programs do.
 
+## Files beside a program
+
+A program loads the files beside it by its own language's rule, through any grant or mount. Wasiverse adds no search path, so the same program runs the same way on another machine. Each row is the line a program at `/work/main` writes to load `helper` from the same folder.
+
+| Program | The line in the program | It loads |
+|---|---|---|
+| `python`, with `local_imports=True` | `import helper` | `/work/helper.py` |
+| `node`, `bun` | `import { f } from "./helper.mjs";` | `/work/helper.mjs` |
+| `node`, `bun` (CommonJS) | `const h = require("./helper.cjs");` | `/work/helper.cjs` |
+| `bun` (TypeScript) | `import { f } from "./helper";` | `/work/helper.ts` |
+| `perl` | `use FindBin; use lib $FindBin::Bin; use Helper;` | `/work/Helper.pm` |
+| `jq -f` | `import "helper" as h {search: "./"};` | `/work/helper.jq` |
+
+In JavaScript, a name that begins with `./`, `../` or `/` resolves from the file that holds it; code given with `-e` resolves from the working directory. A name with no extension tries `.ts`, `.tsx`, `.js`, `.mjs`, `.cjs` and `.json`, then `index.ts` and `index.js` in a folder of that name. A name that matches two of these files is refused; name the file with its extension. A `.js` name does not load a `.ts` file. Any other name that is not a built-in module is refused with `Cannot find module`; there is no `node_modules` lookup. An imported `.json` file is parsed as data, with or without `with { type: "json" }`.
+
+In Perl, `-I <folder>`, `PERL5LIB` and `use lib` with a path name a folder. `-I.`, `use lib '.'`, `require "./x.pl"` and `do "./x.pl"` mean the working directory, so they need `cwd`. Perl never loads a `.pmc` file.
+
+In jq, the `search` key resolves from the file that holds the import, or from the working directory in a filter given on the command line. `-L <folder>` adds a folder that every import searches after its `search` key. A path such as `"./helper"` with no `search` key is looked for in those folders, not beside the file. With no `-L`, jq also looks in `$HOME/.jq`, or, with no `HOME`, in a folder named `~/.jq` under the working directory; pass `-L` or the `search` key.
+
 ## Manuals
 
 Every catalogue name has a manual: what that name does in the sandbox, the options this build accepts, how it differs from the native tool, its exit status and examples. Read one with `wasiverse manual <name>` or `wasiverse.manual(name)`. Names that behave alike share a text, so 31 names have 27 manuals.
