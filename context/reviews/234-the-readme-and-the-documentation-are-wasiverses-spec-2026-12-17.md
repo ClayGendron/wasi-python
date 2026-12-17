@@ -60,7 +60,21 @@ What this review found right (EXECUTED unless marked): the counts reproduce exac
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
 
-1. to 15. —
+1. Fixed: layout B is the design (code owner's ruling). Decision 2 keeps wasi-python's pages and images in `docs/`, moves only its README, policy and a `mkdocs.yml` into `wasi-python/`, and lists the six code files re-pointed, each a path; no data file of the judge and no rule changes. Layout A is turned down there with this review's numbers.
+2. Fixed: Decision 7 runs `test_front_pages.py` in `lint-and-hygiene`, which has no condition, and says it imports only the standard library and `pytest`, never `wasiverse`, so it needs no built wheel.
+3. Fixed by layout B: Decision 3 says no page moves, so the 27 manuals and their pins stay valid, and that `python.txt` names wasi-python's pages and is a pinned artifact, left for *The wasiverse guides*.
+4. Fixed: criterion 3 is the fast tier, `uv run --no-sync pytest -m "not slow"`, before and after, the same counts and no lost pass, naming the checks this review found; both judge-hash lines go in the landing notes.
+5. Fixed: Decision 3 says `docs.yml` triggers on pull requests, `wasiverse-v*` tags and by hand, and deploys only when `github.repository == 'ClayGendron/wasiverse'`; `main`'s own `docs.yml` keeps serving `v*` tags until the merge (INFERRED). Criterion 4 holds the trigger and the guard.
+6. Fixed: Decision 4 runs `fonttools` and `uharfbuzz` at exact versions written in the memo's addendum, takes the font from the signed `fonts-ibm-plex` package under `build/` or else IBM's archive at an exact tag with its SHA-256 recorded before use, and proves sameness by remaking "WASI-PYTHON" equal to today's paths before making "WASIVERSE"; otherwise the builder stops and the owner runs it.
+7. Put to the owner by the code owner. "The owner's choices" item 1 holds the INFERRED consequences, and the other route is a new repository. Decision 5 says "the repository `ClayGendron/wasiverse`, by rename or as a new repository, the owner's choice and act"; 233's step 0 is worded the same way.
+8. Fixed: Decision 5 adds 233 Decision 4's federated-credential subject. It says 234's builder edits 232's and 233's text only after they have landed.
+9. Ruled by the code owner: Decision 1's badge row is the licence and the Python versions, both static. Node's and Rust's floors are said in words in the install section, and `AGENTS.md` does not change.
+10. Fixed: Decision 4 says the three files hold the same paths with one `fill` and no `@media`. Decision 7's wordmark check refuses `@media` and checks one `fill` and identical paths.
+11. Fixed: Decision 7 names each field and the constant it equals, reads `platform.cjs`'s built `INSTALL_PAGE` (`${SITE}/install/`), and holds every site link to a page under `docs/wasiverse/` with a planted dead link in a unit case. Decision 5 says which links lose `/wasiverse`. Criterion 1 says what each part fails on at `e7696a8`.
+12. Fixed: Decision 3 says the `WASI_PYTHON_*` variables and the snapshot's `wasi_python` field stay undocumented on these pages, and that renaming them is a later specification.
+13. Fixed: Decision 7 ties the README's install-line version to the workspace `Cargo.toml`'s. Decision 1 has no link to `AGENTS.md`.
+14. Fixed: Decision 3 says `docs/wasiverse/index.md` is Home, edited, not replaced.
+15. Fixed: Decision 8 says the text was reviewed before the build at the code owner's request, cites this file through Status, and keeps "not structural".
 
 ## Verdict
 
