@@ -12,8 +12,9 @@ Reading back asks each registry until it answers. An answer that says something 
 (a 404, a version or a provenance not listed) is asked again, TRIES times in all, WAIT seconds
 apart: a bounded read of the project's own upload, once per release. Anything else fails at
 once: an answer that is there and wrong, and a host that is down or will not answer, which is
-never asked again on a timer. Every request times out after TIMEOUT seconds. Standard library
-only.
+never asked again on a timer. Every request times out after TIMEOUT seconds, follows a redirect
+only to the same scheme and host, and reads at most MAX_BODY bytes; an answer that is not in the
+shape the registry documents is wrong, never a traceback. Standard library only.
 """
 
 from __future__ import annotations
@@ -28,13 +29,18 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 HERE = Path(__file__).resolve().parent
 TRIES = 6
 WAIT = 20
 TIMEOUT = 30
 USER_AGENT = "wasiverse-release-readback"
+# The largest answer read from a registry: far above any package document or provenance bundle.
+MAX_BODY = 32 * 1024 * 1024
+# What a registry's answer in an unexpected shape raises when it is read as the documented one.
+SHAPE_ERRORS = (ValueError, TypeError, AttributeError, KeyError, IndexError)
 
 Fetch = Callable[[str], tuple[int, bytes]]
 Out = Callable[[str], object]
@@ -62,12 +68,28 @@ def sibling(name: str) -> ModuleType:
     return module
 
 
+class _SameHost(HTTPRedirectHandler):
+    """Follows a redirect only to the scheme and host it was asked of."""
+
+    def redirect_request(  # type: ignore[no-untyped-def]
+        self, req, fp, code, msg, headers, newurl
+    ):
+        old, new = urlsplit(req.full_url), urlsplit(newurl)
+        if (new.scheme, new.hostname, new.port) != (old.scheme, old.hostname, old.port):
+            raise Wrong(f"{req.full_url} redirected to {newurl}, off its scheme or host")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch_url(url: str, accept: str = "application/json") -> tuple[int, bytes]:
-    """The status and body of a GET, an HTTP error as its status, a failed connection as 0."""
+    """The status and body of a GET, an HTTP error as its status, a failed connection as 0. A
+    redirect off the scheme or host, or a body over MAX_BODY bytes, is Wrong."""
     request = Request(url, headers={"Accept": accept, "User-Agent": USER_AGENT})
     try:
-        with urlopen(request, timeout=TIMEOUT) as response:
-            return response.status, response.read()
+        with build_opener(_SameHost).open(request, timeout=TIMEOUT) as response:
+            body = response.read(MAX_BODY + 1)
+            if len(body) > MAX_BODY:
+                raise Wrong(f"{url} answered with more than {MAX_BODY} bytes")
+            return response.status, body
     except HTTPError as error:
         return error.code, b""
     except (URLError, TimeoutError, OSError):
@@ -96,6 +118,10 @@ def get_json_or_none(fetch: Fetch, url: str, what: str) -> dict[str, Any] | None
         return get_json(fetch, url, what)
     except Missing:
         return None
+
+
+def _shape(error: BaseException) -> str:
+    return f"the registry's answer is not in the shape it documents ({type(error).__name__})"
 
 
 def sha256(data: bytes) -> str:
@@ -149,6 +175,9 @@ def publish_each(
         except (Missing, Wrong) as error:
             out(f"FAIL: {name}: {error}; nothing after it was published")
             return 1
+        except SHAPE_ERRORS as error:
+            out(f"FAIL: {name}: {_shape(error)}; nothing after it was published")
+            return 1
     return 0
 
 
@@ -171,6 +200,9 @@ def read_back(
                 break
             except Wrong as error:
                 out(f"FAIL: {name}: {error}")
+                return 1
+            except SHAPE_ERRORS as error:
+                out(f"FAIL: {name}: {_shape(error)}")
                 return 1
             except Missing as error:
                 if attempt == tries:

@@ -184,7 +184,8 @@ jobs:
     needs: [classify, python-set]
     if: needs.classify.outputs.rust_core == 'true' || needs.classify.outputs.full == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # The Windows leg takes about 12 minutes before its own two checks.
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -266,15 +267,8 @@ jobs:
           WASIVERSE_REQUIRE_POWERSHELL: "1"
         run: |
           set -euo pipefail
-          py() { uv run --no-project python -I "$@"; }
+          # The checks import no Python binding: pytest and the tree's debug command are enough.
           uv sync --group dev
-          # The checks' shared fixtures import the binding, so it is built and installed first.
-          cargo fetch --locked
-          py release/third_party_notices.py --target x86_64-pc-windows-msvc --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
-          uv venv build/maturin-venv
-          uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
-          (cd python && ../build/maturin-venv/Scripts/maturin.exe build --locked -o ../build/wheels)
-          uv pip install --no-deps --no-index build/wheels/wasiverse-*.whl
           uv run --no-sync pytest tests_wasiverse/test_install_ps1.py -q
       - name: Save Cargo cache
         if: github.event_name == 'push'

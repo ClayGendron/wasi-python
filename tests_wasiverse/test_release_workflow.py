@@ -350,7 +350,8 @@ def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
         "windows-2025",
         "windows-11-arm",
     }
-    assert "bunx --bun wasiverse --version" in scripts(hosted)
+    assert "bun x --bun wasiverse --version" in scripts(hosted)
+    assert "bunx" not in scripts(hosted)
     windows = [s for s in hosted["steps"] if s.get("if") == "runner.os == 'Windows'"]
     assert any("release/check_broken_pipe.py" in s["run"] for s in windows)
     ps1 = [s for s in windows if "tests_wasiverse/test_install_ps1.py" in s["run"]]
@@ -400,6 +401,9 @@ def test_the_ci_windows_leg_runs_install_ps1_where_a_skip_fails(wf: dict[str, An
     ps1 = [s for s in windows if "tests_wasiverse/test_install_ps1.py" in s.get("run", "")]
     assert len(ps1) == 1
     assert ps1[0]["env"] == {"WASIVERSE_TEST_USER_PATH": "1", "WASIVERSE_REQUIRE_POWERSHELL": "1"}
+    # The checks need no Python binding, so the leg builds none, and it has room to run them.
+    assert "maturin" not in text and "third_party_notices" not in text
+    assert int(core["timeout-minutes"]) >= 45
     # The checks' own file turns each skip into a failure under that variable, and puts back
     # the throwaway variable the script sets, should an install stop between set and clear.
     check = (REPO_ROOT / "tests_wasiverse" / "test_install_ps1.py").read_text(encoding="utf-8")
@@ -417,6 +421,139 @@ def test_the_ci_windows_leg_runs_install_ps1_where_a_skip_fails(wf: dict[str, An
         "    } catch {\n",
         "its folder on your user Path was not checked",
     )
+
+
+# The artifact actions keep no file modes, so a command downloaded from another job runs only
+# after a chmod. A command is followed through assignments, `for` loops and copies, and into the
+# release's shell scripts a step runs with their arguments.
+DOWNLOADS = ("packed-", "built-", "signed-")
+ASSIGN = re.compile(r"(?:^|[\s;)])(\w+)=(\"[^\"]*\"|\S+)")
+FOR = re.compile(r"^\s*for (\w+) in (.*); do")
+COPY = re.compile(r'^\s*cp (?:-\w+ )*("[^"]+"|\S+) ("[^"]+"|\S+)\s*$')
+RUNS = re.compile(r'"(\$[^"]+)"\s+(?:--version|download|run)\b|check_broken_pipe\.py\s+"(\$[^"]+)"')
+SCRIPT = re.compile(r"sh (release/\w+\.sh)((?: [^\s\"]+)*)")
+
+
+def _with_scripts(text: str) -> str:
+    """The text with each release shell script it runs set in after it, its arguments as $1..."""
+    lines = []
+    for line in text.splitlines():
+        lines.append(line)
+        m = SCRIPT.search(line)
+        if m:
+            args = m[2].split()
+            lines += [f'{n}="{a}"' for n, a in enumerate(args, 1)]
+            lines += (REPO_ROOT / m[1]).read_text(encoding="utf-8").splitlines()
+    return "\n".join(lines)
+
+
+def unchmodded_runs(text: str, paths: list[str]) -> tuple[list[str], int]:
+    """The downloaded commands `text` runs with no chmod first, and how many runs it has."""
+    tainted: set[str] = set()
+    restored: set[str] = set()
+    problems, runs = [], 0
+
+    def touches(value: str) -> bool:
+        return any(p in value for p in paths) or any(t in value for t in tainted)
+
+    for line in _with_scripts(text).splitlines():
+        for m in [*ASSIGN.finditer(line), *FOR.finditer(line)]:
+            if touches(m[2]):
+                tainted |= {f"${m[1]}", f"${{{m[1]}}}"}
+        c = COPY.match(line)
+        if c and touches(c[1]):
+            tainted.add(c[2].strip('"'))
+        if "chmod" in line:
+            restored |= {t for t in tainted if t in line}
+        for r in RUNS.finditer(line):
+            token = r[1] or r[2]
+            if token in tainted:
+                runs += 1
+                if token not in restored:
+                    problems.append(token)
+    return problems, runs
+
+
+def test_every_downloaded_command_is_made_executable_before_it_runs(wf: dict[str, Any]) -> None:
+    counted = {}
+    for name, j in wf["jobs"].items():
+        steps = j.get("steps", [])
+        paths = [
+            str(s["with"]["path"])
+            for s in steps
+            if str((s.get("with") or {}).get("name", "")).startswith(DOWNLOADS)
+        ]
+        if not paths:
+            continue
+        text = "\n".join(
+            str(s.get("run", "")) + "\n" + str((s.get("with") or {}).get("script", ""))
+            for s in steps
+        )
+        problems, counted[name] = unchmodded_runs(text, paths)
+        assert not problems, f"{name} runs {problems} with no chmod after the download"
+    for name in ("pack", "test-hosted", "test-containers", "verify-w3-live-download-and-upstream"):
+        assert counted.get(name), f"{name}: no run of a downloaded command was found"
+
+
+def test_the_chmod_check_sees_a_run_with_no_chmod() -> None:
+    text = 'b="incoming/packed/x"\ncp "$b" "$w/x"\n"$w/x" --version\n'
+    assert unchmodded_runs(text, ["incoming/packed"]) == (["$w/x"], 1)
+    fixed = text.replace('"$w/x" --', 'chmod 755 "$w/x"\n"$w/x" --')
+    assert unchmodded_runs(fixed, ["incoming/packed"]) == ([], 1)
+
+
+def test_the_npm_set_names_this_repository_before_the_attestations(wf: dict[str, Any]) -> None:
+    attest = job(wf, "stage2-attest-and-verify")
+    i = step_index(attest, "release/npm_release.py repository")
+    assert 0 <= i < step_index(attest, "actions/attest@")
+    step = attest["steps"][i]
+    assert step["env"]["REPOSITORY"] == "${{ github.repository }}"
+    # A difference fails a publishing tag and is only said on a dispatch.
+    assert "startsWith(github.ref, 'refs/tags/')" in step["env"]["PUBLISHING"]
+    assert 'if [ "$PUBLISHING" = "true" ]; then strict=(--strict); fi' in step["run"]
+
+
+def test_a_runner_lane_renders_no_install_script_or_package_manifest(wf: dict[str, Any]) -> None:
+    attest = job(wf, "stage2-attest-and-verify")
+    sums = attest["steps"][step_index(attest, "ARCHIVE_SHA256SUMS")]["run"]
+    assert in_order(
+        sums,
+        '"$assets/ARCHIVE_SHA256SUMS"',
+        'if [ "$LANE" = "class_a_runner" ]; then',
+        "this release carries no install.sh or install.ps1",
+        "this release carries no Homebrew, Scoop or winget manifest",
+        "cargo binstall finds no archive",
+        "  else\n    python3 -I release/render_install_scripts.py",
+        "release/package_manifests.py",
+        'build/package-manifests/*; do stage_file "$f"; done\n  fi\n',
+    )
+
+
+def test_the_npm_token_lives_in_the_publish_step_alone(wf: dict[str, Any]) -> None:
+    npm = job(wf, "publish-npm")
+    with_token = [s for s in npm["steps"] if "NODE_AUTH_TOKEN" in str(s.get("env", {}))]
+    assert len(with_token) == 1
+    run = with_token[0]["run"]
+    assert in_order(run, "trap 'rm -f \"$HOME/.npmrc\"' EXIT", "_authToken=${NODE_AUTH_TOKEN}")
+    assert "npm_release.py publish" in run and "npm_release.py readback" not in run
+    back = [s for s in npm["steps"] if "npm_release.py readback" in str(s.get("run", ""))]
+    assert len(back) == 1 and "NODE_AUTH_TOKEN" not in str(back[0])
+
+
+def test_no_expression_reaches_a_shell_but_through_env(wf: dict[str, Any]) -> None:
+    for name, j in wf["jobs"].items():
+        for s in j.get("steps", []):
+            for key in ("run",):
+                assert "${{" not in str(s.get(key, "")), (name, s.get("name"))
+            for key in ("script", "pre-emulator-launch-script"):
+                assert "${{" not in str((s.get("with") or {}).get(key, "")), (name, s.get("name"))
+
+
+def test_the_confirmation_reads_the_json_and_unpacks_with_python(wf: dict[str, Any]) -> None:
+    confirm = scripts(job(wf, "post-publish-confirm"))
+    assert 'row["stats"]["compiled"] == 0 and row["stats"]["loaded"] == 1' in confirm
+    assert "unzip" not in confirm
+    assert 'py -m zipfile -e "$live/$archive" "$live/unpacked"' in confirm
 
 
 def _tool(name: str) -> str:

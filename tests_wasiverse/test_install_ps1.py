@@ -54,6 +54,12 @@ def absent(reason: str) -> NoReturn:
     pytest.skip(reason)
 
 
+def said(text: str, output: str) -> bool:
+    """Whether `output` holds `text`, all whitespace aside: Windows PowerShell wraps a long error
+    to the host's width, and a wrap may fall anywhere in a message."""
+    return "".join(text.split()) in "".join(output.split())
+
+
 def windows_target() -> str:
     machine = platform.machine().lower()
     return (
@@ -141,13 +147,19 @@ def release(tmp_path: Path, ps: str, real_zip: tuple[bytes, Path]) -> Release:
     return Release(tmp_path, real_zip)
 
 
+def test_a_message_the_host_wraps_still_matches() -> None:
+    wrapped = "wasiverse: SHA256SUMS is larger than\r\n    1048576 bytes; nothing was\ninstalled"
+    assert said("SHA256SUMS is larger than 1048576 bytes", wrapped)
+    assert not said("SHA256SUMS is smaller", wrapped)
+
+
 def assert_installed(
     done: subprocess.CompletedProcess[str], server: GuestServer, r: Release
 ) -> None:
     assert done.returncode == 0, done.stderr
     tag = f"wasiverse-v{r.version}"
     assert server.paths == [f"/{tag}/{r.name}", f"/{tag}/SHA256SUMS"]
-    assert f"sha256: {r.digest}, verified against this script's digests" in done.stdout
+    assert said(f"sha256: {r.digest}, verified against this script's digests", done.stdout)
     assert sorted(p.name for p in r.dest.iterdir()) == [
         "LICENSE",
         "README.md",
@@ -165,7 +177,7 @@ def assert_installed(
 def test_it_installs_the_command_and_the_command_runs(release: Release, ps: str) -> None:
     done, server = release.install(ps)
     assert_installed(done, server, release)
-    assert "Run this script again with -AddToPath" in done.stdout
+    assert said("Run this script again with -AddToPath", done.stdout)
 
 
 def test_it_installs_through_invoke_expression(release: Release, ps: str) -> None:
@@ -179,7 +191,7 @@ def test_it_installs_through_invoke_expression(release: Release, ps: str) -> Non
 def _stopped(done: subprocess.CompletedProcess[str], release: Release) -> str:
     out = done.stdout + done.stderr
     assert done.returncode != 0
-    assert "nothing was installed" in out
+    assert said("nothing was installed", out)
     assert not release.dest.exists()
     return out
 
@@ -189,13 +201,13 @@ def test_one_changed_byte_stops_it(release: Release, ps: str) -> None:
     changed[len(changed) // 2] ^= 0x01
     release.files[release.name] = bytes(changed)
     done, _ = release.install(ps)
-    assert sha256(bytes(changed)) in _stopped(done, release)
+    assert said(sha256(bytes(changed)), _stopped(done, release))
 
 
 def test_a_missing_line_in_sha256sums_stops_it(release: Release, ps: str) -> None:
     release.files["SHA256SUMS"] = b""
     done, _ = release.install(ps)
-    assert f"has no line for {release.name}" in _stopped(done, release)
+    assert said(f"has no line for {release.name}", _stopped(done, release))
 
 
 def test_sha256sums_that_disagrees_with_the_script_stops_it(release: Release, ps: str) -> None:
@@ -203,14 +215,14 @@ def test_sha256sums_that_disagrees_with_the_script_stops_it(release: Release, ps
     release.files[release.name] = swapped
     release.files["SHA256SUMS"] = sums_text([(release.name, sha256(swapped))])
     done, _ = release.install(ps)
-    assert "and this script gives " + release.digest in _stopped(done, release)
+    assert said("and this script gives " + release.digest, _stopped(done, release))
 
 
 def test_a_sums_file_too_large_is_refused(release: Release, ps: str) -> None:
     filler = b"".join(b"%064x  padding-%d\n" % (i, i) for i in range(14000))
     release.files["SHA256SUMS"] = sums_text([(release.name, release.digest)]) + filler
     done, _ = release.install(ps)
-    assert "SHA256SUMS is larger than 1048576 bytes" in _stopped(done, release)
+    assert said("SHA256SUMS is larger than 1048576 bytes", _stopped(done, release))
 
 
 def test_a_script_cut_short_runs_nothing(release: Release, ps: str) -> None:

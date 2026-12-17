@@ -50,7 +50,12 @@ def read_record(path: Path) -> tuple[dict[str, str], str]:
     """The record's files with their SHA-256, and a line naming the run and the device."""
     doc = tomllib.loads(path.read_text(encoding="utf-8"))
     files: dict[str, str] = {}
-    for entry in doc.get("file") or []:
+    entries = doc.get("file") or []
+    if not isinstance(entries, list):
+        raise ValueError("`file` is not a list of [[file]] tables")
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("a `file` entry is not a table")
         name, digest = str(entry.get("name", "")), str(entry.get("sha256", "")).lower()
         if not name or not DIGEST.fullmatch(digest):
             raise ValueError(f"a [[file]] entry needs a name and a 64-digit sha256: {entry}")
@@ -72,7 +77,7 @@ def compare(tag: str, records: Path, sums: str) -> list[str]:
     try:
         recorded, about = read_record(path)
     except (ValueError, tomllib.TOMLDecodeError, OSError) as error:
-        return [f"the device record for {tag} could not be read: {error}"]
+        return [f"the device record for {tag} could not be read: {path}: {error}"]
     lines = [f"device record for {tag}: {about}"]
     release = android_files(sums)
     for name, digest in sorted(release.items()):

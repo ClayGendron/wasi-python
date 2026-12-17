@@ -11,8 +11,11 @@ real registry answers them, and keeps what it was sent in memory:
 
 A rehearsal can make one package wrong: `faults[name]` set to "digest" serves another digest for
 it, "provenance" serves it without its provenance, and "missing" answers 404 for it whatever was
-uploaded. `held` puts a version on the registry before the run, as an earlier run would have.
-Every upload is recorded in order in `uploads`. No request leaves the machine: the server binds
+uploaded. "repository", "ref", "workflow" and "environment" serve its provenance as made by
+another repository, at another ref, by another workflow file, or (PyPI) in another environment.
+"shape" serves npm's package document with its versions as a list, not the documented object.
+`held` puts a version on the registry before the run, as an earlier run would have. Every upload
+is recorded in order in `uploads`. No request leaves the machine: the server binds
 127.0.0.1 and the scripts are pointed at it. Standard library only.
 """
 
@@ -55,6 +58,14 @@ class Workflow:
     path: str = ".github/workflows/wasiverse-release.yml"
     file: str = "wasiverse-release.yml"
     environment: str = "pypi"
+
+
+OTHER = {
+    "repository": "someone-else/wasiverse",
+    "ref": "refs/tags/wasiverse-v9.9.9",
+    "workflow": "other.yml",
+    "environment": "other",
+}
 
 
 class Loopback:
@@ -128,6 +139,12 @@ class Loopback:
             held = self._versions(name).get(version)
             if held is None or self.faults.get(name) == "provenance":
                 return 404, {"error": "not found"}
+            fault = self.faults.get(name, "")
+            repository = OTHER["repository"] if fault == "repository" else self.workflow.repository
+            ref = OTHER["ref"] if fault == "ref" else self.workflow.ref
+            where = self.workflow.path
+            if fault == "workflow":
+                where = f".github/workflows/{OTHER['workflow']}"
             statement = {
                 "subject": [
                     {
@@ -139,9 +156,9 @@ class Loopback:
                     "buildDefinition": {
                         "externalParameters": {
                             "workflow": {
-                                "repository": f"https://github.com/{self.workflow.repository}",
-                                "ref": self.workflow.ref,
-                                "path": self.workflow.path,
+                                "repository": f"https://github.com/{repository}",
+                                "ref": ref,
+                                "path": where,
                             }
                         }
                     }
@@ -155,6 +172,8 @@ class Loopback:
             versions = self._versions(name)
             if not versions:
                 return 404, {"error": "not found"}
+            if self.faults.get(name) == "shape":
+                return 200, {"name": name, "versions": list(versions)}
             doc: dict[str, Any] = {"name": name, "versions": {}}
             for version, held in versions.items():
                 data = b"another build" if self.faults.get(name) == "digest" else held.data
@@ -246,11 +265,14 @@ class Loopback:
                 or self.faults.get(filename) in ("provenance", "missing")
             ):
                 return 404, {"message": "Not Found"}
+            fault = self.faults.get(filename, "")
             publisher = {
                 "kind": "GitHub",
                 "repository": self.workflow.repository,
                 "workflow": self.workflow.file,
                 "environment": self.workflow.environment,
             }
+            if fault in ("repository", "workflow", "environment"):
+                publisher[fault] = OTHER[fault]
             return 200, {"attestation_bundles": [{"publisher": publisher, "attestations": [{}]}]}
         return 404, {"message": "Not Found"}

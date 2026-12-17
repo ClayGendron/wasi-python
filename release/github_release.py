@@ -34,6 +34,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 Run = Callable[[list[str]], tuple[int, str]]
 SUMS = "SHA256SUMS"
@@ -93,23 +94,39 @@ def wanted(folder: Path, sums: str) -> dict[str, str]:
     return want
 
 
+def _listed(out: str) -> list[dict[str, Any]]:
+    """Every release `gh api --paginate` printed: one JSON array per page, one after another."""
+    decoder = json.JSONDecoder()
+    releases: list[dict[str, Any]] = []
+    at = 0
+    while True:
+        while at < len(out) and out[at].isspace():
+            at += 1
+        if at == len(out):
+            return releases
+        page, at = decoder.raw_decode(out, at)
+        if not isinstance(page, list) or not all(isinstance(r, dict) for r in page):
+            raise ReleaseError("GitHub's API listed the releases in another shape")
+        releases += page
+
+
 def find(run: Run, repo: str, tag: str) -> Found | None:
-    """The tag's release, draft or published, as GitHub's API lists it."""
-    query = (
-        f'.[] | select(.tag_name == "{tag}") | '
-        "{id, draft, assets: [.assets[] | {id, name, digest}]}"
-    )
-    code, out = run(["api", "--paginate", f"repos/{repo}/releases", "--jq", query])
+    """The tag's release, draft or published, as GitHub's API lists it. The tag is compared here,
+    never written into a query."""
+    code, out = run(["api", "--paginate", f"repos/{repo}/releases"])
     if code != 0:
         raise ReleaseError(f"GitHub's API would not list the releases of {repo}")
-    found = [json.loads(line) for line in out.splitlines() if line.strip()]
+    try:
+        found = [r for r in _listed(out) if r.get("tag_name") == tag]
+    except ValueError as error:
+        raise ReleaseError(f"GitHub's API listed the releases with no JSON: {error}") from error
     if len(found) > 1:
         raise ReleaseError(f"{len(found)} releases carry the tag {tag}")
     if not found:
         return None
     doc = found[0]
     assets = {}
-    for a in doc["assets"]:
+    for a in doc.get("assets") or []:
         digest = str(a.get("digest") or "")
         assets[a["name"]] = Asset(int(a["id"]), a["name"], digest.removeprefix("sha256:"))
     return Found(int(doc["id"]), bool(doc["draft"]), assets)

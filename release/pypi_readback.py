@@ -532,6 +532,11 @@ def wasiverse_rehearse(out: Callable[[str], object] = print) -> int:
         case("PyPI serving another digest", 1, f"PyPI serves {first} with SHA-256", "", "digest")
         case("a wheel with no provenance", 1, f"PyPI's provenance for {first}", "", "provenance")
         case("a wheel missing from PyPI", 1, f"PyPI does not list {first}", "", "missing")
+        # A provenance is ours only when this repository's workflow published it in its
+        # environment.
+        made = f"{first}'s provenance does not name"
+        for fault in ("repository", "workflow", "environment"):
+            case(f"a provenance from another {fault}", 1, made, "", fault)
     return 0 if ok else 1
 
 

@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -56,6 +58,10 @@ def npm_release_files(tmp: Path, root: Path = NODE) -> tuple[ModuleType, Path, s
     npm = load("npm_release")
     folder, sums = npm._stage(tmp, root)
     return npm, folder, sums
+
+
+NPM_NOT_OURS = "npm's SLSA provenance for @wasiverse/native-linux-x86_64@0.1.0 does not name"
+PYPI_NOT_OURS = "wasiverse-1.0.0-cp311-abi3-win_amd64.whl's provenance does not name"
 
 
 def npm_case(
@@ -104,12 +110,117 @@ def test_npm_publishes_every_package_the_root_last_and_reads_each_back(tmp_path:
         ("digest", "npm serves @wasiverse/native-linux-x86_64@0.1.0 with integrity sha512-"),
         ("provenance", "npm holds no provenance for @wasiverse/native-linux-x86_64@0.1.0"),
         ("missing", "npm, asked for @wasiverse/native-linux-x86_64, answered 404"),
+        # A provenance made by another repository, at another ref or by another workflow file.
+        ("repository", NPM_NOT_OURS),
+        ("ref", NPM_NOT_OURS),
+        ("workflow", NPM_NOT_OURS),
+        # A package document in another shape is a failure that names it, not a traceback.
+        ("shape", "the registry's answer is not in the shape it documents (AttributeError)"),
     ],
 )
 def test_npm_read_back_fails_naming_the_package(tmp_path: Path, fault: str, needle: str) -> None:
     code, lines, _, _ = npm_case(tmp_path, fault=fault)
     assert code == 1
     assert needle in lines[-1], lines
+
+
+class _Redirects:
+    """A loopback server that redirects, or answers a body of a given size."""
+
+    def __init__(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802 - the name http.server calls
+                port = outer.server.server_address[1]
+                where = {
+                    "/same": f"http://127.0.0.1:{port}/ok",
+                    "/host": f"http://localhost:{port}/ok",
+                    "/scheme": f"https://127.0.0.1:{port}/ok",
+                }
+                if self.path in where:
+                    self.send_response(302)
+                    self.send_header("Location", where[self.path])
+                    self.end_headers()
+                    return
+                body = b'{"ok": true}' if self.path == "/ok" else b"x" * 2048
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        import threading
+
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def test_a_read_follows_a_redirect_only_on_its_host_and_caps_the_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    common = load("publish_common")
+    monkeypatch.setattr(common, "MAX_BODY", 1024)
+    server = _Redirects()
+    try:
+        assert common.fetch_url(f"{server.url}/same") == (200, b'{"ok": true}')
+        for path in ("/host", "/scheme"):
+            with pytest.raises(common.Wrong, match="off its scheme or host"):
+                common.fetch_url(server.url + path)
+        with pytest.raises(common.Wrong, match="more than 1024 bytes"):
+            common.fetch_url(f"{server.url}/big")
+    finally:
+        server.close()
+
+
+def _set_with_repository(tmp: Path, urls: dict[str, Any]) -> Path:
+    """The npm set's files with `repository` as given per package (the root's own otherwise)."""
+    npm = load("npm_release")
+    folder = tmp / "assets"
+    folder.mkdir()
+    for name, version in npm.package_set(NODE):
+        repository = urls.get(name, {"type": "git", "url": "git+https://github.com/O/R.git"})
+        manifest = json.dumps({"name": name, "version": version, "repository": repository})
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w:gz") as t:
+            info = tarfile.TarInfo("package/package.json")
+            info.size = len(manifest.encode())
+            t.addfile(info, io.BytesIO(manifest.encode()))
+        (folder / npm.tarball_name(name, version)).write_bytes(raw.getvalue())
+    return folder
+
+
+def test_every_npm_package_names_the_repository_that_publishes_it(tmp_path: Path) -> None:
+    npm = load("npm_release")
+    # The case, a `git+` prefix and a `.git` suffix do not matter; a string form is read too.
+    folder = _set_with_repository(tmp_path, {"wasiverse": "https://github.com/o/r"})
+    assert npm.repository_problems(folder, NODE, "O/r") == []
+    other = "https://github.com/ClayGendron/wasi-python.git"
+    (tmp_path / "b").mkdir()
+    folder = _set_with_repository(
+        tmp_path / "b", {"@wasiverse/native-linux-x86_64": {"url": other}}
+    )
+    problems = npm.repository_problems(folder, NODE, "O/R")
+    assert problems == [
+        "@wasiverse/native-linux-x86_64 names its repository "
+        f"{other}, and https://github.com/O/R publishes it"
+    ]
+    summary = tmp_path / "summary.md"
+    args = ["repository", "--dir", str(folder), "--root", str(NODE), "--repository", "O/R"]
+    done = run_script("npm_release", *args, "--summary", str(summary))
+    assert done.returncode == 0 and problems[0] in done.stdout
+    assert problems[0] in summary.read_text(encoding="utf-8")
+    done = run_script("npm_release", *args, "--strict")
+    assert done.returncode == 1 and f"FAIL: {problems[0]}" in done.stdout
 
 
 def test_npm_skips_a_version_held_with_the_attested_bytes(tmp_path: Path) -> None:
@@ -193,7 +304,7 @@ def test_a_build_row_whose_package_the_root_lacks_stops_the_set(tmp_path: Path) 
 def test_npm_rehearsal_passes() -> None:
     done = run_script("npm_release", "rehearse")
     assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout.count(": as it should be") == 7
+    assert done.stdout.count(": as it should be") == 10
 
 
 # crates.io
@@ -313,7 +424,7 @@ def test_crates_rehearsal_passes() -> None:
 def test_pypi_wasiverse_rehearsal_passes_and_each_case_names_the_wheel() -> None:
     done = run_script("pypi_readback", "wasiverse", "rehearse")
     assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout.count(": as it should be") == 6
+    assert done.stdout.count(": as it should be") == 9
 
 
 def pypi_case(
@@ -355,6 +466,10 @@ def pypi_case(
         ("digest", "PyPI serves wasiverse-1.0.0-cp311-abi3-win_amd64.whl with SHA-256"),
         ("provenance", "PyPI's provenance for wasiverse-1.0.0-cp311-abi3-win_amd64.whl answered"),
         ("missing", "PyPI does not list wasiverse-1.0.0-cp311-abi3-win_amd64.whl"),
+        # A publisher of another repository, workflow file or environment.
+        ("repository", PYPI_NOT_OURS),
+        ("workflow", PYPI_NOT_OURS),
+        ("environment", PYPI_NOT_OURS),
     ],
 )
 def test_pypi_read_back_fails_naming_the_wheel(tmp_path: Path, fault: str, needle: str) -> None:
@@ -468,6 +583,29 @@ def test_with_no_device_record_the_reader_says_so_and_exits_0(tmp_path: Path) ->
     assert done.stdout.startswith("the device record for wasiverse-v1.0.0 could not be read")
 
 
+@pytest.mark.parametrize(
+    ("record", "fault"),
+    [
+        (f"[file]\nname = 'x'\nsha256 = '{'a' * 64}'\n", "`file` is not a list of [[file]] tables"),
+        ("file = 'x'\n", "`file` is not a list of [[file]] tables"),
+        ("file = ['x']\n", "a `file` entry is not a table"),
+    ],
+    ids=["one-table", "a-string", "a-list-of-strings"],
+)
+def test_a_record_in_another_shape_is_named_and_exits_0(
+    tmp_path: Path, record: str, fault: str
+) -> None:
+    (tmp_path / "SHA256SUMS").write_text(SUMS, encoding="utf-8")
+    (tmp_path / "wasiverse-v1.0.0.toml").write_text(record, encoding="utf-8")
+    args = ["--tag", "wasiverse-v1.0.0", "--records", str(tmp_path)]
+    done = run_script("device_record", *args, "--sums", str(tmp_path / "SHA256SUMS"))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == [
+        f"the device record for wasiverse-v1.0.0 could not be read: "
+        f"{tmp_path / 'wasiverse-v1.0.0.toml'}: {fault}"
+    ]
+
+
 # The GitHub release.
 
 
@@ -482,14 +620,17 @@ class FakeGitHub:
     def __call__(self, args: list[str]) -> tuple[int, str]:
         self.calls.append(args)
         if args[:2] == ["api", "--paginate"]:
-            tag = args[-1].split('"')[1]
-            rel = self.releases.get(tag)
-            if rel is None:
-                return 0, ""
-            assets = [
-                {"id": a["id"], "name": n, "digest": a["digest"]} for n, a in rel["assets"].items()
-            ]
-            return 0, json.dumps({"id": 1, "draft": rel["draft"], "assets": assets}) + "\n"
+            assert "--jq" not in args, "a filter holding the tag's text"
+            # Every release, as GitHub lists them a page at a time: one JSON array per page,
+            # here with an unrelated release first and a page of its own.
+            listed = [{"id": 99, "tag_name": "other", "draft": False, "assets": []}]
+            for n, (tag, rel) in enumerate(self.releases.items(), 1):
+                assets = [
+                    {"id": a["id"], "name": k, "digest": a["digest"]}
+                    for k, a in rel["assets"].items()
+                ]
+                listed.append({"id": n, "tag_name": tag, "draft": rel["draft"], "assets": assets})
+            return 0, json.dumps(listed[:1]) + json.dumps(listed[1:]) + "\n"
         if args[:2] == ["release", "create"]:
             assert "--draft" in args and "--latest=false" in args and "--notes-file" in args
             self.releases[args[2]] = {"draft": True, "assets": {}}
@@ -517,6 +658,17 @@ class FakeGitHub:
             self.releases[args[2]]["draft"] = False
             return 0, ""
         raise AssertionError(f"unexpected gh call {args}")
+
+
+def test_the_tag_is_matched_in_python_never_inside_a_filter() -> None:
+    gr = load("github_release")
+    fake = FakeGitHub()
+    tag = 'sec-runner-x" or true'
+    fake.releases[tag] = {"draft": True, "assets": {}}
+    fake.releases["sec-runner-x"] = {"draft": False, "assets": {}}
+    found = gr.find(fake, "o/r", tag)
+    assert found is not None and found.draft
+    assert gr.find(fake, "o/r", "sec-runner-y") is None
 
 
 def _assets(tmp: Path, files: dict[str, bytes]) -> tuple[Path, Path]:

@@ -36,7 +36,10 @@ done
 [ -n "$bare" ] || fail "no bare binary in $packed"
 [ -n "$archive" ] || fail "no archive in $packed"
 
-want="$("$bare" --version)" || fail "the bare binary did not run"
+# The artifact actions keep no file modes and the mount is read-only, so a copy is made runnable.
+cp "$bare" "$work/wasiverse"
+chmod 755 "$work/wasiverse"
+want="$("$work/wasiverse" --version)" || fail "the bare binary did not run"
 echo "bare binary: $want"
 
 mkdir "$work/archive"

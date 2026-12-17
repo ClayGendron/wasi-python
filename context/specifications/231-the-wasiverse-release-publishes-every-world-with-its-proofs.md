@@ -36,7 +36,7 @@
 9. **Each crate's tarball is named exactly.** `<crate>-<version>.crate`, the version from `cargo metadata`. A missing file stops the release. The glob `<crate>-*.crate` goes (229's review, finding 4, EXECUTED).
 10. **Publishing is scripted and repeats safely.** `release/npm_release.py`, `release/crates_release.py` and a wasiverse mode of `release/pypi_readback.py`, each with `publish`, `readback` and `rehearse` (against a loopback server answering in its registry's shape). `npm publish <file>.tgz --provenance` publishes the attested file. `publish` skips a file the registry already holds with the attested digest, and stops, naming both digests, on any other. npm publishes the platform packages first and the root last, so a partial publish installs nothing. A red publish job is recovered by re-running the failed jobs, never by a new run of the tag.
 11. **The GitHub release is a draft until it is whole.** It is created once per tag, `gh release create --draft --latest=false --notes-file <notes>`, the notes written from a file and never generated against a wasi-python tag; a re-run reuses the tag's draft and, on the draft only, replaces an asset whose digest differs. Every asset of both stages is uploaded to the draft, with no `--clobber`; a step checks the uploaded digests against `SHA256SUMS`; then `gh release edit --draft=false --latest=false` publishes it. wasi-python's releases (`v*`) hold "latest". After publishing, one job downloads every asset and runs `sha256sum -c SHA256SUMS`, and the confirmation runs the archives' binaries.
-12. **The security fast lanes stay, with every proof.** Specification 219 made them: `sec-runner-*` (Class A) rebuilds and publishes the host packages; `sec-guest-<name>-*` (Class B) and `sec-guest-python-*` (Class C) rebuild and publish guests. A `sec-runner-*` tag runs every stage-2 job a `wasiverse-v*` tag runs, signs exactly as it does (233), and is red without the signing secrets. A `sec-guest-*` tag runs stage 1 alone (the guests' build, the same-bytes check, the precompile, the manifest and its attestation) and publishes through `release` only; no host binary is rebuilt or signed. Each lane's tag has its own release, made as Decision 11 makes one, and its files carry every proof a `wasiverse-v*` tag's same files carry. 233 lists the tag rules each lane needs.
+12. **The security fast lanes stay, with every proof.** Specification 219 made them: `sec-runner-*` (Class A) rebuilds and publishes the host packages; `sec-guest-<name>-*` (Class B) and `sec-guest-python-*` (Class C) rebuild and publish guests. A `sec-runner-*` tag runs every stage-2 job a `wasiverse-v*` tag runs, signs exactly as it does (233), and is red without the signing secrets. A `sec-guest-*` tag runs stage 1 alone (the guests' build, the same-bytes check, the precompile, the manifest and its attestation) and publishes through `release` only; no host binary is rebuilt or signed. Each lane's tag has its own release, made as Decision 11 makes one, and its files carry every proof a `wasiverse-v*` tag's same files carry. 233 lists the tag rules each lane needs. *Amended in the build, 2026-12-17:* a `sec-runner-*` tag's release is not `wasiverse-v<version>`, the address the install scripts, the Homebrew, Scoop and winget manifests and `cargo binstall` name, so that lane renders no install script and no package manifest, still writes `ARCHIVE_SHA256SUMS`, and says on the run's summary page that those routes stay on the last `wasiverse-v*` release until the next one and that `cargo binstall` builds that version from source.
 
 ## Amendments to 229 that this build makes
 
@@ -78,8 +78,23 @@ With 233. Decision 1, then the scripts and their tests, then the workflow. Only 
 
 ## The owner's choices
 
-None open here; the Windows signing service is 233's.
+The Windows signing service is 233's. One is open: whether a runner lane should instead make its release under `wasiverse-v<version>`, so that its install scripts, package manifests and binstall address resolve. That needs the workflow to create that tag, which today only the owner does (Decision 12's amendment takes the smaller change until they decide).
 
 ## Landing notes
 
-Not landed.
+Built, in review. What only a run can show (each INFERRED until then):
+
+- Before the first tag, a `workflow_dispatch` run of the full lane publishes nothing and shows every item below. That run is the owner's to start.
+- Python's processor on `windows-11-arm`, with `UV_PYTHON_DOWNLOADS: never`: an x64 Python would not install the `win_arm64` wheel in `pack` or `test-hosted`.
+- The musl Node addon linked by Ubuntu's `cc`: the Alpine legs of `test-containers` load it before anything is attested.
+- The artifact actions' loss of file modes, and the `chmod` after each download.
+- `bun x --bun` from Bun's release zip on the five rows with Bun.
+- macOS's `shasum` fallback where `sha256sum` is absent, BSD `find -maxdepth`/`-mindepth`, and bash 3.2 on the macOS rows.
+- Python's `zipfile` through `uv` on the Windows rows of `post-publish-confirm`; `mktemp` and path conversion in Git Bash.
+- BusyBox `tar --strip-components` in Alpine, and `tar` in the AlmaLinux 8 image; Docker on `ubuntu-24.04-arm`.
+- `pwsh`, Node and npm on `windows-11-arm`; Windows PowerShell 5.1 and PowerShell 7 running `install.ps1` at all.
+- npm tolerating a 404 for the root's other optional packages online.
+- The emulator action's `pre-emulator-launch-script`, the system image's zip layout, KVM on the runner, and the step's `env:` reaching its `script:`.
+- The NDK link of the Android rows and the 16 KB page check on the real files.
+- Every attestation and its verification, the draft release and its publish, each registry upload and read-back, and the registries' answers in the shapes the scripts read.
+- The `rust-core` Windows leg's time with its two checks, under the 45-minute limit.
