@@ -1,0 +1,60 @@
+# The documentation site, built from docs/wasiverse/ with
+# `UV_PROJECT_ENVIRONMENT=build/docs-venv uv run --group docs mkdocs build --strict`: in an
+# environment of its own, since the docs group brings platformdirs, which registers a pytest
+# plugin, and the judge refuses a run a foreign plugin steers. Deployed to GitHub Pages from each
+# release tag by .github/workflows/docs.yml. Only settings that Zensical also reads are used, so
+# the site can move to it without a rewrite.
+site_name: wasiverse
+site_description: Run WebAssembly programs such as Python, jq and ripgrep in a sandbox, from Python, Node, Bun and Rust or with the wasiverse command.
+docs_dir: docs/wasiverse
+site_url: https://claygendron.github.io/wasiverse/
+repo_url: https://github.com/ClayGendron/wasiverse
+repo_name: ClayGendron/wasiverse
+
+strict: true
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+theme:
+  name: material
+  features:
+    - navigation.top
+    - content.code.copy
+    - search.suggest
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Home: index.md
+  - Install: install.md
+  - The command: cli.md
+  - Python: python.md
+  - Node and Bun: node.md
+  - Programs: guests.md
+  - Security model: security.md
+  - Tool protocol: tool-protocol.md

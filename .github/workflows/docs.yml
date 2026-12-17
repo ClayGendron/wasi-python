@@ -1,14 +1,14 @@
-# The documentation site: built strictly on every pull request and every push to main, so a
-# broken link or a stale generated page fails before it ships; deployed to GitHub Pages only
-# from a release tag, or by hand. It builds a web site and nothing else: it neither builds nor
-# publishes the artifact set.
+# The documentation sites: wasiverse's, from docs/wasiverse/, and wasi-python's, from the rest of
+# docs/, both built strictly on every pull request, so a broken link or a stale generated page
+# fails before it ships. wasiverse's is deployed to GitHub Pages from a wasiverse release tag, or
+# by hand, and only from the repository named ClayGendron/wasiverse; wasi-python's is built and
+# never uploaded. It builds web sites and nothing else: it neither builds nor publishes a release.
 name: docs
 
 on:
   pull_request:
   push:
-    branches: [main]
-    tags: ["v*"]
+    tags: ["wasiverse-v*"]
   workflow_dispatch:
 
 permissions: {}
@@ -20,7 +20,7 @@ env:
 
 jobs:
   build:
-    name: build the site strictly
+    name: build the sites strictly
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -33,9 +33,13 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
-      - name: Build the site (a warning is an error)
+      - name: Build wasiverse's site (a warning is an error)
         run: uv run --group docs mkdocs build --strict
-      # The two generated reference pages must equal what the package renders today.
+      # wasi-python's pages stay in docs/ until it is broken off; its site is built from the root,
+      # where its changelog snippet is found, into a folder of its own, and never deployed.
+      - name: Build wasi-python's site (a warning is an error)
+        run: uv run --group docs mkdocs build --strict -f wasi-python/mkdocs.yml -d "$RUNNER_TEMP/wasi-python-site"
+      # wasi-python's two generated reference pages must equal what its package renders today.
       - name: The Python API page is current
         run: uv run python tests/harness/api.py --check
       - name: The command-line page is current
@@ -47,7 +51,9 @@ jobs:
   deploy:
     name: deploy to GitHub Pages
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    # Only wasiverse's repository deploys, and only a wasiverse release tag or a hand run: under
+    # any other name, the address this site would take is another product's.
+    if: github.repository == 'ClayGendron/wasiverse' && (startsWith(github.ref, 'refs/tags/wasiverse-v') || github.event_name == 'workflow_dispatch')
     # One deployment at a time, and a running one is never cut short. Only this job queues, so
     # a pull request's build never waits in, or cancels, a release's deployment.
     concurrency:
