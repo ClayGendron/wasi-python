@@ -46,6 +46,9 @@ def artifacts_ready() -> Path:
 # The two recipe files whose bytes decide how the Python guest starts a run: its argument
 # handling and its entry points. A staged set records the SHA-256 of each in its MANIFEST.
 PYTHON_START_RECIPES = ("recipes/reactor_bootstrap.py", "recipes/reactor_main.c")
+# Set to "1" where the staged Python set is built from this tree, as the pull-request workflow
+# does: there a set from other start recipes is a broken pipeline, and the skip is a failure.
+REQUIRE_TREE_SET = "WASIVERSE_REQUIRE_TREE_PYTHON_SET"
 
 
 def python_set_predates_tree(manifest: Path, tree: Path = REPO_ROOT) -> str | None:
@@ -71,10 +74,14 @@ def python_set_predates_tree(manifest: Path, tree: Path = REPO_ROOT) -> str | No
 
 def require_python_from_this_tree(manifest: Path = TEST_ARTIFACTS_DIR / "MANIFEST") -> None:
     """Skip, with the reason, unless the staged Python set was built from this tree's start
-    recipes: a check of how the guest starts means nothing on a set built from other ones."""
+    recipes: a check of how the guest starts means nothing on a set built from other ones. Where
+    the environment requires the tree's own set, the same reason fails the test instead."""
     reason = python_set_predates_tree(manifest)
-    if reason is not None:
-        pytest.skip(reason)
+    if reason is None:
+        return
+    if os.environ.get(REQUIRE_TREE_SET) == "1":
+        pytest.fail(reason, pytrace=False)
+    pytest.skip(reason)
 
 
 @pytest.fixture

@@ -24,6 +24,7 @@ from wasiverse import Grant, Mount, _artifacts
 from tests_wasiverse._fixtures import (
     PYTHON_START_RECIPES,
     REPO_ROOT,
+    REQUIRE_TREE_SET,
     TEST_ARTIFACTS_DIR,
     _wasiverse_test_env,
     artifacts_ready,
@@ -579,7 +580,11 @@ def test_the_planted_names_cover_all_nine() -> None:
 # The provenance check the Python step tests rely on.
 
 
-def test_a_python_set_from_other_start_recipes_skips_with_the_reason(tmp_path: Path) -> None:
+def test_a_python_set_from_other_start_recipes_skips_with_the_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The skip as a developer's machine takes it, also where CI turns it into a failure.
+    monkeypatch.delenv(REQUIRE_TREE_SET, raising=False)
     staged = TEST_ARTIFACTS_DIR / "MANIFEST"
     built_here = [
         f"recipe {hashlib.sha256((REPO_ROOT / rel).read_bytes()).hexdigest()} {rel}"
