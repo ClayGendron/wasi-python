@@ -172,6 +172,56 @@ The author's answers, in fix commit `856a0c2` unless a finding says "answered". 
 - `mypy --strict` on the six release modules touched, other than `pypi_readback.py`: clean. `pypi_readback.py` keeps its three errors from before 231.
 - Rehearsals: npm 10 cases, crates 5, PyPI (wasiverse) 9, each exit 0.
 
+### After the second round: findings 19 and 20, and the rebase onto 234 (2026-12-17)
+
+**The rebase** (EXECUTED). `git rebase 9cd1b82` replayed the branch's ten commits onto 234's tip with one conflict, in `.github/workflows/wasiverse-ci.yml`'s `lint` job:
+- 234 had added `uv run pytest tests_wasiverse/test_front_pages.py -q` as the last line of "Python lint and format checks".
+- 231 had added the step "The release workflow's order and flags, actionlint and shellcheck, and the publish rehearsals" right after that step.
+- Both are kept: 234's line ends the first step, and 231's step follows it unchanged.
+
+Every other file merged without a conflict. That includes `pyproject.toml`, which keeps `readme = "wasi-python/README.md"` and 231's `release-lint` group. The files the brief expected to conflict were either not touched by 231 or touched in places 234 did not change. The fix commit `856a0c2` is now `811d373`, and the Disposition commit `9bbf7ac` is now `2a5239f`.
+
+**The address move** (in `9a0063c`). After the rebase, 231's own files already named the new repository nearly everywhere:
+- The workflow takes the repository from `${GITHUB_REPOSITORY}`.
+- The npm and wasiverse-PyPI rehearsals were already written with `ClayGendron/wasiverse`.
+- The npm manifests, the binstall metadata and the docs are 234's files, not 231's.
+
+`tests_wasiverse/test_front_pages.py` failed on one line, the fixture in `test_every_npm_package_names_the_repository_that_publishes_it` that named `https://github.com/ClayGendron/wasi-python.git` as the wrong repository (1 failed, 20 passed). That fixture now names `https://github.com/someone-else/wasiverse.git`, and the file passes whole (21 passed) with no file added to its exclusion lists.
+
+New check: `test_the_tree_s_npm_packages_name_the_repository_that_releases_them`. It packs each of the tree's own eleven `package.json` files and runs stage 2's repository check against `ClayGendron/wasiverse`.
+- It passes on 234's manifests.
+- It reports eleven problems on `353453a`'s manifests, which named `ClayGendron/wasi-python` (EXECUTED, the same functions run on those files extracted with `git archive`).
+
+231's specification gives the owner no address to type: its environments, publishers and `gh` lines name no repository. So no text there moved.
+
+What still names the old address in the files 231 touches (`git diff --name-only 9cd1b82..HEAD`), and why each is right:
+- `pyproject.toml`: wasi-python's own project URLs.
+- `release/pypi_readback.py`: `REHEARSAL_REPOSITORY`, the wasi-python wheel's own read-back.
+- `context/specifications/229-…`: history.
+- This review: quotations.
+
+**19, fixed** (in `9a0063c`).
+- `wasiverse_publish` catches `common.SHAPE_ERRORS` beside `Wrong` around its listing. The line is `FAIL: PyPI's list of <version>: the registry's answer is not in the shape it documents (<Type>); nothing was published`, with exit 1.
+- `wasiverse_readback` reads the confirmed wheels' addresses inside a `try`. A `Wrong` or a shape fault ends as `FAIL: the confirmed wheels' addresses could not be read: …`, with exit 1.
+- The PyPI stand-in gains `listing = (kind, n)`, which makes the version's listing wrong from its n-th request on. `shape` lists strings, `redirect` sends a 302 to `localhost`, and `big` sends a 64 KiB body against a cap lowered to 1024.
+
+Two parametrized checks cover the three kinds each:
+- `test_pypi_publish_names_a_listing_it_cannot_read` uses the first listing.
+- `test_pypi_read_back_names_a_last_listing_it_cannot_read` uses the fourth listing, after both wheels are confirmed.
+
+Seen failing first (EXECUTED): with the old `pypi_readback.py`, `publish[shape]` and all three `readback` cases failed with an `AttributeError` or an uncaught `Wrong`. `publish[big]` and `publish[redirect]` already passed, since the existing `except Wrong` covered them. After the fix, all six pass.
+
+**20, fixed.** The landing notes' list gains the five items, and the `windows-11-arm` Python line now names `post-publish-confirm`.
+
+**Counts after the rebase** (EXECUTED; `build/venv231`, `--no-sync`, a private basetemp):
+- `test_front_pages.py`: 21 passed.
+- The lint job's three files with `WASIVERSE_REQUIRE_RELEASE_LINT=1`: 89 passed.
+- `test_ci_python_set`, `test_ci_classifier`, `test_install_ps1`, `test_install_page`, `test_package_manifests`, `test_broken_pipe` and `test_conformance_programs`: 81 passed, 16 skipped (PowerShell absent).
+- `tests/lint`: 14 passed.
+- ruff check and format on `release` and `tests_wasiverse`: clean. actionlint on both workflows and shellcheck on `release/*.sh`: clean.
+- Rehearsals: npm 10 cases, crates 5, PyPI (wasiverse) 9, each exit 0.
+- `mypy --strict` on the two changed modules: only `pypi_readback.py`'s three errors from before 231.
+
 ## Verdict
 Does not land yet: findings 1 and 2 make every run that builds the host files red before it can publish, and findings 3 to 7 each need a fix or a ruling in 231's text before the first tag.
 

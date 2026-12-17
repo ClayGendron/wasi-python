@@ -85,7 +85,7 @@ The Windows signing service is 233's. One is open: whether a runner lane should 
 Built, in review. What only a run can show (each INFERRED until then):
 
 - Before the first tag, a `workflow_dispatch` run of the full lane publishes nothing and shows every item below. That run is the owner's to start.
-- Python's processor on `windows-11-arm`, with `UV_PYTHON_DOWNLOADS: never`: an x64 Python would not install the `win_arm64` wheel in `pack` or `test-hosted`.
+- Python's processor on `windows-11-arm`, with `UV_PYTHON_DOWNLOADS: never`: an x64 Python would not install the `win_arm64` wheel in `pack` or `test-hosted`, and `post-publish-confirm` runs Python there too.
 - The musl Node addon linked by Ubuntu's `cc`: the Alpine legs of `test-containers` load it before anything is attested.
 - The artifact actions' loss of file modes, and the `chmod` after each download.
 - `bun x --bun` from Bun's release zip on the five rows with Bun.
@@ -98,3 +98,8 @@ Built, in review. What only a run can show (each INFERRED until then):
 - The NDK link of the Android rows and the 16 KB page check on the real files.
 - Every attestation and its verification, the draft release and its publish, each registry upload and read-back, and the registries' answers in the shapes the scripts read.
 - The `rust-core` Windows leg's time with its two checks, under the 45-minute limit.
+- npm's rule that a package's `repository.url` match its provenance's repository, and whether npm compares the two case-folded, as stage 2's check does.
+- npm reading `${NODE_AUTH_TOKEN}` in `~/.npmrc` from its environment.
+- What `gh api --paginate` prints for the list of releases.
+- PyPI, npm and crates.io answering the read-backs with no redirect off their host.
+- A re-run of failed jobs keeping the packed artifacts and their bytes.
