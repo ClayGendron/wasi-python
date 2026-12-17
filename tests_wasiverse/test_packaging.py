@@ -16,9 +16,10 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT, require_built_guest
+from tests_wasiverse._fixtures import REPO_ROOT, TEST_CACHE_DIR, require_built_guest
 from tests_wasiverse._install import (
     built_command,
+    built_example,
     clean_env,
     current_install,  # noqa: F401 - a fixture, requested by name
     serving,
@@ -267,6 +268,27 @@ def test_the_crate_readmes_first_example_prints_what_it_says(tmp_path: Path) -> 
         env["PATH"] = f"{cmd.parent}:{env.get('PATH', '')}"
         done = subprocess.run(
             ["sh", "-c", "\n".join(lines[1:])], env=env, capture_output=True, cwd=tmp_path
+        )
+        assert done.returncode == 0, done.stderr.decode()
+        assert done.stdout.decode() == output
+        assert server.hits == 2
+
+
+def test_the_crate_readmes_rust_example_prints_what_it_says(tmp_path: Path) -> None:
+    require_built_guest("jq", JQ_FILES)
+    code, output = _first_example(REPO_ROOT / "crates" / "wasiverse" / "README.md", "rust")
+    # The crate's example is the README's code, so the binary run here is what the README shows.
+    example = REPO_ROOT / "crates" / "wasiverse" / "examples" / "first_program.rs"
+    assert example.read_text(encoding="utf-8") == code
+    exe = built_example("first_program")
+    with serving() as server:
+        env = clean_env(
+            WASIVERSE_BASE_URL=server.url,
+            WASIVERSE_ARTIFACTS=str(tmp_path),
+            WASIVERSE_CACHE=str(TEST_CACHE_DIR),
+        )
+        done = subprocess.run(
+            [str(exe)], env=env, capture_output=True, cwd=tmp_path, stdin=subprocess.DEVNULL
         )
         assert done.returncode == 0, done.stderr.decode()
         assert done.stdout.decode() == output

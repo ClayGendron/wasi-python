@@ -119,6 +119,18 @@ def built_command() -> Path:
     return REPO_ROOT / "target" / "debug" / f"wasiverse{EXE}"
 
 
+def built_example(name: str) -> Path:
+    """Build one of the crate's examples from this tree (a no-op when it is fresh) and return its
+    path."""
+    subprocess.run(
+        ["cargo", "build", "-q", "-p", "wasiverse", "--example", name],
+        cwd=REPO_ROOT,
+        check=True,
+        env={**os.environ, "CARGO_BUILD_JOBS": "2"},
+    )
+    return REPO_ROOT / "target" / "debug" / "examples" / f"{name}{EXE}"
+
+
 def format_bytes(n: int) -> str:
     """The size as the command prints it."""
     if n >= 1 << 20:

@@ -12,7 +12,8 @@ pub enum Error {
     /// The program is in the catalogue and not in the store. A library call never downloads:
     /// `wasiverse download <program>`, or [`crate::Wasiverse::download`], fetches it.
     NotInstalled { program: String },
-    /// No program or alias of the catalogue has this name; `known` lists every program.
+    /// No program or alias of the catalogue has this name, or no name was given (`name` is
+    /// empty); `known` lists every program.
     UnknownProgram { name: String, known: Vec<String> },
     /// A step of preparing a program that is in the store failed.
     Prepare {
@@ -48,6 +49,13 @@ impl fmt::Display for Error {
                 f,
                 "{program} is not downloaded; run 'wasiverse download {program}' first"
             ),
+            Self::UnknownProgram { name, known } if name.is_empty() => {
+                write!(
+                    f,
+                    "name a program; the catalogue holds {}",
+                    known.join(", ")
+                )
+            }
             Self::UnknownProgram { name, known } => write!(
                 f,
                 "unknown program '{name}'; the catalogue holds {}",
