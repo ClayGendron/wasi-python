@@ -42,6 +42,49 @@ R2 and R3 hold: no `unsafe`, no global state, no `napi`, `pyo3` or `tokio` under
 - §7: nothing tripped. No news file or CHANGELOG edit, by the owner's ruling of 2026-12-16.
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
+All code fixes are in `7edc5e7`. Each check below was seen failing first, as noted (EXECUTED).
+
+1. **Fixed.**
+   - **The conformance job.** `conformance` in `wasiverse-ci.yml` now needs `python-set` and takes the set through `./.github/actions/python-set`, as `python-binding` does. `python-set` now also runs when `conformance` is selected. The job sets `WASIVERSE_REQUIRE_PROGRAM_CASES=1`.
+   - **The require variable.** Under it, `conformance/programs.py` fails when the Python set is not staged ("…the Python set is not staged under build/artifacts") or a surface is absent.
+   - **The summary line.** With nothing run it prints `PROGRAMS SKIPPED: no program ran; …`; with some run it prints `PROGRAMS PASS: N programs (…)`, plus how many were skipped.
+   - **The Rust tests.** `jq_installed_from_a_folder_runs_by_name_and_by_alias` is now `#[ignore]`d, and it panics where `build/guests/jq.wasm.zst` is absent. The new `python_from_the_staged_set_runs_by_name` is also `#[ignore]`d. It hard-links the set under `build/artifacts` into a store and runs `print(6 * 7)` through `Wasiverse::run`. `rust-core` runs it in release on all three systems with `--ignored`.
+   - **The checks:**
+     - `tests_wasiverse/test_conformance_programs.py`, three tests, red against the previous `programs.py`;
+     - `test_ci_python_set.py`, whose consumers now include `conformance` and whose set-job condition includes `conformance`; both checks are red against the previous workflow;
+     - conformance itself. With `build/guests`, `build/artifacts` and the addon moved aside, it printed the SKIPPED line, and with the variable set it failed naming Python.
+   - **Which job runs what.** On every pull request that selects conformance, the `conformance` job runs Python's first example through the command, Python, Node, Bun and Rust; the other programs skip there, by name. `rust-core` also runs Python through the Rust front door.
+   - **Cost (INFERRED):**
+     - `conformance`: about 6 to 9 more minutes. That is the wait for and check of the set, a debug build of the command and `run_program` with no cargo cache, and one cold compile of the Python guest.
+     - `rust-core`: about 2 to 4 more minutes per system for the release build of the `front_door` test. Here it took 4.5 minutes at `-j 2` to build and 0.3 s to run.
+2. **Fixed.**
+   - Rust: `the_catalogue_lists_every_program_by_tier_with_its_fields` compares nine fields of every program with its `CatalogManifest` entry, and checks `installed` is false.
+   - Node: `catalog_has_eleven_fields_and_manual_answers_to_an_alias` compares every entry with the manifest, read line by line in the test.
+   - The reviewer's mutation (`has_host_door` taken from `supports_sessions`) turned both red ("js" differs, `true` vs `false`); restored.
+3. **Answered.** Python keeps its own runner in this change (Decision 7). Its `installed` follows where that runner finds files: a checkout's build folder and the wheel's own folder, as well as the store.
+   - `docs/wasiverse/python.md` now says so in one sentence where `catalog()` is described.
+   - Moving Python onto `program::prepare` is a later specification, and it closes this.
+4. **Fixed.**
+   - A grant, a mount or the working directory at or under `/usr/local/lib` now gets one refusal, at the same step: `PrepareStep::Reserved`, with the same message.
+   - The command prints the same line as before, with exit 1. Node raises `ERR_WASIVERSE_INVALID_GRANT`.
+   - Checks: `program::tests::a_python_run_refuses_cwd_and_a_mount_where_it_refuses_a_grant` (Rust), and `a_mount_over_pythons_library_is_refused_as_a_grant_there_is` (Node and Bun).
+   - Seen red: dropping the mounts from the check failed the Rust test. Node failed with exactly the reviewer's `ERR_WASIVERSE_RUNTIME` "WASI setup error: Exist".
+5. **Fixed.**
+   - `prepare_judged`, `drive_module`, `command_reply` and `PreparedProgram`'s fields are `#[doc(hidden)]`. Each says it serves the crate's own command and bindings and may change in any release.
+   - `prepare` carries the full description itself. `RUSTDOCFLAGS="-D warnings" cargo doc -p wasiverse --no-deps` is clean.
+   - `PYTHON_ARGV0` is private, as the review says; the author's report was wrong there.
+   - No check: documentation only.
+6. **Answered.** With an oversize standard input and a reserved grant together, the command now names the grant (exit 1) where it named the input (exit 2). Both refuse before anything runs.
+7. **Fixed.**
+   - `Error` has a hand-written `Debug`: its `Display` message, then the variant's name in brackets.
+   - The README's `main` therefore prints, for example, `Error: jq is not downloaded; run 'wasiverse download jq' first [NotInstalled]`.
+   - The check `a_program_not_downloaded_is_not_run_and_says_how_to_get_it` holds that line. Seen red with the derived `Debug`, which printed `NotInstalled { program: "jq" }`.
+8. **Fixed.** `ProgramRunOptions`'s comment now says it holds a module's options without `args` and `entrypoint`, and that the host door's `host` and `hostDoorEnabled` are among them. No check: a comment.
+9. **Fixed.**
+   - **The pins.** `node-binding` fetches `typescript` 6.0.2, `@types/node` 26.1.2 and `undici-types` 8.3.0 from the npm registry. Each is held to the SHA-256 written beside its URL, and unpacked under `build/typescript/node_modules`. The unpacked trees equal the ones that ran here (`diff -r`).
+   - **The run.** The job sets `WASIVERSE_TSC` to that `tsc`, sets `WASIVERSE_REQUIRE_TYPESCRIPT=1`, and runs the type check.
+   - **The check.** Given `WASIVERSE_TSC`, it uses only that. It compares `tsc --version` and `@types/node`'s version with the pins, and under the variable a skip is a failure. `test_the_workflow_installs_the_typescript_the_check_pins` holds the workflow to the test's pins.
+   - Seen red: the workflow check failed against the previous workflow, and with `WASIVERSE_TSC` pointing nowhere under the variable the type check failed.
 
 ## Verdict
 Does not land yet: finding 1, until a pull request job runs at least one catalogue program through the Rust and Node front doors.
