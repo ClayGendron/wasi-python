@@ -135,6 +135,53 @@ NDK r27c is pinned with its SHA-256 in `guests/SHA256SUMS` and verified before u
 22. Answered in writing: 231's Scope puts trusted publishing for npm and crates.io out, as a later specification at the owner's word once each name has published.
 23. Fixed as worded: 231 Decision 5 runs the Windows broken-pipe check in `wasiverse-ci.yml`'s Windows job too; this amends 229 Decision 6's "read in the first release run".
 
+## Second round (2026-12-17)
+
+Read: `git diff 4c48861..2ce12c0` (the owner's signing ruling in `context/decisions.md`; 231 and 232 revised; 233 new; the Disposition above), each disposition against the line it names; 233 whole; 231's "What the owner does before the first tag". The coordinator's correction to disposition 2 is taken as the ruling: `release/pack_wheel.py` repacks with the standard library alone (`zipfile`, `hashlib`, `base64`), deterministically, rewriting `RECORD`; no `wheel` tool, nothing new in `uv.lock`. Re-ran: Wasmtime 51.0.1's source in cargo's registry cache, read at the lines disposition 1 names; `grep` of 231 and 233 for `ENABLE_WASIVERSE_PUBLISH`, `sec-runner` and `sec-guest` (no hit), and of 232 for stale cross-references; word counts (231 1,988, 232 1,681, 233 1,301); the lint tier.
+
+### The dispositions
+
+1. Confirmed (READ, the cache): `Mmap::new` maps anonymous `READ | WRITE`, `PRIVATE` (`mmap.rs:45-55`); `Mmap::from_file` maps a `.cwasm` `READ | WRITE`, `PRIVATE` (`:86-101`); `make_executable` (`:139`) calls `mprotect` (`:183`); `CodeMemory::publish` (`code_memory.rs:418`) calls it (`:459`); no file of the crate names `MAP_JIT`. So `allow-jit` would not do, and `allow-unsigned-executable-memory` is the key, as Apple's rule is read (INFERRED). 233 Decision 2 and criterion 1 hold it.
+2. Confirmed in design, with one wording to fix: 231 Decision 2, its criterion 2's text and this disposition say `pack_wheel.py` repacks "with `wheel`, pinned in `uv.lock`". Fix text for 231 Decision 2: "repacks it with the standard library alone (`zipfile`, `hashlib`, `base64`), entries in a fixed order with fixed times, and rewrites `RECORD`"; criterion 2 adds "two runs on the same inputs give the same bytes".
+3. Confirmed, with finding 26 on the confirmation's `spctl` answer.
+4. Confirmed as text; the changelog date is the orchestrator's reading, not mine.
+5. Confirmed for the draft, `--latest=false`, no `--clobber`, the uploaded-digest check and the notes file (231 Decision 11, criterion 6). The owner's list has gaps (finding 25).
+6. to 8. Confirmed: 231 Decisions 1, 2, 8 and 10, criteria 1 and 3; 232 Decision 6 and criterion 6.
+9. Confirmed, with a note below on re-running the draft upload.
+10. Confirmed: 231 Decision 7 and criterion 8.
+11. Confirmed: 231 Decision 5 and criterion 6.
+12. to 18. Confirmed against 232 Decisions 1 to 5 and criteria 2 and 4, and 231 Decisions 1 and 3 and criteria 1 and 7.
+19. to 23. Confirmed: 231 Decisions 5, 6 and 11 and Scope.
+
+### 233, first reading
+
+What is signed, the reason the addons are not, notarizing by a `ditto` zip with no staple, Apple's tools on one arm64 runner, the hardware rule for Windows keys with three services behind one script, one `signing` environment, a red tag on an empty secret, and an unsigned dispatch: each says what finding 3 asked. Order of bytes: build → sign → pack → tests → `ARCHIVE_SHA256SUMS` → scripts and manifests → `SHA256SUMS` → attest → draft → publish → registries. Nothing is hashed, attested or packed before it is final: the build row's own sums cover the unsigned binary and are used only to check what the sign job received; the wheel is final after `pack_wheel.py` and the PEP 740 signature is made on it at upload; the scripts read `ARCHIVE_SHA256SUMS` after packing.
+
+### New findings, most severe first
+
+24. **Medium: the security fast lanes meet signing and the new environments, and neither specification says what they do** (231 Decisions 2, 8 and 11; 233 Decision 5; READ, `wasiverse-release.yml:78-86`, `:1279`, `:1445`, `:1584`). A `sec-runner-*` tag builds the host packages and today publishes them to the GitHub release and the three registries. After 233 its macOS and Windows binaries must be signed. But `signing` deploys from `wasiverse-v*` tags only, so the lane is red on every such tag. `sec-guest-*` tags publish stage 1 through `release`, which will deploy only from `v*` and `wasiverse-v*`. Two builders would answer this two ways: retire the lanes, or give them the tag rules and signing. Change: 231 adds a decision on what each lane publishes after 231 and 233, and the owner's list gains the tag rules it needs, or the lanes and their tag triggers go.
+
+25. **Medium: the owner's list would publish nothing, or fail on the root package** (231, "What the owner does before the first tag").
+   - Publishing is off unless the repository variable `ENABLE_WASIVERSE_PUBLISH` is `true` (READ, `:65`, `:580`, `:1235`, `:1279`, `:1445`, `:1584`). The list never names it, so a first tag would build, attest and skip every publish job. Add: `gh variable set ENABLE_WASIVERSE_PUBLISH --body true`, set last, after step 8's read-back. Also add that a publishing tag must be on `main` (`:99-104`).
+   - Step 1's `POST …/deployment-branch-policies` works only on an environment whose policy already allows custom rules. `release` and `pypi` do. `npm` and `crates` may not exist yet, or may allow every branch. Add: step 2's `PUT` for `npm` and `crates` first, then step 1's line.
+   - Step 5's token "may publish to" the `@wasiverse` organization. The root package `wasiverse` is unscoped and sits outside that organization, so the first publish of the root would be refused. npm's granular tokens can name only packages that exist, so a token for a new unscoped name must cover all the account's packages, with a limited lifetime (INFERRED, npm's token rules as changed in 2025). Change: step 5 says what the token covers and that it expires, so it is made just before the tag; once each name is published, trusted publishing (the later specification) replaces it.
+   - Step 6: limit the crates.io token's crate scope to `wasiverse*`, so it grants no other crate of the account.
+
+26. **Medium: the confirmation's `spctl` answer on a bare binary is likely not "Notarized Developer ID"** (233 Decision 6). On a Mach-O outside an app bundle, `spctl --assess --type execute` is reported to answer `rejected (the code is valid but does not seem to be an app)`, even when the binary is signed and notarized (INFERRED, to read on a real run). If so, the post-publish confirmation is red on every release, after publishing. Change: 233 Decision 6 checks notarization by the notary log. The sign job keeps `notarytool log` as a run artifact, and the confirmation holds the published binary's `CDHash` (`codesign -dvvv`) equal to one in the log's `ticketContents`. `spctl` is printed, not judged, until a real run shows what it prints; that run's output goes in 233's landing notes.
+
+### Notes for the builders, none blocking
+
+- 232 Decision 1 still says "(231 Decision 12)"; it is 231 Decision 11.
+- 231 Decision 11 creates the draft "once". A re-run of the upload job then fails on the create and on any asset already uploaded. A draft is not yet immutable, so the step reuses the tag's existing draft and, on the draft only, replaces an asset whose digest differs.
+- 233 criterion 4 should also hold that on a tag the pack job needs each sign job's result to be `success`, not merely not `failure`. This workflow's many `always()` conditions would otherwise let a skipped sign job pack unsigned bytes.
+- The x86-64 signed-binary run on `macos-15-intel` (233 Decision 2) needs no secret, so it does not name `signing`. On a dispatch, pack takes the unsigned binaries.
+- 231 step 3: the base64 secrets are set by `base64 < cert.p12 | gh secret set APPLE_DEVELOPER_ID_P12 --env signing`, and likewise for the `.p8`. For Trusted Signing, the federated credential's subject is `repo:ClayGendron/wasi-python:environment:signing`.
+- 231 is 1,988 words; text these findings add may need to go to 233 or to the landing notes.
+
+Nothing in the list is something a workflow or an agent should do. It opens by saying no workflow or agent runs it. Each command changes who may deploy, or holds a secret, which `AGENTS.md` keeps for the owner. No step grants more than the workflow needs once findings 24 and 25 are answered. The one wide grant, the npm token, is named in finding 25.
+
+**Second round: does not land yet; 231, 232 and 233 may be built after named changes, text only: Mediums 24 (the security lanes under signing and the tag rules), 25 (the owner's list: the publish variable, the `PUT` before the rule on `npm` and `crates`, the npm token for the unscoped root) and 26 (`spctl` on a bare binary); dispositions 1 to 23 are confirmed, with 2's wording fixed to the standard-library repack.**
+
 ## Verdict
 
-Does not land yet: 231 and 232's scripts may be built after named changes: the Highs 1, 2 and 5 (the signed binary's entitlement, signing before packing in a job of its own, the `v*` environments and immutable releases) and the Mediums 3, 4 and 6 to 13; the Lows may be answered in writing.
+Does not land yet: 231, 232 and 233 may be built once findings 24 to 26 are answered in the text, and disposition 2's wording says the wheel is repacked with the standard library alone; dispositions 1 to 23 are confirmed.
