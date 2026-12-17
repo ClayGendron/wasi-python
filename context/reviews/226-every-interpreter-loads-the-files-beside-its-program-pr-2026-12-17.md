@@ -37,13 +37,23 @@
 - §7 never-do list: nothing tripped. No check, golden or allowance was weakened; the floors only rose.
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
-1.
-2.
-3.
-4.
-5.
-6.
-7.
+1. Fixed in `1c6076a`: a name is a path exactly when it begins with `./`, `../` or `/`, or is `.` or `..` alone (those two load the folder's index in both doors); every other non-built-in name is refused with `Cannot find module '<name>'` and no file call in `import`, `import()`, re-exports and `require`; the comment above `refuseBareName`, the guest page and the js manual say so; `test_a_bare_name_is_refused_with_no_file_call` gains `.hidden.mjs`, `.hidden.cjs`, `...` (both doors), `import()` and a re-export, `test_a_dot_or_two_dots_alone_names_the_folder_and_loads_its_index` is new, and `_verify_js_module_names` gains the four refusals; seen red on `js.wasm` `ecf3c29f` (12 of the bare-name cases in `build/b226/fix-red.log`; the guest suite in `build/b226/fix-red-guest-suite.log`); the dot cases already passed there. **Reviewer, round 2:** closed (EXECUTED). `.hidden.mjs`, `...`, `..x`, `.hidden.cjs` are refused in static `import`, `export *`, `import()`, `require` and both `-e` doors, with no file call past the script's own. `node .hidden.mjs`, `node main.mjs` and `bun run app.ts` named without `./` still run; `fs`, `node:path` and `node:fs` still load.
+2. Fixed in `1c6076a`: a name that ends in `/` tries only the folder's index files; `test_a_name_given_whole_or_a_file_beside_a_folder_loads_that_file` now has `./lib/` → `lib/index.js` (require) and `./m/` → `m/index.js` (import) beside `./lib` → `lib.js` and `./m` → `m.js`; seen red on `ecf3c29f` (`build/b226/fix-red.log`). **Reviewer, round 2:** closed (EXECUTED). `./lib/`, `../lib/` and `/work/lib/` load `lib/index.js` beside a planted `lib.js`; with no index the read fails on the folder and `lib.js` does not run; two index files are refused. `.`, `./` and `..` load the index and not a planted `sub.js` beside the folder.
+3. Fixed in `1c6076a`: one leading U+FEFF is dropped before `JSON.parse` in both doors; `test_a_json_file_may_begin_with_a_byte_order_mark` (import with the attribute, and require); seen red on `ecf3c29f`. **Reviewer, round 2:** closed (EXECUTED). A BOM-led `.json` imports without the attribute too; two marks, or a mark before a statement, still fail with `SyntaxError`.
+4. Not fixed, answered in writing: Decision 5 speaks of `.json` files and its letter holds; making `with { type: "json" }` refuse a file that is not `.json` (and refusing unknown types) is left to a later specification, as the specification now says. No code changed for it. **Reviewer, round 2:** closed; the written answer is enough for a Low. The specification now states the gap and its owner, and I saw it unchanged (`RAN 1`).
+5. Fixed in `1c6076a`: a module whose load throws under `require` is removed from the cache before the error goes on, for every kind of file; `test_a_module_that_failed_to_load_is_not_kept` (a second `require` of a bad `.json` fails again; a self-requiring cycle still sees partial exports, `1`); the first half seen red on `ecf3c29f`, the cycle passed there and is kept as a guard. **Reviewer, round 2:** closed (EXECUTED). A `.js` that throws runs again on the second `require`. In a cycle where `a` throws after `b` took its exports, `b` keeps the partial `a` and a second `require` of `a` runs it afresh, as Node does.
+6. Fixed in `1c6076a`: `docs/wasiverse/guests.md` now says Perl never loads a `.pmc` file in place of a module's `.pm` source. **Reviewer, round 2:** closed (READ); the page and the manual now say the same.
+7. Fixed in `1c6076a`: `test_a_bare_use_fails_and_names_only_the_runtimes_four_folders` is parametrized over the three layouts (6 cases); it passes on the Perl guest built at `6b4f9ce`, which this round did not rebuild. **Reviewer, round 2:** closed (EXECUTED); six cases pass.
+
+## Round 2
+
+- **Reviewer, round 2:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHH8rHm6TApnVz8VM4; not the author
+- **Reviewed:** `f4b4cb0` (Decisions 3, 4 and 5 made exact) and `1c6076a` (the fix), head `1c6076a`, against the Decisions as they now read.
+- **Re-ran (EXECUTED on `1c6076a`):** `guests/verify_all.py --require-upstream js` → exit 0; `test_files_beside_a_program.py`, `test_cwd.py` and `test_catalog_and_manuals.py` under `WASIVERSE_REQUIRE_BUILT_GUESTS=1` and the tree's Python set, `-n 2` → 268 passed; manual examples at floor 21 → 33 from 9 manuals; `wasiverse-manifest` → 9 passed; ruff check and format on `tests_wasiverse guests` → clean; `tests/lint` → 14 passed. `js.wasm` is `ed88181542d575b1…`, pinned, and the two manifests are byte-identical. 24 probe runs of my own on the rebuilt guest, log in `build/review-226/probe-r2.log`. `build/b226/fix-red.log` shows the new cases red on `ecf3c29f` (15 failed), the guest suite too.
+
+Every door applies one rule. `refuseBareName` guards `__resolve_module_specifier`, which serves static, dynamic and re-exported names, and `require`. `namesFolder` is checked before the file test, so a folder name never reaches the extension list. The cache removal matches Node: the entry exists while the module runs, for cycles, and goes when loading throws. One difference stays, and Decision 3 chose it: `import "."` loads the folder's index, where Node's ESM refuses it. The pages say so. The new functions are short, and their comments say why.
+
+No new finding.
 
 ## Verdict
-Does not land yet: finding 1 (Medium) needs a change to the resolver, a rebuilt `js.wasm` and its checks; the Lows may be fixed in the same commit or answered in writing.
+Lands: findings 1, 2, 3, 5, 6 and 7 are fixed in `1c6076a` and seen working on the rebuilt `js.wasm`, and finding 4 is answered in the specification.
