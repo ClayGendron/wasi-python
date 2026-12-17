@@ -175,6 +175,30 @@ Each specification's claim about a review before its build holds by `AGENTS.md` 
 32. Fixed as worded: 231's Status says its review also reads 232's Decisions 1 to 5; 232's Kind says the same.
 33. Fixed as worded: 232 Decision 1 reads `ldd --version` on glibc and refuses below 2.28, naming the floor and `cargo install`; 232 criterion 3 refuses glibc 2.17.
 
+## Third round (2026-12-17)
+
+Read: `git diff c8bccdf..b230218` (the four specifications at `8569e26` and the second round's Disposition), each disposition against the line it names. Re-ran: a search of the four specifications for "experimental", "untested", "not tested" and "unverified" (no hit, EXECUTED); word counts (229 1,998, 230 1,394, 231 1,650, 232 1,339, EXECUTED). Nothing else run: the changes are text, and the second round's probes still stand.
+
+21. Confirmed: 229 Decision 6 and criterion 8 hold the three cases as the second round measured them. Windows marked INFERRED and read in 231's first release run (231 Decision 5) is acceptable: no Windows host here, and the claim is labelled.
+22. Confirmed: 231 Decision 12 and criterion 5 (latest off), 232 Decision 1 (the one pinned URL, the script installs its own release), Decision 4 (`--version` names the tag), Decision 6 (regexes) and criteria 6 and 7. The version bump rewriting the install page, held by criterion 7, is acceptable in place of a docs macro: a stale page fails a check. winget having no version check of its own, and Scoop's tag-list URL left to the builder against a committed sample, are acceptable: criterion 6 holds the regex against a list that holds `v0.2.1`.
+23. Confirmed: 231 Decision 7 and criterion 5. The record names the run and the digests, the tag's summary prints each comparison, a difference is recorded and not red; that is the owner's ruling, and no proof is dropped, since each Android file keeps its attestation, `SHA256SUMS` line and read-back (231 Decision 8).
+24. Confirmed: 230 Decision 1.
+25. Confirmed: 229 Decision 8.
+26. Confirmed: 229 Decision 3.
+27. Confirmed: 229 Decision 2, 231 Decision 2.
+28. Confirmed: 229 Decision 2, labelled as not run.
+29. Confirmed: 231 criterion 6.
+30. Confirmed: 229 Decision 4.
+31. Confirmed: 232 Decisions 2 and 6, 231 Decision 8 and criterion 5.
+32. Confirmed: 231's Status and 232's Kind.
+33. Confirmed: 232 Decision 1 and criterion 3.
+
+Notes for the builders, none blocking: 229 is 1,998 words, two under the guide, so a landing note that grows it should go to the landing notes, not the decisions; winget's keys and Yarn's `preferUnplugged` are INFERRED and are read when built (a winget manifest can be checked offline against its published JSON schema only if the schema is pinned, else in the first submission); `cargo package --workspace --offline` (229 criterion 14) was not run by this review and may need the unpublished crates excluded by name.
+
+No user-facing text the four specifications prescribe calls Android experimental or untested. 229, 230 and 232 need no review of their own before the build by `AGENTS.md` and constitution §5.6; 231 does, and its status says that review also reads 232's Decisions 1 to 5.
+
+**Third round: Lands: 229, 230 and 232 may be built as written; 231 waits for its own review before its build; every disposition 1 to 33 is confirmed.**
+
 ## Verdict
 
-Does not land yet; 229 to 232 may be built after named changes: Mediums 21 (criterion 8 cannot fail on a closed stream), 22 (`latest` is not wasiverse's release) and 23 (which bytes the owner's device check covers) must be answered in the specifications; every first-round disposition is confirmed.
+Lands: 229, 230 and 232 may be built as written, and 231 after its own review before its build; every disposition, 1 to 33, is confirmed.
