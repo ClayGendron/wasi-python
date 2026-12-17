@@ -121,10 +121,16 @@ def stage(command: Path, store: Path, program: str) -> None:
 
 def command_env() -> dict[str, str]:
     """The environment the command runs in: no store or mirror of the machine's own, no
-    download, and the tests' warmed compiled-module cache."""
+    download, and the tests' warmed compiled-module cache. The cache folder is its owner's alone:
+    the command and the bindings refuse one that others can read, and would then compile every
+    module again, in memory, on every run."""
     drop = ("WASIVERSE_ARTIFACTS", "WASI_PYTHON_ARTIFACTS", "WASIVERSE_BASE_URL")
     env = {k: v for k, v in os.environ.items() if k not in drop}
     TEST_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(TEST_CACHE_DIR, 0o700)
+    except OSError:
+        pass
     env["WASIVERSE_CACHE"] = str(TEST_CACHE_DIR)
     env["WASIVERSE_NO_DOWNLOAD"] = "1"
     return env

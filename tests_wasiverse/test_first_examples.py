@@ -5,7 +5,9 @@ how the command prepares or drives a run that alters a byte fails here."""
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -48,3 +50,18 @@ def test_the_commands_first_example_output_is_the_recorded_one(
     )
     got = fe.as_record(ex, done.returncode, done.stdout, done.stderr)
     assert got == fe.expected()[program]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no owner-only folder mode")
+def test_the_commands_cache_folder_is_made_for_its_owner_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The command and the bindings refuse a cache folder others can read and then compile every
+    # module again, in memory; a folder this helper makes must be one they will use.
+    monkeypatch.setattr(fe, "TEST_CACHE_DIR", tmp_path / "cache")
+    old = os.umask(0o022)
+    try:
+        env = fe.command_env()
+    finally:
+        os.umask(old)
+    assert Path(env["WASIVERSE_CACHE"]).stat().st_mode & 0o777 == 0o700
