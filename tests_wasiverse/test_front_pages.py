@@ -329,6 +329,8 @@ def test_the_wordmark_is_three_outline_drawings() -> None:
         assert svg.count("fill") == 1, name
         for refused in WORDMARK_REFUSED:
             assert refused.lower() not in svg.lower(), (name, refused)
+        # An attribute that names an event handler runs script without a script element.
+        assert not re.search(r"\son\w+\s*=", svg, re.IGNORECASE), name
         elements = set(re.findall(r"<([A-Za-z][\w:.-]*)", svg))
         assert elements <= WORDMARK_ELEMENTS, (name, sorted(elements - WORDMARK_ELEMENTS))
         assert re.findall(r'<path d="([^"]*)"/>', svg), name
