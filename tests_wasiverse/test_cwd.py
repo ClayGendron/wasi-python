@@ -475,16 +475,29 @@ def test_the_reserved_runtime_path_is_refused_for_python() -> None:
         wasiverse.run(["-c", "1"], root=True, cwd="/usr/local/lib")
 
 
-@pytest.mark.parametrize("maker", ["make_snapshot", "make_package_snapshot"])
-def test_the_snapshot_makers_refuse_pwd(maker: str) -> None:
+MAKERS = {
+    "make_snapshot": lambda **kw: wasiverse.make_snapshot("x = 1", **kw),
+    "make_package_snapshot": lambda **kw: wasiverse.make_package_snapshot(None, **kw),
+}
+
+
+@pytest.mark.parametrize("maker", list(MAKERS))
+def test_the_snapshot_makers_refuse_pwd(maker: str, module_work: list[str]) -> None:
     before = wasiverse.stats()
     with pytest.raises(ValueError, match="name the working directory with cwd"):
-        if maker == "make_snapshot":
-            wasiverse.make_snapshot("x = 1", env={"PWD": "/work"})
-        else:
-            wasiverse.make_package_snapshot(None, env={"PWD": "/work"})
+        MAKERS[maker](env={"PWD": "/work"})
     after = wasiverse.stats()
+    assert module_work == []
     assert (after["compiled"], after["loaded"]) == (before["compiled"], before["loaded"])
+
+
+@pytest.mark.parametrize("maker", list(MAKERS))
+def test_the_spies_sit_on_the_path_a_snapshot_maker_takes(
+    maker: str, module_work: list[str]
+) -> None:
+    with pytest.raises(_Reached):
+        MAKERS[maker](env={"HOME_ALIKE": "/work"})
+    assert module_work == ["python set lookup"]
 
 
 # Criterion 6: a session's directory is set once, at its opening.
