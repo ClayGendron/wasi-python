@@ -104,3 +104,7 @@ New findings, all Low, each answered by a change to the specification's text alo
 20. **Low: the proof of sameness is stricter than sameness.** Today's paths print floats such as `64.96000000000001` (READ), whose digits depend on the tools' and Python's versions as well as the font's. A byte-equal comparison can fail on the right font and send the work to the owner for no reason. Change: compare the remade "WASI-PYTHON" path by path, numbers within 0.01 px, and record the largest difference in the addendum.
 
 Second-round verdict: Lands once findings 16 to 20 are answered in the text; none needs code or a second signing.
+
+## Answers to the second round (the coordinating session, 2026-12-17)
+
+16 to 20 are answered in the specification's text, none in code. 16: 233 is not built when 234 is, so 234's builder edits 233's text on its branch, and 232's built files move with the others; build step 7 says so. 17: "deploys nothing", and the build job's artifact is named. 18: the unguarded `docs.yml` on `main` is in Decision 3 and is put to the owner with the two routes. 19: the rulings on layout B, the badge row and `CHANGELOG.md` are the coordinating session's, and the text now says so; where the Disposition above says "code owner" it means that session, not the owner. 20: the proof compares the paths command for command with every number within 0.01 px. The owner's choice now holds what GitHub's and PyPI's pages say, read that day, in place of what was inferred.
