@@ -18,6 +18,9 @@ const MANIFEST = path.join(REPO_ROOT, "crates", "wasiverse-manifest", "artifacts
 const TEST_CACHE = path.join(REPO_ROOT, "build", "wasiverse-test-cache");
 const JQ_FILES = ["jq.wasm.zst", "jq-notices.zip"];
 const ARTIFACTS_DIR = path.join(REPO_ROOT, "build", "artifacts");
+// Where the Python set is staged, as in CI's conformance job, a check that needs it fails
+// instead of skipping when it is absent.
+const REQUIRE_PYTHON_SET = process.env.WASIVERSE_REQUIRE_TREE_PYTHON_SET === "1";
 // Where the store keeps each file of the Python set this tree staged under build/artifacts.
 const PYTHON_SET = {
   "python/python-snapshot.wasm": "python-snapshot.wasm",
@@ -264,7 +267,9 @@ testCase("download_then_run_and_runAsync_print_3", async (server) => {
 testCase("a_mount_over_pythons_library_is_refused_as_a_grant_there_is", async (server) => {
   const missing = Object.values(PYTHON_SET).filter((f) => !fs.existsSync(path.join(ARTIFACTS_DIR, f)));
   if (missing.length) {
-    console.log(`SKIP the python set is not staged: ${missing.join(", ")} absent under build/artifacts/`);
+    const why = `the python set is not staged: ${missing.join(", ")} absent under build/artifacts/`;
+    if (REQUIRE_PYTHON_SET) throw new Error(`${why}, and WASIVERSE_REQUIRE_TREE_PYTHON_SET is 1`);
+    console.log(`SKIP ${why}`);
     return "skipped";
   }
   const store = freshStore();

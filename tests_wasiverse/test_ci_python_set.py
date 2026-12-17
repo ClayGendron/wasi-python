@@ -646,3 +646,59 @@ def test_the_lint_job_runs_these_checks_without_the_set() -> None:
     assert "needs" not in "\n".join(lint)
     runs = "\n".join(s_run(s) for s in _steps(lint))
     assert "uv run pytest tests_wasiverse/test_ci_python_set.py -q" in runs.splitlines()
+
+
+# A test that CI names by its name must exist under that name, and the Node and Bun refusal of a
+# mount at Python's library runs where the set is staged, with its skip a failure.
+
+FRONT_DOOR = REPO_ROOT / "crates" / "wasiverse" / "tests" / "front_door.rs"
+NODE_PROGRAMS = "crates/wasiverse-node/test/programs.test.mjs"
+
+
+def front_door_filters(jobs: dict[str, list[str]]) -> list[str]:
+    """Every test name a `--test front_door` line passes after `--ignored`."""
+    names = []
+    for lines in jobs.values():
+        for step in _steps(lines):
+            for line in s_run(step).splitlines():
+                if "--test front_door" in line and "--ignored" in line:
+                    after = line.split("--ignored", 1)[1].split()
+                    names += [w for w in after if not w.startswith("-")]
+    return names
+
+
+def rust_tests(source: str) -> set[str]:
+    """The `fn` names in a Rust file that carry `#[test]` among the attributes above them."""
+    found = set()
+    for m in re.finditer(r"^fn ([a-z0-9_]+)\(", source, re.M):
+        above = source[: m.start()].rsplit("\n}", 1)[-1]
+        if re.search(r"^#\[test\]", above, re.M):
+            found.add(m[1])
+    return found
+
+
+def test_every_front_door_test_ci_names_is_a_test() -> None:
+    names = front_door_filters(_ci())
+    assert names, "no --test front_door line names a test after --ignored"
+    # Cargo passes when a filter matches nothing, so a renamed test would drop the run silently.
+    missing = set(names) - rust_tests(FRONT_DOOR.read_text(encoding="utf-8"))
+    assert not missing, f"wasiverse-ci.yml names front_door tests that do not exist: {missing}"
+
+
+def test_a_name_that_is_not_a_test_is_seen() -> None:
+    source = '#[test]\n#[ignore = "x"]\nfn kept() {\n}\n\nfn helper() {\n}\n'
+    assert rust_tests(source) == {"kept"}
+
+
+def test_the_conformance_job_runs_nodes_python_refusal_with_its_skip_a_failure() -> None:
+    steps = _steps(_ci().get("conformance", []))
+    run = "\n".join(s_run(s) for s in steps)
+    lines = [line.strip() for line in run.splitlines()]
+    conformance = lines.index("uv run --no-sync python conformance/run_conformance.py")
+    node = lines.index(f"{REQUIRE_TREE_SET}=1 node --test {NODE_PROGRAMS}")
+    bun_path = '"$PWD/build/bun/bun-linux-x64/bun"'
+    bun = lines.index(f"{REQUIRE_TREE_SET}=1 {bun_path} run {NODE_PROGRAMS}")
+    assert conformance < node < bun
+    script = (REPO_ROOT / NODE_PROGRAMS).read_text(encoding="utf-8")
+    assert f'process.env.{REQUIRE_TREE_SET} === "1"' in script
+    assert "if (REQUIRE_PYTHON_SET) throw new Error(" in script

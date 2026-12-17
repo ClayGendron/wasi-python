@@ -474,6 +474,10 @@ jobs:
           uv run --no-sync ruff check conformance/
           uv run --no-sync ruff format --check conformance/
           uv run --no-sync python conformance/run_conformance.py
+          # The set is staged here, so Node's and Bun's refusal of a mount at Python's library
+          # runs, and its skip is a failure.
+          WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 node --test crates/wasiverse-node/test/programs.test.mjs
+          WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 "$PWD/build/bun/bun-linux-x64/bun" run crates/wasiverse-node/test/programs.test.mjs
           WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" uv run --no-sync pytest tests_wasiverse/test_npm.py -q
 
   guests:
