@@ -243,7 +243,7 @@ fn has_temp_files(dir: &Path) -> bool {
 }
 
 #[test]
-fn bare_download_exits_2_catalog_succeeds_and_run_refuses_auto_download() {
+fn bare_download_exits_2_catalog_succeeds_and_run_with_downloads_off_exits_3() {
     let bare = Command::new(cli_bin()).arg("download").output().unwrap();
     assert_eq!(bare.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&bare.stderr);
@@ -264,6 +264,7 @@ fn bare_download_exits_2_catalog_succeeds_and_run_refuses_auto_download() {
     let missing = Command::new(cli_bin())
         .args([
             "run",
+            "--no-download",
             "--program",
             "awk",
             "--dir",
@@ -273,10 +274,7 @@ fn bare_download_exits_2_catalog_succeeds_and_run_refuses_auto_download() {
         .unwrap();
     assert_eq!(missing.status.code(), Some(3));
     let m_err = String::from_utf8_lossy(&missing.stderr);
-    assert!(
-        m_err.contains("wasiverse download --programs awk"),
-        "{m_err}"
-    );
+    assert!(m_err.contains("run 'wasiverse download awk'"), "{m_err}");
 }
 
 #[test]

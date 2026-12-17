@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+documentation = "https://docs.rs/wasiverse-core"
+readme = "README.md"
+keywords = ["webassembly", "wasi", "sandbox", "wasmtime"]
+categories = ["wasm", "virtualization"]
 description = "Zero-Tokio fiber step-machine WebAssembly sandbox engine for wasiverse."
 
 [features]

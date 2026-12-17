@@ -5,7 +5,7 @@ members = [
     "crates/wasiverse-wasi-p1",
     "crates/wasiverse-core",
     "crates/wasiverse-py",
-    "crates/wasiverse-cli",
+    "crates/wasiverse",
     "crates/wasiverse-node",
     "crates/wasiverse-tools",
     "examples/embedder_check",
@@ -21,6 +21,9 @@ edition = "2024"
 license = "Apache-2.0"
 authors = ["Clay Gendron"]
 repository = "https://github.com/ClayGendron/wasi-python"
+homepage = "https://claygendron.github.io/wasi-python/wasiverse/"
+# The highest rust-version in the published crates' dependency graph (Wasmtime's).
+rust-version = "1.97.0"
 
 [workspace.dependencies]
 wasmtime = { version = "51.0", default-features = false, features = ["std", "runtime", "cranelift", "pooling-allocator", "parallel-compilation", "gc", "gc-drc", "async"] }

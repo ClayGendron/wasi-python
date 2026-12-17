@@ -61,7 +61,7 @@ def _manifest() -> dict[str, Any]:
 def _cli() -> Path:
     """Build the command line (a no-op when it is fresh) and return its path."""
     subprocess.run(
-        ["cargo", "build", "-q", "-p", "wasiverse-cli"],
+        ["cargo", "build", "-q", "-p", "wasiverse"],
         cwd=REPO_ROOT,
         check=True,
         env={**os.environ, "CARGO_BUILD_JOBS": "2"},

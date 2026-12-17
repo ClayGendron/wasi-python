@@ -98,7 +98,7 @@ fn native_default_artifacts_dir() -> Option<String> {
 /// Download and SHA-256 verify pinned catalog program assets (and matching platform `.cwasm`
 /// into the guarded module cache) using `wasiverse_core::artifacts::ArtifactStore`.
 #[pyfunction]
-#[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, allow_unattested_test_manifest=false))]
+#[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, allow_unattested_test_manifest=false, from_dir=None))]
 #[allow(clippy::too_many_arguments)]
 fn native_download_programs(
     py: Python<'_>,
@@ -110,12 +110,14 @@ fn native_download_programs(
     base_url: Option<String>,
     manifest_path: Option<String>,
     allow_unattested_test_manifest: bool,
+    from_dir: Option<String>,
 ) -> PyResult<Vec<PyObject>> {
     use std::path::PathBuf;
     use wasiverse_core::SandboxEngine;
     use wasiverse_core::artifacts::ArtifactStore;
     use wasiverse_core::cache::CacheConfig;
     use wasiverse_core::config::PoolConfig;
+    use wasiverse_core::download::DownloadSource;
     use wasiverse_manifest::CatalogManifest;
 
     if cpu_profile != "portable" && cpu_profile != "native" {
@@ -208,12 +210,12 @@ fn native_download_programs(
             let mut all_files = Vec::new();
             for prog in &selected {
                 let cache_ref = engine.as_ref().map(|e| e.module_cache());
-                let files = store.download_program(
-                    prog,
-                    base_url.as_deref(),
-                    cache_ref,
-                    &profile,
-                )?;
+                let source = match from_dir.as_deref() {
+                    Some(dir) => DownloadSource::Folder(std::path::Path::new(dir)),
+                    None => DownloadSource::Url(base_url.as_deref()),
+                };
+                let files =
+                    store.download_program_from(prog, source, cache_ref, &profile, &mut |_, _| {})?;
                 all_files.extend(files);
             }
             Ok(all_files)

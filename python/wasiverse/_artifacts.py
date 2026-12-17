@@ -487,7 +487,7 @@ def _missing_message(files: RunFiles) -> str:
     )
     return (
         f"program {files.program!r} needs {', '.join(files.missing)}, not found; install it with "
-        f"`wasiverse download --programs {files.program}` or set {env}"
+        f"`wasiverse download {files.program}` or set {env}"
     )
 
 

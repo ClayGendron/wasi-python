@@ -1,11 +1,15 @@
 #![forbid(unsafe_code)]
-//! `wasiverse run` subcommand executing staged catalog programs or arbitrary `.wasm` modules.
+//! `wasiverse run`: run a catalogue program, fetching it first when it is not downloaded, or a
+//! `.wasm` module given by path. Every word after the program goes to the guest.
 
 use crate::args::{
-    load_manifest, next_val, resolve_cache_config, resolve_store_dir, validate_cpu_profile,
+    custom_manifest_allows_cwasm, format_bytes, load_manifest, next_val, resolve_cache_config,
+    resolve_store_dir, validate_cpu_profile,
 };
+use crate::download::fetch_program;
+use crate::output::{self, errln};
 use serde_json::json;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use wasiverse_core::SandboxEngine;
@@ -24,6 +28,38 @@ use wasiverse_wasi_p1::{
 };
 
 const DEFAULT_MAX_STDIN_BYTES: usize = 64 * 1024 * 1024;
+
+/// The environment variable that turns off the first run's download, as `--no-download` does.
+const NO_DOWNLOAD_ENV: &str = "WASIVERSE_NO_DOWNLOAD";
+
+const USAGE: &str = "Usage: wasiverse run [options] <program> [args...]
+       wasiverse run [options] --wasm <path> [args...]
+
+Runs a catalogue program (a name or an alias); a program not downloaded yet is fetched and
+verified first, unless --no-download or WASIVERSE_NO_DOWNLOAD=1 is given. Every word after the
+program goes to the guest. Standard input is read whole when it is a pipe or a file.
+
+Options:
+    --wasm <path>              Run a .wasm module from a file instead of a catalogue program
+    --no-download              Do not fetch a program that is not downloaded
+    --grant <host:guest>       Give the guest a host folder, read-only
+    --grant-rw <host:guest>    Give the guest a host folder it may write
+    --cwd <guest_path>         Start the guest in this folder
+    --memory-mib <N>           Memory limit, MiB
+    --deadline-s <F>           Wall-clock limit, seconds
+    --fuel <N>                 Instruction budget
+    --output-bytes <N>         Output limit, bytes
+    --max-stdin-bytes <N>      Standard input limit, bytes
+    --max-file-calls <N>       File-call limit
+    --max-open-files <N>       Open-file limit
+    --seed <hex64>             Seed the guest's random numbers
+    --virtual-clock            Give the guest a clock that only it moves
+    --dir <path>               The program store ($WASIVERSE_ARTIFACTS)
+    --cache-dir <path>         The compiled-module cache ($WASIVERSE_CACHE)
+    --system-cache             Use the system-wide compiled-module cache
+    --cpu-profile <profile>    portable or native
+    --manifest <path>          A catalogue file other than the built-in one
+    --json                     Print one JSON object with the outputs and counters";
 
 struct RunOpts {
     program: Option<String>,
@@ -46,6 +82,7 @@ struct RunOpts {
     virtual_clock: bool,
     json: bool,
     help: bool,
+    no_download: bool,
     guest_args: Vec<String>,
 }
 
@@ -72,6 +109,7 @@ fn default_run_opts() -> RunOpts {
         virtual_clock: false,
         json: false,
         help: false,
+        no_download: false,
         guest_args: Vec::new(),
     }
 }
@@ -201,6 +239,7 @@ fn parse_run_args(args: &[String]) -> Result<RunOpts, String> {
             "--system-cache" => opts.system_cache = true,
             "--virtual-clock" => opts.virtual_clock = true,
             "--json" => opts.json = true,
+            "--no-download" => opts.no_download = true,
             "--program" => opts.program = Some(next_val(args, &mut idx, "--program")?),
             "--wasm" => opts.wasm = Some(PathBuf::from(next_val(args, &mut idx, "--wasm")?)),
             "--manifest" => {
@@ -224,10 +263,19 @@ fn parse_run_args(args: &[String]) -> Result<RunOpts, String> {
             }
             "--cwd" => opts.cwd = Some(next_val(args, &mut idx, "--cwd")?),
             "--seed" => opts.seed = Some(parse_hex_seed(&next_val(args, &mut idx, "--seed")?)?),
-            other => {
-                return Err(format!(
-                    "unknown option '{other}' for run (use `--` before guest args)"
-                ));
+            other if other.starts_with('-') && other != "-" => {
+                return Err(format!("unknown option '{other}' for run"));
+            }
+            word => {
+                // The first word that is not an option names the program, unless --wasm or
+                // --program already did; it and every word after it go to the guest otherwise.
+                if opts.program.is_none() && opts.wasm.is_none() {
+                    opts.program = Some(word.to_string());
+                    opts.guest_args.extend_from_slice(&args[idx + 1..]);
+                } else {
+                    opts.guest_args.extend_from_slice(&args[idx..]);
+                }
+                break;
             }
         }
         idx += 1;
@@ -239,24 +287,21 @@ pub fn cmd_run(args: &[String]) -> u8 {
     let opts = match parse_run_args(args) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}\n{USAGE}");
             return 2;
         }
     };
     if opts.help {
-        eprintln!(
-            "Usage: wasiverse run (--program <name> | --wasm <path>) [--dir <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--memory-mib <N>] [--deadline-s <F>] [--fuel <N>] [--output-bytes <N>] [--max-stdin-bytes <N>] [--max-file-calls <N>] [--max-open-files <N>] [--grant <host:guest>] [--grant-rw <host:guest>] [--cwd <guest_path>] [--seed <hex64>] [--virtual-clock] [--json] [-- <guest-args...>]"
-        );
-        return 0;
+        return output::out_line(USAGE).err().unwrap_or(0);
     }
     if opts.program.is_some() == opts.wasm.is_some() {
-        eprintln!("error: specify exactly one of --program <name> or --wasm <path>");
+        errln!("error: name one program, or one module with --wasm <path>\n{USAGE}");
         return 2;
     }
     let cache_cfg = match resolve_cache_config(opts.cache_dir.as_deref(), opts.system_cache) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}");
             return 1;
         }
     };
@@ -266,7 +311,7 @@ pub fn cmd_run(args: &[String]) -> u8 {
     let engine = match SandboxEngine::new(pool_cfg, cache_cfg) {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("error: engine init failed: {e}");
+            errln!("error: engine init failed: {e}");
             return 1;
         }
     };
@@ -401,14 +446,14 @@ fn run_arbitrary_wasm(engine: &SandboxEngine, opts: &RunOpts, wasm_path: &Path) 
     let wasm_bytes = match std::fs::read(wasm_path) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("error: cannot read '{}': {e}", wasm_path.display());
+            errln!("error: cannot read '{}': {e}", wasm_path.display());
             return 1;
         }
     };
     let pre = match engine.prepare_arbitrary_wasm(&wasm_bytes, false) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}");
             return 1;
         }
     };
@@ -421,7 +466,7 @@ fn run_arbitrary_wasm(engine: &SandboxEngine, opts: &RunOpts, wasm_path: &Path) 
     let (grant_mounts, _grant_guard) = match engine.prepare_host_grants(&opts.grants, &judge_ctx) {
         Ok(g) => g,
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}");
             return 1;
         }
     };
@@ -429,7 +474,7 @@ fn run_arbitrary_wasm(engine: &SandboxEngine, opts: &RunOpts, wasm_path: &Path) 
     {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}");
             return 2;
         }
     };
@@ -437,38 +482,52 @@ fn run_arbitrary_wasm(engine: &SandboxEngine, opts: &RunOpts, wasm_path: &Path) 
     match run_with_real_sleep(engine, pre, cfg) {
         Ok(out) => emit_run_output(opts, &wasm_path.display().to_string(), out),
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}");
             1
         }
     }
 }
 
 fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &str) -> u8 {
-    let (manifest, _) = match load_manifest(opts.manifest.as_deref()) {
+    let (manifest, is_custom_manifest) = match load_manifest(opts.manifest.as_deref()) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}");
             return 1;
         }
     };
     let Some(entry) = manifest.resolve_program(program_name).cloned() else {
-        eprintln!("error: unknown catalog program '{program_name}'");
+        errln!("error: unknown catalog program '{program_name}'");
         return 2;
     };
     let store_dir = match resolve_store_dir(opts.dir.as_deref()) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}");
             return 1;
         }
     };
     let store = ArtifactStore::new(store_dir.clone(), manifest);
     let verified = match store.verify_program_readonly(&entry.name) {
         Ok(v) => v,
+        Err(_) if is_absent(&store, &entry) => {
+            match first_run_download(engine, opts, &store, &entry.name, is_custom_manifest) {
+                Ok(v) => v,
+                Err(reason) => {
+                    errln!(
+                        "error: {name} is not downloaded and could not be fetched ({reason}); \
+                         run 'wasiverse download {name}', or add '--from <folder>' without a network",
+                        name = entry.name
+                    );
+                    return 3;
+                }
+            }
+        }
         Err(e) => {
-            eprintln!(
-                "error: program '{}' is not staged ({e}); install it first with:\n    wasiverse download --programs {}",
-                entry.name, entry.name
+            errln!(
+                "error: {name} is in the store but does not match its pins ({e}); \
+                 run 'wasiverse download {name}' to fetch it again",
+                name = entry.name
             );
             return 3;
         }
@@ -478,23 +537,24 @@ fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &st
             .iter()
             .find(|f| f.role == p.role && f.sha256 == p.sha256)
     }) else {
-        eprintln!(
-            "error: program '{}' has no guest binary; run `wasiverse download --programs {}`",
-            entry.name, entry.name
+        errln!(
+            "error: program '{}' has no guest binary; run 'wasiverse download {}'",
+            entry.name,
+            entry.name
         );
         return 3;
     };
     let (module, _) = match engine.load_or_compile_wasm_file(&guest.path, Some(&guest.sha256)) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("error: loading '{}' failed: {e}", guest.path.display());
+            errln!("error: loading '{}' failed: {e}", guest.path.display());
             return 1;
         }
     };
     let pre = match engine.prepare_module(&module, entry.has_host_door) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("error: preparing module failed: {e}");
+            errln!("error: preparing module failed: {e}");
             return 1;
         }
     };
@@ -503,7 +563,7 @@ fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &st
     let (grant_mounts, _grant_guard) = match engine.prepare_host_grants(&opts.grants, &judge_ctx) {
         Ok(g) => g,
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}");
             return 1;
         }
     };
@@ -516,22 +576,64 @@ fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &st
     let mut cfg = match build_run_config(opts, argv0, ep) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}");
             return 2;
         }
     };
     if let Err(e) = attach_program_stdlib(&entry, &verified, &opts.grants, &mut cfg) {
-        eprintln!("error: mounting stdlib for '{}': {e}", entry.name);
+        errln!("error: mounting stdlib for '{}': {e}", entry.name);
         return 1;
     }
     cfg.mounts.extend(grant_mounts);
     match run_with_real_sleep(engine, pre, cfg) {
         Ok(out) => emit_run_output(opts, &entry.name, out),
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}");
             1
         }
     }
+}
+
+/// Whether a file of the program is missing from the store, rather than present with other
+/// bytes: only a missing program is fetched by a run. A changed file is reported, not replaced.
+fn is_absent(store: &ArtifactStore, entry: &ProgramEntry) -> bool {
+    entry
+        .files
+        .iter()
+        .filter(|f| f.role != "cwasm")
+        .any(|f| !store.local_path_for(entry, f).exists())
+}
+
+/// Fetch a program a run needs, saying so on standard error first; the reason it could not be
+/// fetched otherwise. `--no-download` and `$WASIVERSE_NO_DOWNLOAD=1` forbid it.
+fn first_run_download(
+    engine: &SandboxEngine,
+    opts: &RunOpts,
+    store: &ArtifactStore,
+    name: &str,
+    is_custom_manifest: bool,
+) -> Result<Vec<VerifiedFile>, String> {
+    let env_off = std::env::var(NO_DOWNLOAD_ENV).is_ok_and(|v| !v.is_empty() && v != "0");
+    if opts.no_download || env_off {
+        return Err("downloads are turned off".to_string());
+    }
+    let allow_cwasm = !is_custom_manifest
+        || custom_manifest_allows_cwasm(opts.cache_dir.as_deref(), opts.system_cache, false)
+            .unwrap_or(false);
+    let cache = allow_cwasm.then(|| engine.module_cache());
+    let (count, bytes) = store
+        .files_to_fetch(name, cache, &opts.cpu_profile)
+        .map_err(|e| e.to_string())?;
+    let (base, _) = wasiverse_core::download::effective_base_url(None, &store.manifest().base_url);
+    let host = wasiverse_core::download::url_host(&base);
+    let files = if count == 1 { "file" } else { "files" };
+    errln!(
+        "wasiverse: {name} is not downloaded; fetching {count} {files}, {} from {host}",
+        format_bytes(bytes)
+    );
+    let verified = fetch_program(store, name, None, None, cache, &opts.cpu_profile)?;
+    errln!("wasiverse: verified {name}");
+    Ok(verified)
 }
 
 fn grant_overlaps_mount(grants: &[HostGrant], mount: &str) -> bool {
@@ -673,12 +775,21 @@ fn emit_run_output(opts: &RunOpts, label: &str, out: RunOutput) -> u8 {
                 "tool_threads_running": st.tool_threads_running,
             }
         });
-        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
+        if let Err(code) = output::out_line(&text) {
+            return code;
+        }
     } else {
-        let _ = std::io::stdout().write_all(&out.stdout);
-        let _ = std::io::stderr().write_all(&out.stderr);
+        // The guest's output is the command's output: a write that fails ends the command with
+        // its own status, never in silence.
+        if let Err(code) = output::out(&out.stdout) {
+            return code;
+        }
+        if let Err(code) = output::err(&out.stderr) {
+            return code;
+        }
         if let Some(reason) = trapped {
-            eprintln!("wasiverse: guest trapped ({reason})");
+            errln!("wasiverse: guest trapped ({reason})");
         }
     }
     cli_exit

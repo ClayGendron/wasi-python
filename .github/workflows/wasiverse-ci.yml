@@ -214,7 +214,7 @@ jobs:
             echo "ERROR: internal tool leaked into wasiverse-core package" >&2
             exit 1
           fi
-          cargo package -p wasiverse-manifest -p wasiverse-wasi-p1 -p wasiverse-cli --locked --no-verify --list >/dev/null
+          cargo package -p wasiverse-manifest -p wasiverse-wasi-p1 -p wasiverse --locked --no-verify --list >/dev/null
       - name: Embedder single-engine integration check
         shell: bash
         run: |
@@ -254,15 +254,15 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Test wasiverse-cli and check dependencies
+      - name: Test the wasiverse command and check dependencies
         shell: bash
         run: |
           set -euo pipefail
-          cargo clippy -p wasiverse-cli --all-targets -- -D warnings
-          cargo test -p wasiverse-cli
-          tree="$(cargo tree -p wasiverse-cli --edges no-dev)"
+          cargo clippy -p wasiverse --all-targets -- -D warnings
+          cargo test -p wasiverse
+          tree="$(cargo tree -p wasiverse --features cli --edges no-dev)"
           if printf '%s\n' "$tree" | grep -E '\b(tokio|wasmtime-wasi|pyo3|napi|clap)\b'; then
-            echo "ERROR: forbidden crate in wasiverse-cli" >&2
+            echo "ERROR: forbidden crate in the wasiverse command" >&2
             exit 1
           fi
 
@@ -421,16 +421,16 @@ jobs:
             cargo build --manifest-path guests/utils/Cargo.toml --target wasm32-wasip1 --release --locked
           UTILS_WASM="guests/utils/target/wasm32-wasip1/release/wasiverse-utils.wasm"
           cargo run -p wasiverse-tools --bin guest_tool -- inspect "$UTILS_WASM" false
-          out="$(printf 'abc' | cargo run -p wasiverse-cli -- run --wasm "$UTILS_WASM" -- sha256sum)"
+          out="$(printf 'abc' | cargo run -p wasiverse -- run --wasm "$UTILS_WASM" -- sha256sum)"
           printf '%s\n' "$out" | grep -q "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
           # The guest enters --cwd and reads a relative name there; a missing folder ends with 125.
           cwd_dir="$(mktemp -d)"
           mkdir -p "$cwd_dir/work"
           printf 'abc\n' > "$cwd_dir/work/data.txt"
-          out="$(cargo run -q -p wasiverse-cli -- run --wasm "$UTILS_WASM" --grant "$cwd_dir:/data" --cwd /data/work -- rev data.txt </dev/null)"
+          out="$(cargo run -q -p wasiverse -- run --wasm "$UTILS_WASM" --grant "$cwd_dir:/data" --cwd /data/work -- rev data.txt </dev/null)"
           [ "$out" = "cba" ] || { echo "cwd read gave: $out" >&2; exit 1; }
           status=0
-          err="$(cargo run -q -p wasiverse-cli -- run --wasm "$UTILS_WASM" --grant "$cwd_dir:/data" --cwd /data/missing -- rev data.txt </dev/null 2>&1 >/dev/null)" || status=$?
+          err="$(cargo run -q -p wasiverse -- run --wasm "$UTILS_WASM" --grant "$cwd_dir:/data" --cwd /data/missing -- rev data.txt </dev/null 2>&1 >/dev/null)" || status=$?
           [ "$status" -eq 125 ] || { echo "missing cwd exited $status: $err" >&2; exit 1; }
           printf '%s\n' "$err" | grep -qx "wasiverse: cannot enter working directory /data/missing: No such file or directory"
           python3 -I guests/check_licenses.py --static-only

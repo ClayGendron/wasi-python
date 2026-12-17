@@ -3,10 +3,13 @@
 //! `wasiverse manual` printing the compiled-in manual of one catalogue name.
 
 use crate::args::{format_bytes, load_manifest, next_val};
+use crate::output::{self, errln};
 use serde_json::json;
-use std::io::Write;
 use std::path::PathBuf;
 use wasiverse_manifest::{CatalogManifest, ExecModel};
+
+const CATALOG_USAGE: &str = "Usage: wasiverse catalog [--json] [--manifest <path>]";
+const MANUAL_USAGE: &str = "Usage: wasiverse manual <name>";
 
 pub fn cmd_catalog(args: &[String]) -> u8 {
     let mut json_mode = false;
@@ -15,19 +18,18 @@ pub fn cmd_catalog(args: &[String]) -> u8 {
     while idx < args.len() {
         match args[idx].as_str() {
             "-h" | "--help" => {
-                eprintln!("Usage: wasiverse catalog [--json] [--manifest <path>]");
-                return 0;
+                return output::out_line(CATALOG_USAGE).err().unwrap_or(0);
             }
             "--json" => json_mode = true,
             "--manifest" => match next_val(args, &mut idx, "--manifest") {
                 Ok(v) => manifest_path = Some(PathBuf::from(v)),
                 Err(e) => {
-                    eprintln!("error: {e}");
+                    errln!("error: {e}");
                     return 2;
                 }
             },
             other => {
-                eprintln!("error: unknown option '{other}' for catalog");
+                errln!("error: unknown option '{other}' for catalog\n{CATALOG_USAGE}");
                 return 2;
             }
         }
@@ -36,20 +38,20 @@ pub fn cmd_catalog(args: &[String]) -> u8 {
     let (manifest, _) = match load_manifest(manifest_path.as_deref()) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}");
             return 1;
         }
     };
-    if json_mode {
-        print_catalog_json(&manifest);
+    let written = if json_mode {
+        print_catalog_json(&manifest)
     } else {
-        print_catalog_table(&manifest, false);
-    }
-    0
+        print_catalog_table(&manifest, false)
+    };
+    written.err().unwrap_or(0)
 }
 
 /// Print the tier-sorted catalog table to stdout (or stderr when printing a usage hint).
-pub fn print_catalog_table(manifest: &CatalogManifest, to_stderr: bool) {
+pub fn print_catalog_table(manifest: &CatalogManifest, to_stderr: bool) -> Result<(), u8> {
     let mut lines = Vec::new();
     lines.push(format!(
         "{:<10} {:<4} {:<10} {:<10} {:<10} {:<24} {}",
@@ -80,15 +82,16 @@ pub fn print_catalog_table(manifest: &CatalogManifest, to_stderr: bool) {
             p.name, p.tier, model, dl, unp, aliases, role_str
         ));
     }
-    let body = lines.join("\n");
+    let mut body = lines.join("\n");
+    body.push('\n');
     if to_stderr {
-        eprintln!("{body}");
+        output::err(body.as_bytes())
     } else {
-        println!("{body}");
+        output::out(body.as_bytes())
     }
 }
 
-fn print_catalog_json(manifest: &CatalogManifest) {
+fn print_catalog_json(manifest: &CatalogManifest) -> Result<(), u8> {
     let items: Vec<serde_json::Value> = manifest
         .programs_by_tier()
         .into_iter()
@@ -122,44 +125,33 @@ fn print_catalog_json(manifest: &CatalogManifest) {
         "wasmtime_version": manifest.wasmtime_version,
         "programs": items,
     });
-    println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+    output::out_line(&serde_json::to_string_pretty(&payload).unwrap_or_default())
 }
 
 /// Print the manual of any catalogue name; an unknown name lists every name and exits 2.
 pub fn cmd_manual(args: &[String]) -> u8 {
     let name = match args {
         [flag] if flag == "-h" || flag == "--help" => {
-            eprintln!("Usage: wasiverse manual <name>");
-            return 0;
+            return output::out_line(MANUAL_USAGE).err().unwrap_or(0);
         }
         [name] => name.as_str(),
         _ => {
-            eprintln!("Usage: wasiverse manual <name>");
+            errln!("{MANUAL_USAGE}");
             return 2;
         }
     };
     let manifest = match CatalogManifest::embedded() {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("error: failed to parse embedded manifest: {e}");
+            errln!("error: failed to parse embedded manifest: {e}");
             return 1;
         }
     };
     match manifest.manual(name) {
-        Some(text) => {
-            let mut out = std::io::stdout().lock();
-            if out
-                .write_all(text.as_bytes())
-                .and_then(|()| out.flush())
-                .is_err()
-            {
-                return 1;
-            }
-            0
-        }
+        Some(text) => output::out(text.as_bytes()).err().unwrap_or(0),
         None => {
             let names: Vec<&str> = manifest.alias_map().keys().copied().collect();
-            eprintln!(
+            errln!(
                 "error: unknown name '{name}'; known names: {}",
                 names.join(", ")
             );

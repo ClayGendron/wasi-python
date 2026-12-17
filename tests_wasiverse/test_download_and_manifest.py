@@ -283,7 +283,7 @@ def test_python_download_precompiled_cwasm_runs_with_zero_compile(tmp_path: Path
     cli_bin = REPO_ROOT / "target" / "debug" / cli_name
     if not cli_bin.is_file():
         subprocess.run(
-            ["cargo", "build", "-p", "wasiverse-cli"],
+            ["cargo", "build", "-p", "wasiverse"],
             cwd=REPO_ROOT,
             check=True,
             env={**os.environ, "CARGO_BUILD_JOBS": "2"},

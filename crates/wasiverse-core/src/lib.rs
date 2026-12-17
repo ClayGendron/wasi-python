@@ -14,6 +14,8 @@ pub mod cache;
 pub mod config;
 pub mod cwd;
 pub mod door;
+#[cfg(feature = "download")]
+pub mod download;
 pub mod epoch;
 pub mod error;
 pub mod grants;

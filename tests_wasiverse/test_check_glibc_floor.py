@@ -423,7 +423,7 @@ def release_floor_problems(workflow: str) -> list[str]:
             problems.append(f"{name}: glibc_floor is set on a row that is not glibc, or missing")
     floor_target = '--target "${RUST_TARGET}.${GLIBC_FLOOR}"'
     for needed in (
-        f"cargo zigbuild --release --locked {floor_target} -p wasiverse-cli",
+        f"cargo zigbuild --release --locked {floor_target} -p wasiverse",
         f"cargo zigbuild -p wasiverse-node --release --locked {floor_target}",
         '--compatibility "manylinux_${GLIBC_FLOOR//./_}" --zig',
         "--require-hashes -r release/linker.txt",

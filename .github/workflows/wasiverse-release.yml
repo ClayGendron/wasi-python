@@ -396,7 +396,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --locked -p wasiverse-cli --features all-arch
+          cargo build --release --locked -p wasiverse --features all-arch
       - name: Cross-compile portable .cwasm for all 6 desktop/server platforms
         id: pack
         shell: bash
@@ -789,9 +789,9 @@ jobs:
             uv venv build/linker-venv
             uv pip install --python build/linker-venv --require-hashes -r release/linker.txt
             export PATH="$PWD/build/linker-venv/bin:$PATH"
-            cargo zigbuild --release --locked --target "${RUST_TARGET}.${GLIBC_FLOOR}" -p wasiverse-cli
+            cargo zigbuild --release --locked --target "${RUST_TARGET}.${GLIBC_FLOOR}" -p wasiverse
           else
-            cargo build --release --locked --target "$RUST_TARGET" -p wasiverse-cli
+            cargo build --release --locked --target "$RUST_TARGET" -p wasiverse
           fi
           if [ -f "target/${RUST_TARGET}/release/wasiverse.exe" ]; then
             cp "target/${RUST_TARGET}/release/wasiverse.exe" "dist/runners/${TARGET_PLATFORM}/wasiverse-${TARGET_PLATFORM}.exe"
@@ -836,9 +836,9 @@ jobs:
               -p wasiverse-manifest \
               -p wasiverse-wasi-p1 \
               -p wasiverse-core \
-              -p wasiverse-cli \
+              -p wasiverse \
               --locked --allow-dirty --no-verify
-            for crate in wasiverse-manifest wasiverse-wasi-p1 wasiverse-core wasiverse-cli; do
+            for crate in wasiverse-manifest wasiverse-wasi-p1 wasiverse-core wasiverse; do
               pkg_file="$(ls -1 "target/package/${crate}-"*.crate | head -n 1)"
               cp "$pkg_file" "dist/runners/${TARGET_PLATFORM}/$(basename "$pkg_file")"
             done
@@ -1629,9 +1629,9 @@ jobs:
             -p wasiverse-manifest \
             -p wasiverse-wasi-p1 \
             -p wasiverse-core \
-            -p wasiverse-cli \
+            -p wasiverse \
             --locked --allow-dirty --no-verify
-          for crate in wasiverse-manifest wasiverse-wasi-p1 wasiverse-core wasiverse-cli; do
+          for crate in wasiverse-manifest wasiverse-wasi-p1 wasiverse-core wasiverse; do
             staged_crate="$(ls -1 "stage2-assets/${crate}-"*.crate | head -n 1)"
             [ -f "$staged_crate" ] || { echo "ERROR: missing attested staged crate for $crate" >&2; exit 1; }
             staged_sha="$(sha256sum "$staged_crate" | awk '{print $1}')"

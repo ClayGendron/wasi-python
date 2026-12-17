@@ -151,8 +151,10 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         if path.startswith("fuzz/"):
             tracks["rust_core"] = True
             continue
-        if path.startswith("crates/wasiverse-cli/"):
+        if path.startswith("crates/wasiverse/"):
+            # The command; the wheel carries it as its script, so its suite runs too.
             tracks["cli"] = True
+            tracks["python_binding"] = True
             continue
         if path.startswith(PYTHON_PREFIXES):
             tracks["python_binding"] = True

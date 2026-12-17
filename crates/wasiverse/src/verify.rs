@@ -4,7 +4,10 @@
 use crate::args::{
     load_manifest, next_val, resolve_cache_config, resolve_selected_programs, resolve_store_dir,
 };
+use crate::output::{self, errln, outln};
 use serde_json::json;
+
+const VERIFY_USAGE: &str = "Usage: wasiverse verify [--programs <csv> | --all] [--dir <path>] [--cache-dir <path>] [--system-cache] [--cache] [--manifest <path>] [--json]";
 use std::path::PathBuf;
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::artifacts::ArtifactStore;
@@ -61,15 +64,12 @@ pub fn cmd_verify(args: &[String]) -> u8 {
     let opts = match parse_verify_args(args) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}");
+            errln!("error: {e}\n{VERIFY_USAGE}");
             return 2;
         }
     };
     if opts.help {
-        eprintln!(
-            "Usage: wasiverse verify [--programs <csv> | --all] [--dir <path>] [--cache-dir <path>] [--system-cache] [--cache] [--manifest <path>] [--json]"
-        );
-        return 0;
+        return output::out_line(VERIFY_USAGE).err().unwrap_or(0);
     }
     let mut ok = true;
     let mut program_reports = Vec::new();
@@ -78,7 +78,7 @@ pub fn cmd_verify(args: &[String]) -> u8 {
             ok = false;
         }
     } else if !opts.cache {
-        eprintln!("error: specify --programs <csv>, --all, and/or --cache");
+        errln!("error: specify --programs <csv>, --all, and/or --cache");
         return 2;
     }
     let cache_report = if opts.cache {
@@ -97,7 +97,9 @@ pub fn cmd_verify(args: &[String]) -> u8 {
     } else {
         None
     };
-    emit_verify_output(&opts, ok, &program_reports, cache_report.as_ref());
+    if let Err(code) = emit_verify_output(&opts, ok, &program_reports, cache_report.as_ref()) {
+        return code;
+    }
     if ok { 0 } else { 1 }
 }
 
@@ -169,24 +171,23 @@ fn emit_verify_output(
     ok: bool,
     program_reports: &[serde_json::Value],
     cache_report: Option<&serde_json::Value>,
-) {
+) -> Result<(), u8> {
     if opts.json {
-        println!(
+        return outln!(
             "{}",
             serde_json::to_string_pretty(&json!({
                 "ok": ok,
                 "programs": program_reports,
                 "cache": cache_report,
             }))
-            .unwrap()
+            .unwrap_or_default()
         );
-        return;
     }
     for row in program_reports {
         if row["ok"].as_bool() == Some(true) {
-            println!("ok: program {}", row["program"].as_str().unwrap_or(""));
+            outln!("ok: program {}", row["program"].as_str().unwrap_or(""))?;
         } else {
-            eprintln!(
+            errln!(
                 "FAIL: program {}: {}",
                 row["program"].as_str().unwrap_or(""),
                 row["error"].as_str().unwrap_or("verification failed")
@@ -195,12 +196,14 @@ fn emit_verify_output(
     }
     if let Some(c) = cache_report {
         if c["ok"].as_bool() == Some(true) {
-            println!(
+            outln!(
                 "ok: cache ({} files, {} verified with sidecar)",
-                c["total_files"], c["verified_with_sidecar"]
-            );
+                c["total_files"],
+                c["verified_with_sidecar"]
+            )?;
         } else {
-            eprintln!("FAIL: cache integrity check found corruption: {c}");
+            errln!("FAIL: cache integrity check found corruption: {c}");
         }
     }
+    Ok(())
 }

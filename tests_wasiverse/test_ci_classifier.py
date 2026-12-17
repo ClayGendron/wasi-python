@@ -141,8 +141,8 @@ def _all_true() -> dict[str, bool]:
         ),
         (
             "cli_only",
-            ["crates/wasiverse-cli/src/run.rs"],
-            _expected(cli=True),
+            ["crates/wasiverse/src/run.rs"],
+            _expected(cli=True, python_binding=True),
         ),
         (
             "python_binding_rust",
@@ -191,8 +191,8 @@ def _all_true() -> dict[str, bool]:
         ),
         (
             "combined_cli_and_guests",
-            ["./crates/wasiverse-cli/src/args.rs", "guests/sed/build.sh"],
-            _expected(cli=True, guests=True),
+            ["./crates/wasiverse/src/args.rs", "guests/sed/build.sh"],
+            _expected(cli=True, python_binding=True, guests=True),
         ),
         (
             "workflow_edit_fail_closed",
@@ -278,18 +278,18 @@ def test_every_input_of_the_python_set_runs_the_jobs_that_use_the_set() -> None:
 
 def test_parse_name_status_renames_classify_both_sides() -> None:
     lines = [
-        "R100\tcrates/wasiverse-cli/src/old.rs\tdocs/archived.md",
+        "R100\tcrates/wasiverse/src/old.rs\tdocs/archived.md",
         "C090\tdocs/guide.md\tcrates/wasiverse-node/index.mjs",
     ]
     parsed = CLF.parse_name_status_lines(lines)
     assert parsed == [
-        "crates/wasiverse-cli/src/old.rs",
+        "crates/wasiverse/src/old.rs",
         "docs/archived.md",
         "docs/guide.md",
         "crates/wasiverse-node/index.mjs",
     ]
     assert CLF.classify_paths(parsed) == _expected(
-        rust_core=True, cli=True, node_binding=True, conformance=True
+        rust_core=True, cli=True, python_binding=True, node_binding=True, conformance=True
     )
 
 
@@ -299,14 +299,14 @@ def test_cli_files_stdin_and_github_output(tmp_path: Path) -> None:
             sys.executable,
             str(CLASSIFIER_PATH),
             "--files",
-            "crates/wasiverse-cli/src/main.rs",
+            "crates/wasiverse/src/main.rs",
             "--json",
         ],
         capture_output=True,
         text=True,
         check=True,
     )
-    assert json.loads(proc.stdout) == _expected(cli=True)
+    assert json.loads(proc.stdout) == _expected(cli=True, python_binding=True)
 
     gh_out = tmp_path / "github_output.txt"
     stdin_payload = "R100\tguests/jq/build.sh\tdocs/jq.md\n"
@@ -348,7 +348,7 @@ def test_cli_git_base_head_rename_detection(tmp_path: Path) -> None:
         )
 
     _git("init", "-q")
-    src = tmp_path / "crates" / "wasiverse-cli" / "src" / "helper.rs"
+    src = tmp_path / "crates" / "wasiverse" / "src" / "helper.rs"
     src.parent.mkdir(parents=True)
     src.write_text("pub fn helper() {}\n", encoding="utf-8")
     _git("add", ".")
@@ -356,7 +356,7 @@ def test_cli_git_base_head_rename_detection(tmp_path: Path) -> None:
 
     dst = tmp_path / "docs" / "moved.md"
     dst.parent.mkdir(parents=True)
-    _git("mv", "crates/wasiverse-cli/src/helper.rs", "docs/moved.md")
+    _git("mv", "crates/wasiverse/src/helper.rs", "docs/moved.md")
     _git("commit", "-q", "-m", "move out of cli")
 
     proc = subprocess.run(
@@ -374,4 +374,4 @@ def test_cli_git_base_head_rename_detection(tmp_path: Path) -> None:
         text=True,
         check=True,
     )
-    assert json.loads(proc.stdout) == _expected(cli=True)
+    assert json.loads(proc.stdout) == _expected(cli=True, python_binding=True)
