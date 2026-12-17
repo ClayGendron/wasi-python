@@ -190,6 +190,49 @@ Nothing in the list is something a workflow or an agent should do. It opens by s
 26. Fixed as worded: 233 Decision 6 judges notarization by the binary's `CDHash` against the `ticketContents` of the notary log, which Decision 3's sign job keeps as a run artifact; `spctl` is printed, not judged, and the first tag's answer goes in the landing notes; Apple's behaviour is marked INFERRED. 233 criteria 2 and 4 hold the hash check and the printed `spctl`.
 - The notes for the builders, each written where it belongs: 232 Decision 1 now says "231 Decision 11"; 231 Decision 11 reuses the tag's draft on a re-run and replaces, on the draft only, an asset whose digest differs; 233 Decision 3 and criterion 4: on a tag, pack needs each sign job's result `success`, and on a dispatch it takes the unsigned binaries; 233 Decision 2 and criterion 4: the x86-64 signed-binary run names no environment; 233's owner's steps 1 and 4 give the base64 commands and the federated credential's subject, `repo:ClayGendron/wasi-python:environment:signing`.
 
+## Third round (2026-12-17)
+
+Read: `git diff dc9110e..1ad1c85` (231, 232, 233, and the second round's Disposition above), each disposition against the line it names; 233's "What the owner does before the first tag", top to bottom, as the owner would run it on a repository where `release` and `pypi` exist with `v*` tag rules and `npm`, `crates` and `signing` may not. Re-ran: word counts (231 1,975, 232 1,681, 233 1,962, EXECUTED); the lint tier. Nothing else run: the changes are text.
+
+### The dispositions
+
+- Disposition 2's wording: confirmed. 231 Decision 2 and criterion 2 say the standard library alone, a fixed order and fixed times, two runs giving the same bytes, a wheel already holding the binary refused, and nothing new in `uv.lock`.
+- 24: confirmed. 231 Decision 12 keeps the lanes from specification 219. A `sec-runner-*` tag signs, and is red without the secrets. A `sec-guest-*` tag runs stage 1 and publishes through `release` only. Each lane's release is a draft with "latest" off, published once whole. 233 Decision 5 deploys `signing` from `wasiverse-v*` and `sec-runner-*`. 231 criterion 6 holds both lanes.
+- 25: confirmed. The list is ordered: the `PUT` comes before the tag rules, the publish variable is set last, and the tag is made on `main`. The npm token's reach is stated, and the crates.io token is scoped to `wasiverse*`.
+- 26: confirmed. 233 Decision 6 judges notarization by `CDHash` against the log's `ticketContents` and prints `spctl`; criteria 2 and 4 hold both.
+- The second round's notes: each is written where the Disposition says (232 Decision 1; 231 Decision 11; 233 Decisions 2 and 3 and criterion 4; 233 steps 1 and 4).
+
+### The owner's twelve steps, read in order
+
+- **Step 1** works off GitHub. It grants nothing on GitHub.
+- **Step 2**, the `PUT`, narrows `npm` and `crates` if they exist with no rule today, since then any ref may deploy; it makes `signing`. It does not touch `release` or `pypi`, so no rule of today is removed there.
+   - The command as written sends no `reviewers` or `wait_timer`. Whether GitHub clears an existing environment's reviewers on a `PUT` that omits them is not stated on the endpoint's page as I recall it (INFERRED). "Keep its reviewers" needs the read-back of the step and, if any exist, the same `PUT` carrying them (`-F 'reviewers[][type]=User' -F 'reviewers[][id]=<id>'`).
+   - That a custom policy with no rule lets no ref deploy is INFERRED.
+- **Step 3** is right as written: the endpoint takes `type=tag` and eleven lines cover the five environments. Its Grants line is true per ref, for any workflow of the repository that names the environment. Anyone who can push a tag of the pattern reaches it, held only by the plan job's check that the commit is on `main`.
+- **Step 4** is right. GNU `base64` wraps lines and `tr -d '\n'` undoes that; `gh secret set` reads a piped value from standard input. Its Grants line is true for the two lanes.
+- **Step 5** is right as fields. Its Grants line is true: the publisher binds the workflow file and the environment, not the tag.
+- **Step 6**: a free organization for public packages claims the scope. Its Grants line is true.
+- **Step 7, the npm token.** A granular token can select a scope (`@wasiverse`) before any package exists in it, but not an unscoped name that does not exist yet. So the root `wasiverse` forces "all packages" for its first publish (INFERRED, npm's token page). Trusted publishing is configured on a package that exists, so it cannot make the first publish either (INFERRED). On my reading this is the least npm allows, short of publishing the root by hand first, which would put a package with no provenance on the registry and break the rule that every published file carries every proof. The mitigation is honest: a short expiry, the secret in `npm` alone, read only on the two tag patterns. Two things to add, as notes: revoke the token as soon as the first publish has read back green, not only at expiry; and read on npm's page whether a write token needs "bypass two-factor authentication" ticked. A token that asks for a one-time code fails `npm publish` in CI (INFERRED), which would make the first release's npm job red.
+- **Step 8**: that the crate scope `wasiverse*` also matches the bare `wasiverse` is INFERRED, to read on crates.io's token page. crates.io also asks for a verified email before a first publish (INFERRED).
+- **Steps 9 to 12** are right. Step 9 grants nothing to the workflow. Step 11 is correctly last.
+
+Nothing in the list is something a workflow or an agent should run, and it says so. One caution follows from step 3: agents act through the owner's account, so an agent's `git push` of a `sec-runner-*` or `wasiverse-v*` tag on `main` would start a signed publish. `AGENTS.md` keeps tags the owner's. A tag ruleset that lets only the owner create those patterns would not stop an agent using the owner's token, so the rule in `AGENTS.md` is the guard. A builder should not push such a tag to test the workflow.
+
+### Notes for the builders, none blocking
+
+- A `sec-runner-*` tag publishes the workspace's version. If that version is already on the registries with other bytes (a rebuild, a new signature timestamp), 231 Decision 10 stops by design. 231 Decision 12 could say that a runner lane's tag carries a version not yet published.
+- 231 criterion 6's "a `sec-guest-*` tag runs no build, sign or pack" means no host build. The guests are built in stage 1.
+- 233 is 1,962 words and 231 1,975; a landing note that grows either goes to the landing notes.
+
+### What the owner reads on the services' own pages before running the list (INFERRED here)
+
+- GitHub: whether a `PUT` on an existing environment keeps reviewers it omits; that custom rules with none listed admit no ref; that a draft release takes uploads while immutable releases are on.
+- npm: that "all packages" is needed to create an unscoped name; whether a write token needs "bypass 2FA" for CI; the longest expiry allowed.
+- crates.io: that the scope `wasiverse*` matches `wasiverse`; the verified email.
+- Apple and Microsoft, as 233 marks them: the entitlement's rule, notarization of a bare binary, `spctl`'s answer, Trusted Signing's identity validation and regions.
+
+**Third round: Lands: 231, 232 and 233 may be built as written; dispositions 1 to 26 and disposition 2's wording are confirmed, and the notes above, the npm token's 2FA setting and its revocation after the first publish among them, are for the builders and the owner, none blocking.**
+
 ## Verdict
 
-Does not land yet: 231, 232 and 233 may be built once findings 24 to 26 are answered in the text, and disposition 2's wording says the wheel is repacked with the standard library alone; dispositions 1 to 23 are confirmed.
+Lands: 231, 232 and 233 may be built as written; every disposition, 1 to 26, is confirmed, and the INFERRED points of the third round are the owner's to read on GitHub's, npm's and crates.io's pages before running 233's list.
