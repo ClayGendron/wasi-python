@@ -61,14 +61,15 @@ else
   fi
 fi
 
+# The command hands its standard input to the program, and a step's may be a pipe nobody closes.
 "$bin" run --no-download --dir "$work/store" --cache-dir "$work/empty" --json jq -n 1 \
-  > "$work/compiled.json" || ran "the signed command could not compile and run jq"
+  < /dev/null > "$work/compiled.json" || ran "the signed command could not compile and run jq"
 cat "$work/compiled.json"
 python3 -I "$here/judge_run.py" --compiled 1 --loaded 0 "$work/compiled.json" \
   || ran "the run from an empty cache did not compile and run jq"
 
 "$bin" run --no-download --dir "$work/store" --cache-dir "$work/cache" --json jq -n 1 \
-  > "$work/loaded.json" || ran "the signed command could not load the precompiled jq"
+  < /dev/null > "$work/loaded.json" || ran "the signed command could not load the precompiled jq"
 cat "$work/loaded.json"
 python3 -I "$here/judge_run.py" --compiled 0 --loaded 1 "$work/loaded.json" \
   || ran "the run did not load jq precompiled"

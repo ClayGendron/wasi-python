@@ -863,6 +863,7 @@ case "$1" in
     [ -z "{offline}" ] || {{ echo "wasiverse: cannot reach the release" >&2; exit 1; }}
     touch "$store/jq.fetched" ;;
   run)
+    [ ! -p /dev/stdin ] || {{ echo "wasiverse: waiting on standard input" >&2; exit 9; }}
     [ -f "$store/jq.fetched" ] || {{ echo "wasiverse: jq is not downloaded" >&2; exit 3; }}
     [ -z "{broken}" ] || {{ echo "wasiverse: cannot make the code executable" >&2; exit 125; }}
     case "$*" in
@@ -919,6 +920,23 @@ def test_the_signed_run_passes_on_the_command_s_real_output(shell: str, tmp_path
             env=clean_env(TMPDIR=str(tmp_path)),
         )
         assert done.returncode == want, (bad, done.stdout + done.stderr)
+
+
+def test_the_signed_run_gives_jq_no_open_pipe_to_wait_on(tmp_path: Path) -> None:
+    # The command hands its standard input to the program; an open pipe there is never closed.
+    command = stand_in(tmp_path / "good")
+    with subprocess.Popen(
+        ["sh", str(SIGNING / "run_signed.sh"), str(command)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=clean_env(TMPDIR=str(tmp_path)),
+    ) as done:
+        said = done.stdout.read() if done.stdout else ""
+        code = done.wait()
+    assert code == 0, said
+    assert "ok: the signed command compiles jq and loads it precompiled" in said
 
 
 def test_the_run_judge_reads_the_counters_the_command_prints(tmp_path: Path) -> None:
