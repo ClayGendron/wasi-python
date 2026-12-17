@@ -114,6 +114,11 @@ Rebase onto 231's new tip, 05e9f0c, which carries 234 (`git rebase --onto 05e9f0
   - Scope's restatement of Decision 1;
   - wording in steps 2, 4, 7, 8, 11 and 12, and the landing notes' first words.
 
+The third read's two Lows, answered by the coordinating session, which owns this code for the owner:
+
+14. Fixed in c565c61. Both runs of jq read `/dev/null`. The check's stand-in refuses a run whose standard input is a pipe, and a new check runs the script with an open pipe there; it failed first, with the stand-in's refusal.
+15. Fixed in the specification, in the commit after it. Step 2 says to read an existing environment first and gives the `gh api` line. Step 12 says to delete the tag, here and on GitHub, before pushing it again. Decision 4 (a) says again that Microsoft's identity validation is open to some countries only (INFERRED). The specification passes 2,000 words by these; the length rule names it and does not fail.
+
 ## Verdict
 Lands, as signed after the third read (the last section), at bc5b0b3 and 5a4851d. Findings 14 and 15 there are Lows with their fix text.
 
