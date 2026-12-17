@@ -111,6 +111,12 @@ pub struct ProgramEntry {
     pub files: Vec<ArtifactFile>,
     #[serde(default)]
     pub patches: Vec<CarriedPatch>,
+    /// Map from every name this program answers to (its own and each alias) to its manual's file.
+    #[serde(default)]
+    pub manuals: BTreeMap<String, String>,
+    /// Expected lowercase hex SHA-256 of each manual file this program's `manuals` names.
+    #[serde(default)]
+    pub manual_sha256: BTreeMap<String, String>,
 }
 
 impl ProgramEntry {
@@ -216,6 +222,9 @@ impl CatalogManifest {
             for patch in &program.patches {
                 validate_hex_sha256(&patch.sha256, &patch.path)?;
             }
+            for (file, digest) in &program.manual_sha256 {
+                validate_hex_sha256(digest, file)?;
+            }
         }
         Ok(manifest)
     }
@@ -263,6 +272,15 @@ impl CatalogManifest {
         None
     }
 
+    /// Return the manual text for any name the catalogue answers to, or `None` for an unknown name.
+    ///
+    /// The text is compiled into this crate, so it is readable whether or not the program is
+    /// installed. A name maps to a file through its program's `manuals` table.
+    pub fn manual(&self, name: &str) -> Option<&'static str> {
+        let file = self.programs.iter().find_map(|p| p.manuals.get(name))?;
+        manual_text(file)
+    }
+
     /// Build a map of alias -> canonical program name.
     pub fn alias_map(&self) -> BTreeMap<&str, &str> {
         let mut map = BTreeMap::new();
@@ -274,6 +292,47 @@ impl CatalogManifest {
         }
         map
     }
+}
+
+/// Manual files compiled into the crate: one `(file name, text)` pair per file under `manuals/`.
+///
+/// A check holds this table equal to the files the embedded manifest's `manuals` tables name.
+pub const MANUALS: &[(&str, &str)] = &[
+    ("awk.txt", include_str!("../manuals/awk.txt")),
+    ("base64.txt", include_str!("../manuals/base64.txt")),
+    ("bun.txt", include_str!("../manuals/bun.txt")),
+    ("cmp.txt", include_str!("../manuals/cmp.txt")),
+    ("column.txt", include_str!("../manuals/column.txt")),
+    ("comm.txt", include_str!("../manuals/comm.txt")),
+    ("df.txt", include_str!("../manuals/df.txt")),
+    ("diff.txt", include_str!("../manuals/diff.txt")),
+    ("du.txt", include_str!("../manuals/du.txt")),
+    ("jq.txt", include_str!("../manuals/jq.txt")),
+    ("js.txt", include_str!("../manuals/js.txt")),
+    ("less.txt", include_str!("../manuals/less.txt")),
+    ("ln.txt", include_str!("../manuals/ln.txt")),
+    ("md5sum.txt", include_str!("../manuals/md5sum.txt")),
+    ("node.txt", include_str!("../manuals/node.txt")),
+    ("paste.txt", include_str!("../manuals/paste.txt")),
+    ("perl.txt", include_str!("../manuals/perl.txt")),
+    ("python.txt", include_str!("../manuals/python.txt")),
+    ("readlink.txt", include_str!("../manuals/readlink.txt")),
+    ("realpath.txt", include_str!("../manuals/realpath.txt")),
+    ("rev.txt", include_str!("../manuals/rev.txt")),
+    ("rg.txt", include_str!("../manuals/rg.txt")),
+    ("sed.txt", include_str!("../manuals/sed.txt")),
+    ("sha256sum.txt", include_str!("../manuals/sha256sum.txt")),
+    ("sqlite3.txt", include_str!("../manuals/sqlite3.txt")),
+    ("utils.txt", include_str!("../manuals/utils.txt")),
+    ("yes.txt", include_str!("../manuals/yes.txt")),
+];
+
+/// Return the compiled-in text of one manual file (for example `jq.txt`).
+pub fn manual_text(file: &str) -> Option<&'static str> {
+    MANUALS
+        .iter()
+        .find(|(name, _)| *name == file)
+        .map(|(_, text)| *text)
 }
 
 /// Validate that a string is a 64-character lowercase hexadecimal SHA-256 digest.
@@ -479,6 +538,74 @@ sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         let parsed = CatalogManifest::from_toml_str(custom).unwrap();
         let entry = parsed.resolve_program("ordered").unwrap();
         assert_eq!(entry.primary_guest_file().unwrap().role, "snapshot");
+    }
+
+    #[test]
+    fn manual_table_equals_manifest_map_and_digests_match() {
+        let m = CatalogManifest::embedded().expect("embedded manifest must parse");
+        let mut mapped = std::collections::BTreeSet::new();
+        let mut pinned = std::collections::BTreeSet::new();
+        for p in &m.programs {
+            mapped.extend(p.manuals.values().cloned());
+            for (file, digest) in &p.manual_sha256 {
+                assert!(
+                    p.manuals.values().any(|f| f == file),
+                    "{}: manual_sha256 pins {file}, which its manuals map does not name",
+                    p.name
+                );
+                let text = manual_text(file).unwrap_or_else(|| panic!("{file} is not in MANUALS"));
+                assert_eq!(&sha256_hex(text.as_bytes()), digest, "{file} digest");
+                pinned.insert(file.clone());
+            }
+        }
+        let table: std::collections::BTreeSet<String> =
+            MANUALS.iter().map(|(f, _)| (*f).to_string()).collect();
+        assert_eq!(table.len(), MANUALS.len(), "MANUALS names a file twice");
+        assert_eq!(
+            mapped, table,
+            "MANUALS differs from the manifest's manuals map"
+        );
+        assert_eq!(pinned, table, "every manual must carry a digest");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("manuals");
+        let on_disk: std::collections::BTreeSet<String> = std::fs::read_dir(&dir)
+            .expect("manuals folder")
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".txt"))
+            .collect();
+        assert_eq!(on_disk, table, "files under manuals/ differ from MANUALS");
+    }
+
+    #[test]
+    fn every_catalogue_name_has_a_manual() {
+        let m = CatalogManifest::embedded().expect("embedded manifest must parse");
+        let names: Vec<&str> = m.alias_map().keys().copied().collect();
+        assert_eq!(names.len(), 31);
+        let mut mapped: Vec<&str> = m
+            .programs
+            .iter()
+            .flat_map(|p| p.manuals.keys().map(String::as_str))
+            .collect();
+        mapped.sort_unstable();
+        assert_eq!(
+            mapped, names,
+            "the manuals maps must name every catalogue name once"
+        );
+        for p in &m.programs {
+            for name in p.manuals.keys() {
+                assert_eq!(m.resolve_program(name).map(|e| &e.name), Some(&p.name));
+            }
+        }
+        for name in names {
+            assert!(m.manual(name).is_some(), "no manual for {name}");
+        }
+        assert_eq!(m.manual("python"), m.manual("python3"));
+        assert_eq!(m.manual("jq"), m.manual("jaq"));
+        assert_ne!(m.manual("node"), m.manual("js"));
+        assert!(m.manual("nosuch").is_none());
+        let files: std::collections::BTreeSet<&str> = MANUALS.iter().map(|(f, _)| *f).collect();
+        assert_eq!(files.len(), 27);
     }
 
     #[test]

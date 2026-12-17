@@ -7,6 +7,9 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from wasiverse._mounts import _HANDLE_READ_METHODS, _HANDLE_WRITE_METHODS
+from wasiverse._mounts import _READ_METHODS as _MOUNT_READ_METHODS
+from wasiverse._mounts import _WRITE_METHODS as _MOUNT_WRITE_METHODS
 from wasiverse._types import (
     _UNSET,
     MAX_MEMORY_BYTES,
@@ -123,15 +126,35 @@ def _check_mounts(
             raise ValueError(f"mounts[{i}]: duplicate guest path {guest!r}")
         seen.add(guest)
         if isinstance(m, Mount):
-            for req in ("stat", "list", "read"):
+            for req in _MOUNT_READ_METHODS:
                 if not callable(getattr(m.provider, req, None)):
                     raise TypeError(f"mounts[{i}].provider is missing method {req!r}")
             if m.writable:
-                for req in ("write", "mkdir", "remove", "rmdir", "rename"):
+                for req in _MOUNT_WRITE_METHODS:
                     if not callable(getattr(m.provider, req, None)):
                         raise TypeError(f"writable mounts[{i}].provider is missing method {req!r}")
         out.append(m)
     return tuple(out)
+
+
+def _check_sync_providers(mounts: tuple[Mount | HandleMount, ...], *, async_entry: str) -> None:
+    """Refuse a provider method that a synchronous run can reach but can never await.
+
+    Every call of such a method would fail, so the run is refused before any work, naming the
+    entry that awaits it. A method that is optional, or one the mount cannot reach, is not read.
+    """
+    for i, m in enumerate(mounts):
+        if isinstance(m, HandleMount):
+            names = _HANDLE_READ_METHODS + (_HANDLE_WRITE_METHODS if m.writable else ())
+        else:
+            names = _MOUNT_READ_METHODS + (_MOUNT_WRITE_METHODS if m.writable else ())
+        for name in names:
+            fn = getattr(m.provider, name, None)
+            if callable(fn) and _is_async_callable(fn):
+                raise TypeError(
+                    f"mounts[{i}] at {m.guest!r}: provider method {name!r} is async, and a "
+                    f"synchronous call cannot await it; use {async_entry}"
+                )
 
 
 def _match_import_server(
@@ -234,6 +257,39 @@ def _check_env(env: Any) -> dict[str, str]:
     return out
 
 
+def _check_cwd(
+    cwd: Any,
+    env: Mapping[str, str],
+    grants: tuple[Grant, ...],
+    mounts: tuple[Mount | HandleMount, ...],
+    root: str | bool | None,
+    *,
+    reserve_stdlib: bool,
+) -> str | None:
+    """Check the call's working directory with the core's own rule, before any module is compiled
+    or loaded: its type, its spelling, `PWD` in `env` (`cwd` is the only way to say it), then
+    whether the call's root, a grant or a mount serves it. The core checks again at the start."""
+    if cwd is not None and not isinstance(cwd, str):
+        raise TypeError(f"cwd must be a str or None, not {type(cwd).__name__}")
+    checked = None if cwd is None else _check_text("cwd", cwd)
+    served = (["/"] if root is not False else []) + [g.guest for g in grants]
+    served += [m.guest for m in mounts]
+    from wasiverse._process import process, translate_native_error
+
+    native = process().load_native()
+    try:
+        native.native_check_cwd(checked, list(env), served)
+    except BaseException as exc:
+        raise translate_native_error(exc) from None
+    if (
+        checked is not None
+        and reserve_stdlib
+        and (checked == ZIP_GUEST or checked.startswith(ZIP_GUEST + "/"))
+    ):
+        raise ValueError(f"cwd {checked!r} is reserved for the runtime ({ZIP_GUEST})")
+    return checked
+
+
 def _check_stdin(stdin: Any) -> bytes:
     if stdin is None:
         return b""
@@ -248,6 +304,54 @@ def _check_argv(argv: Any) -> tuple[str, ...]:
     return tuple(_check_text(f"argv[{i}]", a) for i, a in enumerate(argv))
 
 
+LOCAL_IMPORTS_FLAG = "-Xhost-local-imports"
+
+
+def _check_local_imports(value: Any, *, python: bool, argv: tuple[str, ...]) -> bool:
+    """`local_imports`, before any work: a bool, and on only for the Python program. A Python
+    caller's argv may not begin with the flag that carries it to the guest, on or off, so a caller
+    cannot turn on what the embedder left off."""
+    if type(value) is not bool:
+        raise TypeError(f"local_imports must be True or False; got {type(value).__name__}")
+    if value and not python:
+        raise ValueError(
+            "local_imports= is for the Python program alone: "
+            "other programs reach the files beside them by their own rules"
+        )
+    if python and argv and argv[0] == LOCAL_IMPORTS_FLAG:
+        raise ValueError(
+            f"argv may not begin with {LOCAL_IMPORTS_FLAG}: pass local_imports= instead"
+        )
+    return value
+
+
+def _local_flag(on: bool) -> list[str]:
+    """The guest's argument for `local_imports`, placed with the host's other flags."""
+    return [LOCAL_IMPORTS_FLAG] if on else []
+
+
+def _check_entrypoint(value: Any) -> str:
+    entry = _check_text("entrypoint", value)
+    if not entry:
+        raise ValueError("entrypoint must not be empty")
+    return entry
+
+
+def _check_wasm_source(wasm: Any) -> bytes | str:
+    """Return a bytes-like module as a private copy, or a path to read it from, as a `str`."""
+    if isinstance(wasm, (bytes, bytearray, memoryview)):
+        return bytes(wasm)
+    try:
+        path = os.fspath(wasm)
+    except TypeError:
+        raise TypeError(
+            f"wasm must be bytes-like or a str or os.PathLike[str], not {type(wasm).__name__}"
+        ) from None
+    if not isinstance(path, str):
+        raise TypeError("wasm path must be a str or os.PathLike[str], not bytes")
+    return path
+
+
 def _check_on_output(value: Any, *, asynchronous: bool) -> Callable[[OutputChunk], object] | None:
     if value is None:
         return None
@@ -259,6 +363,19 @@ def _check_on_output(value: Any, *, asynchronous: bool) -> Callable[[OutputChunk
         raise TypeError("OutputFeed requires run_async or Session.run_async")
     fn: Callable[[OutputChunk], object] = value
     return fn
+
+
+def _claim_output_feed(on_output: Callable[[OutputChunk], object] | None) -> OutputFeed | None:
+    """Claim an `OutputFeed` for this call, refusing one that has served a call already.
+
+    It runs on the calling thread after every other argument check, so a reused feed is refused
+    before any folder is made or any work is scheduled, and a feed is not used up by a call that
+    an argument check refuses.
+    """
+    if not isinstance(on_output, OutputFeed):
+        return None
+    on_output._claim()
+    return on_output
 
 
 def _check_output_keep(value: Any) -> Literal["head", "tail"]:

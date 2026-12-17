@@ -142,14 +142,24 @@ def test_generate_wasiverse_manifest_pins_all_guests_and_six_cwasm_platforms(
     assert "manifest" in py_roles and "checksums" in py_roles and "notices" in py_roles
     snap_cwasm = [f for f in py_files if f["role"] == "cwasm" and f.get("guest_role") == "snapshot"]
     plain_cwasm = [f for f in py_files if f["role"] == "cwasm" and f.get("guest_role") == "plain"]
-    assert len(snap_cwasm) == 6
-    assert len(plain_cwasm) == 6
+    # Six desktop platforms and the two Android ones.
+    assert len(snap_cwasm) == 8
+    assert len(plain_cwasm) == 8
+    assert {"android-x86_64", "android-aarch64"} <= {f["platform"] for f in snap_cwasm}
     assert {f["platform"] for f in snap_cwasm} == set(gen.REQUIRED_CWASM_PLATFORMS)
     assert {f["platform"] for f in plain_cwasm} == set(gen.REQUIRED_CWASM_PLATFORMS)
     for prog in parsed["programs"]:
         for f in prog["files"]:
             if f["role"] == "cwasm":
                 assert f["platform"] in gen.REQUIRED_CWASM_PLATFORMS, (prog["name"], f)
+
+    # The release keeps each program's manual map and the digest of every manual it names.
+    template = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text("utf-8"))
+    for want in template["programs"]:
+        got = by_name[want["name"]]
+        assert want["manuals"] and want["manual_sha256"], want["name"]
+        assert got["manuals"] == want["manuals"], want["name"]
+        assert got["manual_sha256"] == want["manual_sha256"], want["name"]
 
     # Missing even one platform fails loudly both for full releases and sec-guest subsets.
     (cwasm_dir / "awk-windows-aarch64-portable.cwasm.zst").unlink()
@@ -275,7 +285,7 @@ def test_python_download_precompiled_cwasm_runs_with_zero_compile(tmp_path: Path
     cli_bin = REPO_ROOT / "target" / "debug" / cli_name
     if not cli_bin.is_file():
         subprocess.run(
-            ["cargo", "build", "-p", "wasiverse-cli"],
+            ["cargo", "build", "-p", "wasiverse"],
             cwd=REPO_ROOT,
             check=True,
             env={**os.environ, "CARGO_BUILD_JOBS": "2"},
@@ -417,30 +427,40 @@ def test_python_download_precompiled_cwasm_runs_with_zero_compile(tmp_path: Path
 
 
 def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
-    """Release workflow enforces two-stage ordering, 6+2 host targets, and pinned SHAs."""
+    """Release workflow enforces two-stage ordering, 8+2 host targets, and pinned SHAs."""
     import re
 
     wf = (REPO_ROOT / ".github" / "workflows" / "wasiverse-release.yml").read_text(encoding="utf-8")
+    release = REPO_ROOT / "release"
+    github_release = (release / "github_release.py").read_text(encoding="utf-8")
+    crates_release = (release / "crates_release.py").read_text(encoding="utf-8")
+    publish_common = (release / "publish_common.py").read_text(encoding="utf-8")
     assert 'RUST_TOOLCHAIN: "1.100.0"' in wf
     assert "--locked" in wf
-    assert "--verify-tag" in wf
+    # The GitHub release is made by its script, from the pushed tag only.
+    assert "release/github_release.py upload" in wf
+    assert '"--verify-tag"' in github_release
     assert "!= 'full'" not in wf
     assert "build_layered.sh --verify-parity" in wf
     assert "set_key.py verify" in wf
     assert "cargo package" in wf
     assert 'cargo package -p "$crate"' not in wf
-    assert 'cargo publish -p "$crate" --locked --allow-dirty --no-verify' in wf
-    assert 'if gh release view "$TAG"' in wf
-    assert 'npm view "${pkg_name}@${pkg_ver}"' in wf
+    # crates.io: cargo publishes what it packs, so the packed tarball must be the attested one,
+    # and a version held with the attested checksum is skipped, any other stops the run.
+    assert "release/crates_release.py publish" in wf
+    assert '["cargo", "publish", "-p", crate, "--locked", "--allow-dirty", "--no-verify"]' in (
+        crates_release
+    )
+    assert "packs to {got} here, not the attested" in crates_release
+    assert "is on {registry} with the attested digest" in publish_common
+    assert "release/npm_release.py publish" in wf
     assert 'tests/upstream/fetch.py --shard "$SHARD"' in wf
     assert '--upstream-shard "$SHARD"' in wf
     assert "--list-upstream-shards" in wf
     assert "max-parallel: 18" in wf
     assert "sec-runner publish refused" in wf
     assert 'WASI_PYTHON_ARTIFACTS="$PY_SET_DIR"' in wf
-    assert '[ "$local_sha" != "$staged_sha" ]' in wf
-    assert '[ "$remote_sha" = "$staged_sha" ]' in wf
-    assert "needs: [plan-lane, stage1-manifest-and-attest, stage2-attest-and-verify]" in wf
+    assert "needs: [plan-lane, stage2-attest-and-verify]" in wf
 
     # Every non-comment line in guests/SHA256SUMS must pin a strictly 64-hex SHA-256 digest.
     sums_lines = (REPO_ROOT / "guests" / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
@@ -480,12 +500,18 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         "verify-guests-same-bytes:",
         "precompile-cwasm:",
         "stage1-manifest-and-attest:",
-        "publish-github-release-stage1:",
+        "test-built-guests:",
         "build-runners:",
+        "sign-macos:",
+        "sign-windows:",
+        "pack:",
+        "test-hosted:",
+        "test-containers:",
+        "test-android-emulator:",
         "verify-w3-live-download-and-upstream:",
         "verify-upstream-python-shards:",
         "stage2-attest-and-verify:",
-        "publish-github-release-stage2:",
+        "publish-github-release:",
         "publish-pypi:",
         "verify-pypi:",
         "publish-npm:",
@@ -503,6 +529,8 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         "windows-aarch64",
         "linux-x86_64-musl",
         "linux-aarch64-musl",
+        "android-x86_64",
+        "android-aarch64",
     ):
         assert f"platform: {target_key}" in wf, f"missing host matrix target {target_key}"
 
@@ -511,7 +539,7 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         ref = match.group(1)
         assert re.match(r"^[^@]+@[0-9a-f]{40}$", ref), f"unpinned action reference: {ref}"
 
-    # Verify all 6 desktop npm platform packages are declared and present on disk.
+    # Verify every npm platform package is declared and present on disk.
     root_pkg = json.loads((REPO_ROOT / "crates" / "wasiverse-node" / "package.json").read_text())
     opt_deps = root_pkg["optionalDependencies"]
     expected_npm = {
@@ -521,6 +549,10 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         "macos-aarch64": "@wasiverse/native-macos-aarch64",
         "windows-x86_64": "@wasiverse/native-windows-x86_64",
         "windows-aarch64": "@wasiverse/native-windows-aarch64",
+        "linux-x86_64-musl": "@wasiverse/native-linux-x86_64-musl",
+        "linux-aarch64-musl": "@wasiverse/native-linux-aarch64-musl",
+        "android-x86_64": "@wasiverse/native-android-x86_64",
+        "android-aarch64": "@wasiverse/native-android-aarch64",
     }
     assert set(opt_deps.keys()) == set(expected_npm.values())
     for folder, pkg_name in expected_npm.items():

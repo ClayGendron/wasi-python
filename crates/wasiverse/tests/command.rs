@@ -1,0 +1,534 @@
+#![forbid(unsafe_code)]
+//! How the `wasiverse` command behaves at its edges: which stream its help goes to, its version
+//! line, what it does with output nobody can read, and how a run fetches a program that is not
+//! downloaded yet. Downloads are served by a loopback server that counts every request.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread;
+use std::time::Duration;
+use tempfile::TempDir;
+use wasiverse_manifest::sha256_hex;
+
+const SUBCOMMANDS: [&str; 7] = [
+    "catalog", "manual", "download", "run", "compile", "verify", "packages",
+];
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_wasiverse")
+}
+
+/// The command with no ambient store, cache, mirror or download switch from the test's own
+/// environment.
+fn cmd() -> Command {
+    let mut c = Command::new(bin());
+    for var in [
+        "WASIVERSE_BASE_URL",
+        "WASIVERSE_NO_DOWNLOAD",
+        "WASIVERSE_ARTIFACTS",
+        "WASIVERSE_CACHE",
+    ] {
+        c.env_remove(var);
+    }
+    c.stdin(Stdio::null());
+    c
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// A module that writes `"hello\n"` to standard output and exits with `code`.
+fn guest_wasm(code: u32) -> Vec<u8> {
+    let src = format!(
+        r#"(module
+          (import "wasi_snapshot_preview1" "fd_write"
+            (func $fd_write (param i32 i32 i32 i32) (result i32)))
+          (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 16) "hello\n")
+          (func (export "_start")
+            (i32.store (i32.const 0) (i32.const 16))
+            (i32.store (i32.const 4) (i32.const 6))
+            (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
+            (call $proc_exit (i32.const {code}))))"#
+    );
+    wat::parse_str(src).expect("valid wat")
+}
+
+/// A catalogue of one program, `demo`, whose one file is `demo.wasm.zst`.
+struct Demo {
+    tmp: TempDir,
+    manifest: PathBuf,
+    asset: Vec<u8>,
+    wasm_sha: String,
+    asset_sha: String,
+}
+
+impl Demo {
+    fn new() -> Self {
+        let tmp = TempDir::new().unwrap();
+        let wasm = guest_wasm(0);
+        let asset = zstd::stream::encode_all(wasm.as_slice(), 3).unwrap();
+        let wasm_sha = sha256_hex(&wasm);
+        let asset_sha = sha256_hex(&asset);
+        let manifest = tmp.path().join("manifest.toml");
+        std::fs::write(
+            &manifest,
+            format!(
+                r#"schema_version = 1
+release_tag = "v9.9.9-test"
+wasmtime_version = "51.0"
+base_url = "https://example.invalid/releases/download"
+
+[[programs]]
+name = "demo"
+aliases = []
+tier = 1
+version = "1.0.0"
+licence = "MIT"
+exec_model = "command"
+description = "A test guest"
+
+[[programs.files]]
+role = "plain"
+local_path = "demo/demo.wasm"
+asset_name = "demo.wasm.zst"
+sha256 = "{wasm_sha}"
+size_bytes = {wasm_len}
+compressed_sha256 = "{asset_sha}"
+compressed_size_bytes = {asset_len}
+"#,
+                wasm_len = wasm.len(),
+                asset_len = asset.len(),
+            ),
+        )
+        .unwrap();
+        Self {
+            tmp,
+            manifest,
+            asset,
+            wasm_sha,
+            asset_sha,
+        }
+    }
+
+    fn store(&self) -> PathBuf {
+        self.tmp.path().join("store")
+    }
+
+    fn routes(&self) -> BTreeMap<String, Vec<u8>> {
+        BTreeMap::from([("/v9.9.9-test/demo.wasm.zst".to_string(), self.asset.clone())])
+    }
+
+    /// `wasiverse <subcommand> --manifest <m> --dir <store> --cache-dir <tmp> <args…>`.
+    fn cmd(&self, sub: &str, args: &[&str]) -> Command {
+        let mut c = cmd();
+        c.arg(sub);
+        c.args(["--manifest", self.manifest.to_str().unwrap()]);
+        c.args(["--dir", self.store().to_str().unwrap()]);
+        c.args([
+            "--cache-dir",
+            self.tmp.path().join("cache").to_str().unwrap(),
+        ]);
+        c.args(args);
+        c
+    }
+}
+
+/// A loopback HTTP server that counts requests and may wait before each answer.
+struct Server {
+    url: String,
+    addr: std::net::SocketAddr,
+    hits: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+impl Server {
+    fn start(routes: BTreeMap<String, Vec<u8>>, delay: Duration) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (hits_c, stop_c) = (Arc::clone(&hits), Arc::clone(&stop));
+        let routes = Arc::new(routes);
+        let join = thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_c.load(Ordering::Acquire) {
+                    break;
+                }
+                let Ok(s) = stream else { break };
+                hits_c.fetch_add(1, Ordering::AcqRel);
+                let routes = Arc::clone(&routes);
+                thread::spawn(move || answer(s, &routes, delay));
+            }
+        });
+        Self {
+            url: format!("http://{addr}"),
+            addr,
+            hits,
+            stop,
+            join: Some(join),
+        }
+    }
+
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::Acquire)
+    }
+}
+
+fn answer(mut s: TcpStream, routes: &BTreeMap<String, Vec<u8>>, delay: Duration) {
+    let mut buf = [0u8; 4096];
+    let Ok(n) = s.read(&mut buf) else { return };
+    let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+    let path = req
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .unwrap_or("/")
+        .to_string();
+    thread::sleep(delay);
+    match routes.get(&path) {
+        Some(body) => {
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(hdr.as_bytes());
+            let _ = s.write_all(body);
+        }
+        None => {
+            let _ = s.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+/// A loopback address nothing listens on.
+fn dead_url() -> String {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    drop(l);
+    format!("http://{addr}")
+}
+
+fn has_temp_files(dir: &Path) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        for ent in std::fs::read_dir(&cur).into_iter().flatten().flatten() {
+            if ent.path().is_dir() {
+                stack.push(ent.path());
+            } else if ent.file_name().to_string_lossy().contains(".tmp.") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn help_asked_for_goes_to_standard_output_and_a_usage_error_to_standard_error() {
+    for args in [vec!["--help"], vec!["-h"], vec!["help"]] {
+        let out = cmd().args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(out.stderr.is_empty(), "{args:?}: {}", text(&out.stderr));
+        let help = text(&out.stdout);
+        for sub in SUBCOMMANDS {
+            assert!(help.contains(&format!("\n    {sub} ")), "{sub} in:\n{help}");
+        }
+    }
+    for sub in SUBCOMMANDS {
+        let out = cmd().args([sub, "--help"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{sub}");
+        assert!(out.stderr.is_empty(), "{sub}: {}", text(&out.stderr));
+        assert!(text(&out.stdout).starts_with(&format!("Usage: wasiverse {sub}")));
+    }
+    let bare = cmd().output().unwrap();
+    assert_eq!(bare.status.code(), Some(2));
+    assert!(bare.stdout.is_empty());
+    let asked = cmd().arg("--help").output().unwrap();
+    assert_eq!(bare.stderr, asked.stdout);
+    let unknown = cmd().arg("frobnicate").output().unwrap();
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(unknown.stdout.is_empty());
+    assert!(text(&unknown.stderr).starts_with("error: unknown subcommand 'frobnicate'"));
+}
+
+#[test]
+fn the_version_line_names_the_target_and_the_catalogue() {
+    let out = cmd().arg("--version").output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let line = text(&out.stdout);
+    let want = format!(
+        "wasiverse {} ({}; catalogue wasiverse-v0.1.0)\n",
+        env!("CARGO_PKG_VERSION"),
+        target_triple()
+    );
+    assert_eq!(line, want);
+}
+
+fn target_triple() -> String {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let out = Command::new(rustc).arg("-vV").output().unwrap();
+    text(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("host: "))
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn words_after_a_module_go_to_the_guest_and_a_failed_write_is_reported() {
+    let tmp = TempDir::new().unwrap();
+    let wasm = tmp.path().join("seven.wasm");
+    std::fs::write(&wasm, guest_wasm(7)).unwrap();
+    let wasm = wasm.to_str().unwrap();
+
+    let ok = cmd()
+        .args(["run", "--wasm", wasm, "extra", "words"])
+        .output()
+        .unwrap();
+    assert_eq!(ok.status.code(), Some(7), "{}", text(&ok.stderr));
+    assert_eq!(ok.stdout, b"hello\n");
+
+    #[cfg(target_os = "linux")]
+    {
+        let full = cmd()
+            .args(["run", "--wasm", wasm])
+            .stdout(std::fs::File::create("/dev/full").unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(full.status.code(), Some(1));
+        let err = text(&full.stderr);
+        assert!(
+            err.starts_with("error: writing the program's output failed: ")
+                && err.ends_with('\n')
+                && err.lines().count() == 1,
+            "{err}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        // The reader is gone before the guest writes a byte.
+        let mut child = cmd()
+            .args(["run", "--wasm", wasm])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        let gone = child.wait_with_output().unwrap();
+        assert_eq!(gone.status.code(), Some(1));
+        assert!(gone.stderr.is_empty(), "{}", text(&gone.stderr));
+
+        let closed = Command::new("sh")
+            .args([
+                "-c",
+                "exec \"$0\" run --wasm \"$1\" >&- </dev/null",
+                bin(),
+                wasm,
+            ])
+            .env_remove("WASIVERSE_BASE_URL")
+            .output()
+            .unwrap();
+        assert_eq!(closed.status.code(), Some(7), "{}", text(&closed.stderr));
+    }
+}
+
+#[test]
+fn a_run_fetches_a_missing_program_once_and_then_runs_it() {
+    let demo = Demo::new();
+    let server = Server::start(demo.routes(), Duration::ZERO);
+    let out = demo
+        .cmd("run", &["demo"])
+        .env("WASIVERSE_BASE_URL", &server.url)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(out.stdout, b"hello\n");
+    let host = server.url.trim_start_matches("http://");
+    let size = demo.asset.len();
+    assert_eq!(
+        text(&out.stderr),
+        format!(
+            "wasiverse: demo is not downloaded; fetching 1 file, {size} B from {host}\n\
+             wasiverse: verified demo\n"
+        )
+    );
+    assert_eq!(server.hits(), 1);
+
+    let again = demo
+        .cmd("run", &["demo"])
+        .env("WASIVERSE_BASE_URL", &server.url)
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(0));
+    assert!(again.stderr.is_empty(), "{}", text(&again.stderr));
+    assert_eq!(server.hits(), 1);
+}
+
+#[test]
+fn a_run_that_may_not_or_cannot_fetch_says_how_and_exits_3() {
+    let demo = Demo::new();
+    let server = Server::start(demo.routes(), Duration::ZERO);
+    let flag = demo
+        .cmd("run", &["--no-download", "demo"])
+        .env("WASIVERSE_BASE_URL", &server.url)
+        .output()
+        .unwrap();
+    let var = demo
+        .cmd("run", &["demo"])
+        .env("WASIVERSE_BASE_URL", &server.url)
+        .env("WASIVERSE_NO_DOWNLOAD", "1")
+        .output()
+        .unwrap();
+    for out in [&flag, &var] {
+        assert_eq!(out.status.code(), Some(3));
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            text(&out.stderr),
+            "error: demo is not downloaded and could not be fetched (downloads are turned off); \
+             run 'wasiverse download demo', or 'wasiverse download --from <folder> demo' without a network\n"
+        );
+    }
+    assert_eq!(server.hits(), 0);
+
+    let dead = dead_url();
+    let down = demo
+        .cmd("run", &["demo"])
+        .env("WASIVERSE_BASE_URL", &dead)
+        .output()
+        .unwrap();
+    assert_eq!(down.status.code(), Some(3));
+    let err = text(&down.stderr);
+    let mut lines = err.lines();
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .starts_with("wasiverse: demo is not downloaded; fetching 1 file, ")
+    );
+    let last = lines.next().unwrap();
+    assert!(
+        last.starts_with("error: demo is not downloaded and could not be fetched (")
+            && last.ends_with(
+                "); run 'wasiverse download demo', or 'wasiverse download --from <folder> demo' without a network"
+            ),
+        "{err}"
+    );
+    assert!(!has_temp_files(&demo.store()));
+}
+
+#[test]
+fn download_from_a_folder_opens_no_socket_and_refuses_a_changed_byte() {
+    let demo = Demo::new();
+    let server = Server::start(demo.routes(), Duration::ZERO);
+    let folder = demo.tmp.path().join("release");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("demo.wasm.zst"), &demo.asset).unwrap();
+
+    let ok = demo
+        .cmd("download", &["demo", "--from", folder.to_str().unwrap()])
+        .env("WASIVERSE_BASE_URL", &server.url)
+        .output()
+        .unwrap();
+    assert_eq!(ok.status.code(), Some(0), "{}", text(&ok.stderr));
+    assert_eq!(text(&ok.stdout), "verified demo\n");
+    assert_eq!(
+        std::fs::read(demo.store().join("v9.9.9-test/demo/demo.wasm"))
+            .map(|b| sha256_hex(&b))
+            .unwrap(),
+        demo.wasm_sha
+    );
+
+    let other = Demo::new();
+    let mut changed = other.asset.clone();
+    let last = changed.len() - 1;
+    changed[last] ^= 0x01;
+    std::fs::write(folder.join("demo.wasm.zst"), &changed).unwrap();
+    let bad = other
+        .cmd("download", &["demo", "--from", folder.to_str().unwrap()])
+        .env("WASIVERSE_BASE_URL", &server.url)
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    let err = text(&bad.stderr);
+    assert!(
+        err.contains(&other.asset_sha) && err.contains(&sha256_hex(&changed)),
+        "{err}"
+    );
+    assert!(!other.store().join("v9.9.9-test/demo/demo.wasm").exists());
+    assert!(!has_temp_files(&other.store()));
+    assert_eq!(server.hits(), 0);
+}
+
+#[test]
+fn the_mirror_variable_serves_a_download_and_must_be_https_or_loopback() {
+    let demo = Demo::new();
+    let server = Server::start(demo.routes(), Duration::ZERO);
+    let ok = demo
+        .cmd("download", &["demo"])
+        .env("WASIVERSE_BASE_URL", &server.url)
+        .output()
+        .unwrap();
+    assert_eq!(ok.status.code(), Some(0), "{}", text(&ok.stderr));
+    assert_eq!(server.hits(), 1);
+
+    let other = Demo::new();
+    let refused = other
+        .cmd("download", &["demo"])
+        .env("WASIVERSE_BASE_URL", "http://example.com/mirror")
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    let err = text(&refused.stderr);
+    assert!(
+        err.contains("refusing non-HTTPS artifact URL 'http://example.com/mirror'")
+            && err.contains("$WASIVERSE_BASE_URL"),
+        "{err}"
+    );
+}
+
+#[test]
+fn two_downloads_at_once_both_end_with_the_pinned_file() {
+    let demo = Demo::new();
+    let server = Server::start(demo.routes(), Duration::from_millis(300));
+    let spawn = || {
+        demo.cmd("download", &["demo"])
+            .env("WASIVERSE_BASE_URL", &server.url)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let (a, b) = (spawn(), spawn());
+    let outs: Vec<Output> = [a, b]
+        .into_iter()
+        .map(|c| c.wait_with_output().unwrap())
+        .collect();
+    for out in &outs {
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    }
+    let bytes = std::fs::read(demo.store().join("v9.9.9-test/demo/demo.wasm")).unwrap();
+    assert_eq!(sha256_hex(&bytes), demo.wasm_sha);
+    assert!(!has_temp_files(&demo.store()));
+    assert!(server.hits() <= 2);
+}

@@ -1,321 +1,128 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ClayGendron/wasi-python/main/docs/assets/wasi-python-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ClayGendron/wasi-python/main/docs/assets/wasi-python-light.svg">
-    <img alt="WASI-PYTHON" width="640" src="https://raw.githubusercontent.com/ClayGendron/wasi-python/main/docs/assets/wasi-python.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/wasiverse/assets/wasiverse-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/wasiverse/assets/wasiverse-light.svg">
+    <img alt="WASIVERSE" width="538" src="docs/wasiverse/assets/wasiverse.svg">
   </picture>
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/wasi-python/"><img alt="PyPI" src="https://img.shields.io/pypi/v/wasi-python"></a>
-  <a href="https://pypi.org/project/wasi-python/"><img alt="Python versions" src="https://img.shields.io/pypi/pyversions/wasi-python"></a>
-  <a href="https://github.com/ClayGendron/wasi-python/actions/workflows/release.yml"><img alt="Release" src="https://github.com/ClayGendron/wasi-python/actions/workflows/release.yml/badge.svg"></a>
-  <a href="https://github.com/ClayGendron/wasi-python/blob/main/LICENSE"><img alt="Licence" src="https://img.shields.io/github/license/ClayGendron/wasi-python"></a>
-  <a href="https://codecov.io/gh/ClayGendron/wasi-python"><img alt="Coverage" src="https://codecov.io/gh/ClayGendron/wasi-python/graph/badge.svg"></a>
-  <img alt="CPython 3.15" src="https://img.shields.io/badge/CPython-3.15-3776AB">
-  <img alt="wasm32-wasip1" src="https://img.shields.io/badge/target-wasm32--wasip1-654FF0">
+  <a href="LICENSE"><img alt="Licence: Apache-2.0" src="https://img.shields.io/badge/licence-Apache--2.0-blue"></a>
+  <img alt="Python 3.11 or later" src="https://img.shields.io/badge/python-3.11%2B-3776AB">
 </p>
 
-**A secure Python sandbox for agent-generated code with the scientific stack inside.**
+wasiverse runs WebAssembly programs such as Python, jq and ripgrep in a sandbox, from Python, Node, Bun and Rust or with the `wasiverse` command.
 
-```
-pip install wasi-python
-```
+## Install
 
-wasi-python is CPython 3.15 compiled to WebAssembly as one static binary. It includes numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, and forty plus other packages.
-
-It is built to run code that AI agents generate, or any other code that is untrusted and must be kept apart from the host process. By default, the sandbox sees no host files and has no network access.
-
-Run it from Python or load the same binary into any WebAssembly host that supports exception handling.
-
-# Installation and Quick Start
-
-```
-$ pip install wasi-python
-$ wasi-python run -- -c "print('hello, WebAssembly')"
-{"exit_code": 0, "fuel_used": null, "stderr": "", "stdout": "hello, WebAssembly\n", "trapped": null, "truncated": []}
+```sh
+pip install wasiverse
+npm install wasiverse
+cargo install wasiverse
 ```
 
-Requires Python 3.11 or later. The wheel carries the runtime, which unpacks to about 250 MB of WebAssembly and bytecode. Every release is tested on Linux (x86-64 and arm64), macOS (arm64) and Windows (x86-64). [Install](https://claygendron.github.io/wasi-python/get-started/install/) says more about what comes with the package and where it keeps its cache. On Linux and macOS a cache under a folder another user can write is not used, and a compiled module is read through the descriptor that was checked, where the system names one.
+The npm package needs Node 22 or later. `cargo install` needs Rust 1.97 or later.
 
-# Usage
+On Linux, macOS and Android, one line installs the command alone:
 
-### 1. The Scientific Stack in a Sandbox
+```sh
+curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.sh | sh
+```
 
-Run numpy, scipy, scikit-learn and pandas inside a Python sandbox. The following recovers a frequency from a noisy signal with numpy, fits a curve with scipy, clusters points with scikit-learn and summarises them with pandas.
+[Install](https://claygendron.github.io/wasiverse/install/) has every route, Windows's among them.
+
+## The first program
+
+The same program in each world: jq is downloaded once, checked against its pinned SHA-256, and run. A library call never downloads by itself. The command downloads a program the first time it runs it.
+
+### Python
 
 ```python
-from wasi_python import run
+import wasiverse
 
-code = """
-import numpy as np
-import pandas as pd
-from scipy import optimize
-from sklearn.cluster import KMeans
-
-rng = np.random.default_rng(7)
-
-t = np.linspace(0, 5, 200)
-signal = np.sin(2 * np.pi * 3 * t) + rng.normal(0, 0.3, t.size)
-freqs = np.fft.rfftfreq(t.size, d=t[1] - t[0])
-print(f"dominant frequency: {freqs[np.abs(np.fft.rfft(signal)).argmax()]:.1f} Hz")
-
-(a, k), _ = optimize.curve_fit(lambda t, a, k: a * np.exp(-k * t), t, 3 * np.exp(-0.7 * t) + rng.normal(0, 0.1, t.size))
-print(f"decay fit: a={a:.2f} k={k:.2f}")
-
-points = np.vstack([c + rng.normal(0, 0.5, (100, 2)) for c in ([1, 1], [5, 5], [1, 5])])
-labels = KMeans(n_clusters=3, n_init=10, random_state=0).fit_predict(points)
-print(pd.DataFrame(points, columns=["x", "y"]).groupby(labels).mean().round(1))
-"""
-
-done = run(["-c", code])
-print(done.stdout.decode())
+wasiverse.download("jq")
+done = wasiverse.run(["-n", "[1,2]|add"], program="jq")
+print(done.stdout.decode(), end="")
 ```
 
-```
-dominant frequency: 3.0 Hz
-decay fit: a=2.97 k=0.70
-     x    y
-0  5.0  5.0
-1  1.0  0.8
-2  1.1  5.0
+```text
+3
 ```
 
-`done` also carries `exit_code`, `stderr`, `fuel_used` and `trapped`, which names the limit that stopped a call, such as `"deadline"` or `"out of fuel"`. [Results and errors](https://claygendron.github.io/wasi-python/reference/results-and-errors/) describes every field, and [Packages](https://claygendron.github.io/wasi-python/reference/packages/) lists what each package can do inside the sandbox.
+### Node and Bun
 
-### 2. Safe and Secure by Design
+```js
+import { download, runAsync } from "wasiverse";
 
-The program inside the sandbox is the guest. Your program is the host. Make two folders on the host, each with a file. Grant the guest one of them, then watch it try the other, the parent folder and a write.
-
-```python
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
-from wasi_python import Grant, run
-
-code = """
-for path in ("/shared/hello.txt", "/private/hello.txt", "/shared/../private/hello.txt"):
-    try:
-        print(path, "->", open(path).read().strip())
-    except OSError as e:
-        print(path, "->", type(e).__name__)
-
-try:
-    open("/shared/notes.txt", "w")
-except OSError as e:
-    print("write to /shared ->", type(e).__name__)
-"""
-
-with TemporaryDirectory() as tmp:
-    base = Path(tmp).resolve()
-    for name in ("shared", "private"):
-        folder = base / name
-        folder.mkdir()
-        (folder / "hello.txt").write_text(f"hello from {name}\n", encoding="utf-8")
-
-    done = run(["-c", code], grants=[Grant(base / "shared", "/shared")])
-    print(done.stdout.decode())
+await download(["jq"]);
+const done = await runAsync("jq", ["-n", "[1,2]|add"]);
+process.stdout.write(done.stdout);
 ```
 
-```
-/shared/hello.txt -> hello from shared
-/private/hello.txt -> FileNotFoundError
-/shared/../private/hello.txt -> PermissionError
-write to /shared -> PermissionError
+```text
+3
 ```
 
-Now ask the guest to reach the network.
+### Rust
 
-```python
-from wasi_python import run
+```rust
+use wasiverse::{RunOptions, Wasiverse};
 
-code = """
-import urllib.request
-
-try:
-    urllib.request.urlopen("https://pypi.org")
-except Exception as e:
-    print("network ->", type(e).__name__)
-"""
-
-done = run(["-c", code])
-print(done.stdout.decode())
+fn main() -> Result<(), wasiverse::Error> {
+    let wv = Wasiverse::new()?;
+    wv.download(&["jq"])?;
+    let done = wv.run("jq", &["-n", "[1,2]|add"], RunOptions::default())?;
+    print!("{}", String::from_utf8_lossy(&done.stdout));
+    Ok(())
+}
 ```
 
-```
-network -> URLError
-```
-
-And every call runs under limits. Here each limit is set low so you can watch it stop a call.
-
-```python
-from wasi_python import run
-
-spin = "while True: pass"
-
-done = run(["-c", spin], deadline_s=1)
-print("deadline ->", done.trapped)
-
-done = run(["-c", spin], fuel=50_000_000)
-print("fuel ->", done.trapped, done.fuel_used)
-
-done = run(["-c", "x = bytearray(512 * 1024 * 1024)"], memory_bytes=128 * 1024 * 1024)
-print("memory ->", done.exit_code, done.stderr.decode().strip().splitlines()[-1])
-
-done = run(["-c", "print('x' * 10_000_000)"], output_bytes=1_000_000)
-print("output ->", len(done.stdout), done.truncated)
+```text
+3
 ```
 
-```
-deadline -> deadline
-fuel -> out of fuel 50000000
-memory -> 1 MemoryError
-output -> 1000000 ('stdout',)
-```
+### The command
 
-Everything the guest can reach is something you handed it. It starts with no files, no network and no way to start a process. A folder comes in through a `Grant` and a host function through `tools=`, and nothing else gets in. Instructions, time, memory, output and open files each have a default cap, and when a guest hits one the call ends and the result says which. The guest is a WebAssembly module with its own memory, so it holds no pointer into your process, and its only calls into the host are the WASI functions and the tools you pass. Each release is built reproducibly and signed by the workflow that built it. [Verify a download](https://claygendron.github.io/wasi-python/how-to/verify-a-download/) shows how to check one.
-
-### 3. Bring Your Own Tools
-
-The guest can call functions from your own program, as tools. Decorate a function, pass it in `tools=`, and guest code imports it with `from host import tools`. The guest sees the function's name, signature and docstring, so a model can read `help(tools)` and use it.
-
-```python
-from wasi_python import run
-from wasi_python.tools import tool
-
-PRICES = {"apple": 0.5, "pear": 0.8}
-
-@tool(read_only=True)
-def price(item: str) -> float:
-    """Look up the unit price of an item.
-
-    Args:
-        item: The item's name, such as "apple".
-    """
-    return PRICES[item]
-
-code = """
-from host import tools
-
-basket = {"apple": 6, "pear": 3}
-print("total", sum(tools.price(name) * n for name, n in basket.items()))
-try:
-    tools.price("plum")
-except Exception as e:
-    print("plum ->", e)
-"""
-
-done = run(["-c", code], tools=[price])
-print(done.stdout.decode())
+```sh
+cargo install wasiverse
+wasiverse run jq -n '[1,2]|add'
 ```
 
-```
-total 5.4
-plum -> price failed (internal error)
-```
-
-A tool runs with your program's authority, so hand the guest narrow functions rather than whole services. When a tool raises, the guest learns only that it failed. The traceback and its message stay on your side, in the call record at `done.tools`. A `gate=` function can look at every call before it runs and refuse it. [Tools](https://claygendron.github.io/wasi-python/how-to/tools/) covers schemas, gating, the record, and recipes for LangChain and MCP tools.
-
-### 4. Maintains State Across Turns
-
-A `Session` keeps one interpreter across several calls, like a notebook kernel. Imports and variables carry over, and a final expression is echoed.
-
-```python
-from wasi_python import Session
-
-with Session() as session:
-    session.run("import numpy as np; x = np.random.default_rng(1).normal(size=10_000)")
-    print(session.run("print(round(float(x.mean()), 3), round(float(x.std()), 3))").stdout.decode())
-    print(session.run("int((x > 2).sum())").stdout.decode())
+```text
+3
 ```
 
-```
--0.011 0.998
-216
-```
+## Programs
 
-A session ends when you close it, when it rests longer than `idle_s`, or when `lifetime_s` passes. Each turn gets its own fuel and deadline. [Sessions](https://claygendron.github.io/wasi-python/how-to/sessions/) covers what carries over, how a session ends, and the shutdown.
+| Program | What it is | Version |
+|---|---|---|
+| `python` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels and Matplotlib | 3.15.2 |
+| `js` | JavaScript and TypeScript on QuickJS-ng, with SQLite | 0.1.0 |
+| `perl` | Perl with its core modules and a CSV and JSON bundle | 5.42.3 |
+| `jq` | jaq, for JSON, YAML, TOML, XML, CSV and more | 3.2.0 |
+| `awk` | POSIX AWK with CSV, from onetrueawk | 20261106 |
+| `utils` | 16 POSIX text and file utilities in one binary | 0.1.0 |
+| `sqlite3` | The SQLite shell | 3.54.1 |
+| `rg` | ripgrep, a fast text search | 16.0.0 |
+| `sed` | FreeBSD's sed | 14.2.0 |
 
-### 5. And Async Of Course
+## The sandbox
 
-`run_async` is the async version of `run`. The guest runs on a worker thread, and guests run in parallel. Here three guests each sleep for a second while a task on the event loop keeps ticking.
+A program sees no host file and no network. It sees only the folders you grant, read-only unless you say otherwise, and it stops at its fuel, memory, time and output limits. [Security model](https://claygendron.github.io/wasiverse/security/) says what is guarded and how.
 
-```python
-# run as python script and not in a jupyter notebook
-import asyncio
+## Platforms
 
-from wasi_python import run_async
+The command and the npm package are published for each platform below. The Python wheel is published for each but Android. On Android, install with the install script, a release archive, `npm install wasiverse` or `cargo install wasiverse`.
 
-async def ticker():
-    for i in range(3):
-        await asyncio.sleep(0.3)
-        print("event loop is free, tick", i)
+- Linux x86-64 and aarch64, with glibc 2.28 or later or musl 1.2 or later
+- macOS x86-64 and aarch64
+- Windows x86-64 and aarch64
+- Android x86-64 and aarch64
 
-async def main():
-    guests = [run_async(["-c", f"import time; time.sleep(1); print('guest {n} done')"]) for n in range(3)]
-    results, _ = await asyncio.gather(asyncio.gather(*guests), ticker())
-    for done in results:
-        print(done.stdout.decode().strip())
+On another platform that Rust and Wasmtime support, `cargo install wasiverse` builds the command from source.
 
-asyncio.run(main())
-```
+## Documentation
 
-```
-event loop is free, tick 0
-event loop is free, tick 1
-event loop is free, tick 2
-guest 0 done
-guest 1 done
-guest 2 done
-```
-
-Cancel the task to stop the guest. `Session` has `run_async` too. [Async](https://claygendron.github.io/wasi-python/how-to/async/) covers cancellation, pool sizing and forking servers.
-
-# What's Inside
-
-| Artifact | What it is |
-|---|---|
-| `python.wasm` | a WASI reactor: CPython with numpy, pandas, scipy, scikit-learn, statsmodels, matplotlib, lxml and regex compiled in |
-| `python-snapshot.wasm` | the same binary with the interpreter already started, for a faster first call |
-| `python-stdlib.zip` | the standard library and the packages' Python code, as bytecode in one read-only zip |
-| `MANIFEST` | every pinned source, toolchain and recipe hash the build used |
-
-They are published as release assets on GitHub and inside the `wasi-python` wheel on PyPI. [More on the artifacts](https://claygendron.github.io/wasi-python/reference/artifacts/).
-
-[Packages](https://claygendron.github.io/wasi-python/reference/packages/) lists every package with its version and what works. Each package's own test suite runs inside the sandbox before a release.
-
-There are no processes, no network and no `pip` inside the guest. [Limitations](https://claygendron.github.io/wasi-python/reference/limitations/) lists every difference from native Python, each with its reason.
-
-# Hosts
-
-The binaries use WebAssembly's exception-handling proposal, so a host must support it. This project runs wasmtime 51 itself (`wasmtime>=51,<52`). The rest of this list is read from each runtime's release notes and source, not run here.
-
-- **Runs by default:** wasmtime 47 or later (CLI, Rust, wasmtime-py); WasmEdge 0.16 or later.
-- **Runs with a switch:** wasmer 6 or later on LLVM or V8, or 7 or later on Cranelift (not Singlepass); wazero 1.12 or later; Node 24.15 or later.
-
-To bring your own host, install the files without wasmtime-py, `pip install --no-deps wasi-python`, and find them with `wasi_python.artifacts()`. Importing `wasi_python` never loads wasmtime. The `wasi_python` package enforces the limits in section 2. Another host sets its own. [Embedding from other languages](https://claygendron.github.io/wasi-python/how-to/embed-from-other-languages/) shows how.
-
-# Build From Source
-
-The build is one command from pinned inputs. Every source is fetched by URL and checked against its SHA-256 before use.
-
-```
-scripts/00_download.sh   # fetch every pin and verify it against downloads/SHA256SUMS
-scripts/build.sh         # build the artifact set; logs in build/logs/
-```
-
-The source trees are the released tarballs plus a few recorded patches (upstream patches carried: 41), each offered upstream and dropped once upstream releases the fix. [Building](https://claygendron.github.io/wasi-python/contributing/building/) gives the full details.
-
-# Contributing, Security, Changelog
-
-- [Contributing](https://claygendron.github.io/wasi-python/contributing/first-change/): start here. [AGENTS.md](https://github.com/ClayGendron/wasi-python/blob/main/AGENTS.md) is the rule book every change follows.
-- [Security policy](https://github.com/ClayGendron/wasi-python/blob/main/SECURITY.md): report a way out of the sandbox privately.
-- [Changelog](https://github.com/ClayGendron/wasi-python/blob/main/CHANGELOG.md): what each release changed.
-
-# Agentic Development
-
-`v0.1.0` was built by Claude Opus and Fable agents in six days of near-continuous work from October 16th to the 22nd of 2026. The agents made 1,255 commits across 421 sessions, had up to 12 working at once, and read 500 million tokens and generated 9 million. Every change was specified first, built in its own worktree, reviewed by a fresh agent and judged by the test suite before it landed. [How it was built](https://claygendron.github.io/wasi-python/explanation/how-it-was-built/) has the full account, with charts. The rules are in [AGENTS.md](https://github.com/ClayGendron/wasi-python/blob/main/AGENTS.md) and [the contributing pages](https://claygendron.github.io/wasi-python/contributing/principles/).
-
-# Licences
-
-wasi-python is licensed under Apache-2.0. The artifact set carries the licence of every component it links, one file each in its `LICENSES` folder. The wheel's `LICENSE` file holds the Apache-2.0 text followed by each of those licences.
+- [The documentation](https://claygendron.github.io/wasiverse/)
+- [Security policy](SECURITY.md)
+- [Licence](LICENSE): Apache License 2.0

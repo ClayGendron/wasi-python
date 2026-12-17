@@ -1,7 +1,7 @@
 schema_version = 1
 release_tag = "wasiverse-v0.1.0"
 wasmtime_version = "51.0"
-base_url = "https://github.com/ClayGendron/wasi-python/releases/download"
+base_url = "https://github.com/ClayGendron/wasiverse/releases/download"
 
 [[programs]]
 name = "python"
@@ -15,20 +15,22 @@ supports_sessions = true
 supports_snapshots = true
 release_tag = "wasiverse-v0.1.0"
 description = "Statically linked CPython 3.15 with NumPy, Pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and office packages."
+manuals = { "python" = "python.txt", "python3" = "python.txt" }
+manual_sha256 = { "python.txt" = "7dc53306665e0a65f2bb7cf9c4a7e0180e17fc8a5c5548a7a12a295a090ba538" }
 
 [[programs.files]]
 role = "snapshot"
 local_path = "python/python-snapshot.wasm"
 asset_name = "python-snapshot.wasm"
-sha256 = "dfe0ea1c81c875fd279477d295ac4bd8372bd9cb376cfe65b2bc900fac9eef29"
-size_bytes = 118592564
+sha256 = "1152067f7925cee3db84de9fda20659dd3a418b1fe5d01f29d1bc4e1547529fc"
+size_bytes = 118617949
 
 [[programs.files]]
 role = "plain"
 local_path = "python/python.wasm"
 asset_name = "python.wasm"
-sha256 = "a6a22c243881a33587a5c8a896be00aee7675c6dbb841825caa02621c96f4655"
-size_bytes = 111234551
+sha256 = "2d3027e3c6ccdd0c67cddee85c67896def8ddc9f47933b4ca248d9638f20c577"
+size_bytes = 111245157
 
 [[programs.files]]
 role = "stdlib"
@@ -41,14 +43,14 @@ size_bytes = 78545909
 role = "manifest"
 local_path = "python/MANIFEST"
 asset_name = "python-MANIFEST"
-sha256 = "3fe54cdbe36d79df02f8e24ce6deb9f379909ae99cc9052c7ed761165a877532"
-size_bytes = 66851
+sha256 = "a46e349bef65602e7592a6ef487335b8b22d26950c75e21c3459b9b5179b5aeb"
+size_bytes = 66893
 
 [[programs.files]]
 role = "checksums"
 local_path = "python/SHA256SUMS"
 asset_name = "python-SHA256SUMS"
-sha256 = "c656ca0f82cdde98e8a7e597b11199d8417eb46f1915b3c7427371adfbb3dc61"
+sha256 = "1c51c1ce6d3a5f6e08074a49c04c209a1abb65ba674a6cb673d3fa4043367568"
 size_bytes = 10581
 
 [[programs]]
@@ -63,15 +65,17 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "JavaScript and TypeScript runtime built on QuickJS-ng 0.18.0, OXC 0.162 transpiler, SQLite 3.54.1, and curated Web/Node/Bun APIs."
+manuals = { "bun" = "bun.txt", "js" = "js.txt", "node" = "node.txt", "qjs" = "js.txt" }
+manual_sha256 = { "bun.txt" = "d752d8c58b5d8c22b754672563d39c92e863eea8912b9635ee5fdff81e5e7d74", "js.txt" = "1d468bd6d00429b8d1ace02865f8187254e743dca99912ce204b6be8f35eeaf6", "node.txt" = "db10e533e46c44805e758dd654751ad8fb5106864b94525d05191fab0e4f921b" }
 
 [[programs.files]]
 role = "plain"
 local_path = "js/js.wasm"
 asset_name = "js.wasm.zst"
-sha256 = "900741eec29784e086f9b89f520465fbb2a984c3018eb44af2558af2b9f4e83d"
-size_bytes = 4520087
-compressed_sha256 = "11977623c814ae884de1a3678b461ef9375159a9b327f5c3525cd8cfe4e8a7ce"
-compressed_size_bytes = 1271175
+sha256 = "ed88181542d575b1f7334cbd97018a81b35e6958bde3c68f0001f2032f3518f4"
+size_bytes = 4524078
+compressed_sha256 = "5409efbf8b611c997bfb27c42e253acbe4bf992272098a39a62e0cbaa3b94cc5"
+compressed_size_bytes = 1271971
 
 [[programs.files]]
 role = "notices"
@@ -92,31 +96,33 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "Perl 5.42.3 with core XS modules, Cpanel::JSON::XS, Text::CSV_XS, MIME::Base64, pure-Perl CPAN, and Host::Door bridge."
+manuals = { "perl" = "perl.txt" }
+manual_sha256 = { "perl.txt" = "b933e7372bea50508f253523980e68b11f1c923aceccc7d68f505269ce632131" }
 
 [[programs.files]]
 role = "plain"
 local_path = "perl/perl.wasm"
 asset_name = "perl.wasm.zst"
-sha256 = "578bbbbf1a9c51739e1bdcc6ee9dec01159cf13b149db859c5ec68114b7efbfa"
-size_bytes = 8675833
-compressed_sha256 = "f744366630870c6d58aaf9fc20e58b751c45991849a09fb92a58b29fec228efc"
-compressed_size_bytes = 2108681
+sha256 = "0464752306945a450249edc0c54e37e97fd48875c45b38d882ef3550d6ef7e48"
+size_bytes = 8675892
+compressed_sha256 = "19b26418ddfa5e8a5445eb00d0b04ec24fdf4882d1c4d5909089251fa88e012d"
+compressed_size_bytes = 2112849
 
 [[programs.files]]
 role = "reactor"
 local_path = "perl/perl-reactor.wasm"
 asset_name = "perl-reactor.wasm.zst"
-sha256 = "bc430b4514a55d9c7b8a4296c8bcb52dd031a7b1320b2d72510b8ed747118fac"
-size_bytes = 8678483
-compressed_sha256 = "6f382da58333f1758691b52cf48f5a49930222e6fa695a90dd9b8cb3a0960887"
-compressed_size_bytes = 2109605
+sha256 = "eef7ee0361b5e78ca01468237f483873852b1ee094e82d884df423c944df9c8d"
+size_bytes = 8678510
+compressed_sha256 = "79768482b2f38f5369b08f88aa0cb19f4c07da93dc6cecc3966f01fa8e0b92ee"
+compressed_size_bytes = 2115837
 
 [[programs.files]]
 role = "stdlib"
 local_path = "perl/perl-lib.zip"
 asset_name = "perl-lib.zip"
-sha256 = "afe34ed3215382b1b00a1dd060c5e9df1c99467cc24855c9b2b041f76075b138"
-size_bytes = 23478030
+sha256 = "19a3d0cad19e7ada5435cb44155e168757f186dc03ed25ba53e9ae73d27e83b2"
+size_bytes = 23478241
 
 [[programs.files]]
 role = "notices"
@@ -137,15 +143,17 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "JSON, YAML, TOML, XML, CSV, TSV, CBOR, and raw stream processor powered by jaq 3.2.0."
+manuals = { "jaq" = "jq.txt", "jq" = "jq.txt" }
+manual_sha256 = { "jq.txt" = "a8c474b7eec1590e209cba8bda26dc47fd12162c2d4e0c4773ad7f879fa9f5b4" }
 
 [[programs.files]]
 role = "plain"
 local_path = "jq/jq.wasm"
 asset_name = "jq.wasm.zst"
-sha256 = "98de8d289ff5a828554decf99cd96752f3593c802dc41708aec0945ca2bcc2f1"
-size_bytes = 3033770
-compressed_sha256 = "7c4b4b7c08d950523b8f309e40107fd20f851719588b3a1121ff52311434162f"
-compressed_size_bytes = 681060
+sha256 = "bad8f56f98cf3e08f73db63b2fc74b35dc72fb27068421cd6f603b4372ccc808"
+size_bytes = 3035870
+compressed_sha256 = "db3607750ded86d8feffedc6b680a0a8d458bd45579caaa06cf27d66e3f2cf1b"
+compressed_size_bytes = 681929
 
 [[programs.files]]
 role = "notices"
@@ -170,15 +178,17 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "POSIX AWK with UTF-8 and RFC-4180 CSV support built from onetrueawk 20261106."
+manuals = { "awk" = "awk.txt" }
+manual_sha256 = { "awk.txt" = "f3236af24a7a63e92795c6c3baac8bd10fbbdabbd65253032b270db799e7624d" }
 
 [[programs.files]]
 role = "plain"
 local_path = "awk/awk.wasm"
 asset_name = "awk.wasm.zst"
-sha256 = "9b1474c87f6dfda204e0ff2cad6c6ea69238c144967575b486e84af56b02017c"
-size_bytes = 287371
-compressed_sha256 = "e68d2a9848e067912febd9adc7a5b81e4a83bdbf6629c781e331bc8efee9a0ea"
-compressed_size_bytes = 77727
+sha256 = "70fe0ff3709ca6dc38995987489183de664bc12dfc4d02aabc270167b9ae63c9"
+size_bytes = 288956
+compressed_sha256 = "a42b2da8097365136869ac76af83cd4a0ff2a65906731c70a2131f8d1c7ee8dc"
+compressed_size_bytes = 78405
 
 [[programs.files]]
 role = "notices"
@@ -199,15 +209,17 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "Pure-Rust 16-command multicall binary for POSIX text and file utilities."
+manuals = { "base64" = "base64.txt", "cmp" = "cmp.txt", "column" = "column.txt", "comm" = "comm.txt", "df" = "df.txt", "diff" = "diff.txt", "du" = "du.txt", "less" = "less.txt", "ln" = "ln.txt", "md5sum" = "md5sum.txt", "paste" = "paste.txt", "readlink" = "readlink.txt", "realpath" = "realpath.txt", "rev" = "rev.txt", "sha256sum" = "sha256sum.txt", "utils" = "utils.txt", "yes" = "yes.txt" }
+manual_sha256 = { "base64.txt" = "2739e764ac494991399d96315ea8ba00fd49afa50873ebf59a57a64d67c20efe", "cmp.txt" = "55d469d968586de49f350c5333ba97a46075c955ea54ff61f8aaaa98cd0b9f59", "column.txt" = "a05816cc22c88ad1e4dd3eccb47745e475e25dfff277421cba05c4b6f577dc3e", "comm.txt" = "73a36ed33e454d3b752705b3c7a7519d8725483e539bac3fb23b33584b8b74c2", "df.txt" = "8a9622a4a7ea6c024d3de415f28476b85f7f81acb728ca240fea7b70889f0c95", "diff.txt" = "1c468a0487c590b1222f61339cf44622b78e96d4b3cc73b571d63558fcdbba1e", "du.txt" = "d43e005b08edb8950ebe5a7c1dda104a5e8e28743221f37d673520ac68a261a9", "less.txt" = "565347ceb0680871d49c3760c7e06dc17bf77e4f0970b793f8441da02106333f", "ln.txt" = "b3ab0d1d1cacb6da228e744a988a83785daef95098a8cb633a8e5f16c30ab49d", "md5sum.txt" = "e9c4af8325ad278e0318555937d9c54413c792df342f72b5bbc14daf858a217f", "paste.txt" = "f89f0a654032db5d810c2e18d0a50357bdde0ee2bf27f2f396ac0e1a3e72347d", "readlink.txt" = "5edab5691cedf7383e50f36d8add765b852dcd9a0a69b996c36222d0012fa00c", "realpath.txt" = "611778b8d62b06c2ac4b891102098074450b278bf600db35614fbcfd0a695d78", "rev.txt" = "7cfa7eebfe03229d5b8e5caf0e7305de5b8f89d5abfd6cfc5b486153d04139dd", "sha256sum.txt" = "ef3e6668410ceed2f40b83dde290250732cb6900ec8a9143b645c50422560616", "utils.txt" = "a66528e45de2dd6bbbb1da61d7cca0d9e6c555e30921de8579f69b9aa2dd5e67", "yes.txt" = "0b636a8ff79c418d52ab89a50be1853142883c62d6999cc5f4ebe6851e8f8053" }
 
 [[programs.files]]
 role = "plain"
 local_path = "utils/wasiverse-utils.wasm"
 asset_name = "wasiverse-utils.wasm.zst"
-sha256 = "df9c95808524d8ae3cdaf56a7b940ceed4d7fa58d6cd084e6ae49fd7b988d2fc"
-size_bytes = 195062
-compressed_sha256 = "85db0c1621e403613be295a37898a5a335e0060327d83d8e197c06879771d28e"
-compressed_size_bytes = 69668
+sha256 = "defa89c7ab7c1f612ff1e623a80d255f352d7e1692d18d31ad254a04db2e4eda"
+size_bytes = 196522
+compressed_sha256 = "c4ad026b107e2f7c58161b77df384e52cd398eb50891fcd6b195a5be1064bcb7"
+compressed_size_bytes = 70217
 
 [[programs.files]]
 role = "notices"
@@ -228,15 +240,17 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "SQLite 3.54.1 CLI shell compiled with unix-none locking, FTS5, JSON1, RTree, and math functions."
+manuals = { "sqlite3" = "sqlite3.txt" }
+manual_sha256 = { "sqlite3.txt" = "b2d58f3235fd872e4f3a29354abb41adaf3ad37f37b8d29fe63039115cab4d00" }
 
 [[programs.files]]
 role = "plain"
 local_path = "sqlite3/sqlite3.wasm"
 asset_name = "sqlite3.wasm.zst"
-sha256 = "3fd3d17205311a1b5873b4f7837e87be22e35e054a087e0a4b11157b23fe64e2"
-size_bytes = 1809541
-compressed_sha256 = "a48b6e986d2fc1541ac735f31d8d39e3f3d0ee28180f0a64024396deee4b7651"
-compressed_size_bytes = 571026
+sha256 = "b7a899800d44a23357e6ab1cb175dee31642a7dbc7031a8f522f4b298e880ca2"
+size_bytes = 1809868
+compressed_sha256 = "de96c31c7f8750ab91681124b7ec91bc3ed16418128b6b6e217157ffddaeb79c"
+compressed_size_bytes = 571108
 
 [[programs.files]]
 role = "notices"
@@ -257,15 +271,17 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "Single-threaded WASI ripgrep 16.0.0 for fast gitignore-aware text search."
+manuals = { "rg" = "rg.txt", "ripgrep" = "rg.txt" }
+manual_sha256 = { "rg.txt" = "3d8f69e19756083c2acde95b3ce253d1ac6bc1e440937632754748144c12ff01" }
 
 [[programs.files]]
 role = "plain"
 local_path = "rg/rg.wasm"
 asset_name = "rg.wasm.zst"
-sha256 = "66f7a3ec1a0364be9f19d57fd91e917722f6884c34eef0e0f10a5ec8c8ae47cd"
-size_bytes = 2225494
-compressed_sha256 = "e6b05b4e5d499566025545ae2e11d7619d909f128f90ba0256d8fdd862dbc861"
-compressed_size_bytes = 639844
+sha256 = "d4d3419942bd49216b7fb985a54033c6869e73703534fe546f4bb9957206cdcf"
+size_bytes = 2227722
+compressed_sha256 = "687abb88c700a64fa191c25289d39e8ff8c52877be5d739bac5c21f8ecc39ff6"
+compressed_size_bytes = 640849
 
 [[programs.files]]
 role = "notices"
@@ -290,15 +306,17 @@ supports_sessions = false
 supports_snapshots = false
 release_tag = "wasiverse-v0.1.0"
 description = "FreeBSD 14.2.0 sed with GNU optional-argument in-place editing and sandboxed command refusals."
+manuals = { "sed" = "sed.txt" }
+manual_sha256 = { "sed.txt" = "1c2a8aad2bbb3b59966a6809047388040716c1444b1747b18b21e9538f1c0e8b" }
 
 [[programs.files]]
 role = "plain"
 local_path = "sed/sed.wasm"
 asset_name = "sed.wasm.zst"
-sha256 = "9ddb490073d5fd793d1e513e5d2db2d66390efb91142a61e34d26af249415938"
-size_bytes = 131147
-compressed_sha256 = "4f50d885ad0544db139e6aa471bf90141818fb7c2331fecd42b90b506155c0c1"
-compressed_size_bytes = 44535
+sha256 = "6c38ede82718905329377af4be5154ef4587caee441092881d296b6de04a0966"
+size_bytes = 132617
+compressed_sha256 = "7ef640751d1cd744aa95a8a389d44f8df3d8d9f601be0a8acee0a9006d8ef6d8"
+compressed_size_bytes = 45049
 
 [[programs.files]]
 role = "notices"

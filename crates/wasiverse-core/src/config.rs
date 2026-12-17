@@ -202,6 +202,10 @@ pub struct RunConfig {
     pub determinism: DeterminismConfig,
     /// Optional raw snapshot linear memory image restored before guest execution.
     pub snapshot_image: Option<Vec<u8>>,
+    /// The guest's working directory, an absolute guest path that a mount of the call's own
+    /// serves (`/` always is). The core checks it and sets `PWD`, which the guest enters at its
+    /// start; `None` sets nothing, and `env` may never name `PWD` (see [`crate::cwd`]).
+    pub cwd: Option<String>,
 }
 
 impl Default for RunConfig {
@@ -225,6 +229,7 @@ impl Default for RunConfig {
             yield_oversize_door: false,
             determinism: DeterminismConfig::default(),
             snapshot_image: None,
+            cwd: None,
         }
     }
 }
@@ -249,6 +254,10 @@ pub struct SessionConfig {
     pub idle_timeout: Option<Duration>,
     pub lifetime: Option<Duration>,
     pub shutdown_timeout: Duration,
+    /// The session's working directory, set once at its opening, by the rule of
+    /// [`RunConfig::cwd`]. A turn that changes directory changes it for later turns; `PWD` stays
+    /// this value. A starting image is made with none.
+    pub cwd: Option<String>,
 }
 
 impl Default for SessionConfig {
@@ -273,6 +282,7 @@ impl Default for SessionConfig {
             idle_timeout: d.session_idle_s.map(Duration::from_secs_f64),
             lifetime: d.session_lifetime_s.map(Duration::from_secs_f64),
             shutdown_timeout: Duration::from_secs_f64(d.session_shutdown_s),
+            cwd: None,
         }
     }
 }

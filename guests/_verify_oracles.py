@@ -484,7 +484,8 @@ def verify_perl_full_oneliners(
                 cmd_wasm,
                 argv=["perl", *w_argv],
                 grants=w_grants,
-                env={"PWD": "/work", **(case_env or {})},
+                env=case_env,
+                cwd="/work",
                 stdin=stdin_bytes,
                 allow_host_door=True,
             )

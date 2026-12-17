@@ -1,0 +1,43 @@
+NAME
+    readlink - print where a symbolic link points
+
+SYNOPSIS
+    readlink [-f | -e] [-n] FILE...
+
+DESCRIPTION
+    readlink prints the target of each symbolic link FILE, one per line.
+    With -f or -e it prints the full path FILE names after every link in
+    it is followed and every . and .. is removed.
+
+OPTIONS
+    -f, -e
+        Print the canonical path. The file must exist.
+    -n  Do not print a newline after each path.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+    Paths are resolved inside the sandbox's own tree of granted folders.
+    A failure prints no message; only the exit status reports it.
+
+EXIT STATUS
+    0   Every FILE was resolved.
+    1   A FILE is not a link (without -f), does not exist, or no FILE was
+        given.
+
+EXAMPLES
+    Print the canonical form of a path.
+
+        $ readlink -f /examples/project/../words.txt
+        /examples/words.txt
+        [exit 0]
+
+    A plain file is not a link, so readlink prints nothing and fails.
+
+        $ readlink /examples/words.txt
+        [exit 1]

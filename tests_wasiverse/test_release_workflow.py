@@ -1,0 +1,843 @@
+"""The release workflow, read as YAML: the order of its jobs and the flags each step must carry.
+
+Build, sign, pack, test, then the sums, the install scripts and the package manifests, then
+attest and verify, then one draft GitHub release published once whole, then the registries.
+Every test job is in the attest job's `needs`, so a red test publishes nothing. A dispatch run
+publishes nothing; a `sec-runner-*` tag signs as a release tag does; a `sec-guest-*` tag builds,
+signs and packs no host file. Images are pinned by digest, the Android rows are linked and
+checked for 16 KB pages, and the crates are named exactly. The CI workflow's Windows leg runs
+the closed-pipe check and install.ps1's checks, where a skip is a failure. The linters' check
+runs actionlint (which runs shellcheck on every `run:` step) on both workflows and shellcheck on
+the release's shell scripts.
+
+PyYAML, actionlint and shellcheck come from the `release-lint` dependency group. Where they are
+absent the checks skip, naming what is missing; where `WASIVERSE_REQUIRE_RELEASE_LINT` is 1, as
+in the CI job that installs that group, the same reason fails them.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+from tests_wasiverse._fixtures import REPO_ROOT
+
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "wasiverse-release.yml"
+CI_WORKFLOW = WORKFLOW.with_name("wasiverse-ci.yml")
+REQUIRE = "WASIVERSE_REQUIRE_RELEASE_LINT"
+TEST_JOBS = (
+    "test-built-guests",
+    "test-hosted",
+    "test-containers",
+    "test-android-emulator",
+    "verify-w3-live-download-and-upstream",
+    "verify-upstream-python-shards",
+)
+PUBLISH_JOBS = ("publish-pypi", "publish-npm", "publish-crates")
+
+
+def _absent(reason: str) -> None:
+    if os.environ.get(REQUIRE) == "1":
+        pytest.fail(reason, pytrace=False)
+    pytest.skip(reason)
+
+
+def _release_module(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "release" / f"{name}.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def wf() -> dict[str, Any]:
+    try:
+        import yaml
+    except ImportError:
+        _absent("PyYAML is not installed (uv sync --group release-lint)")
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    assert isinstance(doc, dict)
+    return doc
+
+
+def job(wf: dict[str, Any], name: str) -> dict[str, Any]:
+    jobs = wf["jobs"]
+    assert name in jobs, f"no job {name}"
+    found = jobs[name]
+    assert isinstance(found, dict)
+    return found
+
+
+def needs(wf: dict[str, Any], name: str) -> list[str]:
+    value = job(wf, name).get("needs", [])
+    return [value] if isinstance(value, str) else list(value)
+
+
+def scripts(j: dict[str, Any]) -> str:
+    """Every `run:` of a job, in order, one after another."""
+    return "\n".join(str(s.get("run", "")) for s in j.get("steps", []))
+
+
+def step_index(j: dict[str, Any], needle: str) -> int:
+    """The index of the first step whose text holds `needle`; -1 when none does."""
+    for i, s in enumerate(j.get("steps", [])):
+        if needle in str(s):
+            return i
+    return -1
+
+
+def in_order(text: str, *needles: str) -> bool:
+    places = [text.find(n) for n in needles]
+    return all(p >= 0 for p in places) and places == sorted(places)
+
+
+def rows(j: dict[str, Any]) -> list[dict[str, Any]]:
+    return list(j["strategy"]["matrix"]["include"])
+
+
+def test_every_contract_row_is_built_and_packed_on_its_runner(wf: dict[str, Any]) -> None:
+    archives = _release_module("archives")
+    for name in ("build-runners", "pack"):
+        got = {r["platform"]: r for r in rows(job(wf, name))}
+        assert set(got) == set(archives.NPM_FOLDERS.values()), name
+        for platform, row in got.items():
+            # A row's platform is the folder of its npm package, the name every job uses.
+            assert archives.npm_folder(row["rust_target"]) == platform, (name, platform)
+    build = {r["platform"]: r for r in rows(job(wf, "build-runners"))}
+    pack = {r["platform"]: r for r in rows(job(wf, "pack"))}
+    for platform in build:
+        assert build[platform]["runner"] == pack[platform]["runner"], platform
+    assert build["macos-x86_64"]["runner"] == "macos-15-intel"
+    assert {p for p, r in build.items() if r.get("android") == "true"} == {
+        "android-x86_64",
+        "android-aarch64",
+    }
+
+
+def test_android_is_linked_and_checked_for_16k_pages(wf: dict[str, Any]) -> None:
+    build = job(wf, "build-runners")
+    assert "-C link-arg=-Wl,-z,max-page-size=16384" in scripts(build)
+    assert "android-ndk-r27c-linux.zip" in scripts(build)
+    i = step_index(build, "release/check_page_size.py")
+    assert i >= 0
+    step = build["steps"][i]
+    assert step["if"] == "matrix.android == 'true'"
+    assert '--min 0x4000 \\\n  "${out}/wasiverse" "${out}/wasiverse.node"' in step["run"]
+    assert i < step_index(build, "Upload Stage 2 runner artifacts")
+
+
+def test_the_precompile_list_holds_both_android_triples(wf: dict[str, Any]) -> None:
+    text = scripts(job(wf, "precompile-cwasm"))
+    assert "--features all-arch" in text
+    for platform, triple in (
+        ("android-x86_64", "x86_64-linux-android"),
+        ("android-aarch64", "aarch64-linux-android"),
+    ):
+        assert f'["{platform}"]="{triple}"' in text
+        assert re.search(rf"for platform in [^\n]*\b{platform}\b", text), platform
+
+
+def test_build_then_sign_then_pack(wf: dict[str, Any]) -> None:
+    for sign in ("sign-macos", "sign-windows"):
+        assert "build-runners" in needs(wf, sign)
+        condition = job(wf, sign)["if"]
+        # A sign job runs on every tag that builds host files, sec-runner tags among them.
+        assert "needs.plan-lane.outputs.is_tag == 'true'" in condition
+        assert "needs.plan-lane.outputs.build_runners == 'true'" in condition
+        assert "lane ==" not in condition and "lane !=" not in condition
+        assert job(wf, sign)["environment"] == "signing"
+    assert {"build-runners", "sign-macos", "sign-windows", "run-signed-macos"} <= set(
+        needs(wf, "pack")
+    )
+    condition = job(wf, "pack")["if"]
+    # On a tag each sign job, and the signed macOS commands' runs, must have succeeded; a
+    # skipped one packs nothing.
+    assert "needs.sign-macos.result == 'success'" in condition
+    assert "needs.sign-windows.result == 'success'" in condition
+    assert "needs.run-signed-macos.result == 'success'" in condition
+    assert "needs.plan-lane.outputs.is_tag != 'true' ||" in condition
+    text = scripts(job(wf, "pack"))
+    assert in_order(
+        text,
+        'command="incoming/signed/wasiverse${exe}"',
+        "release/archives.py pack",
+        'npm pack "./$stage"',
+        "release/pack_wheel.py",
+        "release/archives.py same",
+        'want="$("${out}/${binary_name}" --version)"',
+    )
+
+
+SIGN_JOBS = ("sign-macos", "sign-windows")
+MACOS_SECRETS = (
+    "APPLE_DEVELOPER_ID_P12",
+    "APPLE_DEVELOPER_ID_P12_PASSWORD",
+    "APPLE_TEAM_ID",
+    "APPLE_NOTARY_KEY_P8",
+    "APPLE_NOTARY_KEY_ID",
+    "APPLE_NOTARY_ISSUER_ID",
+)
+WINDOWS_SECRETS = (
+    "AZURE_TENANT_ID",
+    "AZURE_CLIENT_ID",
+    "TRUSTED_SIGNING_ENDPOINT",
+    "TRUSTED_SIGNING_ACCOUNT",
+    "TRUSTED_SIGNING_PROFILE",
+    "WINDOWS_SIGNING_API_KEY",
+    "WINDOWS_SIGNING_CREDENTIAL",
+    "WINDOWS_SIGNING_CERTIFICATE_ID",
+    "AZURE_KEY_VAULT_URL",
+    "AZURE_KEY_VAULT_CERTIFICATE",
+)
+TEAM = "${{ vars.WASIVERSE_APPLE_TEAM_ID }}"
+SIGNER = "${{ vars.WASIVERSE_WINDOWS_SIGNER }}"
+ACTIONS = re.compile(r"actions/(checkout|download-artifact|upload-artifact)@[0-9a-f]{40}$")
+
+
+def only_signing_folder(j: dict[str, Any]) -> None:
+    """The job checks out `release/signing/` alone, with no credential left behind."""
+    checkouts = [s for s in j["steps"] if "actions/checkout@" in str(s.get("uses", ""))]
+    assert len(checkouts) == 1
+    w = checkouts[0]["with"]
+    assert w["sparse-checkout"].strip() == "/release/signing/"
+    assert w["sparse-checkout-cone-mode"] is False
+    assert w["persist-credentials"] is False
+    assert "repository" not in w and "ref" not in w
+
+
+def test_the_sign_jobs_build_nothing_and_read_only_the_signing_folder(wf: dict[str, Any]) -> None:
+    for name in SIGN_JOBS:
+        j = job(wf, name)
+        assert j["environment"] == "signing"
+        want = {"contents": "read"}
+        if name == "sign-windows":
+            # Two of the three Windows services sign in by the job's OIDC token.
+            want["id-token"] = "write"
+        assert j["permissions"] == want, name
+        only_signing_folder(j)
+        text = scripts(j)
+        for tool in ("cargo", "maturin", "npm", "rustup", "uv ", "pip "):
+            assert not re.search(rf"(^|[^-\w]){re.escape(tool)}", text), (name, tool)
+        for s in j["steps"]:
+            if "uses" in s:
+                assert ACTIONS.match(s["uses"].split(" ")[0]), (name, s["uses"])
+        # The first step that runs anything checks the secrets, on a tag and the same way on a
+        # runner lane's tag.
+        first = next(s for s in j["steps"] if "run" in s)
+        platform = name.removeprefix("sign-")
+        assert (
+            f'release/signing/check_secrets.py --ref "$GITHUB_REF" --platform {platform}'
+            in first["run"]
+        )
+        # Each command is checked against its build row's sums before it is signed.
+        for p in (f"{platform}-x86_64", f"{platform}-aarch64"):
+            downloads = [s for s in j["steps"] if s.get("with", {}).get("name") == f"built-{p}"]
+            assert len(downloads) == 1 and downloads[0]["with"]["digest-mismatch"] == "error"
+            uploads = [s for s in j["steps"] if s.get("with", {}).get("name") == f"signed-{p}"]
+            assert len(uploads) == 1, p
+            assert uploads[0]["with"]["if-no-files-found"] == "error"
+        assert in_order(text, "sha256sum -c BUILD_SHA256SUMS", "release/signing/sign_")
+
+
+def test_only_the_sign_jobs_read_the_signing_secrets(wf: dict[str, Any]) -> None:
+    for name, j in wf["jobs"].items():
+        text = str(j)
+        for secret in (*MACOS_SECRETS, *WINDOWS_SECRETS):
+            if f"secrets.{secret}" in text:
+                want = "sign-macos" if secret in MACOS_SECRETS else "sign-windows"
+                assert name == want, (name, secret)
+    for name, secrets in (("sign-macos", MACOS_SECRETS), ("sign-windows", WINDOWS_SECRETS)):
+        text = str(job(wf, name))
+        for secret in secrets:
+            assert f"${{{{ secrets.{secret} }}}}" in text, (name, secret)
+    windows = job(wf, "sign-windows")
+    service = "${{ vars.WASIVERSE_WINDOWS_SIGNING_SERVICE }}"
+    for s in windows["steps"]:
+        if "check_secrets.py" in s.get("run", "") or "sign_windows.py" in s.get("run", ""):
+            assert s["env"]["WASIVERSE_WINDOWS_SIGNING_SERVICE"] == service
+    assert 'release/signing/sign_windows.py "$WASIVERSE_WINDOWS_SIGNING_SERVICE"' in scripts(
+        windows
+    )
+    # A secret the code no longer reads is not passed to it.
+    assert "AZURE_SUBSCRIPTION_ID" not in WORKFLOW.read_text(encoding="utf-8")
+
+
+def test_each_sign_job_names_the_signer_the_release_is_judged_against(
+    wf: dict[str, Any],
+) -> None:
+    mac = job(wf, "sign-macos")
+    check = next(s for s in mac["steps"] if "check_secrets.py" in s.get("run", ""))
+    assert check["env"]["WASIVERSE_APPLE_TEAM_ID"] == TEAM
+    windows = job(wf, "sign-windows")
+    check = next(s for s in windows["steps"] if "check_secrets.py" in s.get("run", ""))
+    assert check["env"]["WASIVERSE_WINDOWS_SIGNER"] == SIGNER
+    verify = [s for s in windows["steps"] if "verify_windows.ps1" in s.get("run", "")]
+    assert len(verify) == 1
+    assert verify[0]["env"]["WASIVERSE_WINDOWS_SIGNER"] == SIGNER
+    assert '-Signer "$env:WASIVERSE_WINDOWS_SIGNER"' in verify[0]["run"]
+
+
+def test_the_macos_job_signs_notarizes_keeps_the_log_and_deletes_its_keychain(
+    wf: dict[str, Any],
+) -> None:
+    j = job(wf, "sign-macos")
+    assert j["runs-on"] == "macos-15"
+    text = scripts(j)
+    assert in_order(
+        text,
+        "release/signing/check_secrets.py",
+        "sign_macos.sh keychain",
+        "sign_macos.sh sign",
+        "release/signing/wasiverse.entitlements",
+        "sign_macos.sh notarize",
+    )
+    last = [s for s in j["steps"] if "sign_macos.sh cleanup" in s.get("run", "")]
+    assert len(last) == 1 and last[0]["if"] == "always()"
+    for p in ("macos-x86_64", "macos-aarch64"):
+        logs = [s for s in j["steps"] if s.get("with", {}).get("name") == f"notary-log-{p}"]
+        assert len(logs) == 1, p
+        # A refused notarization still keeps Apple's log; a missing log is an error only when
+        # nothing earlier failed.
+        assert logs[0]["if"] == "always()", p
+        assert (
+            logs[0]["with"]["if-no-files-found"]
+            == "${{ job.status == 'success' && 'error' || 'warn' }}"
+        ), p
+    script = (REPO_ROOT / "release" / "signing" / "sign_macos.sh").read_text(encoding="utf-8")
+    assert "codesign --force --options runtime --timestamp --entitlements" in script
+    assert "ditto -c -k --keepParent" in script
+    assert "notarytool submit" in script and "--wait" in script
+    assert "notarytool log" in script
+    assert "security delete-keychain" in script
+
+
+def test_the_signed_macos_commands_run_before_anything_is_packed(wf: dict[str, Any]) -> None:
+    j = job(wf, "run-signed-macos")
+    assert "environment" not in j
+    assert "secrets." not in str(j)
+    assert j["permissions"] == {"contents": "read"}
+    assert "sign-macos" in needs(wf, "run-signed-macos")
+    assert "needs.sign-macos.result == 'success'" in j["if"]
+    assert {r["platform"]: r["runner"] for r in rows(j)} == {
+        "macos-x86_64": "macos-15-intel",
+        "macos-aarch64": "macos-15",
+    }
+    only_signing_folder(j)
+    assert "sh release/signing/run_signed.sh incoming/signed/wasiverse" in scripts(j)
+    script = (REPO_ROOT / "release" / "signing" / "run_signed.sh").read_text(encoding="utf-8")
+    assert in_order(
+        script,
+        'judge_run.py" --compiled 1 --loaded 0',
+        'judge_run.py" --compiled 0 --loaded 1',
+    )
+    assert "grep" not in script
+
+
+def test_a_dispatch_rehearses_the_entitlement_with_an_ad_hoc_signature(
+    wf: dict[str, Any],
+) -> None:
+    j = job(wf, "run-signed-macos")
+    # On a tag the commands must have been signed; a dispatch that built them rehearses with
+    # an ad-hoc signature, and pack's own condition is untouched.
+    assert j["if"].startswith("always() && (needs.sign-macos.result == 'success' || (")
+    assert "needs.plan-lane.outputs.is_tag != 'true'" in j["if"]
+    assert "needs.build-runners.result == 'success'" in j["if"]
+    assert "build-runners" in needs(wf, "run-signed-macos")
+    assert "signing" not in str(j.get("environment", ""))
+    assert "secrets." not in str(j)
+    tagged = "needs.sign-macos.result == 'success'"
+    dispatched = "needs.sign-macos.result != 'success'"
+    named = {s.get("with", {}).get("name"): s for s in j["steps"]}
+    assert named["signed-${{ matrix.platform }}"]["if"] == tagged
+    assert named["built-${{ matrix.platform }}"]["if"] == dispatched
+    rehearsal = [s for s in j["steps"] if "rehearse_macos.sh" in s.get("run", "")]
+    assert len(rehearsal) == 1 and rehearsal[0]["if"] == dispatched
+    assert in_order(
+        rehearsal[0]["run"],
+        "sha256sum -c BUILD_SHA256SUMS",
+        "chmod 755",
+        "codesign --force --sign - --options runtime --entitlements"
+        " release/signing/wasiverse.entitlements",
+        "codesign --force --sign - --options runtime ",
+        'sh release/signing/rehearse_macos.sh "$control" "$entitled" "$GITHUB_STEP_SUMMARY"',
+    )
+    tag = [s for s in j["steps"] if "run_signed.sh incoming/signed/wasiverse" in s.get("run", "")]
+    assert len(tag) == 1 and tag[0]["if"] == tagged
+    script = (REPO_ROOT / "release" / "signing" / "rehearse_macos.sh").read_text(encoding="utf-8")
+    # jq's files are fetched once, by the entitled command, and the control runs on copies.
+    assert in_order(
+        script,
+        'run_signed.sh" --keep "$shared/jq" "$entitled" "$from"',
+        'run_signed.sh" --ready "$shared/jq" "$control"',
+    )
+
+
+def test_the_packed_and_the_published_commands_signatures_are_judged(wf: dict[str, Any]) -> None:
+    gate = {
+        "test-hosted": "needs.plan-lane.outputs.is_tag == 'true'",
+        "post-publish-confirm": "needs.plan-lane.outputs.build_runners == 'true'",
+    }
+    for name, condition in gate.items():
+        j = job(wf, name)
+        steps = j["steps"]
+        log_name = "notary-log-${{ matrix.platform }}"
+        logs = [s for s in steps if s.get("with", {}).get("name") == log_name]
+        mac = [s for s in steps if "release/signing/judge_macos.sh" in s.get("run", "")]
+        win = [s for s in steps if "release/signing/verify_windows.ps1" in s.get("run", "")]
+        assert len(logs) == len(mac) == len(win) == 1, name
+        for s in (*logs, *mac):
+            assert s["if"] == f"runner.os == 'macOS' && {condition}", name
+        assert win[0]["if"] == f"runner.os == 'Windows' && {condition}", name
+        assert win[0]["shell"] == "pwsh"
+        assert steps.index(logs[0]) < steps.index(mac[0])
+        assert "incoming/notary/notary-log-${TARGET_PLATFORM}.json" in mac[0]["run"]
+        # Each is judged against the team and the signer the project states.
+        assert mac[0]["env"]["WASIVERSE_APPLE_TEAM_ID"] == TEAM, name
+        assert '"$WASIVERSE_APPLE_TEAM_ID"' in mac[0]["run"], name
+        assert win[0]["env"]["WASIVERSE_WINDOWS_SIGNER"] == SIGNER, name
+        assert '-Signer "$env:WASIVERSE_WINDOWS_SIGNER"' in win[0]["run"], name
+    script = (REPO_ROOT / "release" / "signing" / "judge_macos.sh").read_text(encoding="utf-8")
+    assert in_order(
+        script,
+        'codesign --verify --strict --verbose=2 "$cmd"',
+        'codesign -dvvv "$cmd"',
+        'check_signature.py" codesign',
+        'check_signature.py" notarized --log',
+        'spctl --assess --type execute -vv "$cmd" 2>&1 || true',
+    )
+    # spctl's answer is printed, never judged; everything before it is.
+    assert script.rstrip().splitlines()[-1].startswith("echo ")
+    ps1 = (REPO_ROOT / "release" / "signing" / "verify_windows.ps1").read_text(encoding="utf-8")
+    assert "Get-AuthenticodeSignature" in ps1 and "-ne 'Valid'" in ps1
+    assert "GetNameInfo('SimpleName', $false)" in ps1 and "-cne $Signer" in ps1
+
+
+def test_a_dispatch_publishes_nothing_and_says_its_commands_are_unsigned(
+    wf: dict[str, Any],
+) -> None:
+    assert "experimental" not in WORKFLOW.read_text(encoding="utf-8").lower()
+    assert set(wf[True]["workflow_dispatch"]["inputs"]) == {"lane", "guest"}
+    for name in ("publish-github-release", *PUBLISH_JOBS, "post-publish-assets"):
+        assert "startsWith(github.ref, 'refs/tags/')" in job(wf, name)["if"], name
+    attest = job(wf, "stage2-attest-and-verify")
+    for s in attest["steps"]:
+        if "actions/attest@" in str(s.get("uses", "")) or "gh attestation verify" in str(s):
+            assert s["if"] == "startsWith(github.ref, 'refs/tags/')"
+    # The secrets check prints the unsigned line for any ref that is not a tag.
+    i = step_index(attest, "release/signing/check_secrets.py")
+    assert i >= 0
+    step = attest["steps"][i]
+    assert step["if"].startswith("needs.plan-lane.outputs.is_tag != 'true'")
+    assert '--ref "$GITHUB_REF" --summary "$GITHUB_STEP_SUMMARY"' in step["run"]
+
+
+def test_every_test_job_holds_the_attest_job(wf: dict[str, Any]) -> None:
+    attest = set(needs(wf, "stage2-attest-and-verify"))
+    tests = {name for name in wf["jobs"] if name.startswith("test-")}
+    assert tests == {name for name in TEST_JOBS if name.startswith("test-")}
+    assert set(TEST_JOBS) | {"build-runners", "pack"} <= attest
+    for name in TEST_JOBS:
+        if name != "test-built-guests":
+            assert "pack" in needs(wf, name), name
+    assert "stage1-manifest-and-attest" in needs(wf, "test-built-guests")
+
+
+def test_the_sums_files_and_the_scripts_between_them_come_before_the_attestations(
+    wf: dict[str, Any],
+) -> None:
+    attest = job(wf, "stage2-attest-and-verify")
+    sums = attest["steps"][step_index(attest, "ARCHIVE_SHA256SUMS")]["run"]
+    assert in_order(
+        sums,
+        '"$assets/ARCHIVE_SHA256SUMS"',
+        "release/render_install_scripts.py",
+        "release/package_manifests.py",
+        "> SHA256SUMS",
+    )
+    assert 'release/archives.py names "$VERSION"' in sums
+    assert (
+        step_index(attest, "ARCHIVE_SHA256SUMS")
+        < step_index(attest, "actions/attest@")
+        < step_index(attest, "gh attestation verify")
+        < step_index(attest, "actions/upload-artifact@")
+    )
+
+
+def test_one_draft_release_published_once_whole(wf: dict[str, Any]) -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    for banned in ("--clobber", "--generate-notes", "gh release create", "gh release upload"):
+        assert banned not in text, banned
+    users = [n for n in wf["jobs"] if "release/github_release.py" in scripts(job(wf, n))]
+    assert users == ["publish-github-release"]
+    release = job(wf, "publish-github-release")
+    assert release["environment"] == "release"
+    assert "stage2-attest-and-verify" in needs(wf, "publish-github-release")
+    assert in_order(
+        scripts(release),
+        "--notes build/release-notes.md",
+        "release/github_release.py check",
+        "release/github_release.py publish",
+    )
+    environments = {n: j.get("environment") for n, j in wf["jobs"].items() if j.get("environment")}
+    assert environments == {
+        "sign-macos": "signing",
+        "sign-windows": "signing",
+        "publish-github-release": "release",
+        "publish-pypi": "pypi",
+        "publish-npm": "npm",
+        "publish-crates": "crates",
+    }
+
+
+def test_the_registries_come_after_the_release_and_each_reads_back(wf: dict[str, Any]) -> None:
+    for name in PUBLISH_JOBS:
+        assert "publish-github-release" in needs(wf, name), name
+    npm = scripts(job(wf, "publish-npm"))
+    assert in_order(npm, "release/npm_release.py publish", "release/npm_release.py readback")
+    crates = scripts(job(wf, "publish-crates"))
+    assert in_order(
+        crates, "release/crates_release.py publish", "release/crates_release.py readback"
+    )
+    assert "release/pypi_readback.py wasiverse publish" in scripts(job(wf, "publish-pypi"))
+    verify = scripts(job(wf, "verify-pypi"))
+    assert in_order(verify, "release/pypi_readback.py wasiverse readback", "pypi_attestations")
+    confirm = job(wf, "post-publish-assets")
+    assert "sha256sum -c SHA256SUMS" in scripts(confirm)
+    assert "gh release download" in scripts(confirm)
+
+
+def test_every_publish_job_runs_on_every_lane_that_reaches_it(wf: dict[str, Any]) -> None:
+    # A job whose `if:` holds no status function is skipped when any job before it, however far
+    # back, was skipped; a runner lane skips the guest jobs, so each publish job says `always()`
+    # and names the results it needs.
+    after = {
+        "publish-pypi": "publish-github-release",
+        "verify-pypi": "publish-pypi",
+        "publish-npm": "publish-github-release",
+        "publish-crates": "publish-github-release",
+    }
+    for name, before in after.items():
+        cond = job(wf, name)["if"]
+        assert cond.startswith("always() && "), name
+        assert f"needs.{before}.result == 'success'" in cond, name
+        assert "!contains(needs.*.result, 'failure')" in cond, name
+        assert "!contains(needs.*.result, 'cancelled')" in cond, name
+
+
+def test_the_sums_on_macos_and_windows_need_no_gnu_only_flag(wf: dict[str, Any]) -> None:
+    # macOS has `shasum`, and maybe not `sha256sum`; a step that sums falls back to it. `xargs`
+    # would run the program, not the fallback, so the files are summed in a loop.
+    fallback = 'command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }'
+    for name in ("build-runners", "pack", "test-hosted", "post-publish-confirm"):
+        j = job(wf, name)
+        assert any("macos" in str(r.get("runner", "")) for r in rows(j)), name
+        for s in j["steps"]:
+            run = str(s.get("run", ""))
+            assert "xargs" not in run, (name, s.get("name"))
+            if "sha256sum" in run:
+                assert fallback in run, (name, s.get("name"))
+
+
+def test_the_npm_set_is_checked_before_the_root_is_packed(wf: dict[str, Any]) -> None:
+    # The set is read from the tree's package files; a root that names a package no row builds
+    # stops before anything is packed, and the packed root must be the file the set names.
+    pack = scripts(job(wf, "pack"))
+    assert in_order(
+        pack,
+        "py release/npm_release.py set --root crates/wasiverse-node",
+        "npm pack ./crates/wasiverse-node",
+        '[ -f "dist/npm-root/${root_file}" ]',
+    )
+
+
+def test_each_crate_is_copied_by_its_exact_name(wf: dict[str, Any]) -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert not re.search(r"\*\.crate\b", text)
+    assert "release/crates_release.py names > dist/crates/CRATE_NAMES" in scripts(
+        job(wf, "build-runners")
+    )
+
+
+def test_images_are_pinned_by_digest(wf: dict[str, Any]) -> None:
+    pins = _release_module("release_pins")
+    text = pins.PINS.read_text(encoding="utf-8")
+    for name, j in wf["jobs"].items():
+        assert "container" not in j and "services" not in j, name
+    containers = job(wf, "test-containers")
+    images = {r["image"] for r in rows(containers)}
+    assert images == {"alpine-3.24.4", "almalinux-8.10-20261114"}
+    for image in images:
+        assert "@sha256:" in pins.image(image, text)
+    run = scripts(containers)
+    assert 'image="$(python3 -I release/release_pins.py image "$IMAGE")"' in run
+    assert re.findall(r"docker run [^\n]*", run) == [
+        'docker run --rm -v "$PWD:/w:ro" -w /w "$image" sh -c \\'
+    ]
+    for r in rows(containers):
+        for tool in (r["node"], r["bun"], r["python"]):
+            pins.pin(tool, text)
+    emulator = job(wf, "test-android-emulator")
+    assert "release_pins.py fetch android-sysimg-x86_64-34_r04.zip" in scripts(emulator)
+    action = [s["uses"] for s in emulator["steps"] if "emulator-runner" in s.get("uses", "")]
+    commit = "a421e43855164a8197daf9d8d40fe71c6996bb0d"
+    assert action == [f"reactivecircus/android-emulator-runner@{commit}"]
+
+
+def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
+    hosted = job(wf, "test-hosted")
+    assert {r["runner"] for r in rows(hosted)} == {
+        "ubuntu-24.04",
+        "ubuntu-24.04-arm",
+        "macos-15-intel",
+        "macos-15",
+        "windows-2025",
+        "windows-11-arm",
+    }
+    assert "bun x --bun wasiverse --version" in scripts(hosted)
+    assert "bunx" not in scripts(hosted)
+    windows = [s for s in hosted["steps"] if s.get("if") == "runner.os == 'Windows'"]
+    assert any("release/check_broken_pipe.py" in s["run"] for s in windows)
+    ps1 = [s for s in windows if "tests_wasiverse/test_install_ps1.py" in s["run"]]
+    assert len(ps1) == 1
+    assert ps1[0]["env"] == {"WASIVERSE_TEST_USER_PATH": "1", "WASIVERSE_REQUIRE_POWERSHELL": "1"}
+    emulator = job(wf, "test-android-emulator")
+    assert "needs.plan-lane.outputs.lane == 'full'" in emulator["if"]
+    assert "needs.plan-lane.outputs.lane == 'class_a_runner'" in emulator["if"]
+    guests = scripts(job(wf, "test-built-guests"))
+    assert in_order(
+        guests,
+        "cp incoming/stage1-manifest/artifacts.toml manifests/artifacts.toml",
+        "WASIVERSE_REQUIRE_BUILT_GUESTS=1",
+        "tests_wasiverse/test_packaging.py tests_wasiverse/test_first_run.py",
+        "tests_wasiverse/test_first_examples.py tests_wasiverse/test_front_doors.py",
+        "WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_PROGRAM_CASES=1",
+        "uv run --no-sync python conformance/run_conformance.py",
+    )
+
+
+def test_a_guest_lane_builds_signs_and_packs_no_host_file(wf: dict[str, Any]) -> None:
+    plan = scripts(job(wf, "plan-lane"))
+    lanes = plan.split('case "$LANE" in\n', 1)[1].split("\n          esac", 1)[0]
+    with_runners = re.findall(r"(\w+)\)\n(?:[^)]*?)BUILD_RUNNERS=\"true\"", lanes)
+    assert with_runners == ["full", "class_a_runner"]
+    for name in ("build-runners", "sign-macos", "sign-windows", "pack"):
+        assert "needs.plan-lane.outputs.build_runners == 'true'" in job(wf, name)["if"], name
+    # A runner lane's tag publishes the workspace's version, so that version must be new.
+    assert "a sec-runner tag needs an unpublished version" in plan
+
+
+def test_the_device_record_is_read_on_a_release_tag_only(wf: dict[str, Any]) -> None:
+    attest = job(wf, "stage2-attest-and-verify")
+    i = step_index(attest, "release/device_record.py")
+    assert attest["steps"][i]["if"] == "startsWith(github.ref, 'refs/tags/wasiverse-v')"
+
+
+def test_the_ci_windows_leg_runs_install_ps1_where_a_skip_fails(wf: dict[str, Any]) -> None:
+    import yaml  # present, as the fixture `wf` ensures
+
+    ci = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    core = job(ci, "rust-core")
+    assert "windows-2025" in core["strategy"]["matrix"]["os"]
+    windows = [s for s in core["steps"] if s.get("if") == "matrix.os == 'windows-2025'"]
+    text = scripts({"steps": windows})
+    assert "release/check_broken_pipe.py target/debug/wasiverse.exe" in text
+    ps1 = [s for s in windows if "tests_wasiverse/test_install_ps1.py" in s.get("run", "")]
+    assert len(ps1) == 1
+    assert ps1[0]["env"] == {"WASIVERSE_TEST_USER_PATH": "1", "WASIVERSE_REQUIRE_POWERSHELL": "1"}
+    # The Windows signature check runs under both PowerShells here too, a skip failing.
+    assert (
+        "tests_wasiverse/test_release_signing.py::"
+        "test_verify_windows_judges_status_signer_and_timestamp"
+    ) in ps1[0]["run"]
+    # The checks need no Python binding, so the leg builds none, and it has room to run them.
+    assert "maturin" not in text and "third_party_notices" not in text
+    assert int(core["timeout-minutes"]) >= 45
+    # The checks' own file turns each skip into a failure under that variable, and puts back
+    # the throwaway variable the script sets, should an install stop between set and clear.
+    check = (REPO_ROOT / "tests_wasiverse" / "test_install_ps1.py").read_text(encoding="utf-8")
+    assert 'REQUIRE_VARIABLE = "WASIVERSE_REQUIRE_POWERSHELL"' in check
+    assert "pytest.skip(" in check and check.count("pytest.skip(") == 1
+    assert "skipif" not in check
+    assert '("Path", "WASIVERSE_INSTALL_PATH_CHANGED")' in check.split("finally:")[-1]
+    # A refused read of the user's Path after a good install says so and still succeeds.
+    script = (REPO_ROOT / "release" / "install" / "install.ps1").read_text(encoding="utf-8")
+    path_step = script.split("    try {\n        $envKey = Get-Item", 1)
+    assert len(path_step) == 2, "the Path step is not wrapped in try"
+    assert in_order(
+        path_step[1],
+        "New-ItemProperty -LiteralPath 'HKCU:\\Environment'",
+        "    } catch {\n",
+        "its folder on your user Path was not checked",
+    )
+
+
+# The artifact actions keep no file modes, so a command downloaded from another job runs only
+# after a chmod. A command is followed through assignments, `for` loops and copies, and into the
+# release's shell scripts a step runs with their arguments.
+DOWNLOADS = ("packed-", "built-", "signed-")
+ASSIGN = re.compile(r"(?:^|[\s;)])(\w+)=(\"[^\"]*\"|\S+)")
+FOR = re.compile(r"^\s*for (\w+) in (.*); do")
+COPY = re.compile(r'^\s*cp (?:-\w+ )*("[^"]+"|\S+) ("[^"]+"|\S+)\s*$')
+RUNS = re.compile(r'"(\$[^"]+)"\s+(?:--version|download|run)\b|check_broken_pipe\.py\s+"(\$[^"]+)"')
+SCRIPT = re.compile(r"sh (release/\w+\.sh)((?: [^\s\"]+)*)")
+
+
+def _with_scripts(text: str) -> str:
+    """The text with each release shell script it runs set in after it, its arguments as $1..."""
+    lines = []
+    for line in text.splitlines():
+        lines.append(line)
+        m = SCRIPT.search(line)
+        if m:
+            args = m[2].split()
+            lines += [f'{n}="{a}"' for n, a in enumerate(args, 1)]
+            lines += (REPO_ROOT / m[1]).read_text(encoding="utf-8").splitlines()
+    return "\n".join(lines)
+
+
+def unchmodded_runs(text: str, paths: list[str]) -> tuple[list[str], int]:
+    """The downloaded commands `text` runs with no chmod first, and how many runs it has."""
+    tainted: set[str] = set()
+    restored: set[str] = set()
+    problems, runs = [], 0
+
+    def touches(value: str) -> bool:
+        return any(p in value for p in paths) or any(t in value for t in tainted)
+
+    for line in _with_scripts(text).splitlines():
+        for m in [*ASSIGN.finditer(line), *FOR.finditer(line)]:
+            if touches(m[2]):
+                tainted |= {f"${m[1]}", f"${{{m[1]}}}"}
+        c = COPY.match(line)
+        if c and touches(c[1]):
+            tainted.add(c[2].strip('"'))
+        if "chmod" in line:
+            restored |= {t for t in tainted if t in line}
+        for r in RUNS.finditer(line):
+            token = r[1] or r[2]
+            if token in tainted:
+                runs += 1
+                if token not in restored:
+                    problems.append(token)
+    return problems, runs
+
+
+def test_every_downloaded_command_is_made_executable_before_it_runs(wf: dict[str, Any]) -> None:
+    counted = {}
+    for name, j in wf["jobs"].items():
+        steps = j.get("steps", [])
+        paths = [
+            str(s["with"]["path"])
+            for s in steps
+            if str((s.get("with") or {}).get("name", "")).startswith(DOWNLOADS)
+        ]
+        if not paths:
+            continue
+        text = "\n".join(
+            str(s.get("run", "")) + "\n" + str((s.get("with") or {}).get("script", ""))
+            for s in steps
+        )
+        problems, counted[name] = unchmodded_runs(text, paths)
+        assert not problems, f"{name} runs {problems} with no chmod after the download"
+    for name in ("pack", "test-hosted", "test-containers", "verify-w3-live-download-and-upstream"):
+        assert counted.get(name), f"{name}: no run of a downloaded command was found"
+
+
+def test_the_chmod_check_sees_a_run_with_no_chmod() -> None:
+    text = 'b="incoming/packed/x"\ncp "$b" "$w/x"\n"$w/x" --version\n'
+    assert unchmodded_runs(text, ["incoming/packed"]) == (["$w/x"], 1)
+    fixed = text.replace('"$w/x" --', 'chmod 755 "$w/x"\n"$w/x" --')
+    assert unchmodded_runs(fixed, ["incoming/packed"]) == ([], 1)
+
+
+def test_the_npm_set_names_this_repository_before_the_attestations(wf: dict[str, Any]) -> None:
+    attest = job(wf, "stage2-attest-and-verify")
+    i = step_index(attest, "release/npm_release.py repository")
+    assert 0 <= i < step_index(attest, "actions/attest@")
+    step = attest["steps"][i]
+    assert step["env"]["REPOSITORY"] == "${{ github.repository }}"
+    # A difference fails a publishing tag and is only said on a dispatch.
+    assert "startsWith(github.ref, 'refs/tags/')" in step["env"]["PUBLISHING"]
+    assert 'if [ "$PUBLISHING" = "true" ]; then strict=(--strict); fi' in step["run"]
+
+
+def test_a_runner_lane_renders_no_install_script_or_package_manifest(wf: dict[str, Any]) -> None:
+    attest = job(wf, "stage2-attest-and-verify")
+    sums = attest["steps"][step_index(attest, "ARCHIVE_SHA256SUMS")]["run"]
+    assert in_order(
+        sums,
+        '"$assets/ARCHIVE_SHA256SUMS"',
+        'if [ "$LANE" = "class_a_runner" ]; then',
+        "this release carries no install.sh or install.ps1",
+        "this release carries no Homebrew, Scoop or winget manifest",
+        "cargo binstall finds no archive",
+        "  else\n    python3 -I release/render_install_scripts.py",
+        "release/package_manifests.py",
+        'build/package-manifests/*; do stage_file "$f"; done\n  fi\n',
+    )
+
+
+def test_the_npm_token_lives_in_the_publish_step_alone(wf: dict[str, Any]) -> None:
+    npm = job(wf, "publish-npm")
+    with_token = [s for s in npm["steps"] if "NODE_AUTH_TOKEN" in str(s.get("env", {}))]
+    assert len(with_token) == 1
+    run = with_token[0]["run"]
+    assert in_order(run, "trap 'rm -f \"$HOME/.npmrc\"' EXIT", "_authToken=${NODE_AUTH_TOKEN}")
+    assert "npm_release.py publish" in run and "npm_release.py readback" not in run
+    back = [s for s in npm["steps"] if "npm_release.py readback" in str(s.get("run", ""))]
+    assert len(back) == 1 and "NODE_AUTH_TOKEN" not in str(back[0])
+
+
+def test_no_expression_reaches_a_shell_but_through_env(wf: dict[str, Any]) -> None:
+    for name, j in wf["jobs"].items():
+        for s in j.get("steps", []):
+            for key in ("run",):
+                assert "${{" not in str(s.get(key, "")), (name, s.get("name"))
+            for key in ("script", "pre-emulator-launch-script"):
+                assert "${{" not in str((s.get("with") or {}).get(key, "")), (name, s.get("name"))
+
+
+def test_the_confirmation_reads_the_json_and_unpacks_with_python(wf: dict[str, Any]) -> None:
+    confirm = scripts(job(wf, "post-publish-confirm"))
+    assert 'row["stats"]["compiled"] == 0 and row["stats"]["loaded"] == 1' in confirm
+    assert "unzip" not in confirm
+    assert 'py -m zipfile -e "$live/$archive" "$live/unpacked"' in confirm
+
+
+def _tool(name: str) -> str:
+    found = shutil.which(name) or shutil.which(name, path=str(Path(sys.executable).parent))
+    if found is None:
+        _absent(f"{name} is not installed (uv sync --group release-lint)")
+    assert found is not None
+    return found
+
+
+def test_actionlint_and_shellcheck_pass() -> None:
+    shellcheck = _tool("shellcheck")
+    actionlint = _tool("actionlint")
+    env = {**os.environ, "PATH": f"{Path(shellcheck).parent}{os.pathsep}{os.environ['PATH']}"}
+    done = subprocess.run(
+        [actionlint, str(WORKFLOW), str(CI_WORKFLOW)],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    shell = sorted((REPO_ROOT / "release").glob("*.sh"))
+    shell += sorted((REPO_ROOT / "release" / "signing").glob("*.sh"))
+    assert shell
+    done = subprocess.run(
+        [shellcheck, *map(str, shell)], cwd=REPO_ROOT, capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stdout + done.stderr

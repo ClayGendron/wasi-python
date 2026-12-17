@@ -665,6 +665,8 @@ fn module_cache_rejects_unverified_cwasm_and_loads_verified_roundtrip() {
                 },
             ],
             patches: vec![],
+            manuals: Default::default(),
+            manual_sha256: Default::default(),
         }],
     };
     let bad_store = ArtifactStore::new(tmp.path().join("store"), bad_manifest);
@@ -784,6 +786,8 @@ fn precompile_for_target_supports_portable_host_and_cross_arch() {
                 },
             ],
             patches: vec![],
+            manuals: Default::default(),
+            manual_sha256: Default::default(),
         }],
     };
     let store = ArtifactStore::new(tmp.path().join("store"), manifest);

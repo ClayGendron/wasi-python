@@ -62,6 +62,9 @@ _TRANSITIONS: dict[_SessionPhase, frozenset[_SessionPhase]] = {
 }
 
 
+_CANNOT_ENTER = "wasiverse: cannot enter working directory "
+
+
 def _cleanup_private_root(root: _runner._PrivateRoot) -> None:
     root.cleanup()
 
@@ -124,7 +127,9 @@ class Session:
         grants: Iterable[Grant] = (),
         mounts: Iterable[Mount | HandleMount] = (),
         import_path: Iterable[str] = (),
+        local_imports: bool = False,
         env: Mapping[str, str] | None = None,
+        cwd: str | None = None,
         host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
         snapshot: bool | Snapshot = True,
         fuel: int | None = None,
@@ -173,6 +178,7 @@ class Session:
         self._active_turn_cancel: _TurnCancel | None = None
 
         lim = _runner.defaults()
+        self._local_imports = _runner._check_local_imports(p["local_imports"], python=True, argv=())
         checked_root = _runner._check_root(p["root"])
         checked_grants = _runner._check_grants(p["grants"])
         checked_mounts = _runner._check_mounts(p["mounts"], checked_grants, checked_root)
@@ -180,6 +186,9 @@ class Session:
             p["import_path"], checked_grants, checked_mounts, root=checked_root
         )
         checked_env = _runner._check_env(p["env"])
+        self._cwd = _runner._check_cwd(
+            p["cwd"], checked_env, checked_grants, checked_mounts, checked_root, reserve_stdlib=True
+        )
         host = _runner._check_sync_host(p["host"])
         checked_tools, checked_gate = _runner._check_tools(p["tools"], p["gate"], host)
         results_mode = _results._check_results(p["results"], p["figures"], host, ())
@@ -258,6 +267,8 @@ class Session:
             raise ArtifactsMissing(
                 f"{found.manifest} has no guest tools package; tools= requires a set built with it"
             )
+        if self._local_imports:
+            _artifacts._require_local_imports(found.manifest)
         return found, checked_bin, checked_zip, use_snap_bin, native_snap, parent_sha
 
     def _init_session_state(
@@ -433,9 +444,11 @@ class Session:
             "args": [
                 _runner.ARGV0,
                 *_results._flag(self._results_mode),
+                *_runner._local_flag(self._local_imports),
                 *(str.__str__(e) for e in checked_import_path),
             ],
             "env": {**_runner.BASE_ENV, "HOME": self._guest_home, **checked_env},
+            "cwd": self._cwd,
             "mounts": inline_mounts,
             "memory_bytes": cl.memory_bytes,
             "fuel_limit": cl.fuel,
@@ -857,6 +870,10 @@ class Session:
         if ended_now is None:
             self._had_completed_turn = True
         self._release_turn_slot(native, ended_now, native.shutdown_outcome())
+        if ended_now is not None and ended_now.startswith(_CANNOT_ENTER):
+            # The guest could not enter the session's directory in the first turn's setup, so the
+            # turn's code never ran: the session ended at its opening, and the reason is the line.
+            raise SessionEnded(ended_now)
         return _runner._build_completed(
             out,
             dispatcher=self._dispatcher,

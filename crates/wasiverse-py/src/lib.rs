@@ -80,6 +80,15 @@ fn native_catalog_manifest_toml() -> &'static str {
     wasiverse_manifest::EMBEDDED_MANIFEST_TOML
 }
 
+/// Return the compiled-in manual stored under a manual file name such as `jq.txt`, or `None`.
+///
+/// It takes the file name, not a program name, and reads only the compiled-in table, so it never
+/// parses the manifest; the caller maps a name to its file through the catalogue it already holds.
+#[pyfunction]
+fn native_manual_text(file: &str) -> Option<&'static str> {
+    wasiverse_manifest::manual_text(file)
+}
+
 /// Return the host-platform default persistent artifacts directory, if computable.
 #[pyfunction]
 fn native_default_artifacts_dir() -> Option<String> {
@@ -89,7 +98,7 @@ fn native_default_artifacts_dir() -> Option<String> {
 /// Download and SHA-256 verify pinned catalog program assets (and matching platform `.cwasm`
 /// into the guarded module cache) using `wasiverse_core::artifacts::ArtifactStore`.
 #[pyfunction]
-#[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, allow_unattested_test_manifest=false))]
+#[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, allow_unattested_test_manifest=false, from_dir=None))]
 #[allow(clippy::too_many_arguments)]
 fn native_download_programs(
     py: Python<'_>,
@@ -101,12 +110,14 @@ fn native_download_programs(
     base_url: Option<String>,
     manifest_path: Option<String>,
     allow_unattested_test_manifest: bool,
+    from_dir: Option<String>,
 ) -> PyResult<Vec<PyObject>> {
     use std::path::PathBuf;
     use wasiverse_core::SandboxEngine;
     use wasiverse_core::artifacts::ArtifactStore;
     use wasiverse_core::cache::CacheConfig;
     use wasiverse_core::config::PoolConfig;
+    use wasiverse_core::download::DownloadSource;
     use wasiverse_manifest::CatalogManifest;
 
     if cpu_profile != "portable" && cpu_profile != "native" {
@@ -199,12 +210,12 @@ fn native_download_programs(
             let mut all_files = Vec::new();
             for prog in &selected {
                 let cache_ref = engine.as_ref().map(|e| e.module_cache());
-                let files = store.download_program(
-                    prog,
-                    base_url.as_deref(),
-                    cache_ref,
-                    &profile,
-                )?;
+                let source = match from_dir.as_deref() {
+                    Some(dir) => DownloadSource::Folder(std::path::Path::new(dir)),
+                    None => DownloadSource::Url(base_url.as_deref()),
+                };
+                let files =
+                    store.download_program_from(prog, source, cache_ref, &profile, &mut |_, _| {})?;
                 all_files.extend(files);
             }
             Ok(all_files)
@@ -225,6 +236,21 @@ fn native_download_programs(
 }
 
 /// Reset process-wide observability counters (for test isolation only).
+/// The core's working-directory rule, called by the Python host before it compiles or loads a
+/// module, so a refused `cwd` costs no work: the spelling, `PWD` among `env_keys`, then whether
+/// one of `served` (the guest paths of the call's root, grants and mounts) serves it.
+#[pyfunction]
+#[pyo3(signature = (cwd, env_keys, served))]
+fn native_check_cwd(
+    cwd: Option<String>,
+    env_keys: Vec<String>,
+    served: Vec<String>,
+) -> PyResult<()> {
+    let env = env_keys.into_iter().map(|k| (k, String::new())).collect();
+    wasiverse_core::cwd::check_cwd(cwd.as_deref(), &env, served.iter().map(String::as_str))
+        .map_err(convert::core_err_to_py)
+}
+
 #[pyfunction]
 fn native_reset_stats_for_test() {
     process().stats.reset();
@@ -257,8 +283,10 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_set_tool_threads_delta, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_warning_callback, m)?)?;
     m.add_function(wrap_pyfunction!(native_catalog_manifest_toml, m)?)?;
+    m.add_function(wrap_pyfunction!(native_manual_text, m)?)?;
     m.add_function(wrap_pyfunction!(native_default_artifacts_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;
+    m.add_function(wrap_pyfunction!(native_check_cwd, m)?)?;
     m.add_function(wrap_pyfunction!(native_reset_stats_for_test, m)?)?;
     Ok(())
 }

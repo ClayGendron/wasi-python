@@ -14,14 +14,7 @@ const {
   mapJsErrno,
 } = require("./lib/errors.cjs");
 const { Mount, HandleMount, prepareRunPayload } = require("./lib/mounts.cjs");
-
-function resolvePlatformKey() {
-  const osMap = { linux: "linux", darwin: "macos", win32: "windows" };
-  const archMap = { x64: "x86_64", arm64: "aarch64" };
-  const osKey = osMap[process.platform] || process.platform;
-  const archKey = archMap[process.arch] || process.arch;
-  return `${osKey}-${archKey}`;
-}
+const { nativePackageDir } = require("./lib/platform.cjs");
 
 let cachedNative = null;
 
@@ -38,13 +31,13 @@ function loadNative() {
       return cachedNative;
     }
   }
-  const pkgName = `@wasiverse/native-${resolvePlatformKey()}`;
+  const dir = nativePackageDir();
   try {
-    cachedNative = require(pkgName);
+    cachedNative = require(path.join(dir, "wasiverse.node"));
     return cachedNative;
   } catch (err) {
     const wrapped = new Error(
-      `Failed to load native wasiverse addon (checked ./wasiverse.node and ${pkgName}): ${errorMessageOf(err)}`
+      `Failed to load the native wasiverse addon from ${dir}: ${errorMessageOf(err)}`
     );
     wrapped.code = ERROR_CODES.RUNTIME;
     throw wrapped;
@@ -481,6 +474,31 @@ class Engine {
     return driveSyncMachine(machine, opts, mountTable);
   }
 
+  startProgram(name, args, options) {
+    const { nativeOpts, mountTable } = prepareRunPayload(
+      { ...(options || {}), args: programArgs(name, args) },
+      __dirname
+    );
+    try {
+      const raw = this._native.startProgram(name, nativeOpts);
+      return { machine: new StepMachine(raw), mountTable };
+    } catch (err) {
+      throw normalizeError(err);
+    }
+  }
+
+  run(name, args, options) {
+    const opts = options || {};
+    const { machine, mountTable } = this.startProgram(name, args, opts);
+    return driveSyncMachine(machine, opts, mountTable);
+  }
+
+  async runAsync(name, args, options) {
+    const opts = options || {};
+    const { machine, mountTable } = this.startProgram(name, args, opts);
+    return driveAsyncMachine(machine, opts, mountTable);
+  }
+
   async runWasmAsync(wasmBytes, options) {
     const opts = options || {};
     const { machine, mountTable } = this.startWasm(wasmBytes, opts);
@@ -520,6 +538,22 @@ if (typeof Symbol.dispose === "symbol") {
   };
 }
 
+// The words after a program's name, checked: a catalogue run takes a name and a list of strings.
+function programArgs(name, args) {
+  if (typeof name !== "string") {
+    const err = new TypeError("the program's name must be a string");
+    err.code = ERROR_CODES.UNKNOWN_PROGRAM;
+    throw err;
+  }
+  const list = args === undefined ? [] : args;
+  if (!Array.isArray(list) || !list.every((a) => typeof a === "string")) {
+    const err = new TypeError("the program's arguments must be an array of strings");
+    err.code = ERROR_CODES.RUNTIME;
+    throw err;
+  }
+  return list;
+}
+
 let defaultEngine = null;
 
 function getDefaultEngine() {
@@ -537,6 +571,46 @@ function runWasmAsync(wasmBytes, options) {
 
 function openSession(wasmBytes, options) {
   return getDefaultEngine().openSession(wasmBytes, options);
+}
+
+// Run a downloaded catalogue program by name; it never downloads.
+function run(name, args, options) {
+  return getDefaultEngine().run(name, args, options);
+}
+
+function runAsync(name, args, options) {
+  return getDefaultEngine().runAsync(name, args, options);
+}
+
+// Fetch each named program once, checking every file against its pin, into the store.
+async function download(names) {
+  if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) {
+    const err = new TypeError("download takes an array of program names");
+    err.code = ERROR_CODES.UNKNOWN_PROGRAM;
+    throw err;
+  }
+  try {
+    return await loadNative().download(names);
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}
+
+function catalog() {
+  try {
+    return loadNative().catalog();
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}
+
+function manual(name) {
+  if (typeof name !== "string") {
+    const err = new TypeError("manual takes a program's name");
+    err.code = ERROR_CODES.UNKNOWN_PROGRAM;
+    throw err;
+  }
+  return loadNative().manual(name) ?? null;
 }
 
 function stats() {
@@ -570,6 +644,11 @@ module.exports = {
   runWasm,
   runWasmAsync,
   openSession,
+  download,
+  run,
+  runAsync,
+  catalog,
+  manual,
   stats,
   setWarningHandler,
   resetStatsForTest,

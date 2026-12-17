@@ -3,13 +3,27 @@
   "version": "0.1.0",
   "description": "Zero-dependency Node 22 and Bun 1.2 WebAssembly sandbox runtime backed by wasiverse-core",
   "license": "Apache-2.0",
+  "homepage": "https://claygendron.github.io/wasiverse/",
+  "bugs": {
+    "url": "https://github.com/ClayGendron/wasiverse/issues"
+  },
+  "keywords": [
+    "webassembly",
+    "wasi",
+    "sandbox",
+    "wasmtime",
+    "cli"
+  ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/ClayGendron/wasi-python.git",
+    "url": "https://github.com/ClayGendron/wasiverse.git",
     "directory": "crates/wasiverse-node"
   },
   "main": "./index.cjs",
   "types": "./index.d.ts",
+  "bin": {
+    "wasiverse": "bin/wasiverse.cjs"
+  },
   "exports": {
     ".": {
       "types": "./index.d.ts",
@@ -21,7 +35,10 @@
     "index.cjs",
     "index.mjs",
     "index.d.ts",
-    "lib"
+    "lib",
+    "bin/wasiverse.cjs",
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=22.0.0"
@@ -30,9 +47,13 @@
   "optionalDependencies": {
     "@wasiverse/native-linux-x86_64": "0.1.0",
     "@wasiverse/native-linux-aarch64": "0.1.0",
+    "@wasiverse/native-linux-x86_64-musl": "0.1.0",
+    "@wasiverse/native-linux-aarch64-musl": "0.1.0",
     "@wasiverse/native-macos-x86_64": "0.1.0",
     "@wasiverse/native-macos-aarch64": "0.1.0",
     "@wasiverse/native-windows-x86_64": "0.1.0",
-    "@wasiverse/native-windows-aarch64": "0.1.0"
+    "@wasiverse/native-windows-aarch64": "0.1.0",
+    "@wasiverse/native-android-x86_64": "0.1.0",
+    "@wasiverse/native-android-aarch64": "0.1.0"
   }
 }

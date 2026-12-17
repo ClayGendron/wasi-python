@@ -65,6 +65,12 @@ build_one() {
 
   # Build support stubs and fd-table archive
   "$RECIPES/wasi-cc" -O2 -Wall -Wextra -Werror -c "$RECIPES/wasi-stubs.c" -o "$stubs/wasi-stubs.o"
+  # The working-directory step every guest takes: the function, linked into both modules, and its
+  # constructor, linked into perl.wasm alone (the reactor calls the function at its run entry).
+  "$RECIPES/wasi-cc" -O2 -Wall -Wextra -Werror "-ffile-prefix-map=$REPO_ROOT/guests/common=/wasiverse-common" \
+    -c "$REPO_ROOT/guests/common/start_dir.c" -o "$stubs/start_dir.o"
+  "$RECIPES/wasi-cc" -O2 -Wall -Wextra -Werror "-ffile-prefix-map=$REPO_ROOT/guests/common=/wasiverse-common" \
+    -DWASIVERSE_START_DIR_CONSTRUCTOR -c "$REPO_ROOT/guests/common/start_dir.c" -o "$stubs/start_dir_ctor.o"
   "$RECIPES/wasi-cc" -O2 -Wall -Wextra -Werror -c "$RECIPES/wasi-posix-stubs.c" -o "$stubs/wasi-posix-stubs.o"
   "$RECIPES/wasi-cc" -O2 -msimd128 -Wall -Wextra -Werror -c "$RECIPES/wasi-memchr.c" -o "$stubs/wasi-memchr.o"
   "$RECIPES/wasi-cc" -O2 -Wall -Wextra -Werror -c "$RECIPES/wasi-fd-table.c" -o "$stubs/wasi-fd-table.o"
@@ -177,12 +183,12 @@ for rel in ('wasm32-wasi/Config.pm', 'wasm32-wasi/Config_heavy.pl'):
     wraps='-Wl,--wrap=Perl_newSVpvn_share,--wrap=Perl_boot_core_PerlIO,--wrap=Perl_boot_core_UNIVERSAL,--wrap=Perl_boot_core_builtin,--wrap=Perl_boot_core_mro,--wrap=Perl_newXS,--wrap=__wasi_clock_time_get'
 
     rm -f perl
-    make perl "perlmain_objs=$stubs/wasi-reactor.o" "libs=$index/lib-index.o $libs" \
+    make perl "perlmain_objs=$stubs/wasi-reactor.o" "libs=$index/lib-index.o $stubs/start_dir.o $libs" \
       "CLDFLAGS=$cldflags -mexec-model=reactor $wraps" >/dev/null
     cp perl "$link/perl-reactor.wasm"
 
     rm -f perl
-    make perl "libs=$index/lib-index.o $libs" >/dev/null
+    make perl "libs=$index/lib-index.o $stubs/start_dir.o $stubs/start_dir_ctor.o $libs" >/dev/null
     cp perl "$link/perl.wasm"
 
     for module in perl.wasm perl-reactor.wasm; do

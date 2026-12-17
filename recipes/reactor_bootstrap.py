@@ -28,6 +28,17 @@ from a checkpoint has its own: `display` bound into builtins or unbound, matplot
 set to `host.figures` or put back. In the mode, a turn's or a `-c` program's last expression goes
 to the host as its value, not printed, and in figures mode the figures a cell leaves open are
 sent at its end.
+
+Imports from the program's own folder. A host that lets a program import the files beside it puts
+`-Xhost-local-imports` among the flags it places first after the program's name; `run` and a
+session's setup take every leading host flag, in any order. Such a start appends the program's
+folder to the end of the import path: a script's own folder, or the working directory for `-c`,
+`-m`, standard input and a session, never "/". It also places a path hook ahead of the stock ones
+that serves every directory from `.py` source alone, so no bytecode file planted beside a program
+runs in place of the source a reader sees. The entries on the path when the start begins (the
+standard library and the host's import path) and the paths under them stand aside for the stock
+finders, bytecode included. A start without the flag removes the hook and its finders, so an image
+or a checkpoint never hands them on.
 """
 
 import os
@@ -49,9 +60,38 @@ _NOTHING = object()
 _image_underscore = _NOTHING  # builtins._ as the image holds it
 _image_main = None  # the __main__ the host's code ran in
 _MODES = {"-Xhost-results": "results", "-Xhost-results=figures": "figures"}
+# What this start step takes from the host, as the build names it on MANIFEST's x-host-features
+# line, read from this tuple: a host refuses a feature the set it found does not name. A plain
+# literal, so the build reads it without running this file.
+HOST_FEATURES = ("cwd", "local-imports", "results")
+_LOCAL = "-Xhost-local-imports"  # the host's flag for imports from the program's own folder
+_hook = None  # the source-only path hook, made at its first use
+_stock = ()  # the entries on the path when the start began: served by the stock finders
+_folder = None  # a session's folder, recorded at its opening when the flag is given
 _FIGURES = "module://host.figures"  # matplotlib's backend in figures mode
 _mode = None  # this start's results mode: None, "results" or "figures"
 _shown = None  # host.display, once results mode imported it
+_depth = 0  # the host's run, turn or prepare in progress: a run its code starts takes no step
+
+
+def _enter_start_dir():
+    """Enter the working directory the call names, as every guest built here does at its start:
+    PWD when it is an absolute path. "/" is put back with no file call; any other directory costs
+    the one stat of os.chdir. A directory that cannot be entered gets one line on stderr and the
+    status 125, never a fall back to "/". Returns that status, or None to go on."""
+    pwd = os.environ.get("PWD")
+    if not pwd or not pwd.startswith("/"):
+        return None
+    if pwd == "/":
+        _forget_cwd()  # noqa: F821 -- reactor_main.c adds it to this module
+        return None
+    try:
+        os.chdir(pwd)
+    except OSError as exc:
+        line = f"wasiverse: cannot enter working directory {pwd}: {exc.strerror}\n"
+        os.write(2, line.encode("utf-8", "surrogateescape"))
+        return 125
+    return None
 
 
 def _fresh_main():
@@ -184,11 +224,83 @@ def _only_runpy(tb):
     return True
 
 
-def _take_mode(argv):
-    """(the results mode the host put first after the program's name, argv without it)."""
-    if len(argv) > 1 and argv[1] in _MODES:
-        return _MODES[argv[1]], [argv[0], *argv[2:]]
-    return None, argv
+def _take_flags(argv):
+    """(results mode, local imports, argv without them): the host's flags, every one it put
+    first after the program's name, in any order; the first item that is not one ends them."""
+    mode, local, i = None, False, 1
+    while i < len(argv) and (argv[i] in _MODES or argv[i] == _LOCAL):
+        if argv[i] == _LOCAL:
+            local = True
+        else:
+            mode = _MODES[argv[i]]
+        i += 1
+    return mode, local, [*argv[:1], *argv[i:]]
+
+
+def _under(path, entries):
+    """Whether `path` is one of `entries` or lies under one, by whole path components."""
+    for entry in entries:
+        if path == entry or path.startswith(entry if entry.endswith("/") else entry + "/"):
+            return True
+    return False
+
+
+def _source_hook():
+    """The path hook for imports from source alone, made once: a directory's finder whose one
+    loader takes `.py` files and compiles the source it has just read, never a bytecode file.
+    A path in `_stock`, or under one, and any path that is not a directory, it leaves to the
+    hooks after it (a zip archive to zipimport, as CPython reads one)."""
+    global _hook
+    if _hook is not None:
+        return _hook
+    import _frozen_importlib_external as external
+
+    class SourceOnlyLoader(external.SourceFileLoader):
+        def get_code(self, fullname):
+            path = self.get_filename(fullname)
+            return self.source_to_code(self.get_data(path), path)
+
+    class SourceOnlyFinder(external.FileFinder):
+        pass
+
+    make = SourceOnlyFinder.path_hook((SourceOnlyLoader, [".py"]))
+
+    def source_only(path):
+        full = os.path.normpath(path if path.startswith("/") else os.path.join(os.getcwd(), path))
+        if _under(full, _stock):
+            raise ImportError("served by the stock finders", path=path)
+        return make(path)
+
+    source_only.finder = SourceOnlyFinder
+    _hook = source_only
+    return _hook
+
+
+def _local_imports(on):
+    """Set this start's hook both ways. Off: the source-only hook and every finder it made are
+    removed. On: the entries on the path now are recorded as the stock finders' and the hook is
+    placed first, and the finders made for other paths before it are dropped from the cache."""
+    global _stock
+    hooks = sys.path_hooks
+    cache = sys.path_importer_cache
+    if _hook is not None:
+        while _hook in hooks:
+            hooks.remove(_hook)
+        for key in [k for k, f in cache.items() if isinstance(f, _hook.finder)]:
+            del cache[key]
+    if not on:
+        return
+    _stock = tuple(os.path.normpath(p) for p in sys.path if isinstance(p, str) and p)
+    hooks.insert(0, _source_hook())
+    for key in [k for k in cache if not (isinstance(k, str) and _under(k, _stock))]:
+        del cache[key]
+
+
+def _add_folder(folder):
+    """The program's folder, last on the import path: never "/", and never twice."""
+    folder = os.path.normpath(folder)
+    if folder != "/" and folder not in sys.path:
+        sys.path.append(folder)
 
 
 def _set_mode(mode):
@@ -252,12 +364,10 @@ def _cell_end():
         _report(exc, False)
 
 
-def run(argv, environ):
-    results, argv = _take_mode(argv)
-    sys.orig_argv = list(argv)
-    os.environ.clear()
-    os.environ.update(environ)
-    args = argv[1:]
+def _parse_args(args):
+    """The program's options: (mode, target, rest, unbuffered), or the exit status of a run that
+    ends here (-V, or an option it cannot take). It returns before the program runs, so the
+    program sees no frame of it."""
     mode, target, rest, unbuffered = "stdin", None, [], False
     i = 0
     while i < len(args):
@@ -289,63 +399,92 @@ def run(argv, environ):
             return 2
         mode, target, rest = "script", a, args[i + 1 :]
         break
-    _refresh(unbuffered)
+    return mode, target, rest, unbuffered
+
+
+def run(argv, environ):
+    # One function, not a wrapper around the run, so a program sees no extra frame: the depth
+    # is counted here and restored on every way out.
+    global _depth
+    _depth += 1
+    outermost = _depth == 1
     try:
-        _set_mode(results)
-        _cell_begin()
-        main = _image_main if _prepared else _fresh_main()
-        if mode == "-c" and results is not None:
-            sys.argv = ["-c", *rest]
-            _run_turn(target, "<string>")  # its last expression is the value
-        elif mode == "-c":
-            sys.argv = ["-c", *rest]
-            code = compile(target, "<string>", "exec")
-            import linecache  # as CPython's -c: tracebacks show the source line
+        results, local, argv = _take_flags(argv)
+        sys.orig_argv = list(argv)
+        os.environ.clear()
+        os.environ.update(environ)
+        if outermost:
+            failed = _enter_start_dir()
+            if failed is not None:
+                return failed
+        parsed = _parse_args(argv[1:])
+        if isinstance(parsed, int):
+            return parsed
+        mode, target, rest, unbuffered = parsed
+        _refresh(unbuffered)
+        try:
+            _set_mode(results)
+            _local_imports(local)
+            if local and mode != "script":
+                _add_folder(os.getcwd())
+            _cell_begin()
+            main = _image_main if _prepared else _fresh_main()
+            if mode == "-c" and results is not None:
+                sys.argv = ["-c", *rest]
+                _run_turn(target, "<string>")  # its last expression is the value
+            elif mode == "-c":
+                sys.argv = ["-c", *rest]
+                code = compile(target, "<string>", "exec")
+                import linecache  # as CPython's -c: tracebacks show the source line
 
-            linecache._register_code(code, target, "<string>")
-            exec(code, main.__dict__)
-        elif mode == "-m":
-            import runpy
-
-            sys.argv = [target, *rest]
-            runpy._run_module_as_main(target)  # CPython's own -m (spec 073, Decision 3)
-        elif mode == "script":
-            import pkgutil
-
-            sys.argv = [target, *rest]
-            if pkgutil.get_importer(target) is None:  # a file, as runpy.run_path tells it
-                _run_file(target, main)
-            else:  # a directory or a zip, as CPython runs one (Modules/main.c)
+                linecache._register_code(code, target, "<string>")
+                exec(code, main.__dict__)
+            elif mode == "-m":
                 import runpy
 
-                sys.path.insert(0, target)
-                runpy._run_module_as_main("__main__", alter_argv=False)
-        else:
-            sys.argv = [target or "", *rest]
-            exec(compile(sys.stdin.read(), "<stdin>", "exec"), main.__dict__)
-        return 0
-    except SystemExit as exc:
-        return _exit_code(exc)
-    except OSError as exc:
-        if mode == "script" and _only_runpy(exc.__traceback__.tb_next):
-            print(
-                f"{argv[0] if argv else 'python'}: can't open file {target!r}: "
-                f"[Errno {exc.errno}] {exc.strerror}",
-                file=sys.stderr,
-            )
-            return 2
-        _report(exc, mode == "script")
-        return 1
-    except BaseException as exc:
-        _report(exc, mode == "script")
-        return 1
+                sys.argv = [target, *rest]
+                runpy._run_module_as_main(target)  # CPython's own -m (spec 073, Decision 3)
+            elif mode == "script":
+                import pkgutil
+
+                sys.argv = [target, *rest]
+                if pkgutil.get_importer(target) is None:  # a file, as runpy.run_path tells it
+                    if local:
+                        _add_folder(os.path.dirname(os.path.join(os.getcwd(), target)))
+                    _run_file(target, main)
+                else:  # a directory or a zip, as CPython runs one (Modules/main.c)
+                    import runpy
+
+                    sys.path.insert(0, target)
+                    runpy._run_module_as_main("__main__", alter_argv=False)
+            else:
+                sys.argv = [target or "", *rest]
+                exec(compile(sys.stdin.read(), "<stdin>", "exec"), main.__dict__)
+            return 0
+        except SystemExit as exc:
+            return _exit_code(exc)
+        except OSError as exc:
+            if mode == "script" and _only_runpy(exc.__traceback__.tb_next):
+                print(
+                    f"{argv[0] if argv else 'python'}: can't open file {target!r}: "
+                    f"[Errno {exc.errno}] {exc.strerror}",
+                    file=sys.stderr,
+                )
+                return 2
+            _report(exc, mode == "script")
+            return 1
+        except BaseException as exc:
+            _report(exc, mode == "script")
+            return 1
+        finally:
+            _cell_end()
+            for stream in (sys.stdout, sys.stderr):
+                try:
+                    stream.flush()
+                except Exception:
+                    pass
     finally:
-        _cell_end()
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                stream.flush()
-            except Exception:
-                pass
+        _depth -= 1
 
 
 # Sessions (spec 055, Decision 3): one interpreter across turns.
@@ -356,12 +495,12 @@ _quit = False  # set by the session's exit() and quit(), as ipykernel's exiter s
 def _setup(environ):
     """The first turn's setup, once and unnumbered: the environment, the import path from argv,
     argv as the interactive interpreter has it, exit() and quit() rebound, the reseed, and the
-    results mode."""
+    results mode. Returns whether the host asked for imports from the session's folder."""
     argv, env = environ
     if env is not None:
         os.environ.clear()
         os.environ.update(env)
-    mode, argv = _take_mode(list(argv or []))
+    mode, local, argv = _take_flags(list(argv or []))
     for entry in argv[1:]:
         if entry.startswith("/"):  # absolute, read-only folders only; anything else is skipped
             sys.path.append(entry)
@@ -383,6 +522,21 @@ def _setup(environ):
         setattr(builtins, name, _SessionQuitter(name, eof))
     _refresh(False)
     _set_mode(mode)
+    return local
+
+
+def _session_folder(local):
+    """A session's folder, after its directory is entered: the working directory at its opening,
+    recorded, or the one a checkpoint recorded, kept whatever directory a turn moved to. Without
+    the flag the session has neither the folder nor the hook, and the record is dropped."""
+    global _folder
+    _local_imports(local)
+    if not local:
+        _folder = None
+        return
+    if _folder is None:
+        _folder = os.getcwd()
+    _add_folder(_folder)
 
 
 def _run_turn(text, name):
@@ -437,12 +591,17 @@ def turn(source, environ, stdin=None):
     turn's stdin bytes, None when the host gave none (`sys.stdin` is left as it is), or False
     when it had no memory for them. A given stdin is `sys.stdin` for the turn, and the old reader
     comes back at its end unless the turn replaced it."""
-    global _turns
+    global _turns, _depth
     status = 0
     old = given = None
+    _depth += 1
     try:
         if environ is not None:
-            _setup(environ)
+            local = _setup(environ)
+            failed = _enter_start_dir()
+            if failed is not None:  # the session ends before its first turn's code runs
+                return (failed, True)
+            _session_folder(local)
         _turns += 1
         if source is None:
             raise MemoryError("no memory for this turn's code")
@@ -463,6 +622,7 @@ def turn(source, environ, stdin=None):
         sys.last_type, sys.last_value, sys.last_traceback = type(exc), exc, exc.__traceback__
         status = 1
     finally:
+        _depth -= 1
         if given is not None and sys.stdin is given:
             sys.stdin = old
         _cell_end()
@@ -481,10 +641,11 @@ def prepare(source, environ):
     """Run the host's code in __main__ as the start of a starting image: its exit status. The
     making call's environment and import path serve the code alone: `sys.path` and the importer
     cache are restored after it on every path, so a call from the image imports from its own."""
-    global _MAIN_NAMES, _prepared, _image_underscore, _image_main
+    global _MAIN_NAMES, _prepared, _image_underscore, _image_main, _depth
     argv, env = environ
     path = list(sys.path)
     status = 0
+    _depth += 1
     try:
         os.environ.clear()
         os.environ.update(env)
@@ -508,6 +669,7 @@ def prepare(source, environ):
         _report(exc, False)
         status = 1
     finally:
+        _depth -= 1
         sys.path = path
         for key in [k for k in sys.path_importer_cache if k not in path]:
             del sys.path_importer_cache[key]

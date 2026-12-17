@@ -36,9 +36,10 @@ exports:
     __init__()
     def follow(task)
   dataclass Package (frozen): name, version, imports
+  dataclass Program (frozen): name, aliases, tier, version, licence, description, exec_model, has_host_door, supports_sessions, supports_snapshots, installed
   dataclass RefusedWrite (frozen): mount, method, paths, errno, at, cause
   class Session
-    __init__(kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:host=None, kw:snapshot=True, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:idle_s=<unset>, kw:lifetime_s=<unset>, kw:shutdown_s=<unset>, kw:results=False, kw:figures=False, kw:determinism=None)
+    __init__(kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:local_imports=False, kw:env=None, kw:cwd=None, kw:host=None, kw:snapshot=True, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:idle_s=<unset>, kw:lifetime_s=<unset>, kw:shutdown_s=<unset>, kw:results=False, kw:figures=False, kw:determinism=None)
     def checkpoint()
     def close()
     def run(code, kw:fuel=<unset>, kw:deadline_s=<unset>, kw:output_bytes=<unset>, kw:cancel=None, kw:stdin=None, kw:on_output=None, kw:output_keep='head')
@@ -61,14 +62,17 @@ exports:
     def write(path, data)
   def artifact_dir()
   def artifacts()
+  def catalog()
   def defaults()
-  def download(programs='python', kw:dir=None, kw:cache_dir=None, kw:cpu_profile='portable', kw:base_url=None, kw:manifest=None, kw:allow_unattested_test_manifest=False)
+  def download(programs='python', kw:dir=None, kw:cache_dir=None, kw:cpu_profile='portable', kw:base_url=None, kw:manifest=None, kw:allow_unattested_test_manifest=False, kw:from_dir=None)
   def make_package_snapshot(packages=None, kw:root=True, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:host=None, kw:fuel=None, kw:deadline_s=600.0, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:max_file_calls=<unset>, kw:max_open_files=<unset>)
   def make_snapshot(code, kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:host=None, kw:fuel=None, kw:deadline_s=600.0, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:max_file_calls=<unset>, kw:max_open_files=<unset>)
+  def manual(name)
   def packages(artifacts=None)
-  def run(argv, kw:program='python', kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:stdin=None, kw:host=None, kw:snapshot=True, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:cancel=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:on_output=None, kw:output_keep='head', kw:results=False, kw:figures=False, kw:determinism=None)
-  async def run_async(argv, kw:program='python', kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:env=None, kw:stdin=None, kw:host=None, kw:snapshot=True, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:executor=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:on_output=None, kw:output_keep='head', kw:results=False, kw:figures=False, kw:determinism=None)
-  def run_wasm(wasm, argv=(), kw:entrypoint='command', kw:root=False, kw:grants=(), kw:mounts=(), kw:env=None, kw:stdin=None, kw:host=None, kw:allow_host_door=False, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cancel=None, kw:max_file_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_open_files=<unset>, kw:on_output=None, kw:output_keep='head', kw:determinism=None)
+  def run(argv, kw:program='python', kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:local_imports=False, kw:env=None, kw:cwd=None, kw:stdin=None, kw:host=None, kw:snapshot=True, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:cancel=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:on_output=None, kw:output_keep='head', kw:results=False, kw:figures=False, kw:determinism=None)
+  async def run_async(argv, kw:program='python', kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:local_imports=False, kw:env=None, kw:cwd=None, kw:stdin=None, kw:host=None, kw:snapshot=True, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:executor=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:on_output=None, kw:output_keep='head', kw:results=False, kw:figures=False, kw:determinism=None)
+  def run_wasm(wasm, argv=(), kw:entrypoint='command', kw:root=False, kw:grants=(), kw:mounts=(), kw:env=None, kw:cwd=None, kw:stdin=None, kw:host=None, kw:allow_host_door=False, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cancel=None, kw:max_file_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_open_files=<unset>, kw:on_output=None, kw:output_keep='head', kw:determinism=None)
+  async def run_wasm_async(wasm, argv=(), kw:entrypoint='command', kw:root=False, kw:grants=(), kw:mounts=(), kw:env=None, kw:cwd=None, kw:stdin=None, kw:host=None, kw:allow_host_door=False, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:executor=None, kw:max_file_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_open_files=<unset>, kw:on_output=None, kw:output_keep='head', kw:determinism=None)
   def set_defaults(new)
   def stats()
 defaults:
@@ -101,6 +105,6 @@ module wasiverse.tools
   dataclass ToolRecord (frozen): frames, outcomes, unlisted, abandoned
   def stubs(tools)
   def tool(fn=None, kw:name=None, kw:description=None, kw:input_schema=None, kw:validates_input=False, kw:timeout_s=None, kw:read_only=False, kw:destructive=False, kw:idempotent=False, kw:open_world=False)
-command wasiverse-py = wasiverse.cli:main
-  subcommands: run packages download
-  exit_codes: 0 1 2 130
+distribution wasiverse
+  entry_points: (none)
+  commands: wasiverse

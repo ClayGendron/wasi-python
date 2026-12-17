@@ -1,0 +1,70 @@
+NAME
+    utils - the multi-call program behind sixteen file and text commands
+
+SYNOPSIS
+    utils COMMAND [ARG]...
+    utils --list
+    utils --version
+
+DESCRIPTION
+    utils runs one of its sixteen commands, named by its first argument:
+    base64, cmp, column, comm, df, diff, du, less, ln, md5sum, paste,
+    readlink, realpath, rev, sha256sum and yes. Each command is also a
+    catalogue name of its own and has its own manual. utils COMMAND ARG
+    behaves as COMMAND ARG.
+
+OPTIONS
+    --list
+        Print the sixteen command names, one per line.
+    --version
+        Print the program's name and version.
+
+DIFFERENCES
+    utils is wasiverse-utils, a small multi-call program written in Rust
+    for the sandbox; it is not GNU coreutils or BusyBox. Its commands read
+    and write only files in folders granted to the run, start no process
+    and open no network connection, and print no help text. The guest
+    catalogue in the wasiverse documentation (docs/wasiverse/guests.md)
+    lists what the sandbox refuses.
+
+EXIT STATUS
+    The command's own status. Otherwise:
+    0   --list or --version succeeded.
+    2   No command was given.
+    127 The command is not one of the sixteen.
+
+EXAMPLES
+    List the commands.
+
+        $ utils --list
+        comm
+        paste
+        readlink
+        realpath
+        ln
+        du
+        df
+        yes
+        md5sum
+        sha256sum
+        base64
+        diff
+        cmp
+        rev
+        column
+        less
+        [exit 0]
+
+    Run a command through utils.
+
+        $ utils rev /examples/words.txt
+        ahpla
+        ateb
+        ammag
+        [exit 0]
+
+    Print the version.
+
+        $ utils --version
+        wasiverse-utils 0.1.0
+        [exit 0]

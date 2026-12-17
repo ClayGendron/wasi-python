@@ -1,0 +1,52 @@
+NAME
+    comm - compare two sorted files line by line
+
+SYNOPSIS
+    comm [-123] FILE1 FILE2
+
+DESCRIPTION
+    comm reads two files whose lines are sorted and writes three columns.
+    The first holds lines only in FILE1. The second holds lines only in
+    FILE2, after one tab. The third holds lines in both, after two tabs.
+    Lines are compared byte by byte. Either file may be -, for standard
+    input.
+
+OPTIONS
+    -1  Hide the first column.
+    -2  Hide the second column.
+    -3  Hide the third column.
+    The flags combine, as in -12. They must come before the files.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+    It does not check that its input is sorted.
+
+EXIT STATUS
+    0   Both files were read.
+    1   A file could not be read, or the arguments were wrong.
+
+EXAMPLES
+    Show only the lines both files share.
+
+        $ comm -12 /examples/words.txt /examples/more.txt
+        beta
+        gamma
+        [exit 0]
+
+    Show the lines only in the first file.
+
+        $ comm -23 /examples/words.txt /examples/more.txt
+        alpha
+        [exit 0]
+
+    Show the lines only in the second file.
+
+        $ comm -13 /examples/words.txt /examples/more.txt
+        delta
+        [exit 0]

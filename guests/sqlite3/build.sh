@@ -49,13 +49,18 @@ build_one() {
       "-ffile-prefix-map=$RECIPES=/sqlite-recipes"
       "-fmacro-prefix-map=$workdir=/sqlite-src"
       "-fmacro-prefix-map=$RECIPES=/sqlite-recipes"
+      "-ffile-prefix-map=$REPO_ROOT/guests/common=/wasiverse-common"
     )
     "$SDK/bin/clang" "${cflags[@]}" -c sqlite3.c -o sqlite3.o
     "$SDK/bin/clang" "${cflags[@]}" -c shell.c -o shell.o
     "$SDK/bin/clang" "${cflags[@]}" -c "$RECIPES/wasi_stubs.c" -o wasi_stubs.o
+    # The working-directory step every guest takes before main: the function and its constructor.
+    "$SDK/bin/clang" "${cflags[@]}" -c "$REPO_ROOT/guests/common/start_dir.c" -o start_dir.o
+    "$SDK/bin/clang" "${cflags[@]}" -DWASIVERSE_START_DIR_CONSTRUCTOR \
+      -c "$REPO_ROOT/guests/common/start_dir.c" -o start_dir_ctor.o
     "$SDK/bin/clang" --target=wasm32-wasip1 "--sysroot=$SDK/share/wasi-sysroot" \
       --no-wasm-opt -Wl,--strip-all -Wl,-z,stack-size=2097152 \
-      sqlite3.o shell.o wasi_stubs.o \
+      sqlite3.o shell.o wasi_stubs.o start_dir.o start_dir_ctor.o \
       -lwasi-emulated-signal -lwasi-emulated-getpid -lwasi-emulated-process-clocks -lm \
       -o "$workdir/sqlite3.wasm"
   )

@@ -12,12 +12,20 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TARBALL="$REPO_ROOT/downloads/ripgrep-16.0.0.tar.gz"
 PATCHES="$REPO_ROOT/guests/rg/patches"
 OUT_DIR="$REPO_ROOT/build/guests"
+SDK="$REPO_ROOT/build/tools/wasi-sdk"
+COMMON="$REPO_ROOT/guests/common"
 mkdir -p "$OUT_DIR"
 
 build_one() {
   local workdir="$1"
   rm -rf "$workdir"
-  mkdir -p "$workdir/src" "$workdir/target"
+  mkdir -p "$workdir/src" "$workdir/target" "$workdir/start-dir"
+  # The working-directory step every guest takes before main: the function and its constructor.
+  local ccflags=(--target=wasm32-wasip1 "--sysroot=$SDK/share/wasi-sysroot" -O2 -Wall -Wextra -Werror
+    "-ffile-prefix-map=$COMMON=/wasiverse-common")
+  "$SDK/bin/clang" "${ccflags[@]}" -c "$COMMON/start_dir.c" -o "$workdir/start-dir/start_dir.o"
+  "$SDK/bin/clang" "${ccflags[@]}" -DWASIVERSE_START_DIR_CONSTRUCTOR \
+    -c "$COMMON/start_dir.c" -o "$workdir/start-dir/start_dir_ctor.o"
   tar -C "$workdir/src" --strip-components=1 -xzf "$TARBALL"
   (
     cd "$workdir/src"
@@ -41,7 +49,7 @@ if errs:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
       CARGO_PROFILE_RELEASE_PANIC=abort \
       CARGO_PROFILE_RELEASE_STRIP=symbols \
-      RUSTFLAGS="--remap-path-prefix=$workdir/src=/rg-src --remap-path-prefix=$HOME=/home/build" \
+      RUSTFLAGS="--remap-path-prefix=$workdir/src=/rg-src --remap-path-prefix=$HOME=/home/build -C link-arg=$workdir/start-dir/start_dir.o -C link-arg=$workdir/start-dir/start_dir_ctor.o" \
       CARGO_TARGET_DIR="$workdir/target" \
       cargo build --target wasm32-wasip1 --release --locked --bin rg
   )

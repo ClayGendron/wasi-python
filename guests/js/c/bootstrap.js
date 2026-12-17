@@ -1036,32 +1036,65 @@
     return spec;
   }
 
+  function isFile(p) {
+    try {
+      return G.__fs_stat(p, false).isFile === true;
+    } catch {
+      return false;
+    }
+  }
+
+  // A name with no extension may match one file among these, or one index file in a folder of
+  // that name. Two matches are refused: a file planted beside the one a reader sees would
+  // otherwise run in its place.
+  const EXTENSIONS = [".ts", ".tsx", ".js", ".mjs", ".cjs", ".json"];
+  const INDEX_FILES = ["/index.ts", "/index.js"];
+
+  function onlyMatch(spec, paths) {
+    const found = paths.filter(isFile);
+    if (found.length > 1) {
+      throw new Error(`Cannot load module '${spec}': it matches ${found.join(" and ")}; name the file with its extension`);
+    }
+    return found[0];
+  }
+
+  // A name that ends in "/", or is "." or ".." alone, names a folder: only its index files are
+  // tried, so a file of the same name beside the folder never answers for it.
+  function namesFolder(spec) {
+    return spec.endsWith("/") || spec === "." || spec === "..";
+  }
+
   function resolveFilePath(baseFile, spec) {
     const baseDir = baseFile && baseFile.startsWith("/") ? nodePath.dirname(baseFile) : proc.cwd();
     const candidate = spec.startsWith("/") ? nodePath.normalize(spec) : nodePath.resolve(baseDir, spec);
-    const tryPaths = [
-      candidate,
-      `${candidate}.ts`,
-      `${candidate}.tsx`,
-      `${candidate}.js`,
-      `${candidate}.mjs`,
-      `${candidate}.cjs`,
-      `${candidate}.json`,
-      `${candidate}/index.ts`,
-      `${candidate}/index.js`,
-    ];
-    for (const p of tryPaths) {
-      if (nodeFs.existsSync(p) && nodeFs.statSync(p).isFile()) return p;
+    const folderIndex = () => onlyMatch(spec, INDEX_FILES.map((index) => candidate + index));
+    if (namesFolder(spec)) return folderIndex() || candidate;
+    if (isFile(candidate)) return candidate;
+    return onlyMatch(spec, EXTENSIONS.map((ext) => candidate + ext)) || folderIndex() || candidate;
+  }
+
+  // A module name is a built-in or a path: one that begins with "./", "../" or "/", or is "." or
+  // ".." alone. There is no package lookup, so any other name, ".hidden.js" and "..." among them,
+  // is refused before any file is touched, as Node refuses a package it cannot find.
+  function refuseBareName(spec) {
+    const isPath =
+      spec.startsWith("./") || spec.startsWith("../") || spec.startsWith("/") || spec === "." || spec === "..";
+    if (!isPath) {
+      throw new Error(`Cannot find module '${spec}'`);
     }
-    return candidate;
+  }
+
+  // A JSON file is data, read as Node reads it: one leading byte-order mark is dropped first.
+  function jsonText(raw) {
+    return raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
   }
 
   G.__resolve_module_specifier = function __resolve_module_specifier(baseName, name) {
     const canon = canonicalBuiltin(name);
     if (REFUSED_MODULES.has(canon)) return `__refused__:${name}`;
     if (Object.prototype.hasOwnProperty.call(BUILTINS, canon)) return `__builtin__:${canon}`;
-    if (name.startsWith(".") || name.startsWith("/")) return resolveFilePath(baseName, name);
-    return name;
+    refuseBareName(name);
+    return resolveFilePath(baseName, name);
   };
 
   G.__load_module_source = function __load_module_source(modName) {
@@ -1077,7 +1110,8 @@
       return `const __m = globalThis.__wasiverse_builtins[${JSON.stringify(key)}];\n${exports}\nexport default __m;\n`;
     }
     const raw = nodeFs.readFileSync(modName, "utf8");
-    if (modName.endsWith(".json")) return `export default ${raw};\n`;
+    // Data, never code: the text is parsed, so a statement in it fails as JSON.
+    if (modName.endsWith(".json")) return `export default JSON.parse(${JSON.stringify(jsonText(raw))});\n`;
     if (/\.(ts|tsx|jsx)$/.test(modName)) return G.__oxc_transpile(raw, modName);
     return raw;
   };
@@ -1090,20 +1124,33 @@
         throw new Error(`${spec} is not available in the sandbox`);
       }
       if (Object.prototype.hasOwnProperty.call(BUILTINS, canon)) return BUILTINS[canon];
+      refuseBareName(spec);
       const resolved = resolveFilePath(fromFile, spec);
       if (cjsCache.has(resolved)) return cjsCache.get(resolved).exports;
+      // The entry is made before the module runs, so a module that requires itself in a cycle
+      // sees the exports made so far; it is removed if loading throws, so a second require tries
+      // again rather than taking a half-made module.
       const mod = { exports: {} };
       cjsCache.set(resolved, mod);
-      const raw = nodeFs.readFileSync(resolved, "utf8");
-      if (resolved.endsWith(".json")) {
-        mod.exports = JSON.parse(raw);
-        return mod.exports;
+      try {
+        loadCommonJs(mod, resolved);
+      } catch (err) {
+        cjsCache.delete(resolved);
+        throw err;
       }
-      const code = /\.(ts|tsx|jsx)$/.test(resolved) ? G.__oxc_transpile(raw, resolved) : raw;
-      const fn = new Function("exports", "require", "module", "__filename", "__dirname", code);
-      fn(mod.exports, makeRequire(resolved), mod, resolved, nodePath.dirname(resolved));
       return mod.exports;
     };
+  }
+
+  function loadCommonJs(mod, resolved) {
+    const raw = nodeFs.readFileSync(resolved, "utf8");
+    if (resolved.endsWith(".json")) {
+      mod.exports = JSON.parse(jsonText(raw));
+      return;
+    }
+    const code = /\.(ts|tsx|jsx)$/.test(resolved) ? G.__oxc_transpile(raw, resolved) : raw;
+    const fn = new Function("exports", "require", "module", "__filename", "__dirname", code);
+    fn(mod.exports, makeRequire(resolved), mod, resolved, nodePath.dirname(resolved));
   }
   G.require = makeRequire(proc.cwd() + "/index.js");
 

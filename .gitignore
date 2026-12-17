@@ -24,6 +24,11 @@ __pycache__/
 target/
 node_modules/
 src/wasi_python/artifacts/
+# The wasiverse command and the third-party notices a wheel or an npm platform package carries are
+# staged into the package's folder at build time, never committed.
+python/THIRD-PARTY-NOTICES.md
+crates/wasiverse-node/npm/*/bin/
+crates/wasiverse-node/npm/*/THIRD-PARTY-NOTICES.md
 dist/
 .idea/
 

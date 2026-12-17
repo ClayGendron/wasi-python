@@ -65,15 +65,27 @@ jobs:
           version: "0.13.5"
           checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
           enable-cache: false
-      - name: Install Python dev tooling
-        run: uv sync --group dev
+      - name: Install Python dev tooling and the release's linters
+        run: uv sync --group dev --group release-lint
       - name: Python lint and format checks
         run: |
           set -euo pipefail
-          uv run ruff check release/ci_classifier.py release/generate_wasiverse_manifest.py python/ tests_wasiverse/ guests/ conformance/
-          uv run ruff format --check release/ci_classifier.py release/generate_wasiverse_manifest.py python/ tests_wasiverse/ guests/ conformance/
+          uv run ruff check release/ci_classifier.py release/generate_wasiverse_manifest.py release/check_glibc_floor.py python/ tests_wasiverse/ guests/ conformance/
+          uv run ruff format --check release/ci_classifier.py release/generate_wasiverse_manifest.py release/check_glibc_floor.py python/ tests_wasiverse/ guests/ conformance/
           uv run pytest tests/lint -q
           uv run pytest tests_wasiverse/test_ci_classifier.py -q
+          uv run pytest tests_wasiverse/test_ci_python_set.py -q
+          uv run pytest tests_wasiverse/test_front_pages.py -q
+      - name: The release workflow's order and flags, actionlint and shellcheck, and the publish rehearsals
+        env:
+          # The linters and PyYAML come from the release-lint group installed above; a check
+          # that would skip for want of one fails here.
+          WASIVERSE_REQUIRE_RELEASE_LINT: "1"
+        run: |
+          set -euo pipefail
+          uv run ruff check release/
+          uv run ruff format --check release/
+          uv run pytest tests_wasiverse/test_release_workflow.py tests_wasiverse/test_release_publish.py tests_wasiverse/test_release_archives.py -q
       - name: Rust formatting and repository hygiene
         run: |
           set -euo pipefail
@@ -82,12 +94,98 @@ jobs:
           cargo fmt --manifest-path guests/js/Cargo.toml -- --check
           cargo test -p wasiverse-core --test repo_hygiene
 
+  python-set:
+    # The Python set the guest tests run, built from this tree: the set's key (release/set_key.py,
+    # a hash of the pins, scripts/, recipes/ and the build's environment) names it, and a set kept
+    # under that key in the Actions cache (this pull request's, its base's or dev's, which
+    # set-cache.yml fills) is restored, or else built from the pins and kept. Hit or miss, the set
+    # is checked against this checkout before any job takes it. It builds on arm64 Linux, the host
+    # set-cache.yml and the release build the set on, so a miss here runs the build they run; the
+    # release requires the same bytes from x86_64 Linux, so one set serves every system's tests.
+    name: Python set built from this tree
+    needs: classify
+    if: needs.classify.outputs.rust_core == 'true' || needs.classify.outputs.python_binding == 'true' || needs.classify.outputs.conformance == 'true' || needs.classify.outputs.full == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    # The variables the key hashes, release.yml's top-level values name for name, so a tree whose
+    # inputs equal dev's reads the set dev's cache keeps.
+    env:
+      SOURCE_DATE_EPOCH: "1767225600"
+      UV_VERSION: "0.9.22"
+      UV_LOCKED: "1"
+      UV_PYTHON: "3.14.2"
+      UV_BUILD_CONSTRAINT: release/build-constraints.txt
+    outputs:
+      set-id: ${{ steps.upload.outputs.artifact-id }}
+      # The SHA-256 of the checked set's SHA256SUMS: the jobs that take the set hold theirs to it.
+      sums-sha256: ${{ steps.sums.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: The set's key (release/set_key.py prints what it hashes)
+        id: key
+        run: uv run --no-project python -I release/set_key.py key >> "$GITHUB_OUTPUT"
+      - name: The set kept under the key
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: wasi-python-set
+          key: ${{ steps.key.outputs.key }}
+      - name: Download the pinned inputs
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: scripts/00_download.sh
+      - name: Build from the pins
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: scripts/build.sh
+      - name: The built set in wasi-python-set
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: cp -R build/artifacts wasi-python-set
+      - name: The set is this tree's
+        # Every path, no if: each file against the set's own SHA256SUMS, no other file, MANIFEST's
+        # pin and recipe lines against this checkout, and the key this checkout gives.
+        env:
+          KEY: ${{ steps.key.outputs.key }}
+        run: uv run --no-project python -I release/set_key.py verify wasi-python-set --key "$KEY"
+      - name: The SHA-256 of the set's SHA256SUMS, handed to the jobs that take the set
+        id: sums
+        run: echo "sha256=$(sha256sum wasi-python-set/SHA256SUMS | cut -c1-64)" >> "$GITHUB_OUTPUT"
+      - name: Keep the set under the key
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: wasi-python-set
+          key: ${{ steps.key.outputs.key }}
+      - name: Hand the set to the jobs that run the Python guest
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasi-python-set
+          path: wasi-python-set/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Keep the build logs when something fails
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-set-logs
+          path: build/logs/
+          if-no-files-found: ignore
+
   rust-core:
     name: Rust workspace (${{ matrix.os }})
-    needs: classify
+    needs: [classify, python-set]
     if: needs.classify.outputs.rust_core == 'true' || needs.classify.outputs.full == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # The Windows leg takes about 12 minutes before its own two checks.
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -109,40 +207,11 @@ jobs:
           key: wasiverse-cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             wasiverse-cargo-${{ runner.os }}-
-      - name: Stage pinned Python guest artifacts for zero-skip tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          if python3 -c "import sys" >/dev/null 2>&1; then
-            PY=python3
-          else
-            PY=python
-          fi
-          "$PY" -I - <<'PY'
-          import hashlib, pathlib, tarfile, urllib.request
-          url = "https://github.com/ClayGendron/wasi-python/releases/download/v0.1.8/wasi-python-0.1.8-wasm32-wasip1.tar.xz"
-          want = "643b8c25f532ddfdeb078aba2f23082a8d26847ec0f0852e14e8188296f3a332"
-          out_dir = pathlib.Path("build/artifacts")
-          out_dir.mkdir(parents=True, exist_ok=True)
-          tb = pathlib.Path("build/wasi-python-0.1.8-wasm32-wasip1.tar.xz")
-          urllib.request.urlretrieve(url, tb)
-          got = hashlib.sha256(tb.read_bytes()).hexdigest()
-          assert got == want, f"SHA-256 mismatch: got {got}, want {want}"
-          with tarfile.open(tb, "r:xz") as tf:
-              for m in tf.getmembers():
-                  parts = pathlib.Path(m.name).parts
-                  if len(parts) <= 1 or m.isdir():
-                      continue
-                  rel = pathlib.Path(*parts[1:])
-                  dest = out_dir / rel
-                  dest.parent.mkdir(parents=True, exist_ok=True)
-                  f = tf.extractfile(m)
-                  if f is not None:
-                      dest.write_bytes(f.read())
-          tb.unlink()
-          assert (out_dir / "python-snapshot.wasm").is_file()
-          assert (out_dir / "python-stdlib.zip").is_file()
-          PY
+      - name: The Python set built from this tree, checked
+        uses: ./.github/actions/python-set
+        with:
+          set-id: ${{ needs.python-set.outputs.set-id }}
+          sums-sha256: ${{ needs.python-set.outputs.sums-sha256 }}
       - name: Clippy, packaging, workspace tests, and fuzz corpus
         shell: bash
         run: |
@@ -152,12 +221,13 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace -- --skip python_snapshot_runs_session_snapshot_and_door_end_to_end
           cargo test --release -p wasiverse-core --test python_snapshot_e2e
+          cargo test --release -p wasiverse --test front_door -- --ignored python_from_the_staged_set_runs_by_name
           core_pkg_list="$(cargo package -p wasiverse-core --locked --no-verify --list)"
           if printf '%s\n' "$core_pkg_list" | grep -E '(guest_tool|conformance_driver)'; then
             echo "ERROR: internal tool leaked into wasiverse-core package" >&2
             exit 1
           fi
-          cargo package -p wasiverse-manifest -p wasiverse-wasi-p1 -p wasiverse-cli --locked --no-verify --list >/dev/null
+          cargo package -p wasiverse-manifest -p wasiverse-wasi-p1 -p wasiverse --locked --no-verify --list >/dev/null
       - name: Embedder single-engine integration check
         shell: bash
         run: |
@@ -175,6 +245,33 @@ jobs:
               exit 1
             fi
           done
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        if: matrix.os == 'windows-2025'
+        with:
+          version: "0.13.5"
+          checksum: "a38b8d1902b7cfbc76b423ba1bb456f623f42064cdc72628b6075b89afd1019a"
+          enable-cache: false
+      - name: Windows - the command on a closed pipe
+        if: matrix.os == 'windows-2025'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p wasiverse
+          uv run --no-project python -I release/check_broken_pipe.py target/debug/wasiverse.exe
+      - name: Windows - install.ps1 under Windows PowerShell and PowerShell 7
+        if: matrix.os == 'windows-2025'
+        shell: bash
+        env:
+          # The check rewrites the user's Path and puts it back; a skip here is a failure.
+          WASIVERSE_TEST_USER_PATH: "1"
+          WASIVERSE_REQUIRE_POWERSHELL: "1"
+        run: |
+          set -euo pipefail
+          # The checks import no Python binding: pytest and the tree's debug command are enough.
+          uv sync --group dev
+          uv run --no-sync pytest tests_wasiverse/test_install_ps1.py -q
+          uv run --no-sync pytest -q \
+            "tests_wasiverse/test_release_signing.py::test_verify_windows_judges_status_signer_and_timestamp"
       - name: Save Cargo cache
         if: github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -197,25 +294,29 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Test wasiverse-cli and check dependencies
+      - name: Test the wasiverse command and check dependencies
         shell: bash
         run: |
           set -euo pipefail
-          cargo clippy -p wasiverse-cli --all-targets -- -D warnings
-          cargo test -p wasiverse-cli
-          tree="$(cargo tree -p wasiverse-cli --edges no-dev)"
+          cargo clippy -p wasiverse --all-targets -- -D warnings
+          cargo test -p wasiverse
+          tree="$(cargo tree -p wasiverse --features cli --edges no-dev)"
           if printf '%s\n' "$tree" | grep -E '\b(tokio|wasmtime-wasi|pyo3|napi|clap)\b'; then
-            echo "ERROR: forbidden crate in wasiverse-cli" >&2
+            echo "ERROR: forbidden crate in the wasiverse command" >&2
             exit 1
           fi
 
   python-binding:
     name: Python binding and parity suite
-    needs: classify
+    needs: [classify, python-set]
     if: needs.classify.outputs.python_binding == 'true' || needs.classify.outputs.full == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    # The staged set is this tree's, so a test that skips for a set from other start recipes
+    # fails here instead.
+    env:
+      WASIVERSE_REQUIRE_TREE_PYTHON_SET: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -226,46 +327,36 @@ jobs:
           version: "0.13.5"
           checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
           enable-cache: false
-      - name: Stage pinned Python guest artifacts for zero-skip tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 -I - <<'PY'
-          import hashlib, pathlib, tarfile, urllib.request
-          url = "https://github.com/ClayGendron/wasi-python/releases/download/v0.1.8/wasi-python-0.1.8-wasm32-wasip1.tar.xz"
-          want = "643b8c25f532ddfdeb078aba2f23082a8d26847ec0f0852e14e8188296f3a332"
-          out_dir = pathlib.Path("build/artifacts")
-          out_dir.mkdir(parents=True, exist_ok=True)
-          tb = pathlib.Path("build/wasi-python-0.1.8-wasm32-wasip1.tar.xz")
-          urllib.request.urlretrieve(url, tb)
-          got = hashlib.sha256(tb.read_bytes()).hexdigest()
-          assert got == want, f"SHA-256 mismatch: got {got}, want {want}"
-          with tarfile.open(tb, "r:xz") as tf:
-              for m in tf.getmembers():
-                  parts = pathlib.Path(m.name).parts
-                  if len(parts) <= 1 or m.isdir():
-                      continue
-                  rel = pathlib.Path(*parts[1:])
-                  dest = out_dir / rel
-                  dest.parent.mkdir(parents=True, exist_ok=True)
-                  f = tf.extractfile(m)
-                  if f is not None:
-                      dest.write_bytes(f.read())
-          tb.unlink()
-          assert (out_dir / "python-snapshot.wasm").is_file()
-          assert (out_dir / "python-stdlib.zip").is_file()
-          PY
-      - name: Build cp311-abi3 wheel and verify Python package
+      - name: The Python set built from this tree, checked
+        uses: ./.github/actions/python-set
+        with:
+          set-id: ${{ needs.python-set.outputs.set-id }}
+          sums-sha256: ${{ needs.python-set.outputs.sums-sha256 }}
+      - name: Build cp311-abi3 wheel for glibc 2.28, check its floor, and verify Python package
         shell: bash
         run: |
           set -euo pipefail
           uv sync --group dev
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
+          uv venv build/linker-venv
+          uv pip install --python build/linker-venv --require-hashes -r release/linker.txt
           cargo clippy -p wasiverse-py --all-targets -- -D warnings
           mkdir -p build/wheels
-          (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
+          # The notices read every crate's manifest offline, so every crate is fetched first.
+          cargo fetch --locked
+          python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
+          (cd python && PATH="$PWD/../build/linker-venv/bin:$PATH" ../build/maturin-venv/bin/maturin build --release \
+            --target x86_64-unknown-linux-gnu --compatibility manylinux_2_28 --zig -o ../build/wheels)
+          # The wheel's command is linked against the same glibc floor as its extension.
+          PATH="$PWD/build/linker-venv/bin:$PATH" cargo zigbuild --release --locked \
+            --target x86_64-unknown-linux-gnu.2.28 -p wasiverse
+          python3 -I release/check_glibc_floor.py --floor 2.28 target/x86_64-unknown-linux-gnu/release/wasiverse
+          python3 -I release/pack_wheel.py build/wheels/wasiverse-*.whl target/x86_64-unknown-linux-gnu/release/wasiverse
+          python3 -I release/check_glibc_floor.py --floor 2.28 build/wheels/wasiverse-*.whl
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
+          WASIVERSE_WHEEL="$(ls build/wheels/wasiverse-*.whl)"
+          export WASIVERSE_WHEEL
           uv run --no-sync ruff check python/ tests_wasiverse/
           uv run --no-sync ruff format --check python/ tests_wasiverse/
           uv run --no-sync mypy --strict python/wasiverse
@@ -283,6 +374,11 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.13.5"
+          checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
+          enable-cache: false
       - name: Verify Node/Bun binding
         shell: bash
         run: |
@@ -303,14 +399,38 @@ jobs:
           unzip -q -o build/bun/bun-linux-x64.zip -d build/bun
           node --test crates/wasiverse-node/test/node_bun.test.mjs
           ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/node_bun.test.mjs
+          node --test crates/wasiverse-node/test/platform.test.mjs
+          ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/platform.test.mjs
+          node --test crates/wasiverse-node/test/programs.test.mjs
+          ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/programs.test.mjs
+          # The README's example type-checks against the package's types, under TypeScript and
+          # Node's types pinned as Bun is: each tarball from the npm registry, held to its SHA-256.
+          mkdir -p build/typescript/node_modules
+          while read -r sha url dest; do
+            curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "$url" -o build/typescript/package.tgz
+            printf '%s  build/typescript/package.tgz\n' "$sha" | sha256sum -c -
+            mkdir -p "build/typescript/node_modules/$dest"
+            tar -xzf build/typescript/package.tgz -C "build/typescript/node_modules/$dest" --strip-components=1 --no-same-owner
+          done <<'PINS'
+          0ae5c188a2f5db22df72fe5e74dcbc122afb52031a86dbac33e78a86db39c65e https://registry.npmjs.org/typescript/-/typescript-6.0.2.tgz typescript
+          aa11a3486ab89d7caaf599fe36aead7879a1e5f409296b6ac0f86dc735fc033a https://registry.npmjs.org/@types/node/-/node-26.1.2.tgz @types/node
+          07a721cb2cd0dd798c24757de34d14e8b640ff8fddef85d662e00b392562a1f2 https://registry.npmjs.org/undici-types/-/undici-types-8.3.0.tgz undici-types
+          PINS
+          uv sync --group dev
+          WASIVERSE_TSC="$PWD/build/typescript/node_modules/typescript/bin/tsc" WASIVERSE_REQUIRE_TYPESCRIPT=1 \
+            uv run --no-sync pytest tests_wasiverse/test_front_doors.py -q -k "typescript or type_checks"
 
   conformance:
     name: Cross-host conformance
-    needs: classify
+    needs: [classify, python-set]
     if: needs.classify.outputs.conformance == 'true' || needs.classify.outputs.full == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    # Python's first example runs through the command, Python, Node, Bun and Rust: a skip of it,
+    # or a surface that is absent, fails here.
+    env:
+      WASIVERSE_REQUIRE_PROGRAM_CASES: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -321,6 +441,11 @@ jobs:
           version: "0.13.5"
           checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
           enable-cache: false
+      - name: The Python set built from this tree, checked
+        uses: ./.github/actions/python-set
+        with:
+          set-id: ${{ needs.python-set.outputs.set-id }}
+          sums-sha256: ${{ needs.python-set.outputs.sums-sha256 }}
       - name: Build Python wheel, Node addon, install pinned Bun, and run cross-host conformance suite
         shell: bash
         run: |
@@ -329,6 +454,9 @@ jobs:
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
           mkdir -p build/wheels build/bun
+          # The notices read every crate's manifest offline, so every crate is fetched first.
+          cargo fetch --locked
+          python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
           (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
           cargo build -p wasiverse-node --release
@@ -342,6 +470,11 @@ jobs:
           uv run --no-sync ruff check conformance/
           uv run --no-sync ruff format --check conformance/
           uv run --no-sync python conformance/run_conformance.py
+          # The set is staged here, so Node's and Bun's refusal of a mount at Python's library
+          # runs, and its skip is a failure.
+          WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 node --test crates/wasiverse-node/test/programs.test.mjs
+          WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 "$PWD/build/bun/bun-linux-x64/bun" run crates/wasiverse-node/test/programs.test.mjs
+          WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" uv run --no-sync pytest tests_wasiverse/test_npm.py -q
 
   guests:
     name: Guest build and license verification
@@ -366,13 +499,74 @@ jobs:
           rustup target add wasm32-wasip1
           cargo clippy --manifest-path guests/utils/Cargo.toml --target wasm32-wasip1 --locked -- -D warnings
           cargo clippy --manifest-path guests/js/Cargo.toml --target wasm32-wasip1 --locked -- -D warnings
-          cargo build --manifest-path guests/utils/Cargo.toml --target wasm32-wasip1 --release --locked
+          # The working-directory step every guest takes at start, built as guests/utils/build.sh
+          # builds it, with the pinned wasi-sdk's clang.
+          guests/download.sh "wasi-sdk-34.0-x86_64-linux.tar.gz"
+          sdk="$PWD/build/tools/wasi-sdk"
+          step_dir="$PWD/build/start-dir"
+          mkdir -p "$step_dir"
+          step_flags=(--target=wasm32-wasip1 "--sysroot=$sdk/share/wasi-sysroot" -O2 -Wall -Wextra -Werror)
+          "$sdk/bin/clang" "${step_flags[@]}" -c guests/common/start_dir.c -o "$step_dir/start_dir.o"
+          "$sdk/bin/clang" "${step_flags[@]}" -DWASIVERSE_START_DIR_CONSTRUCTOR \
+            -c guests/common/start_dir.c -o "$step_dir/start_dir_ctor.o"
+          RUSTFLAGS="-C link-arg=$step_dir/start_dir.o -C link-arg=$step_dir/start_dir_ctor.o" \
+            cargo build --manifest-path guests/utils/Cargo.toml --target wasm32-wasip1 --release --locked
           UTILS_WASM="guests/utils/target/wasm32-wasip1/release/wasiverse-utils.wasm"
           cargo run -p wasiverse-tools --bin guest_tool -- inspect "$UTILS_WASM" false
-          out="$(printf 'abc' | cargo run -p wasiverse-cli -- run --wasm "$UTILS_WASM" -- sha256sum)"
-          printf '%s\n' "$out" | grep -q "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+          out="$(printf 'abc' | cargo run -p wasiverse -- run --wasm "$UTILS_WASM" -- sha256sum)"
+          grep -q "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" <<< "$out"
+          # The guest enters --cwd and reads a relative name there; a missing folder ends with 125.
+          cwd_dir="$(mktemp -d)"
+          mkdir -p "$cwd_dir/work"
+          printf 'abc\n' > "$cwd_dir/work/data.txt"
+          out="$(cargo run -q -p wasiverse -- run --wasm "$UTILS_WASM" --grant "$cwd_dir:/data" --cwd /data/work -- rev data.txt </dev/null)"
+          [ "$out" = "cba" ] || { echo "cwd read gave: $out" >&2; exit 1; }
+          status=0
+          err="$(cargo run -q -p wasiverse -- run --wasm "$UTILS_WASM" --grant "$cwd_dir:/data" --cwd /data/missing -- rev data.txt </dev/null 2>&1 >/dev/null)" || status=$?
+          [ "$status" -eq 125 ] || { echo "missing cwd exited $status: $err" >&2; exit 1; }
+          grep -qx "wasiverse: cannot enter working directory /data/missing: No such file or directory" <<< "$err"
           python3 -I guests/check_licenses.py --static-only
           python3 -I guests/verify_patches.py --drafts-only
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.13.5"
+          checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
+          enable-cache: false
+      - name: Build the wheel and run the utilities' manual examples against the built guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv sync --group dev
+          uv venv build/maturin-venv
+          uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
+          mkdir -p build/wheels
+          # The notices read every crate's manifest offline, so every crate is fetched first.
+          cargo fetch --locked
+          python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
+          (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
+          uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
+          uv run --no-sync python -m tests_wasiverse.manual_examples \
+            --programs utils --guests guests/utils/target/wasm32-wasip1/release --floor 34
+
+  rust-version:
+    name: Build the published crates with their declared rust-version
+    needs: classify
+    if: needs.classify.outputs.rust_core == 'true' || needs.classify.outputs.cli == 'true' || needs.classify.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build with the oldest toolchain the crates claim
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])')"
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" build --locked -p wasiverse -p wasiverse-core -p wasiverse-manifest -p wasiverse-wasi-p1
 
   ci-summary:
     name: Wasiverse CI summary
@@ -380,12 +574,14 @@ jobs:
     needs:
       - classify
       - lint-and-hygiene
+      - python-set
       - rust-core
       - cli
       - python-binding
       - node-binding
       - conformance
       - guests
+      - rust-version
     runs-on: ubuntu-24.04
     permissions: {}
     steps:

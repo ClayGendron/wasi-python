@@ -46,7 +46,13 @@ PYTHON_PREFIXES: tuple[str, ...] = (
     "tests_wasiverse/",
 )
 
-DOCS_TOP_DIRS: frozenset[str] = frozenset({"docs", "context"})
+# The program manuals, their example files and the runner of those examples: a change to any of
+# them must run the examples, which the guest job does for the utilities.
+MANUAL_PREFIXES: tuple[str, ...] = ("crates/wasiverse-manifest/manuals/",)
+MANUAL_EXACT: frozenset[str] = frozenset({"tests_wasiverse/manual_examples.py"})
+
+# wasi-python's front pages wait in their folder until it is broken off: pages alone.
+DOCS_TOP_DIRS: frozenset[str] = frozenset({"docs", "context", "wasi-python"})
 
 DOCS_EXACT: frozenset[str] = frozenset(
     {
@@ -128,6 +134,8 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         if path in FAIL_CLOSED_EXACT or path.startswith(FAIL_CLOSED_PREFIXES):
             _mark_full(tracks)
             continue
+        if path in MANUAL_EXACT or path.startswith(MANUAL_PREFIXES):
+            tracks["guests"] = True
         if path in CORE_FANOUT_EXACT or path.startswith(CORE_FANOUT_PREFIXES):
             tracks["rust_core"] = True
             tracks["cli"] = True
@@ -144,8 +152,10 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         if path.startswith("fuzz/"):
             tracks["rust_core"] = True
             continue
-        if path.startswith("crates/wasiverse-cli/"):
+        if path.startswith("crates/wasiverse/"):
+            # The command; the wheel carries it as its script, so its suite runs too.
             tracks["cli"] = True
+            tracks["python_binding"] = True
             continue
         if path.startswith(PYTHON_PREFIXES):
             tracks["python_binding"] = True

@@ -1,0 +1,45 @@
+NAME
+    realpath - print the canonical path of a file
+
+SYNOPSIS
+    realpath [-e | -m] FILE...
+
+DESCRIPTION
+    realpath prints the absolute path of each FILE, with every symbolic
+    link followed and every . and .. removed, one per line.
+
+OPTIONS
+    -e  The file must exist. This is the default.
+    -m  The file need not exist; the path is resolved as far as it goes.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+    Paths are resolved inside the sandbox's own tree of granted folders.
+
+EXIT STATUS
+    0   Every FILE was resolved.
+    1   A FILE does not exist (without -m), or no FILE was given.
+
+EXAMPLES
+    Remove . and .. from a path.
+
+        $ realpath /examples/project/./src/../notes.md
+        /examples/project/notes.md
+        [exit 0]
+
+    Resolve a path that does not exist.
+
+        $ realpath -m /examples/no/such/file
+        /examples/no/such/file
+        [exit 0]
+
+    A missing file fails without -m.
+
+        $ realpath /examples/missing.txt
+        [exit 1]

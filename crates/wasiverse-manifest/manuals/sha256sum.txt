@@ -1,0 +1,53 @@
+NAME
+    sha256sum - compute or check SHA-256 digests
+
+SYNOPSIS
+    sha256sum [FILE]...
+    sha256sum -c [FILE]...
+
+DESCRIPTION
+    sha256sum prints the 256-bit SHA-256 digest of each FILE in lowercase hex,
+    two spaces and the file's name. With no FILE, or when FILE is -, it
+    reads standard input and names it -.
+
+    With -c, each FILE is a list of lines in that same form. sha256sum
+    reads each named file, compares its digest and prints NAME: OK or
+    NAME: FAILED.
+
+OPTIONS
+    -c, --check
+        Check the digests listed in each FILE.
+    -b, -t
+        Accepted and ignored. Every file is read as bytes.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+
+EXIT STATUS
+    0   Every file was read and, with -c, every digest matched.
+    1   A file could not be read, or a digest did not match.
+
+EXAMPLES
+    The digest of a file.
+
+        $ sha256sum /examples/words.txt
+        4fdbc441ea7b546100e086ac1e4fc5ae6749b7314311c99db05be450eca12996  /examples/words.txt
+        [exit 0]
+
+    The digest of standard input.
+
+        $ printf 'abc' | sha256sum
+        ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -
+        [exit 0]
+
+    Check a list of digests.
+
+        $ sha256sum -c /examples/words.sha256
+        /examples/words.txt: OK
+        [exit 0]

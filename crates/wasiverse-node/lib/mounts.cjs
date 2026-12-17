@@ -428,6 +428,7 @@ function prepareRunPayload(options, addonDir) {
   const nativeOpts = {
     args: opts.args,
     env: opts.env,
+    cwd: opts.cwd,
     stdinB64: opts.stdin !== undefined ? toBuffer(opts.stdin).toString("base64") : undefined,
     entrypoint: opts.entrypoint,
     memoryBytes: normalizeU64Opt(opts.memoryBytes, "memoryBytes"),

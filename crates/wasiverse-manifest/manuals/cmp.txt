@@ -1,0 +1,48 @@
+NAME
+    cmp - compare two files byte by byte
+
+SYNOPSIS
+    cmp [-s | -l] FILE1 FILE2
+
+DESCRIPTION
+    cmp compares two files and reports the first byte that differs, with
+    its byte and line number, both counted from 1. When one file is a
+    prefix of the other, it says so on standard error. Either file may be
+    -, for standard input.
+
+OPTIONS
+    -s, --silent, --quiet
+        Print nothing; report only by exit status.
+    -l, --verbose
+        Print every differing byte: its number and both values in octal.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+
+EXIT STATUS
+    0   The files are the same.
+    1   The files differ.
+    2   A file could not be read, or the arguments were wrong.
+
+EXAMPLES
+    Find the first difference.
+
+        $ cmp /examples/words.txt /examples/more.txt
+        /examples/words.txt /examples/more.txt differ: byte 1, line 1
+        [exit 1]
+
+    Compare silently.
+
+        $ cmp -s /examples/words.txt /examples/more.txt
+        [exit 1]
+
+    The same file matches.
+
+        $ cmp /examples/words.txt /examples/words.txt
+        [exit 0]

@@ -10,6 +10,8 @@ export CARGO_BUILD_JOBS=2
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$REPO_ROOT/guests/utils"
+SDK="$REPO_ROOT/build/tools/wasi-sdk"
+COMMON="$REPO_ROOT/guests/common"
 OUT_DIR="$REPO_ROOT/build/guests"
 mkdir -p "$OUT_DIR"
 
@@ -19,8 +21,14 @@ cargo clippy --manifest-path "$SRC/Cargo.toml" --target wasm32-wasip1 --locked -
 build_one() {
   local tdir="$1"
   rm -rf "$tdir"
-  mkdir -p "$tdir"
-  RUSTFLAGS="--remap-path-prefix=$REPO_ROOT=/wasiverse --remap-path-prefix=$HOME=/home/build -C strip=symbols" \
+  mkdir -p "$tdir/start-dir"
+  # The working-directory step every guest takes before main: the function and its constructor.
+  local ccflags=(--target=wasm32-wasip1 "--sysroot=$SDK/share/wasi-sysroot" -O2 -Wall -Wextra -Werror
+    "-ffile-prefix-map=$COMMON=/wasiverse-common")
+  "$SDK/bin/clang" "${ccflags[@]}" -c "$COMMON/start_dir.c" -o "$tdir/start-dir/start_dir.o"
+  "$SDK/bin/clang" "${ccflags[@]}" -DWASIVERSE_START_DIR_CONSTRUCTOR \
+    -c "$COMMON/start_dir.c" -o "$tdir/start-dir/start_dir_ctor.o"
+  RUSTFLAGS="--remap-path-prefix=$REPO_ROOT=/wasiverse --remap-path-prefix=$HOME=/home/build -C strip=symbols -C link-arg=$tdir/start-dir/start_dir.o -C link-arg=$tdir/start-dir/start_dir_ctor.o" \
     CARGO_TARGET_DIR="$tdir" \
     cargo build --manifest-path "$SRC/Cargo.toml" --target wasm32-wasip1 --release --locked
 }

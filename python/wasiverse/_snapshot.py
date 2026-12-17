@@ -12,7 +12,7 @@ import os
 import re
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from wasiverse import _artifacts, _mounts, _runner
 from wasiverse._process import process, translate_native_error
@@ -115,10 +115,19 @@ def _resolve_snapshot_artifacts(
     return found, checked.binary, checked.zip, checked.binary
 
 
-def _make_snapshot_impl(p: Mapping[str, Any]) -> Snapshot:
-    checked_code = _check_text("code", p["code"])
-    if len(checked_code.encode("utf-8")) > MAX_CODE_BYTES:
-        raise ValueError(f"code must be at most {MAX_CODE_BYTES:,} bytes as UTF-8")
+class _SnapshotArgs(NamedTuple):
+    """A snapshot maker's arguments, checked before the Python set is looked up."""
+
+    root: str | bool | None
+    grants: tuple[Grant, ...]
+    mounts: tuple[Mount | HandleMount, ...]
+    import_path: tuple[str, ...]
+    env: dict[str, str]
+    host: Callable[[bytes], bytes | bytearray | memoryview] | None
+    limits: _runner._CheckedLimits
+
+
+def _check_snapshot_args(p: Mapping[str, Any]) -> _SnapshotArgs:
     checked_root = _runner._check_root(p["root"])
     checked_grants = _runner._check_grants(p["grants"])
     checked_mounts = _runner._check_mounts(p["mounts"], checked_grants, checked_root)
@@ -126,8 +135,25 @@ def _make_snapshot_impl(p: Mapping[str, Any]) -> Snapshot:
         p["import_path"], checked_grants, checked_mounts, root=checked_root
     )
     checked_env = _runner._check_env(p["env"])
+    # An image carries no directory of a call: `cwd` is not taken here, and `PWD` is refused.
+    _runner._check_cwd(
+        None, checked_env, checked_grants, checked_mounts, checked_root, reserve_stdlib=True
+    )
     host = _runner._check_sync_host(p["host"])
     cl = _runner._check_limits(p, _runner.defaults())
+    return _SnapshotArgs(
+        checked_root, checked_grants, checked_mounts, checked_import_path, checked_env, host, cl
+    )
+
+
+def _make_snapshot_impl(p: Mapping[str, Any], checked: _SnapshotArgs | None = None) -> Snapshot:
+    checked_code = _check_text("code", p["code"])
+    if len(checked_code.encode("utf-8")) > MAX_CODE_BYTES:
+        raise ValueError(f"code must be at most {MAX_CODE_BYTES:,} bytes as UTF-8")
+    if checked is None:
+        checked = _check_snapshot_args(p)
+    checked_root, checked_grants, checked_mounts, checked_import_path = checked[:4]
+    checked_env, host, cl = checked.env, checked.host, checked.limits
     found, bin_sha, zip_sha, checked_bin = _resolve_snapshot_artifacts(p["artifacts"])
     cache_path, disable_cache = _artifacts.resolve_cache_dir(p["cache_dir"])
     engine = process().session_engine(cache_dir=cache_path, disable_cache=disable_cache)
@@ -317,7 +343,24 @@ def _normalize_dist(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def _select_package_imports(found: Artifacts, packages: Iterable[str] | None) -> list[str]:
+def _check_packages(packages: Any) -> list[str] | None:
+    """The distribution names asked for, checked without the set: None asks for every one."""
+    if packages is None:
+        return None
+    if isinstance(packages, (str, bytes, bytearray)) or not isinstance(packages, Iterable):
+        raise TypeError(
+            f"packages must be an iterable of str or None, not {type(packages).__name__}"
+        )
+    wanted = [_check_text("package", p) for p in packages]
+    if not wanted:
+        raise ValueError("packages must not be empty; pass None for all packages")
+    for raw in wanted:
+        if not _DISTRIBUTION.match(raw):
+            raise ValueError(f"invalid package distribution name {raw!r}")
+    return wanted
+
+
+def _select_package_imports(found: Artifacts, packages: list[str] | None) -> list[str]:
     available = _manifest_snapshot_packages(found.manifest)
     if not available:
         from wasiverse import _packages
@@ -334,16 +377,7 @@ def _select_package_imports(found: Artifacts, packages: Iterable[str] | None) ->
                 if n not in imports:
                     imports.append(n)
         return imports
-    if isinstance(packages, (str, bytes, bytearray)) or not isinstance(packages, Iterable):
-        raise TypeError(
-            f"packages must be an iterable of str or None, not {type(packages).__name__}"
-        )
-    wanted = [_check_text("package", p) for p in packages]
-    if not wanted:
-        raise ValueError("packages must not be empty; pass None for all packages")
-    for raw in wanted:
-        if not _DISTRIBUTION.match(raw):
-            raise ValueError(f"invalid package distribution name {raw!r}")
+    for raw in packages:
         names_for_pkg = available.get(_normalize_dist(raw))
         if names_for_pkg is None:
             if raw.isidentifier() and not keyword.iskeyword(raw):
@@ -375,20 +409,22 @@ def make_package_snapshot(
     max_open_files: int | None = _UNSET,
 ) -> Snapshot:
     """Import requested packages (or all set packages) once into a reusable `Snapshot`."""
+    params = dict(locals())
+    params.pop("packages")
+    # Every argument that needs no Python set is checked before the set is looked up, so a
+    # refused call finds, compiles and loads nothing.
+    wanted = _check_packages(packages)
+    checked = _check_snapshot_args(params)
     if artifacts is not None:
         if not isinstance(artifacts, Artifacts):
             raise TypeError(f"artifacts must be Artifacts or None, not {type(artifacts).__name__}")
         found = artifacts
     else:
         found, _ = _artifacts._found_and_checked(True)
-    imports = _select_package_imports(found, packages)
-    params = dict(locals())
-    params.pop("packages")
-    params.pop("found")
-    params.pop("imports")
+    imports = _select_package_imports(found, wanted)
     params["code"] = "\n".join(f"import {name}" for name in imports) + "\n"
     params["artifacts"] = found
-    return _make_snapshot_impl(params)
+    return _make_snapshot_impl(params, checked)
 
 
 __all__ = [

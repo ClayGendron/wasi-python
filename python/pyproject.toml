@@ -5,14 +5,29 @@ build-backend = "maturin"
 [project]
 name = "wasiverse"
 version = "0.1.0"
-description = "Sandboxed WebAssembly runtimes backed by a single Rust Wasmtime core with zero Python runtime dependencies."
+description = "Run WebAssembly programs such as Python, jq and ripgrep in a sandbox, from Python or with the wasiverse command."
+readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD-PARTY-NOTICES.md"]
 authors = [{ name = "Clay Gendron" }]
+keywords = ["webassembly", "wasi", "sandbox", "wasmtime"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Topic :: Software Development :: Interpreters",
+]
 dependencies = []
 
-[project.scripts]
-wasiverse-py = "wasiverse.cli:main"
+[project.urls]
+Homepage = "https://claygendron.github.io/wasiverse/"
+Documentation = "https://claygendron.github.io/wasiverse/python/"
+Install = "https://claygendron.github.io/wasiverse/install/"
+Source = "https://github.com/ClayGendron/wasiverse"
+Issues = "https://github.com/ClayGendron/wasiverse/issues"
 
 [tool.maturin]
 python-source = "."

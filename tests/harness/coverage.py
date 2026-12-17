@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-README = REPO / "README.md"
+README = REPO / "wasi-python" / "README.md"
 SOURCE = "src/wasi_python"
 WORK = REPO / "build" / "coverage"
 CODECOV = "https://codecov.io/gh/ClayGendron/wasi-python"

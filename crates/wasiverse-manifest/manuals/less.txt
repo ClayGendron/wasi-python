@@ -1,0 +1,47 @@
+NAME
+    less - show a file
+
+SYNOPSIS
+    less [-N] [FILE]...
+
+DESCRIPTION
+    less writes each FILE to standard output as it is. With no FILE, or
+    when FILE is -, it reads standard input. It is not interactive: a run
+    has no terminal, so there is nothing to page.
+
+OPTIONS
+    -N  Number the lines: the number right-aligned in 7 columns, a space,
+        then the line.
+    -R, -S, -F, -X, -Q, --quit-if-one-screen
+        Accepted and ignored.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+    It has no pager, no search and no key commands.
+
+EXIT STATUS
+    0   Every file was read.
+    1   A file could not be read.
+
+EXAMPLES
+    Show a file.
+
+        $ less /examples/colours.txt
+        red
+        green
+        blue
+        [exit 0]
+
+    Number the lines.
+
+        $ less -N /examples/colours.txt
+              1 red
+              2 green
+              3 blue
+        [exit 0]

@@ -11,6 +11,7 @@ from wasiverse import _artifacts, _native
 from wasiverse._process import process
 
 from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
+from tests_wasiverse._stored_modules import run_wasm_both
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -145,10 +146,10 @@ def test_run_wasm_above_one_gib_routes_to_on_demand_engine() -> None:
     # 16385 pages = 1,073,807,360 bytes (just above the 1 GiB pooling ceiling of 16384 pages).
     wasm_above_1gib = _minimal_wasm_with_initial_pages(16385)
 
-    r_2gib = wasiverse.run_wasm(wasm_above_1gib, memory_bytes=2 * 1024**3)
+    r_2gib = run_wasm_both(wasm_above_1gib, memory_bytes=2 * 1024**3)
     assert r_2gib.exit_code == 0 and r_2gib.trapped is None
 
-    r_uncapped = wasiverse.run_wasm(wasm_above_1gib, memory_bytes=None)
+    r_uncapped = run_wasm_both(wasm_above_1gib, memory_bytes=None)
     assert r_uncapped.exit_code == 0 and r_uncapped.trapped is None
 
 

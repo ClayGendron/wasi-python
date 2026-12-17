@@ -42,6 +42,26 @@ def _all_true() -> dict[str, bool]:
         ("empty_diff", [], _expected()),
         ("readme_only", ["README.md"], _expected()),
         (
+            "front_pages_and_site",
+            [
+                "README.md",
+                "SECURITY.md",
+                "docs/wasiverse/index.md",
+                "docs/wasiverse/assets/wasiverse-dark.svg",
+            ],
+            _expected(),
+        ),
+        (
+            "wasi_pythons_front_pages",
+            ["wasi-python/README.md", "wasi-python/SECURITY.md", "wasi-python/mkdocs.yml"],
+            _expected(),
+        ),
+        (
+            "front_page_check",
+            ["tests_wasiverse/test_front_pages.py"],
+            _expected(python_binding=True, conformance=True),
+        ),
+        (
             "docs_and_metadata_only",
             [
                 "docs/usage.md",
@@ -52,6 +72,26 @@ def _all_true() -> dict[str, bool]:
                 "CHANGELOG.md",
             ],
             _expected(),
+        ),
+        (
+            "manual_and_example_file",
+            [
+                "crates/wasiverse-manifest/manuals/jq.txt",
+                "crates/wasiverse-manifest/manuals/examples/people.csv",
+            ],
+            _expected(
+                rust_core=True,
+                cli=True,
+                python_binding=True,
+                node_binding=True,
+                conformance=True,
+                guests=True,
+            ),
+        ),
+        (
+            "manual_example_runner",
+            ["tests_wasiverse/manual_examples.py"],
+            _expected(python_binding=True, conformance=True, guests=True),
         ),
         (
             "core_crate_fanout",
@@ -121,8 +161,8 @@ def _all_true() -> dict[str, bool]:
         ),
         (
             "cli_only",
-            ["crates/wasiverse-cli/src/run.rs"],
-            _expected(cli=True),
+            ["crates/wasiverse/src/run.rs"],
+            _expected(cli=True, python_binding=True),
         ),
         (
             "python_binding_rust",
@@ -171,8 +211,8 @@ def _all_true() -> dict[str, bool]:
         ),
         (
             "combined_cli_and_guests",
-            ["./crates/wasiverse-cli/src/args.rs", "guests/sed/build.sh"],
-            _expected(cli=True, guests=True),
+            ["./crates/wasiverse/src/args.rs", "guests/sed/build.sh"],
+            _expected(cli=True, python_binding=True, guests=True),
         ),
         (
             "workflow_edit_fail_closed",
@@ -187,6 +227,36 @@ def _all_true() -> dict[str, bool]:
         (
             "classifier_self_edit_fail_closed",
             ["release/ci_classifier.py"],
+            _all_true(),
+        ),
+        (
+            "set_input_recipe",
+            ["recipes/reactor_bootstrap.py"],
+            _all_true(),
+        ),
+        (
+            "set_input_script",
+            ["scripts/build.sh"],
+            _all_true(),
+        ),
+        (
+            "set_input_pins",
+            ["downloads/SHA256SUMS"],
+            _all_true(),
+        ),
+        (
+            "set_input_key_script",
+            ["release/set_key.py"],
+            _all_true(),
+        ),
+        (
+            "set_input_build_constraints",
+            ["release/build-constraints.txt"],
+            _all_true(),
+        ),
+        (
+            "set_input_gate_module",
+            ["tests/harness/constructors.py"],
             _all_true(),
         ),
         (
@@ -205,21 +275,64 @@ def test_classify_paths_matrix(label: str, paths: list[str], expected: dict[str,
     assert CLF.classify_paths(paths) == expected, label
 
 
+def _load_set_key() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("set_key", REPO_ROOT / "release" / "set_key.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_every_input_of_the_python_set_runs_the_jobs_that_use_the_set() -> None:
+    """A change to any file the set's key reads runs the jobs that run the Python guest, so a
+    set built from the changed tree is tested."""
+    closure = _load_set_key().closure(REPO_ROOT)
+    assert closure
+    missed = [
+        path
+        for path in closure
+        if not all(CLF.classify_paths([path])[k] for k in ("rust_core", "python_binding"))
+    ]
+    assert missed == []
+
+
 def test_parse_name_status_renames_classify_both_sides() -> None:
     lines = [
-        "R100\tcrates/wasiverse-cli/src/old.rs\tdocs/archived.md",
+        "R100\tcrates/wasiverse/src/old.rs\tdocs/archived.md",
         "C090\tdocs/guide.md\tcrates/wasiverse-node/index.mjs",
     ]
     parsed = CLF.parse_name_status_lines(lines)
     assert parsed == [
-        "crates/wasiverse-cli/src/old.rs",
+        "crates/wasiverse/src/old.rs",
         "docs/archived.md",
         "docs/guide.md",
         "crates/wasiverse-node/index.mjs",
     ]
     assert CLF.classify_paths(parsed) == _expected(
-        rust_core=True, cli=True, node_binding=True, conformance=True
+        rust_core=True, cli=True, python_binding=True, node_binding=True, conformance=True
     )
+
+
+def test_front_pages_moved_into_their_folder_run_no_track() -> None:
+    """wasi-python's README and policy moving into their folder is a change to pages alone."""
+    parsed = CLF.parse_name_status_lines(
+        [
+            "R100\tREADME.md\twasi-python/README.md",
+            "R100\tSECURITY.md\twasi-python/SECURITY.md",
+        ]
+    )
+    assert "wasi-python/README.md" in parsed
+    assert CLF.classify_paths(parsed) == _expected()
+
+
+def test_the_front_page_checks_run_in_the_job_with_no_condition() -> None:
+    """A change to the front pages alone runs no track, so the checks that hold them run in the
+    lint job, which every pull request runs and which builds nothing they need."""
+    ci = (REPO_ROOT / ".github" / "workflows" / "wasiverse-ci.yml").read_text(encoding="utf-8")
+    job = ci[ci.index("\n  lint-and-hygiene:\n") :]
+    job = job[: job.index("\n\n  ")]
+    assert "\n    if:" not in job
+    assert "uv run pytest tests_wasiverse/test_front_pages.py -q" in job
 
 
 def test_cli_files_stdin_and_github_output(tmp_path: Path) -> None:
@@ -228,14 +341,14 @@ def test_cli_files_stdin_and_github_output(tmp_path: Path) -> None:
             sys.executable,
             str(CLASSIFIER_PATH),
             "--files",
-            "crates/wasiverse-cli/src/main.rs",
+            "crates/wasiverse/src/main.rs",
             "--json",
         ],
         capture_output=True,
         text=True,
         check=True,
     )
-    assert json.loads(proc.stdout) == _expected(cli=True)
+    assert json.loads(proc.stdout) == _expected(cli=True, python_binding=True)
 
     gh_out = tmp_path / "github_output.txt"
     stdin_payload = "R100\tguests/jq/build.sh\tdocs/jq.md\n"
@@ -277,7 +390,7 @@ def test_cli_git_base_head_rename_detection(tmp_path: Path) -> None:
         )
 
     _git("init", "-q")
-    src = tmp_path / "crates" / "wasiverse-cli" / "src" / "helper.rs"
+    src = tmp_path / "crates" / "wasiverse" / "src" / "helper.rs"
     src.parent.mkdir(parents=True)
     src.write_text("pub fn helper() {}\n", encoding="utf-8")
     _git("add", ".")
@@ -285,7 +398,7 @@ def test_cli_git_base_head_rename_detection(tmp_path: Path) -> None:
 
     dst = tmp_path / "docs" / "moved.md"
     dst.parent.mkdir(parents=True)
-    _git("mv", "crates/wasiverse-cli/src/helper.rs", "docs/moved.md")
+    _git("mv", "crates/wasiverse/src/helper.rs", "docs/moved.md")
     _git("commit", "-q", "-m", "move out of cli")
 
     proc = subprocess.run(
@@ -303,4 +416,4 @@ def test_cli_git_base_head_rename_detection(tmp_path: Path) -> None:
         text=True,
         check=True,
     )
-    assert json.loads(proc.stdout) == _expected(cli=True)
+    assert json.loads(proc.stdout) == _expected(cli=True, python_binding=True)

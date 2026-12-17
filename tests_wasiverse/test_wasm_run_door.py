@@ -7,6 +7,8 @@ import pathlib
 import pytest
 import wasiverse
 
+from tests_wasiverse._stored_modules import raises_both, run_wasm_both
+
 
 def _section(sec_id: int, body: bytes) -> bytes:
     assert len(body) < 128
@@ -50,13 +52,13 @@ _DOOR_PROBE_WASM = _build_door_probe_wasm()
 
 def test_run_wasm_allow_host_door_validation_and_no_host_code() -> None:
     """Default `allow_host_door=False` rejects door-importing Wasm; `True` exposes DOOR_NO_HOST."""
-    with pytest.raises(TypeError, match="allow_host_door must be a bool"):
-        wasiverse.run_wasm(_DOOR_PROBE_WASM, allow_host_door="yes")  # type: ignore[arg-type]
+    raises_both(
+        TypeError, "allow_host_door must be a bool", _DOOR_PROBE_WASM, allow_host_door="yes"
+    )
 
-    with pytest.raises(RuntimeError, match="wasiverse_host::call"):
-        wasiverse.run_wasm(_DOOR_PROBE_WASM)
+    raises_both(RuntimeError, "wasiverse_host::call", _DOOR_PROBE_WASM)
 
-    res = wasiverse.run_wasm(_DOOR_PROBE_WASM, allow_host_door=True)
+    res = run_wasm_both(_DOOR_PROBE_WASM, allow_host_door=True)
     assert not res.trapped
     assert res.exit_code == 42
 
@@ -72,5 +74,5 @@ def test_run_wasm_allows_usr_local_lib_grant_while_python_run_reserves_it(
     with pytest.raises(ValueError, match="reserved for the runtime"):
         wasiverse.run(["-c", "pass"], grants=[grant])
 
-    res = wasiverse.run_wasm(_DOOR_PROBE_WASM, grants=[grant], allow_host_door=True)
+    res = run_wasm_both(_DOOR_PROBE_WASM, grants=[grant], allow_host_door=True)
     assert res.exit_code == 42

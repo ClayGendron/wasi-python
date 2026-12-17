@@ -45,3 +45,24 @@ b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c  freebsd-sed-14
 294029b4810786d31f7bcb810bc695ea00caa2989ebe7a0133b7f9b38df89139  freebsd-sed-14.2.0-test-regress.sg.out  https://raw.githubusercontent.com/freebsd/freebsd-src/c8918d6c7412fce87922e9bd7e4f5c7d7ca96eb7/usr.bin/sed/tests/regress.sg.out
 2e91bc8f32eddd76d491ecc3803b5c9430d26be35396c0e1d4c24f040c2fefb2  freebsd-sed-14.2.0-test-regress.y.out  https://raw.githubusercontent.com/freebsd/freebsd-src/c8918d6c7412fce87922e9bd7e4f5c7d7ca96eb7/usr.bin/sed/tests/regress.y.out
 59c2f6dc96743b5daf5d1626684640b20a6bd2b1d85b13156b90333741bad5cc  android-ndk-r27c-linux.zip  https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+# The release's test images and the tools its containers and emulator receive, read by
+# release/release_pins.py and never downloaded by guests/download.sh. An image line pins the
+# image index's digest from the registry's manifest endpoint; every other line the file's SHA-256.
+f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf  alpine-3.24.4  docker://docker.io/library/alpine:3.24.4
+768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342  almalinux-8.10-20261114  docker://docker.io/library/almalinux:8.10-20261114
+d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2  node-v22.24.0-linux-x64.tar.xz  https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz
+2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152  node-v22.24.0-linux-arm64.tar.xz  https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-arm64.tar.xz
+019204d1e024bf187a9c5e1dd773de795e562fc8e38ba8d768d1abe662fb2b72  node-v22.24.0-linux-x64-musl.tar.xz  https://unofficial-builds.nodejs.org/download/release/v22.24.0/node-v22.24.0-linux-x64-musl.tar.xz
+8a8dafdc42b6ee3b2a550c21baa6d350a65c8d8d831edd7c8ca66124964f5e52  node-v22.24.0-linux-arm64-musl.tar.xz  https://unofficial-builds.nodejs.org/download/release/v22.24.0/node-v22.24.0-linux-arm64-musl.tar.xz
+ceb1bd3472a08bcdc8d954820243a329d80b8a0c02f57cbefd9111092d8d3ddd  bun-v1.2.14-linux-x64.zip  https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-linux-x64.zip
+84b72dbed2d85b2c251f1f3456243ae4b57277b86ceac3406a446018f6cf96d9  bun-v1.2.14-linux-aarch64.zip  https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-linux-aarch64.zip
+ed9b5462e23e4482a4fcc8f1225e550ec69ee5e7e7b402ba124f5650ab6673c0  bun-v1.2.14-linux-x64-musl.zip  https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-linux-x64-musl.zip
+f43555a51782012c1437ada8ae7ce6febd66ac7e3bc90efd1c32acb398e6dad0  bun-v1.2.14-linux-aarch64-musl.zip  https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-linux-aarch64-musl.zip
+3f6e5e7643c56b814cf98f8f75799bedabf642460f971da42f6b3ec9cce2c7d4  bun-v1.2.14-darwin-x64.zip  https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-darwin-x64.zip
+274c37bad6dd5041f74f65330b0c3980317b1142a1bdece7bebeb3aab44b88da  bun-v1.2.14-darwin-aarch64.zip  https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-darwin-aarch64.zip
+fc919adc2171292a5d0f0ff24596a9147517fe117f1dae2a44eea517acf561e5  bun-v1.2.14-windows-x64.zip  https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/bun-windows-x64.zip
+5df2686713fcc114290a3b37db3f7253eb837721820ddba4575fdc131e70ec59  cpython-3.13.14+20260718-x86_64-unknown-linux-gnu-install_only.tar.gz  https://github.com/astral-sh/python-build-standalone/releases/download/20260718/cpython-3.13.14%2B20260718-x86_64-unknown-linux-gnu-install_only.tar.gz
+535b5091bf50a1832c04a69ead92c53a5bd27024c11426657ea5cc7b4122e24f  cpython-3.13.14+20260718-aarch64-unknown-linux-gnu-install_only.tar.gz  https://github.com/astral-sh/python-build-standalone/releases/download/20260718/cpython-3.13.14%2B20260718-aarch64-unknown-linux-gnu-install_only.tar.gz
+6ab3cfb5c1fa55d2956cb53fd5757d6c7ae9ae8fc82ddeeb8f66d931f616b3a3  cpython-3.13.14+20260718-x86_64-unknown-linux-musl-install_only.tar.gz  https://github.com/astral-sh/python-build-standalone/releases/download/20260718/cpython-3.13.14%2B20260718-x86_64-unknown-linux-musl-install_only.tar.gz
+3bb66497104acc59de30fa0b3f888cf492082230cb06972f6085c9760c5d7c3f  cpython-3.13.14+20260718-aarch64-unknown-linux-musl-install_only.tar.gz  https://github.com/astral-sh/python-build-standalone/releases/download/20260718/cpython-3.13.14%2B20260718-aarch64-unknown-linux-musl-install_only.tar.gz
+b57f6386af25b0fe5488e77196b43c03778c6760e6f4311611d090391b9cb2b3  android-sysimg-x86_64-34_r04.zip  https://dl.google.com/android/repository/sys-img/android/x86_64-34_r04.zip

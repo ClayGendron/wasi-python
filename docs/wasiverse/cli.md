@@ -1,6 +1,10 @@
 # Wasiverse CLI
 
-The `wasiverse` executable is a standalone native binary that inspects the guest catalog, downloads SHA-256-verified guest programs, precompiles native modules, verifies local stores, and executes guests inside the sandbox.
+Install with `pip install wasiverse`, `npm install wasiverse` or `cargo install wasiverse`; every route is on [Install](install.md).
+
+The `wasiverse` executable is a standalone native binary that inspects the guest catalog, downloads SHA-256-verified guest programs, precompiles native modules, verifies local stores, and executes guests inside the sandbox. The Linux binaries need glibc 2.28 or later; the `-musl` binaries need no glibc.
+
+`wasiverse --help` and `wasiverse <subcommand> --help` print help on standard output. A usage error prints it on standard error and exits 2. `wasiverse --version` prints the version, the build target and the catalogue release.
 
 ## Subcommands
 
@@ -13,32 +17,56 @@ wasiverse catalog
 wasiverse catalog --json
 ```
 
+### `wasiverse manual`
+
+Prints the manual of a catalogue program or alias. Every name has one, whether or not the program is downloaded. An unknown name lists every name on standard error and exits 2.
+
+```bash
+wasiverse manual jq
+wasiverse manual sha256sum
+```
+
+### `wasiverse packages`
+
+Lists the packages in the Python runtime's standard library zip, one per line with its version and the names it imports as. Pass `--json` for machine-readable output.
+
+```bash
+wasiverse packages
+```
+
 ### `wasiverse download`
 
 Downloads one or more guest programs from the pinned release and verifies every file's SHA-256 digest before placing it in the local artifact store. When a portable precompiled module (`.cwasm`) matches the current platform and engine compatibility hash, it is verified and placed into the private cache directory automatically.
 
 ```bash
-wasiverse download --programs python,jq,rg
+wasiverse download python jq rg
 wasiverse download --all
-wasiverse download --programs awk --dir /path/to/store --cache-dir /path/to/cache --json
+wasiverse download --dir /path/to/store --cache-dir /path/to/cache --json awk
+wasiverse download --from ./release-files jq
 ```
+
+With no program named, it lists the catalogue on standard error and exits 2. `--from <folder>` reads the release's files from a folder and opens no connection. `$WASIVERSE_BASE_URL` names a mirror, `https://` or `http://` on a loopback address.
 
 Repeated downloads against an already verified store make zero network requests. Pass `--compile` to compile any downloaded `.wasm` locally into the cache when no precompiled module is published for your target.
 
 ### `wasiverse run`
 
-Runs a verified catalog program (`--program <name>`) or an explicit module (`--wasm <path>`) with no ambient host access.
+Runs a verified catalog program or an explicit module (`--wasm <path>`) with no ambient host access. The first word that is not an option names the program; every word after it goes to the program. Options for `wasiverse` itself come before the program's name.
 
 ```bash
-wasiverse run --program jq -- -c '.a + 1' <<< '{"a": 41}'
-wasiverse run --program python --grant ./data:/data -- -c 'import os; print(os.listdir("/data"))'
-wasiverse run --program sed --grant-rw ./work:/work -- -i 's/foo/bar/g' /work/notes.txt
+wasiverse run jq -c '.a + 1' <<< '{"a": 41}'
+wasiverse run --grant ./data:/data python -c 'import os; print(os.listdir("/data"))'
+wasiverse run --grant-rw ./work:/work sed -i 's/foo/bar/g' /work/notes.txt
 ```
+
+A program that is not downloaded is fetched first, with one line on standard error before the first request and one once its files are verified. `--no-download`, or `WASIVERSE_NO_DOWNLOAD=1`, turns this off; a missing program then exits 3. Standard input is read only when it is a pipe or a file. When writing the program's output fails, the command says so and exits 1; a closed pipe ends it quietly with status 1.
 
 Key flags:
 
-- `--program <name>` or `--wasm <path>` — selects a catalog program (or alias) from the local store, or an arbitrary `.wasm` module executed in memory.
+- `<program>`, `--program <name>` or `--wasm <path>` — selects a catalog program (or alias) from the local store, or an arbitrary `.wasm` module executed in memory. With `--program` or `--wasm`, every word that is not an option goes to the program.
+- `--no-download` — runs only a program already downloaded.
 - `--grant <host>:<guest>` and `--grant-rw <host>:<guest>` — grants a host directory read-only or read-write at `<guest>`.
+- `--cwd <guest_path>` — names the working directory, an absolute guest path a grant serves. The guest gets `PWD` set to it, and a catalogue program reads relative names there.
 - `--dir <path>`, `--cache-dir <path>`, `--system-cache`, `--cpu-profile portable|native` — selects the artifact store, private `.cwasm` cache, and CPU profile.
 - `--fuel <n>` — caps WebAssembly instruction fuel.
 - `--deadline-s <seconds>` — caps wall-clock execution time.

@@ -1,0 +1,53 @@
+NAME
+    du - total the space files use
+
+SYNOPSIS
+    du [-s] [-k] [-b] [-h] [PATH]...
+
+DESCRIPTION
+    du walks each PATH and prints its total size, a tab and the PATH. A
+    file with several hard links counts once. The default unit is the
+    kibibyte: each file counts its size rounded up to whole KiB (at least
+    1), and each folder adds 4. With no PATH it measures the current
+    folder.
+
+OPTIONS
+    -b  Count exact bytes, and nothing for folders.
+    -h  Count bytes and print them with a unit (B, K, M, G, T).
+    -s, -k
+        Accepted. du always prints one total for each PATH.
+    Other letters are ignored.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+    It measures sizes as the sandbox reports them, not disk blocks.
+
+EXIT STATUS
+    0   Every PATH was measured.
+    1   A PATH could not be read.
+
+EXAMPLES
+    The exact bytes of a folder.
+
+        $ du -b /examples/project
+        92	/examples/project
+        [exit 0]
+
+    The size of a folder in KiB.
+
+        $ du -s /examples/project
+        10	/examples/project
+        [exit 0]
+
+    Two files, in bytes.
+
+        $ du -b /examples/words.txt /examples/more.txt
+        17	/examples/words.txt
+        17	/examples/more.txt
+        [exit 0]

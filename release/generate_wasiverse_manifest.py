@@ -1,7 +1,7 @@
 """Generate a pinned wasiverse catalog manifest from Stage 1 guest and .cwasm outputs.
 
 Reads the canonical catalog metadata from a template `manifests/artifacts.toml`, hashes every
-staged guest binary, stdlib/notice archive, and 6-platform precompiled `.cwasm.zst` + `.cwasm.json`
+staged guest binary, stdlib/notice archive, and 8-platform precompiled `.cwasm.zst` + `.cwasm.json`
 record produced by Stage 1, and writes identical pinned TOML to `manifests/artifacts.toml` and any
 requested mirror paths (such as `crates/wasiverse-manifest/artifacts.toml`).
 """
@@ -23,6 +23,8 @@ REQUIRED_CWASM_PLATFORMS: tuple[str, ...] = (
     "macos-aarch64",
     "windows-x86_64",
     "windows-aarch64",
+    "android-x86_64",
+    "android-aarch64",
 )
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -264,6 +266,13 @@ def render_manifest_toml(doc: dict[str, Any]) -> str:
         if prog.get("release_tag"):
             lines.append(f"release_tag = {_toml_str(str(prog['release_tag']))}")
         lines.append(f"description = {_toml_str(str(prog['description']))}")
+        for table_key in ("manuals", "manual_sha256"):
+            table = prog.get(table_key)
+            if table:
+                cells = ", ".join(
+                    f"{_toml_str(str(k))} = {_toml_str(str(v))}" for k, v in table.items()
+                )
+                lines.append(f"{table_key} = {{ {cells} }}")
         lines.append("")
         for f in prog.get("files", []):
             lines.append("[[programs.files]]")

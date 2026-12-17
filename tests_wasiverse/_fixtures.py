@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -36,8 +37,126 @@ def _wasiverse_test_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         process().clock = saved_clock
 
 
+# Set to "1" where the staged Python set is built from this tree and is always there, as in the
+# pull-request workflow: there a missing set, or one from other start recipes, is a broken
+# pipeline, and the skip for either is a failure.
+REQUIRE_TREE_SET = "WASIVERSE_REQUIRE_TREE_PYTHON_SET"
+
+
+def _skip_or_fail(reason: str) -> None:
+    if os.environ.get(REQUIRE_TREE_SET) == "1":
+        pytest.fail(reason, pytrace=False)
+    pytest.skip(reason)
+
+
+def require_staged_python_set(folder: Path = TEST_ARTIFACTS_DIR) -> Path:
+    """Return `folder` when a Python set is staged there; else skip, or fail where the
+    environment requires the tree's own set."""
+    snapshot = folder / "python-snapshot.wasm"
+    if not snapshot.is_file():
+        shown = snapshot.relative_to(REPO_ROOT) if snapshot.is_relative_to(REPO_ROOT) else snapshot
+        _skip_or_fail(f"{shown.as_posix()} not present")
+    return folder
+
+
 @pytest.fixture
 def artifacts_ready() -> Path:
-    if not (TEST_ARTIFACTS_DIR / "python-snapshot.wasm").is_file():
-        pytest.skip("build/artifacts/python-snapshot.wasm not present")
-    return TEST_ARTIFACTS_DIR
+    return require_staged_python_set()
+
+
+# The two recipe files whose bytes decide how the Python guest starts a run: its argument
+# handling and its entry points. A staged set records the SHA-256 of each in its MANIFEST.
+PYTHON_START_RECIPES = ("recipes/reactor_bootstrap.py", "recipes/reactor_main.c")
+
+
+def python_set_predates_tree(manifest: Path, tree: Path = REPO_ROOT) -> str | None:
+    """Say why the Python set beside `manifest` was not built from this tree's start recipes, or
+    return `None` when its MANIFEST records the same SHA-256 for both as the files here."""
+    import hashlib
+
+    recorded: dict[str, str] = {}
+    if manifest.is_file():
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[0] == "recipe" and parts[2] in PYTHON_START_RECIPES:
+                recorded[parts[2]] = parts[1]
+    for rel in PYTHON_START_RECIPES:
+        here = hashlib.sha256((tree / rel).read_bytes()).hexdigest()
+        if recorded.get(rel) != here:
+            return (
+                f"the staged Python set was built from another {rel} than this tree's; "
+                "a Python set built from this tree, staged in its place, runs this test"
+            )
+    return None
+
+
+def require_python_from_this_tree(manifest: Path = TEST_ARTIFACTS_DIR / "MANIFEST") -> None:
+    """Skip, with the reason, unless the staged Python set was built from this tree's start
+    recipes: a check of how the guest starts means nothing on a set built from other ones. Where
+    the environment requires the tree's own set, the same reason fails the test instead."""
+    reason = python_set_predates_tree(manifest)
+    if reason is not None:
+        _skip_or_fail(reason)
+
+
+@pytest.fixture
+def python_from_this_tree(artifacts_ready: Path) -> Path:
+    """The staged Python set, when it was built from this tree's start recipes; else a skip."""
+    require_python_from_this_tree(artifacts_ready / "MANIFEST")
+    return artifacts_ready
+
+
+# The guests other than Python, as this tree builds them.
+GUESTS_DIR = REPO_ROOT / "build" / "guests"
+
+# Set to "1" in the release's guest job, which has just built every guest under build/guests: there
+# a guest that is absent is a broken build, and the skip for it is a failure. The catalogue then
+# takes the digests of the files that job built, because the release writes its manifest from those
+# same files and the tree's pins may name another machine's build of them.
+REQUIRE_BUILT_GUESTS = "WASIVERSE_REQUIRE_BUILT_GUESTS"
+
+
+def built_guests_required() -> bool:
+    return os.environ.get(REQUIRE_BUILT_GUESTS) == "1"
+
+
+def require_built_guest(guest: str, names: tuple[str, ...], folder: Path = GUESTS_DIR) -> None:
+    """Skip, naming `guest`, unless every file of `names` is under `folder`; where the environment
+    says the guests were just built, the same reason fails the test instead."""
+    missing = [n for n in names if not (folder / n).is_file()]
+    if not missing:
+        return
+    reason = f"the {guest} guest is not built: {', '.join(missing)} absent under build/guests/"
+    if built_guests_required():
+        pytest.fail(reason, pytrace=False)
+    pytest.skip(reason)
+
+
+def find_built_guests(monkeypatch: pytest.MonkeyPatch, folder: Path = GUESTS_DIR) -> None:
+    """Make a catalogue run find its guest under `folder`, as a checkout does. Where the guests
+    were just built, the catalogue's digests become those of the files there."""
+    from wasiverse import _artifacts
+
+    monkeypatch.setattr(_artifacts, "_REPO_ROOT", REPO_ROOT)
+    monkeypatch.setattr(_artifacts, "_default_store_dir", lambda: None)
+    if built_guests_required():
+        pinned = _catalogue_of(folder, _artifacts._catalog())
+        monkeypatch.setattr(_artifacts, "_catalog", lambda: pinned)
+
+
+def _catalogue_of(folder: Path, cat: Any) -> Any:
+    """`cat` with each guest file found by name in `folder` pinned to that file's SHA-256."""
+    import copy
+    import hashlib
+
+    programs = copy.deepcopy(cat.programs)
+    by_name: dict[str, dict[str, object]] = {}
+    for entry in programs:
+        if entry["name"] != "python":
+            for item in entry.get("files", []):
+                found = folder / Path(str(item.get("local_path", ""))).name
+                if found.is_file():
+                    item["sha256"] = hashlib.sha256(found.read_bytes()).hexdigest()
+        for name in [entry["name"], *entry.get("aliases", [])]:
+            by_name[str(name)] = entry
+    return cat._replace(by_name=by_name, programs=programs)

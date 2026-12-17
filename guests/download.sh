@@ -41,6 +41,9 @@ verify_hash() {
 while read -r want name url; do
   [ -z "${want:-}" ] && continue
   case "$want" in \#*) continue ;; esac
+  # The release's test images and tools are pinned here too; release/release_pins.py reads them.
+  case "$url" in docker://*) continue ;; esac
+  case "$name" in node-v*|bun-v*|cpython-*|android-sysimg-*) continue ;; esac
   if [ -n "$filter" ]; then
     [ "$name" = "$filter" ] || continue
   else

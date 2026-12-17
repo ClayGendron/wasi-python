@@ -1,0 +1,96 @@
+{
+  "python": {
+    "argv": [
+      "python",
+      "-c",
+      "print(6 * 7)"
+    ],
+    "exit_code": 0,
+    "stdout": "42\n",
+    "stderr": ""
+  },
+  "js": {
+    "argv": [
+      "js",
+      "/examples/sum.js"
+    ],
+    "exit_code": 0,
+    "stdout": "total: 6\n",
+    "stderr": ""
+  },
+  "perl": {
+    "argv": [
+      "perl",
+      "-lane",
+      "print $F[1]",
+      "/examples/table.txt"
+    ],
+    "exit_code": 0,
+    "stdout": "1\n22\n333\n",
+    "stderr": ""
+  },
+  "jq": {
+    "argv": [
+      "jq",
+      ".name",
+      "/examples/data.json"
+    ],
+    "exit_code": 0,
+    "stdout": "\"wasiverse\"\n",
+    "stderr": ""
+  },
+  "awk": {
+    "argv": [
+      "awk",
+      "-F,",
+      "NR > 1 { print $1 }",
+      "/examples/people.csv"
+    ],
+    "exit_code": 0,
+    "stdout": "Ada\nGrace\nGuido\n",
+    "stderr": ""
+  },
+  "utils": {
+    "argv": [
+      "utils",
+      "--list"
+    ],
+    "exit_code": 0,
+    "stdout": "comm\npaste\nreadlink\nrealpath\nln\ndu\ndf\nyes\nmd5sum\nsha256sum\nbase64\ndiff\ncmp\nrev\ncolumn\nless\n",
+    "stderr": ""
+  },
+  "sqlite3": {
+    "argv": [
+      "sqlite3",
+      ":memory:",
+      "SELECT 6 * 7;"
+    ],
+    "exit_code": 0,
+    "stdout": "42\n",
+    "stderr": "-- warning: cannot find home directory; cannot read ~/.sqliterc\n"
+  },
+  "rg": {
+    "argv": [
+      "rg",
+      "-n",
+      "--sort",
+      "path",
+      "TODO",
+      "/examples/project"
+    ],
+    "exit_code": 0,
+    "stdout": "/examples/project/notes.md:2:TODO: write the release notes\n/examples/project/src/parser.txt:2:// TODO: handle errors\n",
+    "stderr": ""
+  },
+  "sed": {
+    "argv": [
+      "sed",
+      "-n",
+      "2p",
+      "/examples/words.txt"
+    ],
+    "exit_code": 0,
+    "stdout": "beta\n",
+    "stderr": ""
+  }
+}

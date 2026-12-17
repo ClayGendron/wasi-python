@@ -4,7 +4,8 @@ Compiles ``conformance/fixtures/*.wat`` into a temporary directory at runtime (z
 tracked ``.wasm`` binaries), runs every case in ``conformance/cases.json`` across
 all four hosts, validates expected outputs, and asserts exact byte-for-byte parity
 on ``exit_code``, ``stdout_b64``, ``stderr_b64``, ``trapped``, ``fuel_used``,
-``output_truncated``, and committed ``fs_after`` state.
+``output_truncated``, and committed ``fs_after`` state. Then runs each catalogue program's first
+manual example through the command, Python, Node, Bun and Rust (``programs.py``).
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
+
+from programs import run_program_cases
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFORMANCE_DIR = REPO_ROOT / "conformance"
@@ -112,6 +115,37 @@ def _snapshot_dir_b64(dir_path: Path) -> dict[str, str]:
     return out
 
 
+def _refused_row(case_id: str) -> dict[str, Any]:
+    """The row of a case the host refused before the guest started."""
+    return {
+        "id": case_id,
+        "exit_code": None,
+        "trapped": None,
+        "stdout_b64": "",
+        "stderr_b64": "",
+        "fuel_used": None,
+        "output_truncated": False,
+        "fs_after": {},
+        "refused": True,
+    }
+
+
+def _run_case(
+    run: Any, case: dict[str, Any], results: list[dict[str, Any]], *args: Any, **kwargs: Any
+) -> Any:
+    """Run one case with its `cwd`; when the host refuses a case that expects the refusal, record
+    the case's refused row and return `None`."""
+    if "cwd" in case:
+        kwargs["cwd"] = case["cwd"]
+    try:
+        return run(*args, **kwargs)
+    except ValueError:
+        if not case["expected"].get("refused"):
+            raise
+        results.append(_refused_row(case["id"]))
+        return None
+
+
 def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, Any]]:
     import wasiverse
 
@@ -184,7 +218,10 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
         if "max_file_calls" in case:
             extra_kw["max_file_calls"] = case["max_file_calls"]
 
-        completed = wasiverse.run_wasm(
+        completed = _run_case(
+            wasiverse.run_wasm,
+            case,
+            results,
             wasm_bytes,
             argv=case.get("args") or [case["id"]],
             env=case.get("env") or {},
@@ -197,6 +234,8 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
             cancel=cancel_ev,
             **extra_kw,
         )
+        if completed is None:
+            continue
 
         fs_after: dict[str, str] = {}
         if grant_dirs:
@@ -242,6 +281,10 @@ def _run_js_host(runtime: str, wasm_dir: Path) -> list[dict[str, Any]]:
 
 def _check_expected(case: dict[str, Any], host: str, row: dict[str, Any]) -> None:
     exp = case["expected"]
+    if bool(exp.get("refused")) != bool(row.get("refused")):
+        raise AssertionError(
+            f"{host}/{case['id']}: refused {row.get('refused')!r} != {exp.get('refused')!r}"
+        )
     if "exit_code" in exp and row["exit_code"] != exp["exit_code"]:
         raise AssertionError(
             f"{host}/{case['id']}: exit_code {row['exit_code']} != {exp['exit_code']}"
@@ -302,8 +345,9 @@ def main() -> int:
                 "fuel_used",
                 "output_truncated",
                 "fs_after",
+                "refused",
             ):
-                if row[field] != baseline[field]:
+                if row.get(field) != baseline.get(field):
                     raise AssertionError(
                         f"parity mismatch on {case['id']}.{field}: "
                         f"rust={baseline[field]!r} vs {host}={row[field]!r}"
@@ -313,6 +357,7 @@ def main() -> int:
         f"CONFORMANCE PASS: {len(cases)} cases verified identically across "
         "rust, python, node, and bun (including exact fuel_used, output caps, mounts, and grants)."
     )
+    run_program_cases()
     return 0
 
 

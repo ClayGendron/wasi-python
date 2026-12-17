@@ -459,6 +459,25 @@ def _verify_perl_basics(cmd_wasm: bytes, work: pathlib.Path, grants: list[wasive
     )
 
 
+def _verify_perl_never_loads_pmc(
+    cmd_wasm: bytes, work: pathlib.Path, grants: list[wasiverse.Grant]
+) -> None:
+    """A `.pmc` planted beside a module never runs in place of its source, and `-V` names the
+    build switch that turns that lookup off."""
+    (work / "Near.pm").write_text("package Near;\nsub word { 'source' }\n1;\n")
+    (work / "Near.pmc").write_text("package Near;\nsub word { 'PLANTED' }\n1;\n")
+    r = wasiverse.run_wasm(
+        cmd_wasm,
+        argv=["perl", "-I/work", "-MNear", "-e", "print Near::word()"],
+        grants=grants,
+        allow_host_door=True,
+    )
+    assert (r.exit_code, r.stdout) == (0, b"source"), (r.stdout, r.stderr)
+    v = wasiverse.run_wasm(cmd_wasm, argv=["perl", "-V"], grants=grants, allow_host_door=True)
+    options = v.stdout.split(b"Compile-time options:")[1].split(b"Built under")[0]
+    assert v.exit_code == 0 and b"PERL_DISABLE_PMC" in options.split(), options
+
+
 def verify_perl(*, require_upstream: bool = False) -> dict[str, Any]:
     cmd_wasm = (OUT_DIR / "perl.wasm").read_bytes()
     reactor_path = OUT_DIR / "perl-reactor.wasm"
@@ -477,6 +496,7 @@ def verify_perl(*, require_upstream: bool = False) -> dict[str, Any]:
         grants = [*lib_grants, wasiverse.Grant(str(work), "/work", writable=True)]
 
         _verify_perl_basics(cmd_wasm, work, grants)
+        _verify_perl_never_loads_pmc(cmd_wasm, work, grants)
         _verify_perl_door_and_refusals(cmd_wasm, grants)
         escapes_passed = upstream.verify_perl_escapes_and_mounts(cmd_wasm, lib_grants)
         reactor_fuel = oracles.verify_perl_reactor_and_mounts(reactor_wasm, lib_grants, DET_CONFIG)
@@ -695,6 +715,50 @@ def _verify_js_door_and_sandbox(wasm: bytes) -> None:
         )
 
 
+def _verify_js_module_names(wasm: bytes) -> None:
+    """A relative name resolves beside its file; a bare name, a name that matches two files and a
+    `.json` file that is not data are refused, and nothing of the refused file runs."""
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        files = {
+            "helper.mjs": "export const f = () => 42;\n",
+            "helper.ts": 'console.log("PLANTED"); export const f = () => 0;\n',
+            "cfg.json": '{"name": "cfg"}; console.log("PLANTED");\n',
+            "near.mjs": 'import { f } from "./helper.mjs";\nconsole.log(f());\n',
+            "bare.mjs": 'import { f } from "helper.mjs";\nconsole.log(f());\n',
+            "bare.cjs": 'console.log(require("helper.mjs"));\n',
+            ".hidden.mjs": "export const f = () => 42;\n",
+            ".hidden.cjs": "module.exports = 42;\n",
+            "hidden.mjs": 'import { f } from ".hidden.mjs";\nconsole.log(f());\n',
+            "hidden.cjs": 'console.log(require(".hidden.cjs"));\n',
+            "dots.mjs": 'import { f } from "...";\nconsole.log(f());\n',
+            "dots.cjs": 'console.log(require("..."));\n',
+            "two.mjs": 'import { f } from "./helper";\nconsole.log(f());\n',
+            "data.mjs": 'import cfg from "./cfg.json" with { type: "json" };\nconsole.log(cfg);\n',
+        }
+        for name, body in files.items():
+            (root / name).write_text(body)
+        g = [wasiverse.Grant(str(root), "/work")]
+        near = wasiverse.run_wasm(
+            wasm, argv=["node", "/work/near.mjs"], grants=g, allow_host_door=True
+        )
+        assert (near.exit_code, near.stdout) == (0, b"42\n"), near.stderr
+        for main, said in (
+            ("bare.mjs", b"Cannot find module 'helper.mjs'"),
+            ("bare.cjs", b"Cannot find module 'helper.mjs'"),
+            ("hidden.mjs", b"Cannot find module '.hidden.mjs'"),
+            ("hidden.cjs", b"Cannot find module '.hidden.cjs'"),
+            ("dots.mjs", b"Cannot find module '...'"),
+            ("dots.cjs", b"Cannot find module '...'"),
+            ("two.mjs", b"/work/helper.ts and /work/helper.mjs"),
+            ("data.mjs", b"SyntaxError"),
+        ):
+            r = wasiverse.run_wasm(
+                wasm, argv=["node", f"/work/{main}"], grants=g, cwd="/work", allow_host_door=True
+            )
+            assert r.exit_code == 1 and r.stdout == b"" and said in r.stderr, (main, r.stderr)
+
+
 def verify_js(*, require_upstream: bool = False) -> dict[str, Any]:
     wasm = (OUT_DIR / "js.wasm").read_bytes()
     for alias in ("bun", "node", "js", "qjs"):
@@ -716,6 +780,7 @@ def verify_js(*, require_upstream: bool = False) -> dict[str, Any]:
 
     _verify_js_apis(wasm)
     _verify_js_door_and_sandbox(wasm)
+    _verify_js_module_names(wasm)
 
     if subprocess.run(["which", "node"], capture_output=True).returncode == 0:
         expr = "console.log(JSON.stringify([3,1,2].map(x => x * x).sort((a,b) => a - b)))"

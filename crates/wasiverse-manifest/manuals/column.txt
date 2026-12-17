@@ -1,0 +1,51 @@
+NAME
+    column - line text up in columns
+
+SYNOPSIS
+    column [-t] [-s SEPS] [-o SEP] [FILE]...
+
+DESCRIPTION
+    With -t, column splits each input line into cells and pads every cell
+    but the last to its column's widest cell, measured in display width.
+    Without -t it copies its input. With no FILE, or when FILE is -, it
+    reads standard input.
+
+OPTIONS
+    -t  Make a table.
+    -s SEPS, -sSEPS
+        Split cells at any character in SEPS. By default cells are split
+        at runs of white space.
+    -o SEP, -oSEP
+        Put SEP between cells. The default is two spaces.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+    It does not fill columns across the screen when -t is absent.
+
+EXIT STATUS
+    0   Every file was read.
+    1   A file could not be read.
+
+EXAMPLES
+    Line up words split by spaces.
+
+        $ column -t /examples/table.txt
+        one    1
+        two    22
+        three  333
+        [exit 0]
+
+    Make a table from comma-separated values.
+
+        $ column -t -s , -o ' | ' /examples/people.csv
+        name  | lang              | year
+        Ada   | Analytical Engine | 1843
+        Grace | COBOL             | 1959
+        Guido | Python            | 1991
+        [exit 0]

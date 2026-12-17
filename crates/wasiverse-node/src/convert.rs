@@ -31,7 +31,7 @@ pub fn coded_error(code: &str, msg: impl std::fmt::Display) -> napi::Error {
 /// Map every `CoreError` variant to its stable JS `ERR_WASIVERSE_*` error code.
 pub fn core_err_to_napi(err: CoreError) -> napi::Error {
     let code = match &err {
-        CoreError::InvalidGrant(_) => "ERR_WASIVERSE_INVALID_GRANT",
+        CoreError::InvalidGrant(_) | CoreError::InvalidCwd(_) => "ERR_WASIVERSE_INVALID_GRANT",
         CoreError::DisallowedImport { .. } => "ERR_WASIVERSE_DISALLOWED_IMPORT",
         CoreError::PoolExhausted => "ERR_WASIVERSE_POOL_EXHAUSTED",
         CoreError::SessionEnded { .. } => "ERR_WASIVERSE_SESSION_ENDED",
@@ -286,6 +286,7 @@ where
 struct JsRunOptions {
     args: Option<Vec<String>>,
     env: Option<BTreeMap<String, String>>,
+    cwd: Option<String>,
     stdin_b64: Option<String>,
     entrypoint: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -504,6 +505,7 @@ pub fn parse_run_options(
         yield_oversize_door: opts.yield_oversize_door.unwrap_or(false),
         determinism: parse_determinism(opts.determinism)?,
         mounts: parse_mounts(opts.mounts)?,
+        cwd: opts.cwd,
         ..RunConfig::default()
     };
     let grants = opts
@@ -553,6 +555,7 @@ pub fn parse_session_options(
         yield_oversize_door: run.yield_oversize_door,
         determinism: run.determinism,
         mounts: run.mounts,
+        cwd: run.cwd,
         ..SessionConfig::default()
     };
     Ok((cfg, grants, judge_ctx))

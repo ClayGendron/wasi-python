@@ -1,0 +1,535 @@
+#![forbid(unsafe_code)]
+//! Where a download reads a release's files from, and how one file is streamed to disk: hashed as
+//! it is written to a uniquely named temporary file beside its destination, and renamed into place
+//! only once its pin matches, so two downloads of one program at once never see a partial file.
+
+use crate::error::CoreError;
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use wasiverse_manifest::ArtifactFile;
+
+/// The environment variable that names a mirror for every download.
+pub const BASE_URL_ENV: &str = "WASIVERSE_BASE_URL";
+
+/// Where a download reads the release's files from.
+#[derive(Debug, Clone, Copy)]
+pub enum DownloadSource<'a> {
+    /// A base URL: the given one, else `$WASIVERSE_BASE_URL`, else the manifest's. It must be
+    /// `https://` or a loopback address.
+    Url(Option<&'a str>),
+    /// A folder holding the release's files by their asset names. No socket is opened.
+    Folder(&'a Path),
+}
+
+/// The base URL a download from `explicit` uses: `explicit`, else `$WASIVERSE_BASE_URL` when it is
+/// set and not empty, else `manifest_base`; the second value says whether it came from the
+/// environment, so a refusal can name the variable.
+pub fn effective_base_url(explicit: Option<&str>, manifest_base: &str) -> (String, bool) {
+    if let Some(url) = explicit {
+        return (url.to_string(), false);
+    }
+    match std::env::var(BASE_URL_ENV) {
+        Ok(url) if !url.trim().is_empty() => (url.trim().to_string(), true),
+        _ => (manifest_base.to_string(), false),
+    }
+}
+
+/// The host (with its port) a base URL names, as a person reads it.
+pub fn url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split('/').next().unwrap_or(rest)
+}
+
+/// Refuse any URL that is neither `https://` nor plain HTTP to a loopback address.
+pub fn validate_download_url(url: &str) -> Result<(), CoreError> {
+    if url.starts_with("https://") {
+        return Ok(());
+    }
+    if let Some(rest) = url.strip_prefix("http://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        let is_loopback = !authority.contains('@')
+            && (authority.starts_with("127.0.0.1:")
+                || authority == "127.0.0.1"
+                || authority.starts_with("localhost:")
+                || authority == "localhost"
+                || authority.starts_with("[::1]:")
+                || authority == "[::1]");
+        if is_loopback {
+            return Ok(());
+        }
+    }
+    Err(CoreError::Artifact(format!(
+        "refusing non-HTTPS artifact URL '{url}'"
+    )))
+}
+
+/// Counts the bytes a download has read off the wire, for a progress display.
+pub struct Progress<'a> {
+    done: u64,
+    total: u64,
+    report: &'a mut dyn FnMut(u64, u64),
+}
+
+impl<'a> Progress<'a> {
+    pub fn new(total: u64, report: &'a mut dyn FnMut(u64, u64)) -> Self {
+        Self {
+            done: 0,
+            total,
+            report,
+        }
+    }
+
+    fn advance(&mut self, n: usize) {
+        self.done = self.done.saturating_add(n as u64);
+        (self.report)(self.done.min(self.total), self.total);
+    }
+}
+
+/// A reader that hashes and counts what passes through it.
+struct Hashing<'p, 'r, R> {
+    inner: R,
+    hasher: Sha256,
+    len: u64,
+    progress: &'p mut Progress<'r>,
+}
+
+impl<R: Read> Read for Hashing<'_, '_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.hasher.update(&buf[..n]);
+        self.len += n as u64;
+        self.progress.advance(n);
+        Ok(n)
+    }
+}
+
+/// A writer that hashes and counts what passes through it.
+struct HashingWriter<W> {
+    inner: W,
+    hasher: Sha256,
+    len: u64,
+}
+
+impl<W: Write> Write for HashingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        self.len += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn mismatch(asset: &str, expected: &str, actual: &str) -> CoreError {
+    CoreError::Artifact(format!(
+        "SHA-256 mismatch for '{asset}': expected {expected}, got {actual}"
+    ))
+}
+
+/// Open one asset at its source, with the most bytes the wire may carry for it.
+fn open_asset(
+    source_base: &Source<'_>,
+    asset_url: &str,
+    file: &ArtifactFile,
+) -> Result<Box<dyn Read>, CoreError> {
+    let wire_limit = file
+        .compressed_size_bytes
+        .unwrap_or(file.size_bytes)
+        .saturating_add(1024 * 1024);
+    match source_base {
+        Source::Folder(dir) => {
+            let path = dir.join(&file.asset_name);
+            let f = File::open(&path).map_err(|e| {
+                CoreError::Artifact(format!(
+                    "cannot read '{}' from '{}': {e}",
+                    file.asset_name,
+                    dir.display()
+                ))
+            })?;
+            Ok(Box::new(f.take(wire_limit)))
+        }
+        Source::Url => {
+            validate_download_url(asset_url)?;
+            let resp = ureq::get(asset_url).call().map_err(|e| {
+                CoreError::Artifact(format!("HTTP fetch failed for '{asset_url}': {e}"))
+            })?;
+            Ok(Box::new(
+                resp.into_body()
+                    .into_with_config()
+                    .limit(wire_limit)
+                    .reader(),
+            ))
+        }
+    }
+}
+
+/// The resolved source of one program's download.
+pub(crate) enum Source<'a> {
+    Url,
+    Folder(&'a Path),
+}
+
+/// How a `.zst` asset's bytes are unpacked: zstd, or a stand-in a check gives.
+pub(crate) type Decode<'d> =
+    dyn for<'a> Fn(Box<dyn Read + 'a>) -> std::io::Result<Box<dyn Read + 'a>> + 'd;
+
+/// The zstd decoder every download uses.
+pub(crate) fn zstd_decode<'a>(r: Box<dyn Read + 'a>) -> std::io::Result<Box<dyn Read + 'a>> {
+    Ok(Box::new(zstd::stream::read::Decoder::new(r)?))
+}
+
+fn is_packed(file: &ArtifactFile) -> bool {
+    file.asset_name.ends_with(".zst")
+}
+
+fn read_error(file: &ArtifactFile) -> impl Fn(std::io::Error) -> CoreError + '_ {
+    move |e| CoreError::Artifact(format!("failed reading '{}': {e}", file.asset_name))
+}
+
+/// Check the bytes read off the wire against the compressed pin, when there is one.
+fn check_wire(hasher: &Sha256, file: &ArtifactFile) -> Result<(), CoreError> {
+    if let Some(expected) = file.compressed_sha256.as_deref() {
+        let actual = hex(&hasher.clone().finalize());
+        if actual != expected {
+            return Err(mismatch(&file.asset_name, expected, &actual));
+        }
+    }
+    Ok(())
+}
+
+/// Check the unpacked bytes' length and digest against the file's pins.
+fn check_unpacked(len: u64, hasher: &Sha256, file: &ArtifactFile) -> Result<(), CoreError> {
+    if len != file.size_bytes {
+        return Err(CoreError::Artifact(format!(
+            "size mismatch for '{}': expected {} bytes, got {}",
+            file.asset_name, file.size_bytes, len
+        )));
+    }
+    let actual = hex(&hasher.clone().finalize());
+    if actual != file.sha256 {
+        return Err(mismatch(&file.asset_name, &file.sha256, &actual));
+    }
+    Ok(())
+}
+
+/// Copy the wire into `sink`, hashing it as it passes, and check the compressed pin. Returns the
+/// hash of what was copied and its length.
+fn copy_wire(
+    reader: Box<dyn Read + '_>,
+    file: &ArtifactFile,
+    sink: &mut dyn Write,
+    progress: &mut Progress<'_>,
+) -> Result<(Sha256, u64), CoreError> {
+    let mut wire = Hashing {
+        inner: reader,
+        hasher: Sha256::new(),
+        len: 0,
+        progress,
+    };
+    std::io::copy(&mut wire, sink).map_err(read_error(file))?;
+    check_wire(&wire.hasher, file)?;
+    Ok((wire.hasher, wire.len))
+}
+
+/// Unpack checked compressed bytes into `sink`, at most one byte past the pinned size, and check
+/// the unpacked pins. Returns the unpacked length.
+fn unpack_checked(
+    packed: Box<dyn Read + '_>,
+    file: &ArtifactFile,
+    sink: &mut dyn Write,
+    decode: &Decode<'_>,
+) -> Result<u64, CoreError> {
+    let mut out = HashingWriter {
+        inner: sink,
+        hasher: Sha256::new(),
+        len: 0,
+    };
+    let unpacked = (|| -> std::io::Result<()> {
+        let decoder = decode(packed)?;
+        std::io::copy(
+            &mut decoder.take(file.size_bytes.saturating_add(1)),
+            &mut out,
+        )?;
+        out.flush()
+    })();
+    unpacked.map_err(|e| {
+        CoreError::Artifact(format!(
+            "zstd decompression failed for '{}': {e}",
+            file.asset_name
+        ))
+    })?;
+    check_unpacked(out.len, &out.hasher, file)?;
+    Ok(out.len)
+}
+
+/// Read one asset whole into memory, checked against its pins. The compressed pin is checked on
+/// the bytes before any of them is unpacked.
+pub(crate) fn fetch_to_vec(
+    source: &Source<'_>,
+    asset_url: &str,
+    file: &ArtifactFile,
+    progress: &mut Progress<'_>,
+) -> Result<Vec<u8>, CoreError> {
+    let reader = open_asset(source, asset_url, file)?;
+    let mut wire = Vec::new();
+    let (hasher, len) = copy_wire(reader, file, &mut wire, progress)?;
+    if !is_packed(file) {
+        check_unpacked(len, &hasher, file)?;
+        return Ok(wire);
+    }
+    let mut buf = Vec::with_capacity(file.size_bytes.min(64 * 1024 * 1024) as usize);
+    unpack_checked(Box::new(&wire[..]), file, &mut buf, &zstd_decode)?;
+    Ok(buf)
+}
+
+/// Stream one asset to `dest`, through uniquely named temporary files in the same folder, renamed
+/// into place once its pins match. A compressed asset is first written as it came off the wire
+/// and checked against its compressed pin; only then is it unpacked, into a second temporary
+/// file checked against the unpacked pins. A failed or refused download leaves no file behind.
+pub(crate) fn fetch_to_path(
+    source: &Source<'_>,
+    asset_url: &str,
+    file: &ArtifactFile,
+    dest: &Path,
+    progress: &mut Progress<'_>,
+) -> Result<u64, CoreError> {
+    fetch_to_path_with(source, asset_url, file, dest, progress, &zstd_decode)
+}
+
+/// [`fetch_to_path`] with the decoder given.
+pub(crate) fn fetch_to_path_with(
+    source: &Source<'_>,
+    asset_url: &str,
+    file: &ArtifactFile,
+    dest: &Path,
+    progress: &mut Progress<'_>,
+    decode: &Decode<'_>,
+) -> Result<u64, CoreError> {
+    let reader = open_asset(source, asset_url, file)?;
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let wire_tmp = temp_path_beside(dest);
+    let out_tmp = temp_path_beside(dest);
+    let result: Result<u64, CoreError> = (|| {
+        let mut wire_file = create_new(&wire_tmp)?;
+        let (hasher, len) = copy_wire(reader, file, &mut wire_file, progress)?;
+        wire_file.sync_all()?;
+        drop(wire_file);
+        let n = if is_packed(file) {
+            let checked = File::open(&wire_tmp)?;
+            let mut out = create_new(&out_tmp)?;
+            let n = unpack_checked(
+                Box::new(std::io::BufReader::new(checked)),
+                file,
+                &mut out,
+                decode,
+            )?;
+            out.sync_all()?;
+            drop(out);
+            std::fs::rename(&out_tmp, dest)?;
+            n
+        } else {
+            check_unpacked(len, &hasher, file)?;
+            std::fs::rename(&wire_tmp, dest)?;
+            len
+        };
+        Ok(n)
+    })();
+    let _ = std::fs::remove_file(&wire_tmp);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&out_tmp);
+    }
+    result
+}
+
+/// How old a download's leftover temporary file must be before another download removes it. A
+/// younger one may belong to a download still running.
+pub(crate) const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Remove `dest`'s own leftover temporary files (from a download that was stopped) older than
+/// `max_age`. Failures are ignored: a file another process removed first is gone either way.
+pub(crate) fn remove_stale_temps(dest: &Path, max_age: std::time::Duration) {
+    let (Some(dir), Some(name)) = (dest.parent(), dest.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let prefix = format!(".{name}.tmp.");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(rest) = file_name.to_str().and_then(|n| n.strip_prefix(&prefix)) else {
+            continue;
+        };
+        // `<pid>.<seq>`, as `temp_path_beside` names it, and nothing else.
+        let ours = rest.split_once('.').is_some_and(|(pid, seq)| {
+            !pid.is_empty()
+                && !seq.is_empty()
+                && pid.bytes().all(|b| b.is_ascii_digit())
+                && seq.bytes().all(|b| b.is_ascii_digit())
+        });
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > max_age);
+        if ours && old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn create_new(path: &Path) -> std::io::Result<File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+fn temp_path_beside(dest: &Path) -> PathBuf {
+    let seq = crate::process::process().next_temp_id();
+    let name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("artifact");
+    dest.with_file_name(format!(".{name}.tmp.{}.{seq}", std::process::id()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_host_of_a_base_url_keeps_its_port() {
+        assert_eq!(url_host("http://127.0.0.1:8080/base"), "127.0.0.1:8080");
+        assert_eq!(
+            url_host("https://github.com/ClayGendron/wasiverse/releases/download"),
+            "github.com"
+        );
+    }
+
+    fn sha(data: &[u8]) -> String {
+        hex(&Sha256::digest(data))
+    }
+
+    fn zst_file(content: &[u8], packed: &[u8]) -> ArtifactFile {
+        ArtifactFile {
+            role: "plain".into(),
+            local_path: "demo.wasm".into(),
+            asset_name: "demo.wasm.zst".into(),
+            sha256: sha(content),
+            size_bytes: content.len() as u64,
+            compressed_sha256: Some(sha(packed)),
+            compressed_size_bytes: Some(packed.len() as u64),
+            platform: None,
+            cpu_profile: None,
+            engine_compat_hash: None,
+            guest_role: None,
+        }
+    }
+
+    /// Fetch `served` from a folder as the asset `file` names, counting the decoder's runs.
+    fn fetch_served(
+        file: &ArtifactFile,
+        served: &[u8],
+    ) -> (Result<u64, CoreError>, u32, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        let store = dir.path().join("store");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join(&file.asset_name), served).unwrap();
+        let runs = std::cell::Cell::new(0u32);
+        let counting: &Decode<'_> = &|r| {
+            runs.set(runs.get() + 1);
+            zstd_decode(r)
+        };
+        let mut report = |_: u64, _: u64| {};
+        let mut progress = Progress::new(served.len() as u64, &mut report);
+        let dest = store.join("demo.wasm");
+        let result = fetch_to_path_with(
+            &Source::Folder(&from),
+            "",
+            file,
+            &dest,
+            &mut progress,
+            counting,
+        );
+        let left = std::fs::read_dir(&store)
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        (result, runs.get(), left)
+    }
+
+    #[test]
+    fn a_zst_asset_is_unpacked_only_after_its_compressed_pin_matches() {
+        let content = b"the program's bytes, as the release pins them".repeat(50);
+        let packed = zstd::encode_all(&content[..], 3).unwrap();
+        let file = zst_file(&content, &packed);
+
+        let (ok, runs, left) = fetch_served(&file, &packed);
+        assert_eq!(ok.unwrap(), content.len() as u64);
+        assert_eq!((runs, left), (1, vec!["demo.wasm".to_string()]));
+
+        // Bytes that are no zstd stream at all, and a zstd stream of other content: both are
+        // refused by the compressed pin, naming its two digests, and never reach the decoder.
+        let other = zstd::encode_all(&b"other content"[..], 3).unwrap();
+        for served in [b"not a zstd stream".to_vec(), other] {
+            let (err, runs, left) = fetch_served(&file, &served);
+            let msg = err.unwrap_err().to_string();
+            let want = format!(
+                "SHA-256 mismatch for 'demo.wasm.zst': expected {}, got {}",
+                sha(&packed),
+                sha(&served)
+            );
+            assert!(msg.contains(&want), "{msg}");
+            assert!(!msg.contains("zstd decompression failed"), "{msg}");
+            assert_eq!(runs, 0, "the decoder ran on unchecked bytes");
+            assert!(left.is_empty(), "left behind: {left:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_files_own_temporary_files_older_than_a_day_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("demo.wasm");
+        let now = std::time::SystemTime::now();
+        let aged = |name: &str, age_s: u64| {
+            let path = dir.path().join(name);
+            let f = File::create(&path).unwrap();
+            f.set_modified(now - std::time::Duration::from_secs(age_s))
+                .unwrap();
+            path
+        };
+        let day = 24 * 60 * 60;
+        let old = aged(".demo.wasm.tmp.41.7", day + 60);
+        let young = aged(".demo.wasm.tmp.42.8", day - 60);
+        let other = aged(".other.wasm.tmp.41.9", 3 * day);
+        let alike = aged(".demo.wasm.tmpfile", 3 * day);
+        remove_stale_temps(&dest, STALE_TEMP_AGE);
+        assert!(!old.exists(), "a day-old leftover stays");
+        assert!(young.exists() && other.exists() && alike.exists());
+    }
+
+    #[test]
+    fn plain_http_is_refused_unless_it_is_loopback() {
+        assert!(validate_download_url("http://127.0.0.1:9/x").is_ok());
+        assert!(validate_download_url("https://example.com/x").is_ok());
+        assert!(validate_download_url("http://example.com/x").is_err());
+        assert!(validate_download_url("http://127.0.0.1@example.com/x").is_err());
+    }
+}

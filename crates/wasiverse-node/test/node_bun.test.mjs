@@ -74,7 +74,7 @@ testCase("cjs_esm_and_dts_export_parity", async () => {
   }
   const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../package.json"), "utf8"));
   assert.deepEqual(pkg.dependencies || {}, {}, "package.json must have zero runtime dependencies");
-  const expectedRepoUrl = "https://github.com/ClayGendron/wasi-python.git";
+  const expectedRepoUrl = "https://github.com/ClayGendron/wasiverse.git";
   assert.equal(pkg.repository?.type, "git");
   assert.equal(pkg.repository?.url, expectedRepoUrl);
   assert.ok(!pkg.files.includes("wasiverse.node"), "root package must not bundle a single-platform .node binary");
@@ -88,7 +88,8 @@ testCase("cjs_esm_and_dts_export_parity", async () => {
     assert.equal(platPkg.repository?.type, "git");
     assert.equal(platPkg.repository?.url, expectedRepoUrl);
     assert.equal(platPkg.main, "wasiverse.node");
-    assert.deepEqual(platPkg.files, ["wasiverse.node"]);
+    const command = platPkg.os[0] === "win32" ? "bin/wasiverse.exe" : "bin/wasiverse";
+    assert.deepEqual(platPkg.files, ["wasiverse.node", command, "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"]);
     assert.ok(Array.isArray(platPkg.os) && platPkg.os.length === 1);
     assert.ok(Array.isArray(platPkg.cpu) && platPkg.cpu.length === 1);
     discovered[platPkg.name] = platPkg.version;
@@ -442,6 +443,31 @@ testCase("session_stateful_turns_streaming_checkpoint_and_error_abort", async ()
   assert.ok(brokenSess.endedReason && brokenSess.endedReason.length > 0);
   assert.equal(stats().sessionsOpen, openBefore);
   brokenSess.close();
+});
+
+testCase("cwd_sets_pwd_and_a_refused_cwd_throws_before_the_guest_starts", async () => {
+  const envPrint = loadWasm("env_print");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-cwd-"));
+  fs.mkdirSync(path.join(tmp, "work"));
+  const grants = [{ hostPath: tmp, guestPath: "/data", writable: false }];
+  const res = await runWasmAsync(envPrint, { env: { FOO: "1" }, grants, cwd: "/data/work" });
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.stdout.toString("utf8"), "FOO=1\nPWD=/data/work\n");
+  const unset = runWasm(envPrint, { env: { FOO: "1" }, grants });
+  assert.equal(unset.stdout.toString("utf8"), "FOO=1\n");
+  for (const opts of [
+    { grants, cwd: "data/work" },
+    { grants, cwd: "/data/../data" },
+    { grants, cwd: "/elsewhere" },
+    { grants, env: { PWD: "/data" } },
+  ]) {
+    assert.throws(
+      () => runWasm(envPrint, opts),
+      (err) => err instanceof Error && err.code === ERROR_CODES.INVALID_GRANT,
+      JSON.stringify(opts)
+    );
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
 });
 
 testCase("typed_error_codes_step_machine_dispose_and_engine_close", async () => {

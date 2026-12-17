@@ -156,6 +156,7 @@ CV *__wrap_Perl_newXS(pTHX_ const char *name, XSUBADDR_t subaddr, const char *fi
  * grant is at /. The making's copy was allocated, so a new one is, for wasi-libc's next chdir
  * to free. */
 extern char *__wasilibc_cwd;
+void wasiverse_enter_start_dir(void); /* guests/common/start_dir.c */
 static void forget_cwd(void)
 {
     if (strcmp(__wasilibc_cwd, "/") != 0) {
@@ -385,11 +386,10 @@ __attribute__((export_name("run"))) void wasi_perl_run(void)
         abort();
     run_called = 1;
     __wasilibc_initialize_environ();
-    {
-        const char *pwd = getenv("PWD"); /* as wasi-stubs.c's constructor does for perl.wasm */
-        if (pwd && pwd[0] == '/')
-            (void)chdir(pwd);
-    }
+    /* The working directory the call names, entered once, before the parse: perl.wasm takes the
+     * same step in a constructor; a reactor's constructors run at _initialize, before the call's
+     * environment is read, so the reactor takes it here. */
+    wasiverse_enter_start_dir();
     int argc;
     char **argv = wasi_argv(&argc);
     if (!prepared) {

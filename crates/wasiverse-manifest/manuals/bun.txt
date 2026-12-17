@@ -1,0 +1,70 @@
+NAME
+    bun - run TypeScript and JavaScript with Bun-style interfaces
+
+SYNOPSIS
+    bun FILE
+    bun run FILE
+    bun -e CODE
+    bun -p CODE
+    bun test [FILE]...
+    bun --version
+
+DESCRIPTION
+    bun runs a script FILE, or the CODE given with -e, and treats every
+    file and snippet as TypeScript. It provides the Bun object (Bun.file,
+    Bun.write, Bun.Glob, Bun.TOML, Bun.YAML, Bun.semver, Bun.hash,
+    Bun.CryptoHasher, compression), bun:sqlite and bun:test, as well as
+    the Node modules node provides. bun test runs the tests that each
+    FILE registers with bun:test and prints one line per test and a
+    count.
+
+OPTIONS
+    run FILE
+        Run FILE, as bun FILE does.
+    test [FILE]...
+        Run tests. With no FILE it runs every *.test.* and *.spec.* file
+        under the current folder.
+    -e CODE, --eval CODE
+        Run CODE.
+    -p CODE, --print CODE
+        Run CODE and print its value.
+    -v, --version
+        Print the runtime's name and version.
+    There is no install, add or build command.
+
+DIFFERENCES
+    This runtime is wasiverse-js: QuickJS-ng 0.18.0 with OXC to
+    transpile TypeScript and JSX, SQLite 3.54.1, and a curated set of
+    Node and Bun interfaces. It is not Node.js, V8 or Bun. It runs in a
+    WebAssembly sandbox with one thread. It can read and write only files
+    in folders granted to the run. It refuses processes, threads,
+    sockets and the network: an interface that needs one throws an error
+    that names the sandbox, or is not defined. There is no npm and no
+    node_modules lookup by package name. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists the modules
+    it provides and those it refuses.
+    Bun.hash returns a 64-bit FNV-1a digest, not Wyhash.
+
+EXIT STATUS
+    0   The program finished, or every test passed.
+    1   It threw an error that nothing caught, a file could not be read,
+        or a test failed.
+
+EXAMPLES
+    Run a TypeScript file.
+
+        $ bun run /examples/greet.ts
+        hello, sandbox
+        [exit 0]
+
+    Parse TOML with Bun.TOML.
+
+        $ bun -p 'Bun.TOML.parse(require("node:fs").readFileSync("/examples/config.toml", "utf8")).server.port'
+        8080
+        [exit 0]
+
+    Query SQLite with bun:sqlite.
+
+        $ bun -e 'import { Database } from "bun:sqlite"; const db = new Database(":memory:"); console.log(db.query("SELECT 6 * 7 AS n").all()[0].n)'
+        42
+        [exit 0]

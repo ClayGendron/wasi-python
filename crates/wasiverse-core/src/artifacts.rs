@@ -1,16 +1,17 @@
 #![forbid(unsafe_code)]
 //! Persistent artifact store with read-only verification fast-path and feature-gated pinned
-//! HTTPS download (`download` feature).
+//! download (`download` feature) from a release URL, a mirror or a folder.
 
 use crate::cache::{ModuleCache, VerifiedCompiledBytes};
+#[cfg(feature = "download")]
+use crate::download::{
+    BASE_URL_ENV, DownloadSource, Progress, STALE_TEMP_AGE, Source, effective_base_url,
+    fetch_to_path, fetch_to_vec, remove_stale_temps, validate_download_url,
+};
 use crate::error::CoreError;
 use crate::platform::default_artifacts_dir;
 use std::fs::File;
-#[cfg(feature = "download")]
-use std::io::Write;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "download")]
-use wasiverse_manifest::verify_bytes_sha256;
 use wasiverse_manifest::{
     ArtifactFile, CatalogManifest, ProgramEntry, current_host_platform, sha256_reader,
 };
@@ -176,6 +177,7 @@ impl ArtifactStore {
     /// Download and SHA-256 verify all pinned files for `program_name` (including matching platform
     /// precompiled `.cwasm` into `cache` when present). Runs read-only check first so read-only
     /// filesystems succeed with zero writes and zero HTTP calls when artifacts are already staged.
+    /// With no `base_url_override`, `$WASIVERSE_BASE_URL` names a mirror when it is set.
     #[cfg(feature = "download")]
     pub fn download_program(
         &self,
@@ -184,10 +186,82 @@ impl ArtifactStore {
         cache: Option<&ModuleCache>,
         cpu_profile: &str,
     ) -> Result<Vec<VerifiedFile>, CoreError> {
+        self.download_program_from(
+            program_name,
+            DownloadSource::Url(base_url_override),
+            cache,
+            cpu_profile,
+            &mut |_, _| {},
+        )
+    }
+
+    /// The files of `program_name` a download would fetch now, and their bytes on the wire: those
+    /// absent from the store or of another size, and the precompiled module when `cache` lacks it.
+    pub fn files_to_fetch(
+        &self,
+        program_name: &str,
+        cache: Option<&ModuleCache>,
+        cpu_profile: &str,
+    ) -> Result<(usize, u64), CoreError> {
         let program = self
             .manifest
             .resolve_program(program_name)
             .ok_or_else(|| CoreError::Artifact(format!("unknown program '{program_name}'")))?;
+        let mut count = 0usize;
+        let mut bytes = 0u64;
+        for file in program.files.iter().filter(|f| f.role != "cwasm") {
+            let path = self.local_path_for(program, file);
+            let present = std::fs::metadata(&path).is_ok_and(|m| m.len() == file.size_bytes);
+            if !present {
+                count += 1;
+                bytes += file.compressed_size_bytes.unwrap_or(file.size_bytes);
+            }
+        }
+        if let (Some(cache_ref), Some(guest)) = (cache, program.primary_guest_file())
+            && let Some(cwasm) = program.precompiled_for(current_host_platform(), cpu_profile)
+            && !cache_ref.has_cached_for(&guest.sha256)
+        {
+            count += 1;
+            bytes += cwasm.compressed_size_bytes.unwrap_or(cwasm.size_bytes);
+        }
+        Ok((count, bytes))
+    }
+
+    /// Download `program_name` from `source`, as [`Self::download_program`] does, calling
+    /// `progress(done, total)` with the bytes read off the wire so far.
+    #[cfg(feature = "download")]
+    pub fn download_program_from(
+        &self,
+        program_name: &str,
+        source: DownloadSource<'_>,
+        cache: Option<&ModuleCache>,
+        cpu_profile: &str,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Vec<VerifiedFile>, CoreError> {
+        let program = self
+            .manifest
+            .resolve_program(program_name)
+            .ok_or_else(|| CoreError::Artifact(format!("unknown program '{program_name}'")))?;
+        let (base, resolved) = match source {
+            DownloadSource::Url(explicit) => {
+                let (base, from_env) = effective_base_url(explicit, &self.manifest.base_url);
+                if let Err(e) = validate_download_url(&base) {
+                    let named = if from_env {
+                        format!(" (from ${BASE_URL_ENV})")
+                    } else {
+                        String::new()
+                    };
+                    return Err(CoreError::Artifact(format!("{e}{named}")));
+                }
+                (Some(base), Source::Url)
+            }
+            DownloadSource::Folder(dir) => (None, Source::Folder(dir)),
+        };
+        let url_of = |file: &ArtifactFile| {
+            base.as_deref()
+                .map(|b| self.manifest.asset_url(program, file, Some(b)))
+                .unwrap_or_default()
+        };
         let guest_sha = program.primary_guest_file().map(|f| f.sha256.as_str());
         let needs_cwasm = match (cache, guest_sha) {
             (Some(cache_ref), Some(sha)) => {
@@ -198,15 +272,29 @@ impl ArtifactStore {
             }
             _ => false,
         };
+        // A download that was stopped leaves its temporary file; clear this program's old ones.
+        for file in program.files.iter().filter(|f| f.role != "cwasm") {
+            remove_stale_temps(&self.local_path_for(program, file), STALE_TEMP_AGE);
+        }
+        let (_, total) = self.files_to_fetch(program_name, cache, cpu_profile)?;
+        let mut meter = Progress::new(total, progress);
+
+        let fetch_cwasm = |meter: &mut Progress<'_>| -> Result<(), CoreError> {
+            let Some(cache_ref) = cache else {
+                return Ok(());
+            };
+            let Some(cwasm_file) = program.precompiled_for(current_host_platform(), cpu_profile)
+            else {
+                return Ok(());
+            };
+            let raw = fetch_to_vec(&resolved, &url_of(cwasm_file), cwasm_file, meter)?;
+            self.ingest_verified_cwasm(&program.name, cpu_profile, raw, cache_ref)?;
+            Ok(())
+        };
 
         if let Ok(already_ok) = self.verify_program_readonly(program_name) {
-            if needs_cwasm && let Some(cache_ref) = cache {
-                self.try_download_precompiled(
-                    program_name,
-                    base_url_override,
-                    cache_ref,
-                    cpu_profile,
-                )?;
+            if needs_cwasm {
+                fetch_cwasm(&mut meter)?;
             }
             return Ok(already_ok);
         }
@@ -217,6 +305,7 @@ impl ArtifactStore {
                 continue;
             }
             let dest = self.local_path_for(program, file);
+            // A file another download put in place, or one left from before, is checked and used.
             if let Ok(existing) = File::open(&dest)
                 && let Ok(actual) = sha256_reader(existing, &file.asset_name)
                 && actual == file.sha256
@@ -230,148 +319,19 @@ impl ArtifactStore {
                 });
                 continue;
             }
-            let url = self.manifest.asset_url(program, file, base_url_override);
-            let raw = fetch_and_verify_asset(&url, file)?;
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let seq = crate::process::process().next_temp_id();
-            let file_name = dest
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("artifact");
-            let tmp = dest.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
-            let write_res: std::io::Result<()> = (|| {
-                let mut f = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&tmp)?;
-                f.write_all(&raw)?;
-                f.sync_all()?;
-                Ok(())
-            })();
-            if let Err(e) = write_res {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(CoreError::Io(e));
-            }
-            if let Err(e) = std::fs::rename(&tmp, &dest) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(CoreError::Io(e));
-            }
+            let written = fetch_to_path(&resolved, &url_of(file), file, &dest, &mut meter)?;
             results.push(VerifiedFile {
                 program: program.name.clone(),
                 role: file.role.clone(),
                 path: dest,
                 sha256: file.sha256.clone(),
-                size_bytes: raw.len() as u64,
+                size_bytes: written,
             });
         }
 
-        if needs_cwasm && let Some(cache_ref) = cache {
-            self.try_download_precompiled(program_name, base_url_override, cache_ref, cpu_profile)?;
+        if needs_cwasm {
+            fetch_cwasm(&mut meter)?;
         }
         Ok(results)
     }
-
-    #[cfg(feature = "download")]
-    fn try_download_precompiled(
-        &self,
-        program_name: &str,
-        base_url_override: Option<&str>,
-        cache: &ModuleCache,
-        cpu_profile: &str,
-    ) -> Result<Option<PathBuf>, CoreError> {
-        let program = self
-            .manifest
-            .resolve_program(program_name)
-            .ok_or_else(|| CoreError::Artifact(format!("unknown program '{program_name}'")))?;
-        let platform = current_host_platform();
-        let Some(cwasm_file) = program.precompiled_for(platform, cpu_profile) else {
-            return Ok(None);
-        };
-        let url = self
-            .manifest
-            .asset_url(program, cwasm_file, base_url_override);
-        let raw = fetch_and_verify_asset(&url, cwasm_file)?;
-        let installed = self.ingest_verified_cwasm(&program.name, cpu_profile, raw, cache)?;
-        Ok(Some(installed))
-    }
-}
-
-#[cfg(feature = "download")]
-fn validate_download_url(url: &str) -> Result<(), CoreError> {
-    if url.starts_with("https://") {
-        return Ok(());
-    }
-    if let Some(rest) = url.strip_prefix("http://") {
-        let authority = rest.split('/').next().unwrap_or("");
-        let is_loopback = !authority.contains('@')
-            && (authority.starts_with("127.0.0.1:")
-                || authority == "127.0.0.1"
-                || authority.starts_with("localhost:")
-                || authority == "localhost"
-                || authority.starts_with("[::1]:")
-                || authority == "[::1]");
-        if is_loopback {
-            return Ok(());
-        }
-    }
-    Err(CoreError::Artifact(format!(
-        "refusing non-HTTPS artifact URL '{url}'"
-    )))
-}
-
-#[cfg(feature = "download")]
-fn fetch_and_verify_asset(url: &str, file: &ArtifactFile) -> Result<Vec<u8>, CoreError> {
-    validate_download_url(url)?;
-    let mut resp = ureq::get(url)
-        .call()
-        .map_err(|e| CoreError::Artifact(format!("HTTP fetch failed for '{url}': {e}")))?;
-    let wire_limit = file
-        .compressed_size_bytes
-        .unwrap_or(file.size_bytes)
-        .saturating_add(1024 * 1024)
-        .min(512 * 1024 * 1024);
-    let wire_bytes = resp
-        .body_mut()
-        .with_config()
-        .limit(wire_limit)
-        .read_to_vec()
-        .map_err(|e| CoreError::Artifact(format!("failed reading body for '{url}': {e}")))?;
-
-    if let Some(expected_compressed) = file.compressed_sha256.as_deref() {
-        verify_bytes_sha256(&wire_bytes, expected_compressed, &file.asset_name)?;
-    }
-
-    let unpacked = if file.asset_name.ends_with(".zst") {
-        use std::io::Read;
-        let decoder = zstd::stream::read::Decoder::new(wire_bytes.as_slice()).map_err(|e| {
-            CoreError::Artifact(format!(
-                "zstd decoder init failed for '{}': {e}",
-                file.asset_name
-            ))
-        })?;
-        let cap = file.size_bytes.saturating_add(1);
-        let mut out = Vec::with_capacity(file.size_bytes.min(64 * 1024 * 1024) as usize);
-        decoder.take(cap).read_to_end(&mut out).map_err(|e| {
-            CoreError::Artifact(format!(
-                "zstd decompression failed for '{}': {e}",
-                file.asset_name
-            ))
-        })?;
-        if out.len() as u64 != file.size_bytes {
-            return Err(CoreError::Artifact(format!(
-                "decompressed size mismatch for '{}': expected {} bytes, got {}",
-                file.asset_name,
-                file.size_bytes,
-                out.len()
-            )));
-        }
-        out
-    } else {
-        wire_bytes
-    };
-
-    verify_bytes_sha256(&unpacked, &file.sha256, &file.asset_name)?;
-    Ok(unpacked)
 }

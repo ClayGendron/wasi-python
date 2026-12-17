@@ -29,6 +29,7 @@ use crate::{
 pub fn core_err_to_py(err: CoreError) -> PyErr {
     match err {
         CoreError::InvalidGrant(msg) => PyValueError::new_err(msg),
+        CoreError::InvalidCwd(msg) => PyValueError::new_err(msg),
         CoreError::SnapshotMismatch(msg) => NativeSnapshotMismatch::new_err(msg),
         CoreError::SnapshotFailed {
             reason,
@@ -328,6 +329,7 @@ pub fn parse_run_config(
         yield_oversize_door: get_opt(d, "yield_oversize_door")?.unwrap_or(false),
         determinism,
         snapshot_image,
+        cwd: get_opt(d, "cwd")?,
     })
 }
 
@@ -375,6 +377,7 @@ pub fn parse_session_config(
         idle_timeout: idle_s.map(Duration::from_secs_f64),
         lifetime: lifetime_s.map(Duration::from_secs_f64),
         shutdown_timeout: Duration::from_secs_f64(shutdown_s),
+        cwd: get_opt(d, "cwd")?,
     })
 }
 

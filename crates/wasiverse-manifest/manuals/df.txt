@@ -1,0 +1,45 @@
+NAME
+    df - report the space used against the sandbox's quota
+
+SYNOPSIS
+    df [-h] [-k] [PATH]
+
+DESCRIPTION
+    df prints a header and one row for PATH (default /). The size is the
+    quota in the environment variable WASIVERSE_FS_QUOTA_BYTES, or 64 MiB
+    when it is unset. Used is the total size of the files under PATH,
+    with hard links counted once. Available is the size less the used.
+    The filesystem column always reads sandbox.
+
+OPTIONS
+    -h  Print sizes with a unit (B, K, M, G, T).
+    -k  Accepted. Sizes are in 1K blocks by default.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+    It reports no real disk. Its numbers come from the quota variable and
+    the files it can see.
+
+EXIT STATUS
+    0   Always.
+
+EXAMPLES
+    The space a folder uses against the default quota.
+
+        $ df /examples/project
+        Filesystem     1K-blocks  Used Available Use% Mounted on
+        sandbox            65536     1     65535   0% /examples/project
+        [exit 0]
+
+    The same with units.
+
+        $ df -h /examples/project
+        Filesystem      Size  Used Avail Use% Mounted on
+        sandbox       64.0M   92B 64.0M   0% /examples/project
+        [exit 0]

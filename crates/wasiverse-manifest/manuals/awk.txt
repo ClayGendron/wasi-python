@@ -1,0 +1,64 @@
+NAME
+    awk - scan and process text by patterns
+
+SYNOPSIS
+    awk [-F FS] [-v VAR=VALUE]... 'PROGRAM' [FILE]...
+    awk [-F FS] [-v VAR=VALUE]... -f PROGFILE... [FILE]...
+    awk --csv 'PROGRAM' [FILE]...
+
+DESCRIPTION
+    awk reads each FILE, or standard input, as records split into
+    fields, and runs PROGRAM's pattern { action } rules on each record.
+    It is the POSIX AWK language with UTF-8 aware string functions. An
+    argument of the form VAR=VALUE among the files sets VAR before the
+    next file is read.
+
+OPTIONS
+    -F FS        Split fields on FS, a character or regular expression.
+    -v VAR=VALUE Set VAR before the program starts.
+    -f PROGFILE  Read the program from PROGFILE; repeat to add files.
+    --csv        Read records as CSV (RFC 4180): quoted fields may hold
+                 commas and newlines.
+    --version    Print the version.
+
+DIFFERENCES
+    This is the One True AWK (onetrueawk 20261106), not GNU gawk. It has
+    no gensub, strftime, systime, asort, BEGINFILE or in-place editing.
+    It reads and writes only files in folders granted to the run. It
+    refuses processes: system() returns -1, and command pipes ("cmd" |
+    getline, print | "cmd") fail, each with a message on standard error.
+    It opens no network connection. The guest catalogue in the wasiverse
+    documentation (docs/wasiverse/guests.md) has more.
+
+EXIT STATUS
+    0   Success, or the value given to exit.
+    2   A syntax error, or a file could not be read.
+
+EXAMPLES
+    Print the first field of each record after the header.
+
+        $ awk -F, 'NR > 1 { print $1 }' /examples/people.csv
+        Ada
+        Grace
+        Guido
+        [exit 0]
+
+    Run a program from a file.
+
+        $ awk -f /examples/people.awk /examples/people.csv
+        Ada (1843)
+        Grace (1959)
+        Guido (1991)
+        [exit 0]
+
+    Sum a column.
+
+        $ awk '{ s += $2 } END { print s }' /examples/table.txt
+        356
+        [exit 0]
+
+    system() is refused and returns -1.
+
+        $ awk 'BEGIN { print system("ls") }'
+        -1
+        [exit 0]

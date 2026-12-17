@@ -91,7 +91,9 @@ cat='cat'
 cc='@ROOT@/recipes/wasi-cc'
 cccdlflags=''
 ccdlflags=''
-ccflags='-DPERLIOBUF_DEFAULT_BUFSIZ=65536 -D_GNU_SOURCE -DNO_ENV_ARRAY_IN_MAIN -Werror=int-conversion -fwrapv -fno-strict-aliasing'
+# PERL_DISABLE_PMC: a module loads from its .pm source alone, never from a .pmc file beside it,
+# so a file planted there cannot run in place of the source a reader sees.
+ccflags='-DPERLIOBUF_DEFAULT_BUFSIZ=65536 -DPERL_DISABLE_PMC -D_GNU_SOURCE -DNO_ENV_ARRAY_IN_MAIN -Werror=int-conversion -fwrapv -fno-strict-aliasing'
 ccflags_uselargefiles=''
 ccname='clang'
 ccsymbols=''

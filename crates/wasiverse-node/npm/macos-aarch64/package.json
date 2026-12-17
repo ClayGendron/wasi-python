@@ -1,16 +1,24 @@
 {
   "name": "@wasiverse/native-macos-aarch64",
   "version": "0.1.0",
-  "description": "Prebuilt native wasiverse addon for macOS aarch64",
+  "description": "The wasiverse command and native addon for macOS aarch64",
   "license": "Apache-2.0",
+  "homepage": "https://claygendron.github.io/wasiverse/",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ClayGendron/wasi-python.git",
+    "url": "https://github.com/ClayGendron/wasiverse.git",
     "directory": "crates/wasiverse-node/npm/macos-aarch64"
+  },
+  "bugs": {
+    "url": "https://github.com/ClayGendron/wasiverse/issues"
   },
   "main": "wasiverse.node",
   "files": [
-    "wasiverse.node"
+    "wasiverse.node",
+    "bin/wasiverse",
+    "README.md",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.md"
   ],
   "os": [
     "darwin"
@@ -18,6 +26,7 @@
   "cpu": [
     "arm64"
   ],
+  "preferUnplugged": true,
   "engines": {
     "node": ">=22.0.0"
   }

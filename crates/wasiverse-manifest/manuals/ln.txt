@@ -1,0 +1,41 @@
+NAME
+    ln - make a link to a file
+
+SYNOPSIS
+    ln [-s] [-f] TARGET LINK_NAME
+
+DESCRIPTION
+    ln makes LINK_NAME a hard link to TARGET. With -s it makes a symbolic
+    link holding the text TARGET instead. It takes exactly two operands.
+
+OPTIONS
+    -s  Make a symbolic link.
+    -f  Remove LINK_NAME first if it exists.
+    The flags combine, as in -sf. They must come before the operands.
+
+DIFFERENCES
+    This command is part of wasiverse-utils, a small multi-call program
+    written in Rust for the sandbox; it is not GNU coreutils. It reads and
+    writes only files in folders granted to the run, and a read-only folder
+    refuses every write. It starts no process and opens no network
+    connection. It prints no help text. The guest catalogue in the
+    wasiverse documentation (docs/wasiverse/guests.md) lists what the
+    sandbox refuses.
+    A link can only be made in a writable granted folder, and a hard link
+    only within one folder the sandbox serves.
+
+EXIT STATUS
+    0   The link was made.
+    1   The link could not be made, or the arguments were wrong.
+
+EXAMPLES
+    The example folder is read-only, so making a link in it fails. The
+    reason goes to standard error.
+
+        $ ln -s words.txt /examples/link.txt
+        [exit 1]
+
+    A hard link fails there for the same reason.
+
+        $ ln /examples/words.txt /examples/copy.txt
+        [exit 1]

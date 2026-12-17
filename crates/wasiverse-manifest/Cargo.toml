@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+documentation = "https://docs.rs/wasiverse-manifest"
+readme = "README.md"
+keywords = ["webassembly", "wasi", "sandbox", "catalogue"]
+categories = ["wasm"]
 description = "Pinned guest catalog manifest and SHA-256 metadata for wasiverse."
 
 [dependencies]

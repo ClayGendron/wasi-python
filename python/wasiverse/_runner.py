@@ -1,15 +1,16 @@
 """Core sync/async execution engine driving `wasiverse._native` step machines.
 
-Implements `run`, `run_async`, `run_wasm`, `stats`, `defaults`, and `set_defaults` with full
-argument checking, host-door routing (`host=` / `tools=` / `results=` / `figures=`), streaming
-`OutputChunk` / `OutputFeed` delivery, `cancel` / `Ctrl-C` / `asyncio.CancelledError` draining,
-and virtual mount dispatch (`Mount` / `HandleMount`).
+Implements `run`, `run_async`, `run_wasm`, `run_wasm_async`, `stats`, `defaults`, and
+`set_defaults` with full argument checking, host-door routing (`host=` / `tools=` / `results=` /
+`figures=`), streaming `OutputChunk` / `OutputFeed` delivery, `cancel` / `Ctrl-C` /
+`asyncio.CancelledError` draining, and virtual mount dispatch (`Mount` / `HandleMount`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import os
 import secrets
 import shutil
@@ -18,7 +19,7 @@ import tempfile
 import threading
 import time
 import warnings
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -48,6 +49,9 @@ from wasiverse._validate import (
     _check_argv as _check_argv,
 )
 from wasiverse._validate import (
+    _check_cwd as _check_cwd,
+)
+from wasiverse._validate import (
     _check_env as _check_env,
 )
 from wasiverse._validate import (
@@ -64,6 +68,9 @@ from wasiverse._validate import (
 )
 from wasiverse._validate import (
     _check_limits as _check_limits,
+)
+from wasiverse._validate import (
+    _check_local_imports as _check_local_imports,
 )
 from wasiverse._validate import (
     _check_mounts as _check_mounts,
@@ -84,13 +91,22 @@ from wasiverse._validate import (
     _check_sync_host as _check_sync_host,
 )
 from wasiverse._validate import (
+    _check_sync_providers as _check_sync_providers,
+)
+from wasiverse._validate import (
     _check_tools as _check_tools,
 )
 from wasiverse._validate import (
     _CheckedLimits as _CheckedLimits,
 )
 from wasiverse._validate import (
+    _claim_output_feed as _claim_output_feed,
+)
+from wasiverse._validate import (
     _import_path_protected_dirs as _import_path_protected_dirs,
+)
+from wasiverse._validate import (
+    _local_flag as _local_flag,
 )
 
 if TYPE_CHECKING:
@@ -685,14 +701,21 @@ def _drive_step_machine_sync(
             signal.signal(signal.SIGINT, prev_sigint)
 
 
-async def _drain_in_flight(in_flight: asyncio.Future[dict[str, Any]], cancel_handle: Any) -> None:
-    """Wait until the active executor slice exits, resisting repeated `CancelledError`."""
-    cancel_handle.cancel()
+async def _drain_in_flight(in_flight: asyncio.Future[Any], cancel_handle: Any | None) -> None:
+    """Wait until the active executor work exits, resisting repeated `CancelledError`.
+
+    With a machine's cancel handle, the guest is asked to stop first; without one (a compile, which
+    cannot be stopped) the wait alone keeps the work from outliving the cancelled call. An error
+    the work raises meanwhile is dropped, since the caller re-raises the cancel.
+    """
+    if cancel_handle is not None:
+        cancel_handle.cancel()
     while not in_flight.done():
         try:
             await asyncio.shield(in_flight)
         except asyncio.CancelledError:
-            cancel_handle.cancel()
+            if cancel_handle is not None:
+                cancel_handle.cancel()
         except BaseException:
             break
 
@@ -822,6 +845,7 @@ def _resolve_python_target(
     tools: tuple[Tool, ...] | None,
     results_mode: str | None,
     import_path: tuple[str, ...],
+    local_imports: bool,
     memory_bytes: int | None,
 ) -> _RunTarget:
     from wasiverse._snapshot import Snapshot
@@ -851,12 +875,17 @@ def _resolve_python_target(
         raise ArtifactsMissing(
             f"{found.manifest} has no guest tools package; tools= requires a set built with it"
         )
+    if local_imports:
+        _artifacts._require_local_imports(found.manifest)
     wasm_file = found.snapshot if use_snap_bin else found.plain
     pre = process().load_pre_module(
         engine, str(wasm_file), expected_sha256=checked_bin, allow_host_door=True
     )
     ver_tag = _artifacts._version_tag(found.manifest)
-    guest_args = [ARGV0, *_results._flag(results_mode), *_import_prelude(import_path), *argv]
+    # The host's flags follow the import-path prelude, so the run that parses the caller's
+    # program takes them, after the prelude has put the import path in place.
+    flags = [*_results._flag(results_mode), *_local_flag(local_imports)]
+    guest_args = [ARGV0, *_import_prelude(import_path), *flags, *argv]
     return _RunTarget(
         engine=engine,
         pre=pre,
@@ -879,6 +908,7 @@ def _resolve_run_target(
     tools: tuple[Tool, ...] | None,
     results_mode: str | None,
     import_path: tuple[str, ...],
+    local_imports: bool,
     memory_bytes: int | None,
     cache_dir: str | os.PathLike[str] | None | bool,
     determinism: DeterminismConfig | None,
@@ -903,6 +933,7 @@ def _resolve_run_target(
             tools=tools,
             results_mode=results_mode,
             import_path=import_path,
+            local_imports=local_imports,
             memory_bytes=memory_bytes,
         )
     if isinstance(snapshot, Snapshot):
@@ -933,6 +964,17 @@ def _resolve_run_target(
     )
 
 
+@contextlib.contextmanager
+def _ending_feed_on_failure(feed: OutputFeed | None) -> Iterator[None]:
+    """End a feed this call claimed when the call fails before its run starts, so `follow` ends."""
+    try:
+        yield
+    except BaseException:
+        if feed is not None:
+            feed._end()
+        raise
+
+
 def _validate_and_prepare_run(
     p: Mapping[str, Any],
     *,
@@ -944,15 +986,20 @@ def _validate_and_prepare_run(
     if not isinstance(program, str) or not program:
         raise TypeError("program must be a non-empty str")
     is_python = program in ("python", "python3")
+    local = _check_local_imports(p["local_imports"], python=is_python, argv=checked_argv)
     checked_root = _check_root(p["root"])
     checked_grants = _check_grants(p["grants"], reserve_stdlib=is_python)
     checked_mounts = _check_mounts(
         p["mounts"], checked_grants, checked_root, reserve_stdlib=is_python
     )
+    if not asynchronous:
+        _check_sync_providers(checked_mounts, async_entry="run_async")
     checked_import_path = _check_import_path(
         p["import_path"], checked_grants, checked_mounts, root=checked_root
     )
     checked_env = _check_env(p["env"])
+    served_by = (checked_grants, checked_mounts, checked_root)
+    checked_cwd = _check_cwd(p["cwd"], checked_env, *served_by, reserve_stdlib=is_python)
     checked_stdin = _check_stdin(p["stdin"])
     host = _check_sync_host(p["host"])
     checked_tools, checked_gate = _check_tools(p["tools"], p["gate"], host)
@@ -961,48 +1008,51 @@ def _validate_and_prepare_run(
     checked_keep = _check_output_keep(p["output_keep"])
     cl = _check_limits(p, defaults())
     det: DeterminismConfig | None = p["determinism"]
-    target = _resolve_run_target(
-        program=program,
-        argv=checked_argv,
-        snapshot=p["snapshot"],
-        artifacts=p["artifacts"],
-        tools=checked_tools,
-        results_mode=results_mode,
-        import_path=checked_import_path,
-        memory_bytes=cl.memory_bytes,
-        cache_dir=p["cache_dir"],
-        determinism=det,
-    )
-    from wasiverse._snapshot import Snapshot
+    with _ending_feed_on_failure(_claim_output_feed(checked_on_output)):
+        target = _resolve_run_target(
+            program=program,
+            argv=checked_argv,
+            snapshot=p["snapshot"],
+            artifacts=p["artifacts"],
+            tools=checked_tools,
+            results_mode=results_mode,
+            import_path=checked_import_path,
+            local_imports=local,
+            memory_bytes=cl.memory_bytes,
+            cache_dir=p["cache_dir"],
+            determinism=det,
+        )
+        from wasiverse._snapshot import Snapshot
 
-    fixed_home = p["snapshot"].origin.home if isinstance(p["snapshot"], Snapshot) else None
-    fs_layout = _prepare_filesystem_layout(
-        root=checked_root,
-        grants=checked_grants,
-        mounts=checked_mounts,
-        python_stdlib_zip=target.stdlib_zip,
-        python_version_tag=target.ver_tag,
-        memory_bytes=cl.memory_bytes,
-        fixed_home=fixed_home,
-        perl_stdlib_zip=target.perl_stdlib_zip,
-    )
-    return _start_prepared_run(
-        target=target,
-        fs_layout=fs_layout,
-        checked_env=checked_env,
-        checked_stdin=checked_stdin,
-        checked_on_output=checked_on_output,
-        checked_keep=checked_keep,
-        host=host,
-        tools=checked_tools,
-        gate=checked_gate,
-        results_mode=results_mode,
-        limits=cl,
-        determinism=det,
-        cancel=p.get("cancel"),
-        loop=loop,
-        extra_protected_dirs=_import_path_protected_dirs(checked_import_path, checked_grants),
-    )
+        fixed_home = p["snapshot"].origin.home if isinstance(p["snapshot"], Snapshot) else None
+        fs_layout = _prepare_filesystem_layout(
+            root=checked_root,
+            grants=checked_grants,
+            mounts=checked_mounts,
+            python_stdlib_zip=target.stdlib_zip,
+            python_version_tag=target.ver_tag,
+            memory_bytes=cl.memory_bytes,
+            fixed_home=fixed_home,
+            perl_stdlib_zip=target.perl_stdlib_zip,
+        )
+        return _start_prepared_run(
+            target=target,
+            fs_layout=fs_layout,
+            checked_env=checked_env,
+            checked_cwd=checked_cwd,
+            checked_stdin=checked_stdin,
+            checked_on_output=checked_on_output,
+            checked_keep=checked_keep,
+            host=host,
+            tools=checked_tools,
+            gate=checked_gate,
+            results_mode=results_mode,
+            limits=cl,
+            determinism=det,
+            cancel=p.get("cancel"),
+            loop=loop,
+            extra_protected_dirs=_import_path_protected_dirs(checked_import_path, checked_grants),
+        )
 
 
 def _build_run_config(
@@ -1011,6 +1061,7 @@ def _build_run_config(
     inline_mounts: list[dict[str, Any]],
     guest_home: str,
     checked_env: dict[str, str],
+    checked_cwd: str | None,
     checked_stdin: bytes,
     stream_output: bool,
     checked_keep: Literal["head", "tail"],
@@ -1028,6 +1079,7 @@ def _build_run_config(
         "entrypoint": target.entrypoint,
         "args": target.guest_args,
         "env": env_map,
+        "cwd": checked_cwd,
         "stdin": checked_stdin,
         "mounts": inline_mounts,
         "memory_bytes": limits.memory_bytes,
@@ -1084,6 +1136,7 @@ def _start_prepared_run(
     target: _RunTarget,
     fs_layout: _FsLayout,
     checked_env: dict[str, str],
+    checked_cwd: str | None,
     checked_stdin: bytes,
     checked_on_output: Callable[[OutputChunk], object] | None,
     checked_keep: Literal["head", "tail"],
@@ -1098,9 +1151,8 @@ def _start_prepared_run(
     extra_protected_dirs: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     native_grants, inline_mounts, dispatcher, guest_home, private_root = fs_layout
+    # The caller claimed the feed while it checked its arguments; this run ends it.
     feed_to_end = checked_on_output if isinstance(checked_on_output, OutputFeed) else None
-    if feed_to_end is not None:
-        feed_to_end._claim()
     machine_ref: list[Any] = []
 
     def _update_cap(new_cap: int | None) -> None:
@@ -1127,6 +1179,7 @@ def _start_prepared_run(
         inline_mounts=inline_mounts,
         guest_home=guest_home,
         checked_env=checked_env,
+        checked_cwd=checked_cwd,
         checked_stdin=checked_stdin,
         stream_output=checked_on_output is not None,
         checked_keep=checked_keep,
@@ -1177,11 +1230,10 @@ def _run_sync_impl(params: Mapping[str, Any]) -> Completed:
             ctx["private_root"].cleanup()
 
 
-async def _run_async_impl(
-    params: Mapping[str, Any], executor: concurrent.futures.Executor | None
+async def _drive_async_and_clean_up(
+    ctx: dict[str, Any], executor: concurrent.futures.Executor | None
 ) -> Completed:
-    loop = asyncio.get_running_loop()
-    ctx = _validate_and_prepare_run(params, asynchronous=True, loop=loop)
+    """Drive a started run on the loop to its end, then close all it opened, however it ends."""
     machine = ctx["machine"]
     try:
         done = await _drive_step_machine_async(
@@ -1207,6 +1259,14 @@ async def _run_async_impl(
             ctx["private_root"].cleanup()
 
 
+async def _run_async_impl(
+    params: Mapping[str, Any], executor: concurrent.futures.Executor | None
+) -> Completed:
+    loop = asyncio.get_running_loop()
+    ctx = _validate_and_prepare_run(params, asynchronous=True, loop=loop)
+    return await _drive_async_and_clean_up(ctx, executor)
+
+
 def run(
     argv: Iterable[str],
     *,
@@ -1215,7 +1275,9 @@ def run(
     grants: Iterable[Grant] = (),
     mounts: Iterable[Mount | HandleMount] = (),
     import_path: Iterable[str] = (),
+    local_imports: bool = False,
     env: Mapping[str, str] | None = None,
+    cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
     snapshot: bool | Snapshot = True,
@@ -1251,7 +1313,9 @@ async def run_async(
     grants: Iterable[Grant] = (),
     mounts: Iterable[Mount | HandleMount] = (),
     import_path: Iterable[str] = (),
+    local_imports: bool = False,
     env: Mapping[str, str] | None = None,
+    cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
     snapshot: bool | Snapshot = True,
@@ -1282,3 +1346,4 @@ async def run_async(
 
 
 from wasiverse._wasm_run import run_wasm as run_wasm  # noqa: E402,F401
+from wasiverse._wasm_run import run_wasm_async as run_wasm_async  # noqa: E402,F401

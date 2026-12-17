@@ -1,0 +1,94 @@
+NAME
+    jq, jaq - filter JSON, YAML, TOML, XML, CSV and CBOR
+
+SYNOPSIS
+    jq [OPTION]... FILTER [FILE]...
+
+DESCRIPTION
+    jq applies FILTER to each value read from each FILE, or from standard
+    input, and prints every result. The filter language is jq's: paths
+    such as .a.b and .[0], pipes, map, select, reduce, path expressions,
+    and functions defined with def. Input and output need not be JSON:
+    --from and --to name a format. jaq is the same program under another
+    name.
+
+OPTIONS
+    -n, --null-input       Use null as the one input.
+    -R, --raw-input        Read each line as a string.
+    -s, --slurp            Read all inputs into one array.
+    --from FORMAT          Read FORMAT: json, yaml, toml, xml, csv, tsv,
+                           cbor, raw or raw0.
+    --to FORMAT            Write FORMAT, from the same list.
+    -c, --compact-output   Print each value on one line.
+    -r, --raw-output       Print strings without quotes.
+    -j, --join-output      Print no newline after each value.
+    -S, --sort-keys        Sort object keys.
+    --tab, --indent N      Indent with a tab, or with N spaces.
+    -i, --in-place         Overwrite each FILE with its result.
+    -o, --output FILE      Write to FILE.
+    -f, --from-file        Read the filter from the file FILTER names.
+    -L, --library-path DIR Search DIR for modules.
+    --arg NAME VALUE       Bind $NAME to the string VALUE.
+    --argjson NAME JSON    Bind $NAME to a JSON value.
+    --slurpfile NAME FILE  Bind $NAME to the values in FILE.
+    --rawfile NAME FILE    Bind $NAME to the text of FILE.
+    --args                 Collect the remaining arguments in $ARGS.
+    -e, --exit-status      Set the status from the last value.
+    -C, -M                 Force or forbid colour.
+    -V, --version          Print the version.
+    -h, --help             Print help.
+
+DIFFERENCES
+    This is jaq 3.2.0, a Rust reimplementation of jq, not the C jq. Its
+    regular expressions use the Rust regex syntax. It has no interactive
+    mode and no history. It reads and writes only files in folders
+    granted to the run; -i and -o need a writable folder. It starts no
+    process and opens no network connection. Output is not coloured
+    unless -C asks. The guest catalogue in the wasiverse documentation
+    (docs/wasiverse/guests.md) has more.
+
+EXIT STATUS
+    0   Success.
+    1   With -e, the last value was false or null.
+    2   A usage error, or a file that could not be read.
+    3   The filter does not compile.
+    4   With -e, no value was produced.
+    5   The filter raised an error, or the input could not be parsed.
+
+EXAMPLES
+    Pick a field.
+
+        $ jq .name /examples/data.json
+        "wasiverse"
+        [exit 0]
+
+    Print the strings of an array without quotes.
+
+        $ jaq -r '.tags[]' /examples/data.json
+        sandbox
+        wasm
+        [exit 0]
+
+    Read TOML.
+
+        $ jq --from toml .server.port /examples/config.toml
+        8080
+        [exit 0]
+
+    Convert JSON to YAML.
+
+        $ jq --to yaml . /examples/data.json
+        ---
+        name: wasiverse
+        tags:
+          - sandbox
+          - wasm
+        count: 3
+        ...
+        [exit 0]
+
+    Import a module from a folder named with -L.
+
+        $ jq -L /examples -n -r 'import "helper" as h; "jq" | h::greet'
+        hello, jq
+        [exit 0]

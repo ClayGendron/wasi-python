@@ -713,8 +713,9 @@ impl StepMachine {
         ticker_reg: Arc<TickerRegistration>,
         max_table_elements: usize,
         is_start_free: bool,
-        config: RunConfig,
+        mut config: RunConfig,
     ) -> Result<Self, CoreError> {
+        crate::cwd::apply_cwd(config.cwd.as_deref(), &mut config.env, &config.mounts)?;
         let cancel = CancelHandle::new(Arc::clone(&engine));
         let slot: SharedStepSlot = Arc::default();
         let max_staged = config.memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024);

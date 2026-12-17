@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
-//! End-to-end execution of the pinned v0.1.8 `python-snapshot.wasm` + `python-stdlib.zip`
-//! through `wasiverse-core` (`run`, `SessionMachine`, `Snapshot` prepare/checkpoint/save/load,
-//! `host::call` door, and `MemFs` + `ZipFs` stdlib mounting).
+//! End-to-end execution of the staged `python-snapshot.wasm` + `python-stdlib.zip` (the Python
+//! set built from this tree, in `build/artifacts`) through `wasiverse-core` (`run`,
+//! `SessionMachine`, `Snapshot` prepare/checkpoint/save/load, `host::call` door, and `MemFs` +
+//! `ZipFs` stdlib mounting).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
