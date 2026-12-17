@@ -70,6 +70,9 @@ from wasiverse._validate import (
     _check_limits as _check_limits,
 )
 from wasiverse._validate import (
+    _check_local_imports as _check_local_imports,
+)
+from wasiverse._validate import (
     _check_mounts as _check_mounts,
 )
 from wasiverse._validate import (
@@ -101,6 +104,9 @@ from wasiverse._validate import (
 )
 from wasiverse._validate import (
     _import_path_protected_dirs as _import_path_protected_dirs,
+)
+from wasiverse._validate import (
+    _local_flag as _local_flag,
 )
 
 if TYPE_CHECKING:
@@ -839,6 +845,7 @@ def _resolve_python_target(
     tools: tuple[Tool, ...] | None,
     results_mode: str | None,
     import_path: tuple[str, ...],
+    local_imports: bool,
     memory_bytes: int | None,
 ) -> _RunTarget:
     from wasiverse._snapshot import Snapshot
@@ -873,7 +880,10 @@ def _resolve_python_target(
         engine, str(wasm_file), expected_sha256=checked_bin, allow_host_door=True
     )
     ver_tag = _artifacts._version_tag(found.manifest)
-    guest_args = [ARGV0, *_results._flag(results_mode), *_import_prelude(import_path), *argv]
+    # The host's flags follow the import-path prelude, so the run that parses the caller's
+    # program takes them, after the prelude has put the import path in place.
+    flags = [*_results._flag(results_mode), *_local_flag(local_imports)]
+    guest_args = [ARGV0, *_import_prelude(import_path), *flags, *argv]
     return _RunTarget(
         engine=engine,
         pre=pre,
@@ -896,6 +906,7 @@ def _resolve_run_target(
     tools: tuple[Tool, ...] | None,
     results_mode: str | None,
     import_path: tuple[str, ...],
+    local_imports: bool,
     memory_bytes: int | None,
     cache_dir: str | os.PathLike[str] | None | bool,
     determinism: DeterminismConfig | None,
@@ -920,6 +931,7 @@ def _resolve_run_target(
             tools=tools,
             results_mode=results_mode,
             import_path=import_path,
+            local_imports=local_imports,
             memory_bytes=memory_bytes,
         )
     if isinstance(snapshot, Snapshot):
@@ -972,6 +984,7 @@ def _validate_and_prepare_run(
     if not isinstance(program, str) or not program:
         raise TypeError("program must be a non-empty str")
     is_python = program in ("python", "python3")
+    local = _check_local_imports(p["local_imports"], python=is_python, argv=checked_argv)
     checked_root = _check_root(p["root"])
     checked_grants = _check_grants(p["grants"], reserve_stdlib=is_python)
     checked_mounts = _check_mounts(
@@ -1002,6 +1015,7 @@ def _validate_and_prepare_run(
             tools=checked_tools,
             results_mode=results_mode,
             import_path=checked_import_path,
+            local_imports=local,
             memory_bytes=cl.memory_bytes,
             cache_dir=p["cache_dir"],
             determinism=det,
@@ -1259,6 +1273,7 @@ def run(
     grants: Iterable[Grant] = (),
     mounts: Iterable[Mount | HandleMount] = (),
     import_path: Iterable[str] = (),
+    local_imports: bool = False,
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
@@ -1296,6 +1311,7 @@ async def run_async(
     grants: Iterable[Grant] = (),
     mounts: Iterable[Mount | HandleMount] = (),
     import_path: Iterable[str] = (),
+    local_imports: bool = False,
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,

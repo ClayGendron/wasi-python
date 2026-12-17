@@ -127,6 +127,7 @@ class Session:
         grants: Iterable[Grant] = (),
         mounts: Iterable[Mount | HandleMount] = (),
         import_path: Iterable[str] = (),
+        local_imports: bool = False,
         env: Mapping[str, str] | None = None,
         cwd: str | None = None,
         host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
@@ -177,6 +178,7 @@ class Session:
         self._active_turn_cancel: _TurnCancel | None = None
 
         lim = _runner.defaults()
+        self._local_imports = _runner._check_local_imports(p["local_imports"], python=True, argv=())
         checked_root = _runner._check_root(p["root"])
         checked_grants = _runner._check_grants(p["grants"])
         checked_mounts = _runner._check_mounts(p["mounts"], checked_grants, checked_root)
@@ -440,6 +442,7 @@ class Session:
             "args": [
                 _runner.ARGV0,
                 *_results._flag(self._results_mode),
+                *_runner._local_flag(self._local_imports),
                 *(str.__str__(e) for e in checked_import_path),
             ],
             "env": {**_runner.BASE_ENV, "HOME": self._guest_home, **checked_env},

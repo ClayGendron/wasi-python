@@ -304,6 +304,32 @@ def _check_argv(argv: Any) -> tuple[str, ...]:
     return tuple(_check_text(f"argv[{i}]", a) for i, a in enumerate(argv))
 
 
+LOCAL_IMPORTS_FLAG = "-Xhost-local-imports"
+
+
+def _check_local_imports(value: Any, *, python: bool, argv: tuple[str, ...]) -> bool:
+    """`local_imports`, before any work: a bool, and on only for the Python program. A Python
+    caller's argv may not begin with the flag that carries it to the guest, on or off, so a caller
+    cannot turn on what the embedder left off."""
+    if type(value) is not bool:
+        raise TypeError(f"local_imports must be True or False; got {type(value).__name__}")
+    if value and not python:
+        raise ValueError(
+            "local_imports= is for the Python program alone: "
+            "other programs reach the files beside them by their own rules"
+        )
+    if python and argv and argv[0] == LOCAL_IMPORTS_FLAG:
+        raise ValueError(
+            f"argv may not begin with {LOCAL_IMPORTS_FLAG}: pass local_imports= instead"
+        )
+    return value
+
+
+def _local_flag(on: bool) -> list[str]:
+    """The guest's argument for `local_imports`, placed with the host's other flags."""
+    return [LOCAL_IMPORTS_FLAG] if on else []
+
+
 def _check_entrypoint(value: Any) -> str:
     entry = _check_text("entrypoint", value)
     if not entry:
