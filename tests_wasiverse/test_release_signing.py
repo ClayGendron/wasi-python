@@ -5,11 +5,19 @@ made-up `codesign` output, and the macOS signing script against stand-in Apple t
 
 from __future__ import annotations
 
+import hashlib
+import http.server
 import importlib.util
+import json
 import os
 import plistlib
+import stat
 import subprocess
 import sys
+import threading
+import urllib.parse
+import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -170,3 +178,252 @@ def test_the_secrets_check_prints_no_value() -> None:
     done = run("check_secrets.py", "--ref", TAG, "--platform", "macos", env=clean_env(**values))
     assert done.returncode == 1
     assert "value-of-" not in done.stdout + done.stderr
+
+
+# The Windows signer, against a stand-in signer for each service
+
+PINS = SIGNING / "SHA256SUMS"
+CLIENT = "microsoft.trusted.signing.client.1.0.95.nupkg"
+FAKE_SIGNER = """#!{python}
+import json, os, sys
+record = {{"argv": sys.argv[1:], "env": {{k: v for k, v in os.environ.items() if k in {names}}}}}
+argv = sys.argv[1:]
+if "/dmdf" in argv:
+    path = argv[argv.index("/dmdf") + 1]
+    record["metadata_path"] = path
+    record["metadata"] = json.load(open(path, encoding="utf-8"))
+token_file = os.environ.get("AZURE_FEDERATED_TOKEN_FILE")
+if token_file:
+    record["token_file"] = token_file
+    record["token"] = open(token_file, encoding="utf-8").read()
+with open(os.environ["FAKE_SIGNER_RECORD"], "a", encoding="utf-8") as handle:
+    handle.write(json.dumps(record) + "\\n")
+with open(argv[-1], "ab") as signed:
+    signed.write(b"signed")
+"""
+
+
+def fake_signer(path: Path) -> Path:
+    names = sorted({*EVERY_SECRET, "AZURE_FEDERATED_TOKEN_FILE"})
+    path.write_text(FAKE_SIGNER.format(python=sys.executable, names=names), encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+def pin_line(path: Path, name: str) -> str:
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    return f"{digest}  {name}  https://example.invalid/{name}\n"
+
+
+class Identity(http.server.BaseHTTPRequestHandler):
+    """GitHub's OIDC token endpoint and Microsoft's token endpoint, on a loopback address."""
+
+    seen: list[dict[str, str]] = []
+
+    def do_GET(self) -> None:  # noqa: N802
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        self.seen.append(
+            {
+                "kind": "oidc",
+                "auth": self.headers.get("Authorization", ""),
+                **{k: v[0] for k, v in query.items()},
+            }
+        )
+        self._answer({"value": "github-oidc-token"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length", "0"))
+        form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8"))
+        self.seen.append({"kind": "token", "path": self.path, **{k: v[0] for k, v in form.items()}})
+        self._answer({"access_token": "key-vault-access-token", "token_type": "Bearer"})
+
+    def _answer(self, body: dict[str, str]) -> None:
+        data = json.dumps(body).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def identity() -> Iterator[tuple[str, list[dict[str, str]]]]:
+    Identity.seen = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Identity)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", Identity.seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def every_secret_set(service: str) -> dict[str, str]:
+    values = {name: f"value-of-{name}" for name in EVERY_SECRET}
+    values[SERVICE_VARIABLE] = service
+    return values
+
+
+def signer_setup(tmp_path: Path, service: str) -> tuple[Path, Path, list[str]]:
+    """(pins file, tools folder, extra arguments) with a stand-in for the service's tool."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    pins = tmp_path / "SHA256SUMS"
+    extra: list[str] = []
+    if service == "trusted-signing":
+        client = tools / CLIENT
+        with zipfile.ZipFile(client, "w") as z:
+            z.writestr("bin/x64/Azure.CodeSigning.Dlib.dll", b"the client library")
+            z.writestr("bin/x64/Azure.CodeSigning.Dlib.runtimeconfig.json", b"{}")
+            z.writestr("bin/x86/Azure.CodeSigning.Dlib.dll", b"the other architecture")
+        pins.write_text(pin_line(client, CLIENT), encoding="utf-8")
+        extra = ["--signtool", str(fake_signer(tmp_path / "signtool"))]
+    else:
+        name = {"ca-cloud-hsm": "ca-signing-tool", "azure-key-vault": "AzureSignTool-x64.exe"}
+        tool = fake_signer(tools / name[service])
+        pins.write_text(pin_line(tool, name[service]), encoding="utf-8")
+    return pins, tools, extra
+
+
+@pytest.mark.parametrize("service", sorted(WINDOWS_SECRETS))
+def test_each_service_signs_with_its_own_secrets_alone(
+    service: str, tmp_path: Path, identity: tuple[str, list[dict[str, str]]]
+) -> None:
+    url, seen = identity
+    pins, tools, extra = signer_setup(tmp_path, service)
+    record = tmp_path / "record.jsonl"
+    files = [tmp_path / "x64" / "wasiverse.exe", tmp_path / "arm64" / "wasiverse.exe"]
+    for f in files:
+        f.parent.mkdir()
+        f.write_bytes(b"MZ unsigned")
+    env = clean_env(
+        **every_secret_set(service),
+        FAKE_SIGNER_RECORD=str(record),
+        ACTIONS_ID_TOKEN_REQUEST_URL=f"{url}/oidc?api-version=2.0",
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN="runner-request-token",
+        AZURE_AUTHORITY_HOST=url,
+        RUNNER_TEMP=str(tmp_path),
+    )
+    args = [service, "--pins", str(pins), "--tools", str(tools), *extra, *map(str, files)]
+    done = run("sign_windows.py", *args, env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    calls = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
+    assert [c["argv"][-1] for c in calls] == [str(f) for f in files]
+    for f in files:
+        assert f.read_bytes() == b"MZ unsigned" + b"signed"
+    own = set(WINDOWS_SECRETS[service])
+    for call in calls:
+        text = json.dumps(call)
+        for name in EVERY_SECRET:
+            assert (f"value-of-{name}" in text) == (name in own), (service, name)
+        assert "runner-request-token" not in text
+    first = calls[0]
+    argv = first["argv"]
+    if service == "trusted-signing":
+        assert argv[:2] == ["sign", "/v"]
+        assert argv[argv.index("/fd") + 1] == "SHA256"
+        assert argv[argv.index("/td") + 1] == "SHA256"
+        assert argv[argv.index("/tr") + 1] == "http://timestamp.acs.microsoft.com"
+        assert Path(argv[argv.index("/dlib") + 1]).name == "Azure.CodeSigning.Dlib.dll"
+        assert first["metadata"] == {
+            "Endpoint": "value-of-TRUSTED_SIGNING_ENDPOINT",
+            "CodeSigningAccountName": "value-of-TRUSTED_SIGNING_ACCOUNT",
+            "CertificateProfileName": "value-of-TRUSTED_SIGNING_PROFILE",
+        }
+        assert first["token"] == "github-oidc-token"
+        # The token and the metadata do not outlive the signing.
+        assert not Path(first["token_file"]).exists()
+        assert not Path(first["metadata_path"]).exists()
+    elif service == "azure-key-vault":
+        assert argv[0] == "sign"
+        assert argv[argv.index("-kvu") + 1] == "value-of-AZURE_KEY_VAULT_URL"
+        assert argv[argv.index("-kvc") + 1] == "value-of-AZURE_KEY_VAULT_CERTIFICATE"
+        assert argv[argv.index("-kva") + 1] == "key-vault-access-token"
+        assert argv[argv.index("-fd") + 1] == "sha256"
+        assert argv[argv.index("-td") + 1] == "sha256"
+        assert argv[argv.index("-tr") + 1].startswith("http")
+    else:
+        assert argv[0] == "sign"
+    oidc = [s for s in seen if s["kind"] == "oidc"]
+    tokens = [s for s in seen if s["kind"] == "token"]
+    if service == "ca-cloud-hsm":
+        assert seen == []
+    else:
+        assert oidc and all(s["auth"] == "bearer runner-request-token" for s in oidc)
+        assert all(s["audience"] == "api://AzureADTokenExchange" for s in oidc)
+    if service == "azure-key-vault":
+        assert len(tokens) == 1
+        assert tokens[0]["path"] == "/value-of-AZURE_TENANT_ID/oauth2/v2.0/token"
+        assert tokens[0]["client_id"] == "value-of-AZURE_CLIENT_ID"
+        assert tokens[0]["client_assertion"] == "github-oidc-token"
+        assert tokens[0]["grant_type"] == "client_credentials"
+        assert tokens[0]["scope"] == "https://vault.azure.net/.default"
+    else:
+        assert tokens == []
+
+
+def test_an_unknown_service_signs_nothing(tmp_path: Path) -> None:
+    target = tmp_path / "wasiverse.exe"
+    target.write_bytes(b"MZ unsigned")
+    done = run("sign_windows.py", "pfx", "--tools", str(tmp_path), str(target), env=clean_env())
+    assert done.returncode != 0
+    assert "pfx" in done.stderr
+    for known in WINDOWS_SECRETS:
+        assert known in done.stderr
+    assert target.read_bytes() == b"MZ unsigned"
+
+
+@pytest.mark.parametrize("service", sorted(WINDOWS_SECRETS))
+def test_an_empty_secret_signs_nothing(service: str, tmp_path: Path) -> None:
+    pins, tools, extra = signer_setup(tmp_path, service)
+    target = tmp_path / "wasiverse.exe"
+    target.write_bytes(b"MZ unsigned")
+    values = every_secret_set(service)
+    values[WINDOWS_SECRETS[service][-1]] = ""
+    args = [service, "--pins", str(pins), "--tools", str(tools), *extra, str(target)]
+    done = run("sign_windows.py", *args, env=clean_env(**values))
+    assert done.returncode != 0
+    assert WINDOWS_SECRETS[service][-1] in done.stderr
+    assert target.read_bytes() == b"MZ unsigned"
+
+
+def test_the_pins_file_pins_the_trusted_signing_client_and_says_what_the_owner_supplies(
+    tmp_path: Path,
+) -> None:
+    signer = load("sign_windows")
+    text = PINS.read_text(encoding="utf-8")
+    digest, address = signer.pin(CLIENT, text)
+    assert len(digest) == 64 and int(digest, 16) >= 0
+    want = "https://api.nuget.org/v3-flatcontainer/microsoft.trusted.signing.client/1.0.95/"
+    assert address == want + CLIENT
+    # The other two services' tools are not pinned yet: a tag that chose one fails with one line
+    # naming the pin the owner must supply, before it signs anything.
+    for service, name in (
+        ("ca-cloud-hsm", "ca-signing-tool"),
+        ("azure-key-vault", "AzureSignTool"),
+    ):
+        target = tmp_path / "wasiverse.exe"
+        target.write_bytes(b"MZ unsigned")
+        args = [service, "--pins", str(PINS), "--tools", str(tmp_path / "tools"), str(target)]
+        done = run("sign_windows.py", *args, env=clean_env(**every_secret_set(service)))
+        assert done.returncode != 0
+        lines = done.stderr.strip().splitlines()
+        assert len(lines) == 1, done.stderr
+        assert name in lines[0] and "SHA-256" in lines[0] and "owner" in lines[0]
+        assert target.read_bytes() == b"MZ unsigned"
+
+
+def test_a_tool_whose_digest_differs_from_its_pin_is_refused(tmp_path: Path) -> None:
+    pins, tools, _ = signer_setup(tmp_path, "azure-key-vault")
+    (tools / "AzureSignTool-x64.exe").write_bytes(b"other bytes")
+    target = tmp_path / "wasiverse.exe"
+    target.write_bytes(b"MZ unsigned")
+    args = ["azure-key-vault", "--pins", str(pins), "--tools", str(tools), str(target)]
+    done = run("sign_windows.py", *args, env=clean_env(**every_secret_set("azure-key-vault")))
+    assert done.returncode != 0
+    assert "SHA-256" in done.stderr
+    assert target.read_bytes() == b"MZ unsigned"
