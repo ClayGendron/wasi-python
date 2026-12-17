@@ -112,12 +112,14 @@ A program sees no host file and no network. It sees only the folders you grant, 
 
 ## Platforms
 
+The command and the npm package are published for each platform below. The Python wheel is published for each but Android. On Android, install with the install script, a release archive, `npm install wasiverse` or `cargo install wasiverse`.
+
 - Linux x86-64 and aarch64, with glibc 2.28 or later or musl 1.2 or later
 - macOS x86-64 and aarch64
 - Windows x86-64 and aarch64
 - Android x86-64 and aarch64
 
-On any other platform, `cargo install wasiverse` builds the command from source.
+On another platform that Rust and Wasmtime support, `cargo install wasiverse` builds the command from source.
 
 ## Documentation
 

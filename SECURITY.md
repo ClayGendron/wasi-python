@@ -22,5 +22,5 @@ Only the newest release is supported. A fix goes into the next release, and olde
 ## Out of scope
 
 - Disk use inside a writable folder you granted, and timing side channels. The [security model](https://claygendron.github.io/wasiverse/security/) says what is guarded.
-- A bug in an upstream program or library (CPython, jq, SQLite, Wasmtime) that does not cross the sandbox boundary. Please report it upstream; we move our pin when a fix ships.
+- A bug in an upstream program or library (CPython, jaq, SQLite, Wasmtime) that does not cross the sandbox boundary. Please report it upstream; we move our pin when a fix ships.
 - What an embedder's own host function does with the frames it receives.

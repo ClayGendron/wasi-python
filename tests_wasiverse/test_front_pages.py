@@ -68,7 +68,10 @@ WORDMARK = "WASIVERSE"
 WORDMARK_FILLS = {"wasiverse.svg": "#1f2328", "wasiverse-light.svg": "#1f2328"}
 WORDMARK_FILLS["wasiverse-dark.svg"] = "#f0f6fc"
 WORDMARK_DIR = ROOT / "docs" / "wasiverse" / "assets"
-WORDMARK_REFUSED = ("<text", "@media", "@font-face", "@import", "href")
+# What a drawing that loads and runs nothing never holds, and the only elements it is made of.
+WORDMARK_REFUSED = ("<text", "<script", "<foreignObject", "<image", "@media", "@font-face")
+WORDMARK_REFUSED += ("@import", "href", "javascript:")
+WORDMARK_ELEMENTS = frozenset({"svg", "title", "style", "g", "path"})
 
 
 def is_wasi_pythons(path: str) -> bool:
@@ -294,21 +297,45 @@ def test_the_readmes_install_line_is_the_crates_version() -> None:
     assert "releases/latest" not in text
 
 
+def no_wheel_platforms(root: Path) -> list[str]:
+    """The first word of each install-page platform row whose Python wheel column says no."""
+    page = (root / "docs" / "wasiverse" / "install.md").read_text(encoding="utf-8")
+    rows = table_rows(section(page, "Platforms"))
+    return sorted({r[0].split()[0] for r in rows if r[2] == "no"})
+
+
+def test_the_readme_says_where_the_python_wheel_is_not_published() -> None:
+    """The README lists every platform the command runs on, so it says once which have no
+    Python wheel, as the install page's table does, and never puts pip beside them."""
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    missing = no_wheel_platforms(ROOT)
+    assert missing == ["Android"]
+    platforms = " ".join(section(text, "Platforms"))
+    assert f"The Python wheel is published for each but {' and '.join(missing)}." in platforms
+    for name in missing:
+        for line in text.splitlines():
+            assert not (name in line and "pip install" in line), line
+
+
 def test_the_wordmark_is_three_outline_drawings() -> None:
-    found = {}
+    blanked = {}
     for name, fill in WORDMARK_FILLS.items():
         path = WORDMARK_DIR / name
-        assert path.is_file(), f"{path.relative_to(ROOT)} is missing"
+        assert path.is_file(), f"{name} is missing from {WORDMARK_DIR}"
         svg = path.read_text(encoding="utf-8")
         assert f"<title>{WORDMARK}</title>" in svg, name
         assert f'aria-label="{WORDMARK}"' in svg, name
         assert re.findall(r"fill:\s*([^;}\s]+)", svg) == [fill], name
         assert svg.count("fill") == 1, name
         for refused in WORDMARK_REFUSED:
-            assert refused not in svg, (name, refused)
-        found[name] = re.findall(r'<path d="([^"]*)"/>', svg)
-        assert found[name], name
-    assert len({tuple(paths) for paths in found.values()}) == 1
+            assert refused.lower() not in svg.lower(), (name, refused)
+        elements = set(re.findall(r"<([A-Za-z][\w:.-]*)", svg))
+        assert elements <= WORDMARK_ELEMENTS, (name, sorted(elements - WORDMARK_ELEMENTS))
+        assert re.findall(r'<path d="([^"]*)"/>', svg), name
+        blanked[name] = re.sub(r"(fill:\s*)[^;}\s]+", r"\1", svg)
+    # Byte for byte the same once each file's one fill is blanked: an extra path, element or
+    # attribute in one file shows.
+    assert len(set(blanked.values())) == 1, "the three files differ beyond their fill"
 
 
 def test_no_wasiverse_file_names_the_old_addresses() -> None:

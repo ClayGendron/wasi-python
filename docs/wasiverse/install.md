@@ -12,7 +12,7 @@ wasiverse is one native command, `wasiverse`, and a library for Python, Node, Bu
 | Windows x86-64 and aarch64 | yes | yes | `@wasiverse/native-windows-x86_64`, `-aarch64` |
 | Android x86-64 and aarch64 | yes | no | `@wasiverse/native-android-x86_64`, `-aarch64` |
 
-On any other platform, build the command from source with `cargo install wasiverse`.
+On another platform that Rust and Wasmtime support, build the command from source with `cargo install wasiverse`.
 
 ## Install script
 
