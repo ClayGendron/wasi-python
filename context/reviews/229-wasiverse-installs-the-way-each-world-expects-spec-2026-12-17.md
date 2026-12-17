@@ -77,7 +77,26 @@ By `AGENTS.md`'s letter for `crates/`, both are not structural as drafted: no `u
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
 
-1. to 20. —
+1. Fixed by changing the design: the command is the real binary in every world (229 Decision 1; the code's owner's ruling); the flush and the reported write failure stay (229 Decision 6; criteria 4, 5 and 8, with `run jq -j -n '"x"'` printing exactly `x` in every world).
+2. Fixed by the same ruling: no in-process command, so no stream flag is owned and no `unsafe` is needed; the shim reads no stream and prints nothing first (229 Decision 2); the slow-consumer 1 MiB case and the signal case are criteria for every world (229 criteria 4 and 5). The choice left "The owner's choices".
+3. Fixed: 229 criterion 4 uses `bunx --bun`, asserts `process.versions.bun` in the shim, and runs once with Node off `PATH`; section 9 of the memo records the shebang fact.
+4. Fixed: each crate file is named exactly with its version from `cargo metadata`, and a missing one stops the release (231 Decision 9; criterion 3 holds the case the review ran).
+5. Fixed: the release workflow, the proofs, scripts with a loopback `rehearse`, the archive-naming function and the platform rows' jobs moved to 231 (Decisions 1, 2, 5, 8, 10; criteria 1 to 5), to be reviewed before it is built; 229 is 1,991 words, 230 1,362, 231 1,395, 232 1,095.
+6. Fixed as worded: 229 Decision 12 and criterion 12 (the walk per binary with `--filter-platform`, committed texts under `release/licences/` hashed in `downloads/SHA256SUMS`, the C notices by path, the standard library added, failure on an unplaced crate or unapproved licence).
+7. Fixed: 229 Decision 1 (the `cli` feature the binary requires, the forwarded features, the library target holding only `pub use wasiverse_core as core` until 230 adds the front door) and Scope (the rename's 29 lines, the publish order, the forbidden-crate check on `-p wasiverse --features cli`). The bindings no longer depend on the crate in 229; Node does in 230 (230 Decision 3).
+8. Answered with the owner's ruling: Android's archives and npm packages are rows of the contract like any other, with no "experimental" or "untested" in user-facing words (229, the contract table and its Android paragraph; 231 Decisions 2, 3, 4, 5 and 7: 16 KB pages checked from the built file, precompiled modules for both Android targets, the emulator on dispatch, aarch64 by the owner from a dispatch run's files); Termux's archive route (232 Decision 1) and `cargo install` are documented; Python on Android is a later specification with the owner's on-device command named; the app library route is out with its reason.
+9. Fixed: signing is the owner's choice in 231, default "not now", with what each install route meets without it (231 Decision 11).
+10. Fixed: 230 Decision 1 names `prepare(engine, store, name, grants, &mut cfg) -> PreparedProgram` with its fields (the grant guard among them), `drive(engine, prepared, cfg, host)` moved from `run_with_real_sleep` with the host reply as an argument, and the crate's `Error`; Decision 2 names `download`'s return type; Decision 3 says `startProgram` returns the step machine the existing JavaScript drivers consume.
+11. Fixed: 230 Decision 4 keeps each language's argument order with the reason, lists the eleven `Program` fields as Python has them, and says what `download` with no names does on each surface; Python's API is unchanged (criterion 7); the parity table quotes Python as it stands.
+12. Fixed as worded: the binary inside each archive is an attestation subject, and the floor check and post-publish confirmation read it from the archive (231 Decisions 6 and 8); `install.md` says binstall checks no attestation (229 Decision 4).
+13. Fixed as worded: 229 Decision 4 names `pkg-url`, `bin-dir`, `pkg-fmt` and the Windows `zip` override.
+14. Fixed as worded: `rust-version` is the highest in the crate's graph (1.97.0 today), and a CI job builds with it (229 Decision 11, criterion 13).
+15. Fixed as worded: 229 criterion 14 packs the workspace and installs from the unpacked `wasiverse` tarball.
+16. Fixed: 229 Decision 5 (bare `wasiverse` exits 2 with help on standard error; the positional is a catalogue name, a file goes by `--wasm`; words after the program go to the guest) and Decision 7 (a terminal is not read, closed input gives no bytes, an open pipe is read to its end, and why: the owner's ruling of 2026-12-16); criterion 4 closes input unless it pipes it.
+17. Fixed: one name, `<site>/wasiverse/install/`, for the message and the page (229 Decision 14).
+18. Fixed as worded: musl tests run by `docker run` steps (231 Decision 5).
+19. Fixed as worded: 230 criterion 1 records the parent's outputs once as expected files.
+20. Superseded by the owner's answer "Command downloads, then runs": 229 Decision 8 says what the command prints and where, `--no-download` and `WASIVERSE_NO_DOWNLOAD=1`, the offline message and exit 3, the Python set's size before the transfer, and that a library never requests; criterion 7 counts each on the loopback server.
 
 ## Verdict
 
