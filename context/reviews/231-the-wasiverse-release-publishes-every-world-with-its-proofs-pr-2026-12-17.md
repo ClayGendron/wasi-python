@@ -223,7 +223,9 @@ Seen failing first (EXECUTED): with the old `pypi_readback.py`, `publish[shape]`
 - `mypy --strict` on the two changed modules: only `pypi_readback.py`'s three errors from before 231.
 
 ## Verdict
-Does not land yet: findings 1 and 2 make every run that builds the host files red before it can publish, and findings 3 to 7 each need a fix or a ruling in 231's text before the first tag.
+Lands, as signed after the rebase onto 234 (the last section): findings 1 to 20 are closed.
+
+The first round's verdict, kept for the record: does not land yet: findings 1 and 2 make every run that builds the host files red before it can publish, and findings 3 to 7 each need a fix or a ruling in 231's text before the first tag.
 
 ## Second round, 2026-12-17
 
@@ -272,3 +274,31 @@ Does not land yet: findings 1 and 2 make every run that builds the host files re
 
 ### Verdict
 Lands: findings 1 to 18 are closed, by a fix read and in most cases executed or by an answer that holds, and the two new findings are Low, fail closed, and need no second signing to land.
+
+## After the rebase onto 234, 2026-12-17
+
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHH8rHm6TApnVz8VM4; not the author
+- **Reviewed:** `9a0063c` as new code, `05e9f0c`, and the rebase of the series from `353453a` onto `9cd1b82` (234 built).
+- **The rebase lost no line** (EXECUTED): `git range-diff 353453a..df5f3fb 9cd1b82..faa0197` shows nine of ten commits identical, and the tenth (`27bbc46`) differs only in context, where 234's `test_front_pages.py` line now sits beside 231's new step in the `lint` job. The `-U0` line changes of `git diff 353453a df5f3fb` and `git diff 9cd1b82 faa0197` are identical over the whole tree, so 231's side is whole and no line of 234's is removed. `wasiverse-ci.yml`'s `lint` job keeps `tests/lint`, the two CI checks and 234's `test_front_pages.py` line, then 231's release-lint step (READ). `release/install/install.ps1`, `pyproject.toml` and `wasiverse-release.yml` carry the same 231 lines as before; `release/package_manifests.py` and `docs/wasiverse/install.md` have no 231 lines (EXECUTED, the same comparison).
+- **Addresses** (READ): all eleven npm manifests name `https://github.com/ClayGendron/wasiverse.git`, its `/issues` and `https://claygendron.github.io/wasiverse/`, and `test_the_tree_s_npm_packages_name_the_repository_that_releases_them` passes on them (EXECUTED). In the files 231 touches, the old address remains only in lines older than 231: `pyproject.toml`'s wasi-python URLs and `pypi_readback.py`'s `REHEARSAL_REPOSITORY` (both from `d4761c4`, by `git blame`), and refusal patterns in `test_ci_python_set.py`. `pypi_readback.py`'s wasiverse mode names no address; it takes the repository as an argument. The workflow takes it from `${GITHUB_REPOSITORY}`.
+- **What the address check does not read** (READ, `tests_wasiverse/test_front_pages.py`): it matches only `ClayGendron/wasi-python` and `claygendron.github.io/wasi-python` in tracked files, and skips whole files that stay wasi-python's, among them `release/pypi_readback.py`, which now also holds 231's wasiverse mode, and `pyproject.toml`. It does not see an address built at run time (`${GITHUB_REPOSITORY}`, the rendered install scripts and package manifests, the `.tgz` files' `package.json`), nor a stale release name in another form. Stage 2's own repository check covers the `.tgz` files at run time.
+- **Ran** (EXECUTED; `build/venv231`, `--no-sync`, a private basetemp): `test_release_publish.py`, `test_release_workflow.py` and `test_front_pages.py` → 100 passed; ruff check and format on `release` and `tests_wasiverse` → clean. Kept light, as asked; the owner's runs are not repeated.
+- **Mutations** (EXECUTED; each restored by copy, SHA-256 equal, `git status --porcelain` empty after), on `-k listing` (six cases):
+
+| Mutation in `release/pypi_readback.py` | Result |
+|---|---|
+| `wasiverse_publish`'s new `except common.SHAPE_ERRORS` → `except ZeroDivisionError` | 1 failed: `publish…[shape]` |
+| `wasiverse_readback`'s `except common.Wrong` → `except ZeroDivisionError` | 2 failed: `read_back…[big]`, `…[redirect]` |
+| `wasiverse_readback`'s `except common.SHAPE_ERRORS` → `except ZeroDivisionError` | 1 failed: `read_back…[shape]` |
+| that handler's `return 1` → `return 0` | 1 failed: `read_back…[shape]` |
+
+- `publish[big]` and `publish[redirect]` stay with the older `except common.Wrong`, which was already there and catches them (READ).
+
+### Findings 19 and 20
+19. **Closed.** `wasiverse_publish` now names a shape fault in its listing, and `Wrong` (a refused redirect, an over-cap body) was already named there; both return 1 before `publish_each`, so nothing is uploaded (READ; the checks assert `uploads == []`, EXECUTED). `wasiverse_readback` returns `read_back`'s code at once when it is not 0, and reads the addresses inside a `try` that names `Wrong` and a shape fault and returns 1; a second listing that answers 404 gives `{}`, and the `KeyError` that follows is a shape fault, so it is named too (READ). `keep` runs only after the listing is read whole, so no address line is written from a failed read and no path returns 0 after one (READ). The stand-in's `MAX_BODY` patch reaches the module `pypi_readback` uses, since the `big` cases name "more than 1024 bytes" (EXECUTED).
+20. **Closed.** The landing notes now hold the five items, and the `windows-11-arm` Python line names `post-publish-confirm` (READ, `git show 05e9f0c`).
+
+### Changes to this file
+- The first `## Verdict` line, which `release/ci_plan.py`'s `_verdict` reads for the `review` check, now begins "Lands" and keeps the first round's words after it. The second round's `### Verdict` was not read by that check (READ, `release/ci_plan.py:730-740`).
+
+No new findings. The verdict stands: Lands.
