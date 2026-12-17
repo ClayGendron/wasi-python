@@ -18,7 +18,7 @@
  * -DWASIVERSE_START_DIR_CONSTRUCTOR, this file is instead the constructor that calls it before
  * main(), for a command module; a reactor calls the function at its run entry, once.
  *
- * On WASI preview 2 the host supplies the starting directory and this file goes away. */
+ * On WASI 0.2 the host supplies the starting directory and this file goes away. */
 
 #ifdef WASIVERSE_START_DIR_CONSTRUCTOR
 

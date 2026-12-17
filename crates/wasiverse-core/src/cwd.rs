@@ -5,7 +5,7 @@
 //! every relative name absolute before it calls the host, so the host cannot enter a directory for
 //! the guest. The host sets `PWD` to the directory the call names, and each program built for the
 //! catalogue enters it as its first act, with one counted `stat`, or ends with status 125 and one
-//! line on standard error. On WASI preview 2 the same value would feed the host's initial
+//! line on standard error. On WASI 0.2 the same value would feed the host's initial
 //! directory and the guest's step would go.
 //!
 //! The rule is whole here so that every host applies one copy of it: a `cwd` is an absolute guest
