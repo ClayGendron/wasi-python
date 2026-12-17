@@ -187,6 +187,22 @@ def test_a_changed_committed_text_is_refused(
         tpn.pinned_text("MIT.txt")
 
 
+def test_the_committed_texts_are_pinned_beside_them_and_not_among_the_downloads() -> None:
+    """Every committed licence text has its line in the folder's own list and matches it. None is
+    named in the list of pinned downloads: the Python set copies that list into its own record, so
+    a line added there for a host package changes the set's bytes and its pins stop matching."""
+    tpn = _notices()
+    folder = REPO_ROOT / "release" / "licences"
+    texts = sorted(p.name for p in folder.iterdir() if p.name != "SHA256SUMS")
+    pinned = [line.split()[1] for line in (folder / "SHA256SUMS").read_text().splitlines()]
+    assert pinned == texts
+    for name in texts:
+        assert tpn.pinned_text(name)
+    downloads = (REPO_ROOT / "downloads" / "SHA256SUMS").read_text().splitlines()
+    named = [line.split()[1] for line in downloads if line.strip()]
+    assert not [n for n in named if n in texts or "licence" in n.lower()]
+
+
 def test_rust_version_is_the_graphs_highest_and_ci_builds_with_it() -> None:
     declared = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text())["workspace"]["package"][
         "rust-version"

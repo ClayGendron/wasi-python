@@ -15,7 +15,9 @@ folder) is read from `cargo metadata --filter-platform <triple>`. Both run offli
 
 Each crate's text is its package's own licence files. A package that ships none takes the
 committed text for its licence under `release/licences/`, each file checked against its line in
-`downloads/SHA256SUMS` before use; an MIT text there names the package's authors as the holders.
+that folder's `SHA256SUMS` before use; an MIT text there names the package's authors as the
+holders. The pins sit beside the texts, not in the list of pinned downloads: the Python set copies
+that list into its own record, so a line added there would change the set's bytes.
 The C code that `aws-lc-sys`, `ring` and `zstd-sys` compile adds the notices in their sources, by
 path. Rust's standard library is added, with the Unicode tables in `core`.
 
@@ -37,8 +39,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 LICENCES = REPO / "release" / "licences"
-PINS = REPO / "downloads" / "SHA256SUMS"
-PIN_PREFIX = "wasiverse-licence-"
+PINS = LICENCES / "SHA256SUMS"
 
 # The crate each binary is built from, and the features its build passes.
 BINARIES: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -174,10 +175,10 @@ def pinned_text(name: str) -> str:
     want = None
     for line in PINS.read_text(encoding="utf-8").splitlines():
         parts = line.split()
-        if len(parts) == 2 and parts[1] == PIN_PREFIX + name:
+        if len(parts) == 2 and parts[1] == name:
             want = parts[0]
     if want is None:
-        raise NoticeError(f"{path} has no line in {PINS.name}")
+        raise NoticeError(f"{path} has no line in {PINS.relative_to(REPO)}")
     if hashlib.sha256(data).hexdigest() != want:
         raise NoticeError(f"{path} does not match its pin")
     return data.decode("utf-8")
