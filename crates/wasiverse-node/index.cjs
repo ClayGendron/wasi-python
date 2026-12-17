@@ -14,14 +14,7 @@ const {
   mapJsErrno,
 } = require("./lib/errors.cjs");
 const { Mount, HandleMount, prepareRunPayload } = require("./lib/mounts.cjs");
-
-function resolvePlatformKey() {
-  const osMap = { linux: "linux", darwin: "macos", win32: "windows" };
-  const archMap = { x64: "x86_64", arm64: "aarch64" };
-  const osKey = osMap[process.platform] || process.platform;
-  const archKey = archMap[process.arch] || process.arch;
-  return `${osKey}-${archKey}`;
-}
+const { nativePackageDir } = require("./lib/platform.cjs");
 
 let cachedNative = null;
 
@@ -38,13 +31,13 @@ function loadNative() {
       return cachedNative;
     }
   }
-  const pkgName = `@wasiverse/native-${resolvePlatformKey()}`;
+  const dir = nativePackageDir();
   try {
-    cachedNative = require(pkgName);
+    cachedNative = require(path.join(dir, "wasiverse.node"));
     return cachedNative;
   } catch (err) {
     const wrapped = new Error(
-      `Failed to load native wasiverse addon (checked ./wasiverse.node and ${pkgName}): ${errorMessageOf(err)}`
+      `Failed to load the native wasiverse addon from ${dir}: ${errorMessageOf(err)}`
     );
     wrapped.code = ERROR_CODES.RUNTIME;
     throw wrapped;

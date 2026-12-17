@@ -519,7 +519,7 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         ref = match.group(1)
         assert re.match(r"^[^@]+@[0-9a-f]{40}$", ref), f"unpinned action reference: {ref}"
 
-    # Verify all 6 desktop npm platform packages are declared and present on disk.
+    # Verify every npm platform package is declared and present on disk.
     root_pkg = json.loads((REPO_ROOT / "crates" / "wasiverse-node" / "package.json").read_text())
     opt_deps = root_pkg["optionalDependencies"]
     expected_npm = {
@@ -529,6 +529,10 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
         "macos-aarch64": "@wasiverse/native-macos-aarch64",
         "windows-x86_64": "@wasiverse/native-windows-x86_64",
         "windows-aarch64": "@wasiverse/native-windows-aarch64",
+        "linux-x86_64-musl": "@wasiverse/native-linux-x86_64-musl",
+        "linux-aarch64-musl": "@wasiverse/native-linux-aarch64-musl",
+        "android-x86_64": "@wasiverse/native-android-x86_64",
+        "android-aarch64": "@wasiverse/native-android-aarch64",
     }
     assert set(opt_deps.keys()) == set(expected_npm.values())
     for folder, pkg_name in expected_npm.items():

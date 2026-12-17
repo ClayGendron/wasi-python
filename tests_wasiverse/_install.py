@@ -192,14 +192,23 @@ def _command_process(pid: int) -> int | None:
     return None
 
 
-def check_the_commands(prefix: list[str], env: dict[str, str], expected_version: bytes) -> None:
+def check_the_commands(
+    prefix: list[str],
+    env: dict[str, str],
+    expected_version: bytes,
+    cwd: Path | None = None,
+    signal: bool = True,
+) -> None:
     """The commands every install route must pass, run through `prefix` (the binary, a shim, or
-    `python -m wasiverse`) against a store that already holds jq."""
+    `python -m wasiverse`) against a store that already holds jq. `signal` adds the SIGTERM check
+    on the same prefix; a launcher that stands between the caller and the shim (npx) leaves it
+    out, and the shim is checked by `check_the_signal` alone."""
 
     def run(*args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
             [*prefix, *args],
             env=env,
+            cwd=cwd,
             input=stdin,
             stdin=subprocess.DEVNULL if stdin is None else None,
             capture_output=True,
@@ -221,20 +230,23 @@ def check_the_commands(prefix: list[str], env: dict[str, str], expected_version:
     closed = subprocess.run(
         ["sh", "-c", 'exec "$@" <&-', "sh", *prefix, "run", "jq", "."],
         env=env,
+        cwd=cwd,
         capture_output=True,
     )
     assert (closed.returncode, closed.stdout, closed.stderr) == (0, b"", b"")
 
-    _check_a_slow_pipe(prefix, env)
-    _check_sigterm(prefix, env)
+    _check_a_slow_pipe(prefix, env, cwd)
+    if signal:
+        check_the_signal(prefix, env, cwd)
 
 
-def _check_a_slow_pipe(prefix: list[str], env: dict[str, str]) -> None:
+def _check_a_slow_pipe(prefix: list[str], env: dict[str, str], cwd: Path | None) -> None:
     """1 MiB written in small pieces and read back in small pieces arrives whole."""
     payload = bytes((i * 7 + 3) % 26 + ord("a") for i in range(1 << 20))
     proc = subprocess.Popen(
         [*prefix, "run", "jq", "-j", "-R", "-s", "."],
         env=env,
+        cwd=cwd,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -260,13 +272,14 @@ def _check_a_slow_pipe(prefix: list[str], env: dict[str, str]) -> None:
     assert bytes(got) == payload
 
 
-def _check_sigterm(prefix: list[str], env: dict[str, str]) -> None:
+def check_the_signal(prefix: list[str], env: dict[str, str], cwd: Path | None = None) -> None:
     """The command killed by SIGTERM ends whatever started it by SIGTERM."""
     import signal
 
     proc = subprocess.Popen(
         [*prefix, "run", "jq", "."],
         env=env,
+        cwd=cwd,
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
