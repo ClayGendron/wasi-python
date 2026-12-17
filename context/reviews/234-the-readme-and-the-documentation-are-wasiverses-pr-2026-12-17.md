@@ -1,0 +1,57 @@
+# Review of 234 — The README and the documentation are wasiverse's
+
+- **Date:** 2026-12-17
+- **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHH8rHm6TApnVz8VM4; not the author
+- **Reviewed:** `131a589..3021f40` (nine commits, `ab62ebe` to `3021f40`); `9cd1b82` is the code owner's and not read as part of the change
+- **Run:** none read. This review was briefed with no `gh` call and no network, so no pull request run was read; the counts below are local.
+- **Re-ran:** `tests_wasiverse/test_front_pages.py`, `test_ci_classifier.py`, `test_ci_python_set.py`, `test_install_page.py`, `test_package_manifests.py`, `test_release_archives.py` → 95 passed, exit 0; `tests/lint` → 14 passed, exit 0; `tests/checks/test_rules.py::test_carried_patches_follow_the_rules`, `tests/unit/test_patches.py`, `tests/unit/test_news.py::test_the_site_is_the_documentations_own_address` → 42 passed, exit 0; both strict site builds → exit 0 (8 pages and 47 pages); `UV_OFFLINE=1 uv build --sdist` → exit 0; the final `test_front_pages.py` against a clone of `131a589` → 9 failed, 12 passed; 17 mutations, listed below. Box: 45 minutes, overrun.
+
+## Acceptance criteria against evidence
+
+1. Checks seen failing — met. EXECUTED: the final check file against a clone of `131a589` fails 9 of 11 tests, the address test listing 51 files (41 asked); the dead-link test passes there, since no old link matches the new `SITE`, and its unit case plants a dead link and sees it refused.
+2. The move is a rename, and the sdist carries the README — met. EXECUTED: `git show -M100% --name-status 2d90d82` shows `R100` for both files; both are byte-equal to `131a589`'s root files; the offline sdist's `PKG-INFO` is wasi-python's README.
+3. The fast tier's counts — not determined: the brief forbids it here. EXECUTED instead: the re-pointed readers read the new paths. "carried: 99" in `wasi-python/README.md` turns `test_carried_patches_follow_the_rules` red; a hard wrap in `wasi-python/SECURITY.md` turns the paragraph rule red; "specification 234" in the root README turns the citation rule red. `PUBLIC_FILES` and the paragraph rule hold the root's two files and now the folder's two; nothing is released.
+4. Both sites build strictly — met. EXECUTED: 8 pages from the root, no HTML naming wasi-python; 47 from `wasi-python/mkdocs.yml` (the old nav's 54 less 7), no `wasiverse/` folder. READ: `docs.yml` runs on `pull_request`, `wasiverse-v*` and `workflow_dispatch`; the deploy carries the repository guard.
+5. The examples equal the package READMEs' — met (EXECUTED; dropping `, end=""` turns it red). The packages' own `3` checks were not run.
+6. cargo, Node, Bun and all of `tests_wasiverse` — not run here, by the brief; the lint tier and the six changed check files pass (EXECUTED).
+
+Decisions, READ unless marked: D1's floors (`rust-version = "1.97.0"`, `node >=22.0.0`, `>=3.11`), programs and versions (`manifests/artifacts.toml`), platforms (`release/archives.py`'s ten targets) and sandbox sentence (`docs/wasiverse/security.md`) match. D2: six readers and one fixture, each a path. D3: no `rust.md`, a named departure. D4 (EXECUTED): light equals plain byte for byte, dark differs only in its fill; W, A, S and I are byte-equal to `docs/assets/wasi-python.svg`'s and the second S is the first moved 493.92 px; the scale 538/1076.5 = 0.4998 keeps the old 640/1281.3 = 0.4995. D5's hunks are URL for URL (EXECUTED).
+
+The tool-protocol page, READ against the code: `PROTOCOL`, the nine kinds and `batch` (`tools.py`, `_tool_host.py` 556); 1 MiB, 16 MiB, 64-character integers, 4,096-character messages, 2\*\*53−1 (`_tool_host.py` 93 to 98); nesting 64 and 62, echo 64, 100,000 steps, chain 8 and both keyword lists (`_tool_schema.py` 23 to 46); the name pattern (`tools.py` 77); defaults 1,000 and 16 MiB (`_types.py` 31); 1,000 records, 64 values, `6 * room + 1024`, six types, two flags (`_results.py`); −1, −2 and 0 (`door.rs` 17 to 21). The order of the request checks and the guest's `ImportError` are INFERRED.
+
+## Findings, most severe first
+
+1. **Low: the wordmark check lets a script, or a stray path, through** (`tests_wasiverse/test_front_pages.py:71`, `:309`). `WORDMARK_REFUSED` has no `<script` or `<foreignObject`. The path comparison reads only `<path d="…"/>`. Failure: `<script>alert(1)</script>` added to `wasiverse.svg` passes all 21 tests (EXECUTED). So does `<path id="x" d="…"/>` added to `wasiverse-dark.svg` (EXECUTED). The SVG is served from the site, where a script runs when the file is opened directly. Close: refuse `<script`, `<foreignObject` and `<image`. Then assert that the three files are equal once the fill value is blanked, which they are today.
+2. **Low: the site's first deploy needs two owner steps that no text names** (`.github/workflows/docs.yml:67`). The `github-pages` environment has a branch and tag policy (READ: the 0.1.0 security audit, 2026-10-25). That policy was made for `v*` tags. 233's step 3 adds `wasiverse-v*` rules to five environments, but not to `github-pages`. So a `wasiverse-v*` deploy may be refused (INFERRED: the policy cannot be read from here). Also, after the rename, Pages likely keeps serving its last deployment, which is wasiverse's address showing wasi-python's site, until a wasiverse deploy runs (INFERRED). Close, in `context/` only: add `github-pages` to 233's step 3 for `wasiverse-v*`, and add a hand run of `docs.yml` right after the rename to its step 0.
+3. **Low: the Platforms list reads as if `pip install` works on Android** (`README.md:118`). The install page says Android has no Python wheel (`docs/wasiverse/install.md:13`), and the owner chose no sdist (READ, `context/decisions.md`). Failure: a reader on Termux runs the first install line and pip finds nothing. Close: one fact, with no qualifier on Android. For example, introduce the list as the command's platforms, or say once that the Python wheel is built for every platform but Android, and link the install page's table.
+4. **Low: "On any other platform, `cargo install wasiverse` builds the command" is a promise not evidenced** (`README.md:120`, also `docs/wasiverse/install.md:15`). Wasmtime's Cranelift targets only a few architectures (INFERRED; not checked against the crate's features). Close: "on another platform Wasmtime supports", or drop the line.
+5. **Low: the out-of-scope line sends jq bugs to jq** (`SECURITY.md:25`). The `jq` program is jaq (READ, `manifests/artifacts.toml` 145). Close: write "jaq".
+6. **Low: the departures need a home in the landing notes** (`context/specifications/234-…md`, Landing notes). These are: no `rust.md`, `docs.yml` no longer running on a push to `main`, the cost figures dropped from the tool-protocol page, and two scratch edits made with bare `python3`. They are in the builder's report, not in the specification. Dropping the push-to-`main` build loses little. `main` moves only by a release pull request, whose `pull_request` run already builds both sites (READ). Close, in `context/` only: one sentence for each in the landing notes.
+
+Mutations and what turned red (EXECUTED, each restored and its SHA-256 compared):
+- Old address in an npm `package.json`, in `wasiverse-release.yml`, in `download.rs` and in `scripts/steps/apply_patches.sh` → the address test.
+- "wasi-python" in the root README, and "wasi_python" in `crates/wasiverse-core/README.md` → the name test.
+- README example → the examples test.
+- Programs version → the programs test.
+- `branches: [main]` in `docs.yml` → the site workflow test.
+- Dead `…/pythonx/` link in `python/README.md` → the link test.
+- `Cargo.toml` homepage without its slash → the fields test.
+- Lint and judge: the citation, paragraph and carried-patch mutations above.
+- Not caught: the script and the extra path (finding 1), and a URL-encoded `ClayGendron%2Fwasi-python` (contrived, not a finding).
+
+## Constitution checks
+
+- §4: no patch, no new pinned input, no font or artifact committed. The memo's addendum records the npm tarball's SHA-512 and SHA-256; its proof counts (11 paths, 186 commands, 408 numbers) match `docs/assets/wasi-python.svg` (EXECUTED); the remake cannot be re-run, the font being deleted.
+- Code speaks for itself: no added code line cites a specification, review or `context/` (EXECUTED). The folder written joined (`test_front_pages.py:41`) is an exclusion prefix, not a citation, with its reason in a comment: the spirit holds.
+- uv only: two bare `python3` scratch edits, named, nothing left behind (finding 6).
+- §7: nothing tripped; every commit's trailer is Claude Opus 5.5 (EXECUTED).
+
+Not determined: the pull request's run; the fast tier and its judge-hash lines; cargo, Node, Bun and the rest of `tests_wasiverse`; whether private vulnerability reporting is on (a repository setting); the `github-pages` environment's tag rules; whether GitHub renders a relative `srcset`; what Pages serves after a rename.
+
+## Disposition (filled in by the author, then confirmed by the reviewer)
+
+1. —
+
+## Verdict
+
+Lands: every Decision is in the files and every criterion I could run holds, and the six Lows are write-ins, three of them in `context/` alone and three a line each in the README, the policy or the check.
