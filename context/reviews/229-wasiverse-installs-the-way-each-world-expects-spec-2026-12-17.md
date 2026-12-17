@@ -98,6 +98,67 @@ By `AGENTS.md`'s letter for `crates/`, both are not structural as drafted: no `u
 19. Fixed as worded: 230 criterion 1 records the parent's outputs once as expected files.
 20. Superseded by the owner's answer "Command downloads, then runs": 229 Decision 8 says what the command prints and where, `--no-download` and `WASIVERSE_NO_DOWNLOAD=1`, the offline message and exit 3, the Python set's size before the transfer, and that a library never requests; criterion 7 counts each on the loopback server.
 
+## Second round (2026-12-17)
+
+Read: `git diff 0aa3b55..58c41b8` (229 and 230 revised, 231 and 232 new, the memo's section 9, the Disposition above). Re-ran, in a scratch folder (EXECUTED): a pyo3 abi3 wheel built offline by the main tree's maturin 1.16.0 with `data = "mtpkg.data"` holding a shell script and a copied ELF under `scripts/`; a two-package npm probe (a platform package with an executable `bin/tool`, a root whose `bin` shim calls `spawnSync` with inherited streams and re-raises a child's signal), installed offline by `npm install` and by `bun add`, run by `npx`, and by `bunx --bun`; a Rust binary writing to a closed fd 1, to `/dev/full` and to a pipe whose reader had exited; two `rustc` builds linked with `-z max-page-size=4096` and `16384`, read by `llvm-readelf -lW`; a search of the four specifications for "experimental", "untested", "not tested" and "unverified" (no hit). Read: `run.rs:342-398`, the core's public names, `crates/wasiverse-node/npm/linux-x86_64/package.json`, the tag triggers of both release workflows. Not run: `cargo package --workspace --offline` (four Wasmtime builds), binstall, pip (absent here), Windows, a device.
+
+### The dispositions
+
+1. Confirmed: the binary is the command everywhere (229 Decisions 1 and 6), and `run jq -j -n '"x"'` is in criteria 4 and 5. Criterion 8 cannot hold it as worded (Finding 21).
+2. Confirmed: no in-process command, the shim reads no stream (229 Decision 2). EXECUTED: the probe shim, under Node and under `bunx --bun`, saw `signal=SIGTERM` from a child that killed itself, re-raised it, and the caller saw exit 143; the platform package's `bin/tool` stayed mode 755 after `npm pack` and after both `npm install` and `bun add`.
+3. Confirmed: criterion 4 says `bunx --bun`, asserts `process.versions.bun`, and runs with Node off `PATH`.
+4. Confirmed: 231 Decision 9 and criterion 3.
+5. Confirmed: 231 holds the workflow, scripts with `rehearse` and a parsed-YAML check; 229 is 1,991 words.
+6. Confirmed: 229 Decision 12 and criterion 12, as worded.
+7. Confirmed: 229 Decision 1 and Scope. 230 Decision 2's `default-features = false` keeps it off for library users.
+8. Confirmed: Android's archives and npm packages are rows; Termux, `cargo install`, Python later with the owner's on-device command, the app route out with its reason. No user-facing text the specifications prescribe calls Android experimental or untested (EXECUTED, the search). Two gaps are new: which bytes the owner's device check covers (Finding 23), and the musl package names the revision dropped (Finding 27).
+9. Confirmed: 231 Decision 11 and choice 1.
+10. Confirmed with one gap: `prepare`, `PreparedProgram`, `Error` and `startProgram` are named, but `drive`'s `host` cannot answer a sleep (Finding 24).
+11. Confirmed: 230 Decision 4's eleven fields equal `public_api.txt:39`; the order is a stated decision.
+12. Confirmed: 231 Decisions 6 and 8.
+13. Confirmed, with one key to check (Finding 30).
+14. Confirmed: 229 Decision 11 and criterion 13.
+15. Confirmed as text; not run here.
+16. Confirmed: 229 Decisions 5 and 7 and criterion 4.
+17. Confirmed: 229 Decision 14.
+18. Confirmed: 231 Decision 5.
+19. Confirmed: 230 criterion 1.
+20. Confirmed: superseded by the owner's ruling, which 229 Decision 8 and criterion 7 carry; the library's request count is 0 in 229 criterion 7 and 230 criteria 2 and 5.
+
+The memo's section 9 states maturin's data `scripts` from `strings` of its binary; it now stands EXECUTED: the probe wheel held `mtpkg-0.1.0.data/scripts/mthello` and `mtbin` at mode 755, and `uv pip install --offline` put both on the venv's `bin/` as executables that ran.
+
+Each specification's claim about a review before its build holds by `AGENTS.md` and constitution §5.6: 229, 230 and 232 change no guest import or export, no artifact set (for wasiverse, the guests and their `.cwasm`), no build recipe, and none is structural by the definition; 231 changes the release recipe and says it needs its own review. Finding 32 asks that 231's review read 232's scripts.
+
+### New findings, most severe first
+
+21. **Medium: criterion 8 cannot fail as written** (229 Decision 6, criterion 8). Rust's standard library treats a closed standard output (EBADF) as a successful write. EXECUTED: a binary writing `hello\n` and flushing got `Ok(())` with fd 1 closed, `StorageFull` with it on `/dev/full`, and `BrokenPipe` with its reader gone. So "with standard output closed, a run prints Decision 6's error" cannot be met without special code, and a broken pipe (`wasiverse run … | head -1`) would print an error where command-line tools are quiet. Change: criterion 8 reads "With standard output on `/dev/full`, a run prints Decision 6's error and exits 1; with standard output a pipe whose reader has exited, it prints nothing and exits 1; with fd 1 closed, it exits with the guest's status, as Rust treats a closed stream"; Decision 6 adds "a broken pipe ends the command quietly with status 1".
+
+22. **Medium: two products publish releases from one repository, so "latest" is not wasiverse's** (232 Decisions 1, 4 and 6; READ: `release.yml:40` tags `v*` and creates a GitHub release at `release.yml:1702`; `wasiverse-release.yml:5-6` tags `wasiverse-v*`). A documented `releases/latest/download/install.sh`, Scoop's `checkver` and `autoupdate` from GitHub's latest release, and a Homebrew `livecheck` would find a wasi-python release or the wrong one. Change: 232 Decision 1 names the one URL the docs give, `https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v<version>/install.sh`, and says no page or manifest uses `releases/latest`; Decision 6's Scoop `checkver` reads the `wasiverse-v` tags by regex; 231 says whether a wasiverse release is created with `--latest=false`.
+
+23. **Medium: the owner's device check does not say which bytes it covers, or whether publishing waits on it** (231 Decision 7, the contract's Android aarch64 row). A dispatch run's files are built again at the tag; nothing says they are the same bytes. Change: 231 Decision 7 reads "The owner's record names the dispatch run's id and the SHA-256 of each archive and npm tarball run on the device; the tag's run compares its Android files with those digests and writes the result in the run's summary"; and it says whether a tag waits for a record (recommended: the release pull request carries the record; the tag does not wait).
+
+24. **Low: `drive`'s `host` cannot answer a sleep** (230 Decision 1; `run.rs:342-347`, `380-398`). `cli_host_reply` takes the deadline and the machine's cancel handle, both made inside `run_with_real_sleep`; `FnMut(u64, HostRequest) -> HostReply` gives the caller neither. Fix text: "`drive` answers `Sleep` itself, bounded by the deadline and the cancel handle, and passes every other request to `host`; `Wasiverse::run` passes the command's replies for the rest."
+
+25. **Low: two first runs at once are not described** (229 Decision 8). Fix text: "A download writes to a temporary file with a unique name in the destination folder and renames it into place once its pin matches; a second run that finds the file checks it and uses it."
+
+26. **Low: `python -m wasiverse` finds the binary by two schemes only, and Windows Ctrl-C would print a traceback** (229 Decision 3). Fix text: "It finds the binary through the distribution's `RECORD` (`importlib.metadata.files(\"wasiverse\")`), which covers every install scheme; on Windows the parent ignores Ctrl-C while the child runs and exits with the child's status."
+
+27. **Low: the musl npm packages lost their names in the revision, and the musl flag must stay on the addon** (229 Decision 2 and the contract; 231 Decision 2). Fix text: 229 names `@wasiverse/native-linux-x86_64-musl` and `@wasiverse/native-linux-aarch64-musl` with `"libc": ["musl"]`; 231 says `-C target-feature=-crt-static` is given to the addon's build alone, and the command in the same package stays static.
+
+28. **Low: Yarn's Plug'n'Play cannot spawn a binary inside its zip cache** (229 Decision 2; INFERRED). Fix text: each platform package sets `"preferUnplugged": true`.
+
+29. **Low: 231 criterion 6 can be seen failing here without the NDK.** EXECUTED: two `rustc` builds of an empty program linked at 4 KB and 16 KB pages read `0x1000` and `0x4000`. Fix text: "the alignment step fails on a binary linked here with `-z max-page-size=4096` and passes on one linked with `16384`".
+
+30. **Low: binstall's `{ archive-suffix }` for `tgz` may be `.tgz`** (229 Decision 4; INFERRED, binstall not here). Fix text: "`pkg-url` ends in `.tar.gz` written out, with a Windows override whose `pkg-url` ends in `.zip`, or the builder confirms from binstall's documentation that `{ archive-suffix }` tries `.tar.gz`."
+
+31. **Low: who writes the install script's digests, and winget's keys** (232 Decisions 2 and 6). Fix text: 232 names the renderer that writes the archives' digests into `install.sh` and `install.ps1`, which 231 runs after the archives exist and before the attest step; winget's `PortableCommandAlias` sits in a `NestedInstallerFiles` entry with `RelativeFilePath: wasiverse.exe` (INFERRED, winget's 1.6 schema), and the `PackageIdentifier` is named.
+
+32. **Low: 231's review should read 232's scripts** (232 Kind). By the letter 232 needs no review before its build, but its scripts are attested release assets run as `curl … | sh`. Fix text: 231's status line says its review reads 232's Decisions 1 to 5.
+
+33. **Low: `install.sh` should refuse a glibc older than 2.28** (232 Decision 1). Fix text: "on glibc, it reads `ldd --version` and refuses below 2.28, naming the floor and `cargo install`."
+
+**Second round: does not land yet; both may be built after named changes: Mediums 21 (criterion 8 cannot fail on a closed stream), 22 (`latest` is not wasiverse's release) and 23 (which bytes the device check covers); the Lows may be answered in writing.**
+
 ## Verdict
 
-Does not land yet; both may be built after named changes: High finding 1 (the in-process command drops output after the last newline) and Mediums 2 to 11 (the in-process fallback named now, Bun's leg, the crate glob, the workflow's edits in a specification of their own with tested scripts, the notices' sources, the crate's features, Android's routes, signing, and 230's signature and parity) must be answered in the specifications before either is built.
+Does not land yet; 229 to 232 may be built after named changes: Mediums 21 (criterion 8 cannot fail on a closed stream), 22 (`latest` is not wasiverse's release) and 23 (which bytes the owner's device check covers) must be answered in the specifications; every first-round disposition is confirmed.
