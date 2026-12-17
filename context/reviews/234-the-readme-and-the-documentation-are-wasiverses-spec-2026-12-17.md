@@ -78,4 +78,29 @@ What this review found right (EXECUTED unless marked): the counts reproduce exac
 
 ## Verdict
 
-Does not land yet: the High (finding 1: Decision 2 cannot be built as moves only, so it needs layout B or a stated rule change) and Mediums 2 to 7 (the checks' CI gating, the manuals, the proof of wasi-python's judge, the deploy's trigger and guard, the wordmark's pins, and the rename's effect on wasi-python's published proofs).
+Lands, at `6651fe8`, once the five Lows of the second round are answered in the text; they touch only `context/` and need no second signing (first round: does not land yet).
+
+## Second round (2026-12-17, `43c8fe1..6651fe8`)
+
+Read: the diff of the specification and the Disposition. Ran (EXECUTED), in a copy of `6651fe8` under the scratch folder, deleted after: the `git mv` of the README, policy and `mkdocs.yml` into `wasi-python/`, stub front pages at the root, and exactly the six re-pointings of Decision 2's table (`paths.py`, `coverage.py`, `scan.py` with `PUBLIC_FILES` widened, the lint module, `test_news.py`, `ci_plan.py`). Then the first round's judge subset: 1112 passed, 4 failed. Two are the copy's own (the acceptance commit; a tracked path) and fail the same on the unmoved copy. Two are ruff's line length on my edit of `ci_plan.py`. No reader outside the six failed, the known-gaps and upstream checks pass untouched, and the stub root pages pass the public-page scans. Both strict builds pass from the root with `docs_dir: docs/wasiverse` and `docs_dir: ../docs` plus `exclude_docs: wasiverse/`; the wasi-python build has no `wasiverse/` folder. Criterion 1's 41 files reproduce from the first round's count: the 39, the root README and the policy, with `docs/` outside `docs/wasiverse/` allowed.
+
+1. Confirmed (EXECUTED above): layout B, six code files, no data file and no rule.
+2. Confirmed (READ): `lint-and-hygiene` has no condition and already runs `tests/lint` and two `tests_wasiverse` files with no wheel; `tests_wasiverse/` has no conftest, so a standard-library check runs there.
+3. Confirmed: no page moves, so the manuals and their 27 pins stay valid; `python.txt` is named for the guides.
+4. Confirmed: criterion 3 is the fast tier before and after, with both judge-hash lines.
+5. Confirmed in part: the trigger, the guard and criterion 4 are in the text. What a `v*` tag from `main` does after a rename is not (new finding 18).
+6. Confirmed: pinned tools, the signed distribution package unpacked under `build/` or an exact tag with its hash before use, and a proof of sameness (see finding 20).
+7. Put to the owner by the coordinating session. The text is right about what it asks, with finding 18 added to the rename route; its addresses are the same on either route.
+8. Confirmed for the subject; the sequencing that carries it contradicts itself (new finding 16).
+9. Ruled by the coordinating session: licence and Python versions, a subset of `AGENTS.md`'s row, floors in words. Confirmed in the text (see finding 19 on how the ruling is named).
+10. to 15. Confirmed in the text.
+
+New findings, all Low, each answered by a change to the specification's text alone:
+
+16. **Low: Build order and Decision 5 disagree about 233.** The build order puts 234 before 231 and 233, yet Decision 5 and step 7 edit 233's owner list "once 232 and 233 have landed", which is after 234. Change: 234 edits 233's text on its own branch (233 is unbuilt text already in this tree), and 232's only once 232 has landed; or 233's builder rewrites its own list, which the address check holds.
+17. **Low: "a hand run before then uploads nothing" is not so.** The build job uploads the Pages artifact on every run (READ, `docs.yml:43-45`); only the deploy is guarded. Change: "deploys nothing".
+18. **Low: after a rename, `main` can still publish over wasiverse's site.** `main`'s `docs.yml` deploys any `v*` tag, unguarded (READ). Once the repository is `ClayGendron/wasiverse`, a wasi-python tag from `main` publishes wasi-python's pages at `claygendron.github.io/wasiverse/` (INFERRED). Change: the rename route in "The owner's choices" says so: no `v*` tag from `main` between the rename and the break-off, or the owner adds the guard to `main`'s `docs.yml`.
+19. **Low: whose rulings these are.** Status, Decision 8 and the Disposition say "the code owner". The Owner line names the owner, and `AGENTS.md` keeps the owner's decisions apart. Layout B and the badge row were ruled by the coordinating session, not by the owner. Change: name them as the coordinating session's, with no entry in `decisions.md`.
+20. **Low: the proof of sameness is stricter than sameness.** Today's paths print floats such as `64.96000000000001` (READ), whose digits depend on the tools' and Python's versions as well as the font's. A byte-equal comparison can fail on the right font and send the work to the owner for no reason. Change: compare the remade "WASI-PYTHON" path by path, numbers within 0.01 px, and record the largest difference in the addendum.
+
+Second-round verdict: Lands once findings 16 to 20 are answered in the text; none needs code or a second signing.
