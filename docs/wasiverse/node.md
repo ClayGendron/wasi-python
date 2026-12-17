@@ -1,6 +1,8 @@
 # Node and Bun API
 
-`wasiverse` is a native N-API addon for Node 22+ and Bun 1.2+ that embeds `wasiverse-core` directly in-process. Platform-specific native binaries ship as optional dependencies (`@wasiverse/native-*`) for Linux (`x86_64`, `aarch64`), macOS (`x86_64`, `aarch64`), and Windows (`x86_64`, `aarch64`). The Linux binaries need glibc 2.28 or later.
+Install with `pip install wasiverse`, `npm install wasiverse` or `cargo install wasiverse`; every route is on [Install](install.md).
+
+`wasiverse` is a native N-API addon for Node 22+ and Bun 1.2+ that embeds `wasiverse-core` directly in-process. Platform-specific native binaries ship as optional dependencies (`@wasiverse/native-*`) for Linux (`x86_64`, `aarch64`, with glibc 2.28 or later or with musl 1.2 or later), macOS (`x86_64`, `aarch64`), Windows (`x86_64`, `aarch64`) and Android (`x86_64`, `aarch64`). Each also holds the `wasiverse` command, which `npx wasiverse` and `bunx --bun wasiverse` start. On a platform with no package, loading the addon throws an error with code `ERR_WASIVERSE_UNSUPPORTED_PLATFORM` that lists the supported platforms.
 
 ## Creating an engine and running modules
 

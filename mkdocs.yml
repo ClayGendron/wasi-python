@@ -101,6 +101,7 @@ nav:
       - explanation/how-it-was-built.md
   - Wasiverse:
       - wasiverse/index.md
+      - wasiverse/install.md
       - wasiverse/cli.md
       - wasiverse/python.md
       - wasiverse/node.md

@@ -1,10 +1,12 @@
 # Python API
 
+Install with `pip install wasiverse`, `npm install wasiverse` or `cargo install wasiverse`; every route is on [Install](install.md).
+
 The `wasiverse` Python package wraps `wasiverse-core` as a `cp311-abi3` native extension. Its Linux wheels need glibc 2.28 or later (`manylinux_2_28`), or musl 1.2 or later. Importing `wasiverse` loads no WebAssembly engine until you execute code, load a snapshot, or read engine statistics.
 
 ## Downloading verified artifacts
 
-Install `wasiverse` and download the pinned Python runtime (or any other catalog program) with `wasiverse.download()` or the `wasiverse-py download` command:
+Install `wasiverse` and download the pinned Python runtime (or any other catalog program) with `wasiverse.download()` or the `wasiverse download` command, which the wheel puts on your path:
 
 ```python
 import wasiverse
@@ -13,10 +15,10 @@ files = wasiverse.download("python")
 ```
 
 ```bash
-wasiverse-py download --programs python
+wasiverse download python
 ```
 
-Downloaded files are verified against the SHA-256 digests embedded in the wheel's manifest. Re-running `download()` against a verified store performs zero HTTP requests.
+Downloaded files are verified against the SHA-256 digests embedded in the wheel's manifest. Re-running `download()` against a verified store performs zero HTTP requests. `download(..., from_dir=folder)` reads the release's files from a folder and opens no connection. `$WASIVERSE_BASE_URL` names a mirror. A `run` never downloads; a missing program raises `ArtifactsMissing`, naming `wasiverse download <program>`.
 
 ## The catalogue and manuals
 

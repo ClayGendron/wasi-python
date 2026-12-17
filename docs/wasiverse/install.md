@@ -1,0 +1,95 @@
+# Install wasiverse
+
+wasiverse is one native command, `wasiverse`, and a library for Python, Node, Bun and Rust. Every route below installs the same command. Pick the one your project already uses.
+
+## Platforms
+
+| Platform | Release archive | Python wheel | npm package |
+|---|---|---|---|
+| Linux x86-64 and aarch64, glibc 2.28 or later | yes | yes | `@wasiverse/native-linux-x86_64`, `-aarch64` |
+| Linux x86-64 and aarch64, musl 1.2 or later | yes | yes | `@wasiverse/native-linux-x86_64-musl`, `-aarch64-musl` |
+| macOS x86-64 and aarch64 | yes | yes | `@wasiverse/native-macos-x86_64`, `-aarch64` |
+| Windows x86-64 and aarch64 | yes | yes | `@wasiverse/native-windows-x86_64`, `-aarch64` |
+| Android x86-64 and aarch64 | yes | no | `@wasiverse/native-android-x86_64`, `-aarch64` |
+
+On any other platform, build the command from source with `cargo install wasiverse`.
+
+## Python
+
+```sh
+pip install wasiverse
+uv tool install wasiverse
+pipx install wasiverse
+```
+
+The wheel puts the `wasiverse` command on your path. `python -m wasiverse` runs the same command. The library is `import wasiverse`; see [Python API](python.md).
+
+## Node and Bun
+
+```sh
+npm install wasiverse
+npx wasiverse run jq -n '[1,2]|add'
+```
+
+npm installs one platform package beside `wasiverse`, chosen by your operating system, processor and C library. It holds the native addon and the command. No install script runs.
+
+Under Bun, run `bunx --bun wasiverse`. Without `--bun`, Bun hands the command to Node when Node is installed. The library is `import { Engine } from "wasiverse"`; see [Node and Bun API](node.md).
+
+## Rust
+
+```sh
+cargo install wasiverse
+```
+
+This builds the command from source with Rust 1.97 or later. `cargo binstall wasiverse` downloads the release's prebuilt archive instead. binstall checks no attestation. To check one by hand, follow the release archive steps below.
+
+As a library, add `wasiverse` to `Cargo.toml` with `default-features = false` to leave out the command.
+
+## Release archives
+
+Each release attaches one archive per platform, named for its version and target. Name the version in the address. An address with `latest` in it may point at another project's release.
+
+```sh
+version=0.1.0
+target=x86_64-unknown-linux-gnu
+base=https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v$version
+curl -fLO "$base/wasiverse-$version-$target.tar.gz"
+curl -fLO "$base/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify "wasiverse-$version-$target.tar.gz" --repo ClayGendron/wasi-python
+tar -xzf "wasiverse-$version-$target.tar.gz"
+```
+
+Windows archives end in `.zip`. The command, `wasiverse`, sits at the archive's top level; put it anywhere on your path.
+
+## Android
+
+In Termux, the release archive for `aarch64-linux-android` or `x86_64-linux-android` runs as it is. To build from source instead, run `pkg install rust` and then `cargo install wasiverse`. Termux's Node installs the Android npm package with `npm install wasiverse`.
+
+## The first run
+
+A program's files are not part of any package. The command fetches a program the first time it runs it, checks each file against the SHA-256 the release pins, and keeps it for later runs.
+
+```text
+$ wasiverse run jq -n '[1,2]|add'
+wasiverse: jq is not downloaded; fetching 2 files, 1.4 MiB from github.com
+wasiverse: verified jq
+3
+```
+
+The libraries never fetch during a run. In Python, call `wasiverse.download("jq")` first, or run `wasiverse download jq`.
+
+- `wasiverse download jq python` fetches programs ahead of time. `wasiverse download` alone lists the catalogue.
+- `--no-download`, or `WASIVERSE_NO_DOWNLOAD=1`, turns first-run fetching off. A missing program then exits with status 3 and says how to get it.
+- `WASIVERSE_BASE_URL` names a mirror for every download. It must be `https://`, or `http://` on a loopback address.
+- `WASIVERSE_ARTIFACTS` names the folder programs are kept in.
+
+## Without a network
+
+Copy the release's files for a program into a folder on the offline machine, then install them from there. The command reads them by name, checks every pin and opens no connection.
+
+```sh
+wasiverse download --from ./release-files jq
+```
+
+In Python, `wasiverse.download("jq", from_dir="./release-files")` does the same.

@@ -1,5 +1,7 @@
 # Wasiverse
 
+Install with `pip install wasiverse`, `npm install wasiverse` or `cargo install wasiverse`; every route is on [Install](install.md).
+
 Wasiverse runs sandboxed WebAssembly programs through a single Rust engine built on Wasmtime. One runtime serves Rust embedders, Python (`wasiverse`), Node and Bun (`wasiverse`), and a standalone command-line binary (`wasiverse`).
 
 ## What is included
@@ -10,6 +12,7 @@ Wasiverse runs sandboxed WebAssembly programs through a single Rust engine built
 
 ## Where to go next
 
+- [Install](install.md) — every install route, the supported platforms, and offline use.
 - [CLI reference](cli.md) — catalog inspection, verified downloads, compilation, and one-shot execution.
 - [Python API](python.md) — `run`, `run_async`, `run_wasm`, `Session`, `Snapshot`, `download`, grants, mounts, and tools.
 - [Node and Bun API](node.md) — native N-API bindings for Node 22+ and Bun 1.2+.
