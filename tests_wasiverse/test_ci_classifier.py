@@ -210,6 +210,36 @@ def _all_true() -> dict[str, bool]:
             _all_true(),
         ),
         (
+            "set_input_recipe",
+            ["recipes/reactor_bootstrap.py"],
+            _all_true(),
+        ),
+        (
+            "set_input_script",
+            ["scripts/build.sh"],
+            _all_true(),
+        ),
+        (
+            "set_input_pins",
+            ["downloads/SHA256SUMS"],
+            _all_true(),
+        ),
+        (
+            "set_input_key_script",
+            ["release/set_key.py"],
+            _all_true(),
+        ),
+        (
+            "set_input_build_constraints",
+            ["release/build-constraints.txt"],
+            _all_true(),
+        ),
+        (
+            "set_input_gate_module",
+            ["tests/harness/constructors.py"],
+            _all_true(),
+        ),
+        (
             "unrecognized_path_fail_closed",
             ["unclassified/new_tool.py"],
             _all_true(),
@@ -223,6 +253,27 @@ def _all_true() -> dict[str, bool]:
 )
 def test_classify_paths_matrix(label: str, paths: list[str], expected: dict[str, bool]) -> None:
     assert CLF.classify_paths(paths) == expected, label
+
+
+def _load_set_key() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("set_key", REPO_ROOT / "release" / "set_key.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_every_input_of_the_python_set_runs_the_jobs_that_use_the_set() -> None:
+    """A change to any file the set's key reads runs the jobs that run the Python guest, so a
+    set built from the changed tree is tested."""
+    closure = _load_set_key().closure(REPO_ROOT)
+    assert closure
+    missed = [
+        path
+        for path in closure
+        if not all(CLF.classify_paths([path])[k] for k in ("rust_core", "python_binding"))
+    ]
+    assert missed == []
 
 
 def test_parse_name_status_renames_classify_both_sides() -> None:
