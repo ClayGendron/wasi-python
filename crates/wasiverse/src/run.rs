@@ -496,7 +496,7 @@ fn report_prepare_error(e: &Error) -> u8 {
         }
         Error::Prepare {
             program,
-            step: PrepareStep::Library,
+            step: PrepareStep::Library | PrepareStep::Reserved,
             reason,
         } => {
             errln!("error: mounting stdlib for '{program}': {reason}");

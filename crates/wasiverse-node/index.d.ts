@@ -228,7 +228,10 @@ export interface DownloadedFile {
   sizeBytes: number;
 }
 
-/** How a catalogue program runs: a module's options, without `args`, `entrypoint` and the door's. */
+/**
+ * How a catalogue program runs: a module's options without `args` and `entrypoint`. The host
+ * door's options, `host` and `hostDoorEnabled`, are among them.
+ */
 export type ProgramRunOptions = Omit<RunOptions, "args" | "entrypoint">;
 
 export type SessionPhase = "open" | "in_turn" | "stopping" | "ended";

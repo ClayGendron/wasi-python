@@ -93,7 +93,7 @@ jobs:
     # release requires the same bytes from x86_64 Linux, so one set serves every system's tests.
     name: Python set built from this tree
     needs: classify
-    if: needs.classify.outputs.rust_core == 'true' || needs.classify.outputs.python_binding == 'true' || needs.classify.outputs.full == 'true'
+    if: needs.classify.outputs.rust_core == 'true' || needs.classify.outputs.python_binding == 'true' || needs.classify.outputs.conformance == 'true' || needs.classify.outputs.full == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     permissions:
@@ -209,6 +209,7 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace -- --skip python_snapshot_runs_session_snapshot_and_door_end_to_end
           cargo test --release -p wasiverse-core --test python_snapshot_e2e
+          cargo test --release -p wasiverse --test front_door -- --ignored python_from_the_staged_set_runs_by_name
           core_pkg_list="$(cargo package -p wasiverse-core --locked --no-verify --list)"
           if printf '%s\n' "$core_pkg_list" | grep -E '(guest_tool|conformance_driver)'; then
             echo "ERROR: internal tool leaked into wasiverse-core package" >&2
@@ -334,6 +335,11 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.13.5"
+          checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
+          enable-cache: false
       - name: Verify Node/Bun binding
         shell: bash
         run: |
@@ -358,14 +364,34 @@ jobs:
           ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/platform.test.mjs
           node --test crates/wasiverse-node/test/programs.test.mjs
           ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/programs.test.mjs
+          # The README's example type-checks against the package's types, under TypeScript and
+          # Node's types pinned as Bun is: each tarball from the npm registry, held to its SHA-256.
+          mkdir -p build/typescript/node_modules
+          while read -r sha url dest; do
+            curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "$url" -o build/typescript/package.tgz
+            printf '%s  build/typescript/package.tgz\n' "$sha" | sha256sum -c -
+            mkdir -p "build/typescript/node_modules/$dest"
+            tar -xzf build/typescript/package.tgz -C "build/typescript/node_modules/$dest" --strip-components=1 --no-same-owner
+          done <<'PINS'
+          0ae5c188a2f5db22df72fe5e74dcbc122afb52031a86dbac33e78a86db39c65e https://registry.npmjs.org/typescript/-/typescript-6.0.2.tgz typescript
+          aa11a3486ab89d7caaf599fe36aead7879a1e5f409296b6ac0f86dc735fc033a https://registry.npmjs.org/@types/node/-/node-26.1.2.tgz @types/node
+          07a721cb2cd0dd798c24757de34d14e8b640ff8fddef85d662e00b392562a1f2 https://registry.npmjs.org/undici-types/-/undici-types-8.3.0.tgz undici-types
+          PINS
+          uv sync --group dev
+          WASIVERSE_TSC="$PWD/build/typescript/node_modules/typescript/bin/tsc" WASIVERSE_REQUIRE_TYPESCRIPT=1 \
+            uv run --no-sync pytest tests_wasiverse/test_front_doors.py -q -k "typescript or type_checks"
 
   conformance:
     name: Cross-host conformance
-    needs: classify
+    needs: [classify, python-set]
     if: needs.classify.outputs.conformance == 'true' || needs.classify.outputs.full == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    # Python's first example runs through the command, Python, Node, Bun and Rust: a skip of it,
+    # or a surface that is absent, fails here.
+    env:
+      WASIVERSE_REQUIRE_PROGRAM_CASES: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -376,6 +402,11 @@ jobs:
           version: "0.13.5"
           checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
           enable-cache: false
+      - name: The Python set built from this tree, checked
+        uses: ./.github/actions/python-set
+        with:
+          set-id: ${{ needs.python-set.outputs.set-id }}
+          sums-sha256: ${{ needs.python-set.outputs.sums-sha256 }}
       - name: Build Python wheel, Node addon, install pinned Bun, and run cross-host conformance suite
         shell: bash
         run: |

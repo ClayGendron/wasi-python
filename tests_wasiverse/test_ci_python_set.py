@@ -34,7 +34,7 @@ TAKE_ACTION = REPO_ROOT / ".github" / "actions" / "python-set" / "action.yml"
 RELEASE = WORKFLOWS / "release.yml"
 SET_JOB = "python-set"
 SET_PATH = "wasi-python-set"
-CONSUMERS = ("rust-core", "python-binding")
+CONSUMERS = ("rust-core", "python-binding", "conformance")
 MISS = "steps.restore.outputs.cache-hit != 'true'"
 VERIFY_RUN = f'uv run --no-project python -I release/set_key.py verify {SET_PATH} --key "$KEY"'
 
@@ -495,7 +495,7 @@ def condition_problems(jobs: dict[str, list[str]]) -> list[str]:
             problems.append(f"{SET_JOB}'s if: has a term that is not a classify output: {term!r}")
         else:
             outputs.add(m[1])
-    if outputs != {"rust_core", "python_binding", "full"}:
+    if outputs != {"rust_core", "python_binding", "conformance", "full"}:
         problems.append(f"{SET_JOB} runs on {sorted(outputs)}")
     if _needs(lines) != {"classify"}:
         problems.append(f"{SET_JOB} needs another job than classify")

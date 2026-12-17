@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use wasiverse_core::error::CoreError;
 
 /// Why the library could not run or fetch a catalogue program.
-#[derive(Debug)]
+///
+/// Its `Debug` form is its message followed by the variant's name in brackets, so a `main` that
+/// returns this error prints a sentence.
 #[non_exhaustive]
 pub enum Error {
     /// The program is in the catalogue and not in the store. A library call never downloads:
@@ -38,8 +40,11 @@ pub enum PrepareStep {
     Load(PathBuf),
     /// The loaded module could not be prepared for a run.
     Module,
-    /// The program's own library could not be mounted, or a grant names the path it uses.
+    /// The program's own library could not be mounted.
     Library,
+    /// A grant, a mount or the working directory names the path the program's own library is
+    /// mounted at.
+    Reserved,
 }
 
 impl fmt::Display for Error {
@@ -76,12 +81,24 @@ impl fmt::Display for Error {
                     write!(f, "loading '{}' failed: {reason}", path.display())
                 }
                 PrepareStep::Module => write!(f, "preparing module failed: {reason}"),
-                PrepareStep::Library => {
+                PrepareStep::Library | PrepareStep::Reserved => {
                     write!(f, "mounting the library of '{program}' failed: {reason}")
                 }
             },
             Self::Core(e) => e.fmt(f),
         }
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let variant = match self {
+            Self::NotInstalled { .. } => "NotInstalled",
+            Self::UnknownProgram { .. } => "UnknownProgram",
+            Self::Prepare { .. } => "Prepare",
+            Self::Core(_) => "Core",
+        };
+        write!(f, "{self} [{variant}]")
     }
 }
 

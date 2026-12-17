@@ -22,7 +22,7 @@ Downloaded files are verified against the SHA-256 digests embedded in the wheel'
 
 ## The catalogue and manuals
 
-`wasiverse.catalog()` returns a tuple of `Program`, one per catalogue program, ordered by tier and then name. Each has the manifest's fields: `name`, `aliases`, `tier`, `version`, `licence`, `description`, `exec_model`, `has_host_door`, `supports_sessions` and `supports_snapshots`. `installed` is true when a default `run` of the program would find its files. Checking it opens no file, makes no network request and compiles nothing. `run` still verifies the files' digests.
+`wasiverse.catalog()` returns a tuple of `Program`, one per catalogue program, ordered by tier and then name. Each has the manifest's fields: `name`, `aliases`, `tier`, `version`, `licence`, `description`, `exec_model`, `has_host_door`, `supports_sessions` and `supports_snapshots`. `installed` is true when a default `run` of the program would find its files. A `run` from Python finds files in a source checkout's build folder and in the wheel's own folder as well as in the store, so `installed` here can be true where Node's and Rust's `catalog()` say false. Checking it opens no file, makes no network request and compiles nothing. `run` still verifies the files' digests.
 
 `wasiverse.manual(name)` returns the manual of any name the catalogue answers to, programs and aliases alike, as a `str`. It works whether or not the program is installed. An unknown name raises `ValueError` listing every name.
 

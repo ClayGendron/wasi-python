@@ -28,8 +28,14 @@ const PYTHON_ARGV0: &str = "/usr/local/bin/python.wasm";
 /// imports, and the guard that keeps its writable grants registered. The guard must live until
 /// the run ends; [`drive`] holds it for as long as the run lasts.
 pub struct PreparedProgram {
+    /// Serves the crate's own command and bindings; it may change in any release.
+    #[doc(hidden)]
     pub entry: ProgramEntry,
+    /// Serves the crate's own command and bindings; it may change in any release.
+    #[doc(hidden)]
     pub pre: InstancePre<StoreState>,
+    /// Serves the crate's own command and bindings; it may change in any release.
+    #[doc(hidden)]
     pub grant_guard: ActiveGrantGuard,
 }
 
@@ -83,8 +89,12 @@ pub fn catalog(store: &ArtifactStore) -> Vec<Program> {
         .collect()
 }
 
-/// Prepare the catalogue program `name` for a run, as [`prepare_judged`] does with no other
-/// folder protected from the grants than the store's own.
+/// Prepare the catalogue program `name` (a name or an alias) for a run.
+///
+/// `cfg.args` holds the guest's arguments; the guest's first argument is put before them, the
+/// name as given, or the interpreter's path for Python. The entry point is set, the program's own
+/// library is mounted, and the grants' mounts follow it. The grants may not reach the store's own
+/// folder. A program not in the store fails with [`Error::NotInstalled`] and nothing is fetched.
 pub fn prepare(
     engine: &SandboxEngine,
     store: &ArtifactStore,
@@ -109,6 +119,9 @@ pub fn prepare(
 /// library is mounted, and the grants' mounts follow it. `judge` names folders the grants may not
 /// reach, beside the store's own folder, which is always added. A program not in the store fails
 /// with [`Error::NotInstalled`] and nothing is fetched.
+///
+/// Serves the crate's own command and bindings; it may change in any release.
+#[doc(hidden)]
 pub fn prepare_judged(
     engine: &SandboxEngine,
     store: &ArtifactStore,
@@ -155,6 +168,11 @@ pub fn prepare_judged(
         name.to_string()
     };
     cfg.args.insert(0, argv0);
+    if entry.name == "python"
+        && let Some(reason) = python_reserved_refusal(grants, cfg)
+    {
+        return Err(failed(PrepareStep::Reserved, reason));
+    }
     attach_program_library(&entry, &verified, grants, cfg)
         .map_err(|e| failed(PrepareStep::Library, e))?;
     cfg.mounts.extend(grant_mounts);
@@ -178,6 +196,9 @@ pub fn drive(
 
 /// Run any prepared module to its end, as [`drive`] runs a catalogue program; `grant_guard`, when
 /// given, lives as long as the run.
+///
+/// Serves the crate's own command and bindings; it may change in any release.
+#[doc(hidden)]
 pub fn drive_module(
     engine: &SandboxEngine,
     pre: InstancePre<StoreState>,
@@ -212,6 +233,9 @@ pub fn drive_module(
 /// The command's answers to a guest's requests: output is taken as written, the host door and
 /// the host's clock and random numbers are absent, and no file call reaches the host. A sleep is
 /// answered at once; [`drive`] answers sleeps itself before they come here.
+///
+/// Serves the crate's own command and bindings; it may change in any release.
+#[doc(hidden)]
 pub fn command_reply(seq: u64, req: HostRequest) -> HostReply {
     match req {
         HostRequest::OutputFlush { .. } => HostReply::OutputFlushed {
@@ -263,9 +287,23 @@ fn grant_overlaps_mount(grants: &[HostGrant], mount: &str) -> bool {
 }
 
 /// Whether a guest path is the folder a Python run mounts its standard library at, or under it:
-/// neither a grant nor the working directory may name it.
+/// neither a grant, a mount nor the working directory may name it.
 fn reserved_for_python(guest_path: &str) -> bool {
     guest_path == "/usr/local/lib" || guest_path.starts_with("/usr/local/lib/")
+}
+
+/// The refusal of a Python run whose grants, mounts or working directory name the folder its
+/// standard library is mounted at; `None` when none does.
+fn python_reserved_refusal(grants: &[HostGrant], cfg: &RunConfig) -> Option<String> {
+    let named = grants.iter().map(|g| g.guest_path.as_str());
+    let mounted = cfg.mounts.iter().map(|m| m.guest_path.as_str());
+    let bad = named
+        .chain(mounted)
+        .chain(cfg.cwd.as_deref())
+        .find(|p| reserved_for_python(p))?;
+    Some(format!(
+        "guest path '{bad}' is reserved for the Python runtime (/usr/local/lib)"
+    ))
 }
 
 /// Mount the program's own library zip where the program looks for it: Python's standard library
@@ -293,15 +331,6 @@ fn attach_python_library(
     grants: &[HostGrant],
     cfg: &mut RunConfig,
 ) -> Result<(), String> {
-    let named = grants.iter().map(|g| g.guest_path.as_str());
-    if let Some(bad) = named
-        .chain(cfg.cwd.as_deref())
-        .find(|p| reserved_for_python(p))
-    {
-        return Err(format!(
-            "guest path '{bad}' is reserved for the Python runtime (/usr/local/lib)"
-        ));
-    }
     let mut parts = entry.version.split('.');
     let ver_tag = match (parts.next(), parts.next()) {
         (Some(maj), Some(min)) => format!("{maj}{min}"),
@@ -376,38 +405,43 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn python_attach(grants: &[HostGrant], cwd: Option<&str>) -> Result<(), String> {
-        let catalog = CatalogManifest::embedded().unwrap();
-        let entry = catalog.resolve_program("python").unwrap().clone();
-        let stdlib = VerifiedFile {
-            program: "python".to_string(),
-            role: "stdlib".to_string(),
-            // Any readable file stands in: only the refusals are under test.
-            path: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
-            sha256: String::new(),
-            size_bytes: 0,
-        };
+    fn python_refusal(
+        grants: &[HostGrant],
+        cwd: Option<&str>,
+        mount: Option<&str>,
+    ) -> Option<String> {
         let mut cfg = RunConfig {
             cwd: cwd.map(str::to_string),
             ..RunConfig::default()
         };
-        attach_program_library(&entry, &[stdlib], grants, &mut cfg)
+        if let Some(at) = mount {
+            cfg.mounts.push(MountSpec::new(
+                at.to_string(),
+                false,
+                MountBackend::Inline(MemFs::new(false, 0).into_arc()),
+            ));
+        }
+        python_reserved_refusal(grants, &cfg)
     }
 
     #[test]
-    fn a_python_run_refuses_cwd_where_it_refuses_a_grant() {
+    fn a_python_run_refuses_cwd_and_a_mount_where_it_refuses_a_grant() {
         let grant = |guest: &str| HostGrant {
             host_path: PathBuf::from("/tmp"),
             guest_path: guest.to_string(),
             writable: false,
         };
         for reserved in ["/usr/local/lib", "/usr/local/lib/python315.zip"] {
-            let by_grant = python_attach(&[grant(reserved)], None).unwrap_err();
-            let by_cwd = python_attach(&[grant("/")], Some(reserved)).unwrap_err();
+            let by_grant = python_refusal(&[grant(reserved)], None, None).unwrap();
+            let by_cwd = python_refusal(&[grant("/")], Some(reserved), None).unwrap();
+            let by_mount = python_refusal(&[], None, Some(reserved)).unwrap();
             assert_eq!(by_cwd, by_grant);
+            assert_eq!(by_mount, by_grant);
         }
-        assert!(python_attach(&[grant("/")], Some("/usr/local")).is_ok());
-        assert!(python_attach(&[grant("/")], Some("/usr/local/libx")).is_ok());
+        for free in ["/usr/local", "/usr/local/libx"] {
+            assert_eq!(python_refusal(&[grant("/")], Some(free), None), None);
+            assert_eq!(python_refusal(&[], None, Some(free)), None);
+        }
     }
 
     #[test]

@@ -17,6 +17,15 @@ const GUESTS_DIR = path.join(REPO_ROOT, "build", "guests");
 const MANIFEST = path.join(REPO_ROOT, "crates", "wasiverse-manifest", "artifacts.toml");
 const TEST_CACHE = path.join(REPO_ROOT, "build", "wasiverse-test-cache");
 const JQ_FILES = ["jq.wasm.zst", "jq-notices.zip"];
+const ARTIFACTS_DIR = path.join(REPO_ROOT, "build", "artifacts");
+// Where the store keeps each file of the Python set this tree staged under build/artifacts.
+const PYTHON_SET = {
+  "python/python-snapshot.wasm": "python-snapshot.wasm",
+  "python/python.wasm": "python.wasm",
+  "python/python-stdlib.zip": "python-stdlib.zip",
+  "python/MANIFEST": "MANIFEST",
+  "python/SHA256SUMS": "SHA256SUMS",
+};
 const FIELDS = [
   "name",
   "aliases",
@@ -33,6 +42,44 @@ const FIELDS = [
 
 fs.mkdirSync(TEST_CACHE, { recursive: true, mode: 0o700 });
 const releaseTag = /^release_tag = "([^"]+)"$/m.exec(fs.readFileSync(MANIFEST, "utf8"))[1];
+
+// Each program's own keys as the manifest writes them, read line by line: the values the
+// catalogue's fields come from are JSON as well as TOML (strings, numbers, booleans, arrays).
+function manifestPrograms() {
+  const keys = {
+    name: "name",
+    aliases: "aliases",
+    tier: "tier",
+    version: "version",
+    licence: "licence",
+    description: "description",
+    exec_model: "execModel",
+    has_host_door: "hasHostDoor",
+    supports_sessions: "supportsSessions",
+    supports_snapshots: "supportsSnapshots",
+  };
+  const programs = [];
+  let current = null;
+  for (const line of fs.readFileSync(MANIFEST, "utf8").split("\n")) {
+    if (line.startsWith("[")) {
+      current = null;
+      if (line.trim() === "[[programs]]") {
+        current = {
+          aliases: [],
+          hasHostDoor: false,
+          supportsSessions: false,
+          supportsSnapshots: false,
+          installed: false,
+        };
+        programs.push(current);
+      }
+      continue;
+    }
+    const m = /^([a-z_]+) = (.*)$/.exec(line);
+    if (current && m && keys[m[1]]) current[keys[m[1]]] = JSON.parse(m[2]);
+  }
+  return programs;
+}
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-programs-test-"));
 
 function serveGuests() {
@@ -128,6 +175,9 @@ testCase("catalog_has_eleven_fields_and_manual_answers_to_an_alias", async (serv
   const order = out.list.map((p) => [p.tier, p.name]);
   const sorted = [...order].sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
   assert.deepEqual(order, sorted);
+  const byName = new Map(manifestPrograms().map((p) => [p.name, p]));
+  assert.equal(out.list.length, byName.size);
+  for (const p of out.list) assert.deepEqual(p, byName.get(p.name), p.name);
   const jq = out.list.find((p) => p.name === "jq");
   assert.deepEqual(jq.aliases, ["jaq"]);
   assert.equal(jq.execModel, "command");
@@ -209,6 +259,43 @@ testCase("download_then_run_and_runAsync_print_3", async (server) => {
   // A second download finds the files in place and makes no request.
   await child(`await api.download(["jq"]); return null;`, { store, baseUrl: server.url });
   assert.equal(server.hits, 2);
+});
+
+testCase("a_mount_over_pythons_library_is_refused_as_a_grant_there_is", async (server) => {
+  const missing = Object.values(PYTHON_SET).filter((f) => !fs.existsSync(path.join(ARTIFACTS_DIR, f)));
+  if (missing.length) {
+    console.log(`SKIP the python set is not staged: ${missing.join(", ")} absent under build/artifacts/`);
+    return "skipped";
+  }
+  const store = freshStore();
+  for (const [local, staged] of Object.entries(PYTHON_SET)) {
+    const target = path.join(store, releaseTag, local);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    // A hard link: the store's files are opened without following a symbolic link.
+    fs.linkSync(path.join(ARTIFACTS_DIR, staged), target);
+  }
+  const host = fs.mkdtempSync(path.join(scratch, "grant-"));
+  const out = await child(
+    `const caught = [];
+     const tries = [
+       { mounts: { "/usr/local/lib": { writable: false, files: {} } } },
+       { mounts: { "/usr/local/lib/site": { writable: false, files: {} } } },
+       { grants: [{ hostPath: ${JSON.stringify(host)}, guestPath: "/usr/local/lib", writable: false }] },
+     ];
+     for (const options of tries) {
+       try { api.run("python", ["-c", "pass"], options); caught.push(null); }
+       catch (e) { caught.push([e.code, e.message]); }
+     }
+     return caught;`,
+    { store, baseUrl: server.url }
+  );
+  const [byMount, byMountBelow, byGrant] = out;
+  assert.equal(byGrant[0], "ERR_WASIVERSE_INVALID_GRANT");
+  assert.match(byGrant[1], /reserved for the Python runtime/);
+  assert.deepEqual(byMount, byGrant);
+  assert.equal(byMountBelow[0], "ERR_WASIVERSE_INVALID_GRANT");
+  assert.match(byMountBelow[1], /'\/usr\/local\/lib\/site' is reserved for the Python runtime/);
+  assert.equal(server.hits, 0);
 });
 
 async function main() {

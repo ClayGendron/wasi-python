@@ -7,7 +7,7 @@ use napi::bindgen_prelude::AsyncTask;
 use napi::{Env, Result, Task};
 use napi_derive::napi;
 use serde_json::{Value, json};
-use wasiverse::{Error as LibError, ExecModel, Wasiverse};
+use wasiverse::{Error as LibError, ExecModel, PrepareStep, Wasiverse};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::artifacts::{ArtifactStore, VerifiedFile};
 use wasiverse_core::cache::CacheConfig;
@@ -19,6 +19,10 @@ pub fn lib_err_to_napi(err: LibError) -> napi::Error {
         LibError::Core(e) => core_err_to_napi(e),
         LibError::NotInstalled { .. } => coded_error("ERR_WASIVERSE_NOT_INSTALLED", err),
         LibError::UnknownProgram { .. } => coded_error("ERR_WASIVERSE_UNKNOWN_PROGRAM", err),
+        LibError::Prepare {
+            step: PrepareStep::Reserved,
+            ..
+        } => coded_error("ERR_WASIVERSE_INVALID_GRANT", err),
         other => coded_error("ERR_WASIVERSE_RUNTIME", other),
     }
 }

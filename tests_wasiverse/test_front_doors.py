@@ -13,6 +13,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -152,18 +153,51 @@ def test_a_node_run_of_a_program_not_downloaded_throws_not_installed(tmp_path: P
         assert server.hits == 0
 
 
+# The TypeScript the type check runs, pinned: CI unpacks exactly these from the registry's
+# tarballs, each held to a SHA-256 in the workflow.
+TYPESCRIPT = "6.0.2"
+TYPES_NODE = "26.1.2"
+# Set to "1" where the pinned TypeScript is installed, as in CI: there a skip of the type check is
+# a failure.
+REQUIRE_TYPESCRIPT = "WASIVERSE_REQUIRE_TYPESCRIPT"
+CI = REPO_ROOT / ".github" / "workflows" / "wasiverse-ci.yml"
+
+
+def _skip_or_fail_typescript(reason: str) -> NoReturn:
+    if os.environ.get(REQUIRE_TYPESCRIPT) == "1":
+        pytest.fail(reason, pytrace=False)
+    pytest.skip(reason)
+
+
 def _typescript() -> tuple[str, Path]:
-    """TypeScript's `tsc` and the folder holding Node's types, from `$WASIVERSE_TSC` or the path."""
-    tsc = os.environ.get("WASIVERSE_TSC") or shutil.which("tsc")
-    if tsc is None:
-        pytest.skip(
-            "TypeScript is not installed: the type check needs a pinned typescript and "
-            "@types/node (tsc on PATH or $WASIVERSE_TSC)"
+    """The pinned TypeScript's `tsc` and the folder holding Node's types: `$WASIVERSE_TSC` when it
+    is set, and nothing from the path then; else `tsc` on the path."""
+    given = os.environ.get("WASIVERSE_TSC")
+    tsc = given or shutil.which("tsc")
+    if tsc is None or not Path(tsc).is_file():
+        _skip_or_fail_typescript(
+            f"TypeScript {TYPESCRIPT} is not installed: the type check needs it and @types/node "
+            f"{TYPES_NODE} ($WASIVERSE_TSC, or tsc on PATH); {tsc or 'no tsc'} is not a file"
         )
+    version = subprocess.run([tsc, "--version"], capture_output=True, text=True).stdout.split()
+    if version[-1:] != [TYPESCRIPT]:
+        _skip_or_fail_typescript(f"{tsc} is TypeScript {' '.join(version)}, not {TYPESCRIPT}")
     types = Path(tsc).resolve().parents[2] / "@types"
-    if not (types / "node").is_dir():
-        pytest.skip(f"@types/node is not installed beside TypeScript ({types / 'node'} absent)")
+    package = types / "node" / "package.json"
+    if not package.is_file():
+        _skip_or_fail_typescript(
+            f"@types/node is not installed beside TypeScript ({package} absent)"
+        )
+    found = json.loads(package.read_text(encoding="utf-8")).get("version")
+    if found != TYPES_NODE:
+        _skip_or_fail_typescript(f"@types/node beside {tsc} is {found}, not {TYPES_NODE}")
     return tsc, types
+
+
+def test_the_workflow_installs_the_typescript_the_check_pins() -> None:
+    text = CI.read_text(encoding="utf-8")
+    assert f"/typescript/-/typescript-{TYPESCRIPT}.tgz" in text
+    assert f"/@types/node/-/node-{TYPES_NODE}.tgz" in text
 
 
 def test_the_node_readmes_example_type_checks_against_the_packages_types(tmp_path: Path) -> None:
