@@ -8,6 +8,7 @@ import email
 import importlib.util
 import io
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -223,3 +224,99 @@ def test_the_linux_only_checks_skip_elsewhere(
         check_the_commands(["wasiverse"], {}, b"", demo)
     with pytest.raises(pytest.skip.Exception, match="needs Linux"):
         check_the_signal(["wasiverse"], {}, demo)
+
+
+def _without_the_command(wheel: bytes) -> tuple[bytes, bytes, str]:
+    """A packed wheel taken back to what maturin writes, with the command it held and that
+    command's name: the script and its RECORD line are dropped, every other member kept."""
+    with zipfile.ZipFile(io.BytesIO(wheel)) as src:
+        scripts = [n for n in src.namelist() if "/scripts/" in n and ".data/" in n]
+        assert len(scripts) == 1, scripts
+        binary = src.read(scripts[0])
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as dst:
+            for info in src.infolist():
+                if info.filename == scripts[0]:
+                    continue
+                data = src.read(info)
+                if info.filename.endswith(".dist-info/RECORD"):
+                    lines = data.decode().splitlines(keepends=True)
+                    data = "".join(x for x in lines if not x.startswith(scripts[0] + ",")).encode()
+                dst.writestr(info, data)
+    return buf.getvalue(), binary, scripts[0].rsplit("/", 1)[1]
+
+
+def test_the_release_packs_a_built_wheel_with_its_unsigned_command(tmp_path: Path) -> None:
+    """The release's path for one row, on a wheel and a command built on this machine: the wheel
+    maturin wrote and the bare binary go in, a wheel comes out whose RECORD line and mode are the
+    command's, which uv installs into a fresh environment where the command runs; the same inputs
+    give the same bytes; a wheel that already holds the command is refused; and the archive, the
+    wheel and the npm package carry the bare binary's bytes."""
+    pw = _pack_wheel()
+    built = _release_wheel()
+    plain, binary, name = _without_the_command(built.read_bytes())
+    plain_wheel = tmp_path / "plain" / built.name
+    plain_wheel.parent.mkdir()
+    plain_wheel.write_bytes(plain)
+    bare = tmp_path / ("wasiverse-bare" + (".exe" if name.endswith(".exe") else ""))
+    bare.write_bytes(binary)
+    bare.chmod(0o755)
+    outs = []
+    for run in ("one", "two"):
+        out = tmp_path / run
+        done = subprocess.run(
+            [sys.executable, "-I", str(SCRIPT), str(plain_wheel), str(bare), "--out", str(out)],
+            capture_output=True,
+            text=True,
+        )
+        assert done.returncode == 0, done.stderr
+        outs.append((out / built.name).read_bytes())
+    assert outs[0] == outs[1]
+    packed = outs[0]
+    assert pw.verify_record(packed) == []
+    record_hash = pw._record_hash(binary)
+    with zipfile.ZipFile(io.BytesIO(packed)) as z:
+        dist = next(n.split("/")[0] for n in z.namelist() if ".dist-info/" in n)
+        script = f"{dist.removesuffix('.dist-info')}.data/scripts/{name}"
+        assert stat.S_IMODE(z.getinfo(script).external_attr >> 16) == 0o755
+        rows = z.read(f"{dist}/RECORD").decode().splitlines()
+    assert f"{script},{record_hash},{len(binary)}" in rows
+    with pytest.raises(pw.PackError, match="already holds"):
+        pw.pack(packed, binary, name)
+    wheel = tmp_path / "installed" / built.name
+    wheel.parent.mkdir()
+    wheel.write_bytes(packed)
+    scripts = _fresh_venv(tmp_path, wheel)
+    ran = subprocess.run(
+        [str(scripts / name), "--version"], capture_output=True, stdin=subprocess.DEVNULL
+    )
+    assert ran.returncode == 0 and ran.stdout.startswith(b"wasiverse "), ran
+
+    # The archive, the npm package and the wheel of one row hold one set of bytes.
+    spec = importlib.util.spec_from_file_location("archives", REPO_ROOT / "release" / "archives.py")
+    assert spec and spec.loader
+    a = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(a)
+    target = "x86_64-unknown-linux-gnu"
+    archive = a.make_archive(target, binary, b"licence", b"readme", b"notices")
+    package = tmp_path / "npm"
+    package.mkdir()
+    (package / "package.json").write_text(
+        '{"name": "demo-platform", "version": "1.0.0", "files": ["bin/wasiverse"]}',
+        encoding="utf-8",
+    )
+    (package / "bin").mkdir()
+    (package / "bin" / "wasiverse").write_bytes(binary)
+    npm = shutil.which("npm")
+    if npm is None:
+        pytest.skip("npm is not on PATH, so the npm package cannot be packed")
+    done = subprocess.run(
+        [npm, "pack", "--pack-destination", str(tmp_path), "--ignore-scripts"],
+        cwd=package,
+        capture_output=True,
+        text=True,
+        env=clean_env(npm_config_cache=str(tmp_path / "npm-cache"), npm_config_offline="true"),
+    )
+    assert done.returncode == 0, done.stderr
+    tgz = (tmp_path / "demo-platform-1.0.0.tgz").read_bytes()
+    assert a.same_binary(target, binary, archive, tgz, packed) == []

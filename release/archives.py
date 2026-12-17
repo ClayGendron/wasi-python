@@ -15,18 +15,26 @@ Windows) at mode 755, then `LICENSE`, `README.md` and `THIRD-PARTY-NOTICES.md` a
 finds the command at the top level, and the install scripts extract that one member by name. The
 bytes depend only on the inputs: a fixed order, one fixed timestamp, no owner names, and a gzip
 header with no name or time. `names` prints one line per row: the target, the archive's name and
-the binary's name, separated by tabs. Standard library only.
+the binary's name, separated by tabs.
+
+Each row also names its npm platform package, by its folder under `crates/wasiverse-node/npm/`,
+and says whether it has a wheel (Android has none yet). `same` reads one row's packed files, the
+bare binary, the archive, the wheel and the npm package, and passes only when the command inside
+each has the bare binary's SHA-256: one build, one set of bytes, whichever way a user installs it.
+Standard library only.
 """
 
 from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import io
 import re
 import sys
 import tarfile
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 # The platforms the command is published for, by Rust target.
@@ -42,6 +50,20 @@ TARGETS: tuple[str, ...] = (
     "x86_64-linux-android",
     "aarch64-linux-android",
 )
+
+# Each row's npm platform package, by its folder under crates/wasiverse-node/npm/.
+NPM_FOLDERS: dict[str, str] = {
+    "x86_64-unknown-linux-gnu": "linux-x86_64",
+    "aarch64-unknown-linux-gnu": "linux-aarch64",
+    "x86_64-unknown-linux-musl": "linux-x86_64-musl",
+    "aarch64-unknown-linux-musl": "linux-aarch64-musl",
+    "x86_64-apple-darwin": "macos-x86_64",
+    "aarch64-apple-darwin": "macos-aarch64",
+    "x86_64-pc-windows-msvc": "windows-x86_64",
+    "aarch64-pc-windows-msvc": "windows-aarch64",
+    "x86_64-linux-android": "android-x86_64",
+    "aarch64-linux-android": "android-aarch64",
+}
 
 # 1980-01-01 00:00:00 UTC, the earliest time a zip member can carry; tar members carry the same.
 FIXED_EPOCH = 315532800
@@ -78,6 +100,82 @@ def binary_name(version: str, target: str) -> str:
 def member_name(target: str) -> str:
     """The command's name inside its archive."""
     return "wasiverse.exe" if is_windows(target) else "wasiverse"
+
+
+def is_android(target: str) -> bool:
+    return target.endswith("-linux-android")
+
+
+def has_wheel(target: str) -> bool:
+    """Whether the row publishes a wheel: every row but Android's, whose wheel tag is not known."""
+    _check("0", target)
+    return not is_android(target)
+
+
+def npm_folder(target: str) -> str:
+    """The row's npm platform package, by its folder under crates/wasiverse-node/npm/."""
+    _check("0", target)
+    return NPM_FOLDERS[target]
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _command_in_archive(target: str, data: bytes) -> bytes:
+    if is_windows(target):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            return z.read(member_name(target))
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as t:
+        found = t.extractfile(member_name(target))
+        if found is None:
+            raise ValueError(f"the archive's {member_name(target)} is not a file")
+        return found.read()
+
+
+def _command_in_wheel(target: str, data: bytes) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        scripts = [n for n in z.namelist() if n.endswith(f".data/scripts/{member_name(target)}")]
+        if len(scripts) != 1:
+            raise ValueError(f"the wheel holds {len(scripts)} copies of the command, not one")
+        return z.read(scripts[0])
+
+
+def _command_in_npm(target: str, data: bytes) -> bytes:
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as t:
+        found = t.extractfile(f"package/bin/{member_name(target)}")
+        if found is None:
+            raise ValueError(f"the npm package's bin/{member_name(target)} is not a file")
+        return found.read()
+
+
+def same_binary(
+    target: str, binary: bytes, archive: bytes, npm: bytes, wheel: bytes | None
+) -> list[str]:
+    """One line for each packed copy of the command whose SHA-256 is not the bare binary's, or
+    that is missing; none when every copy is the same bytes. A row with a wheel must be given it,
+    and a row without one must not."""
+    _check("0", target)
+    want = _sha256(binary)
+    copies: list[tuple[str, bytes, Callable[[str, bytes], bytes]]] = [
+        ("archive", archive, _command_in_archive),
+        ("npm package", npm, _command_in_npm),
+    ]
+    if has_wheel(target) != (wheel is not None):
+        what = "has a wheel and none was given" if has_wheel(target) else "has no wheel"
+        return [f"{target} {what}"]
+    if wheel is not None:
+        copies.append(("wheel", wheel, _command_in_wheel))
+    problems = []
+    for what, data, read in copies:
+        try:
+            got = _sha256(read(target, data))
+        except (ValueError, KeyError, OSError, tarfile.TarError, zipfile.BadZipFile) as e:
+            problems.append(f"{what}: {e}")
+            continue
+        if got != want:
+            problems.append(f"{what}: the command's SHA-256 is {got}, the bare binary's {want}")
+    return problems
 
 
 def _tar_gz(members: list[tuple[str, bytes, int]]) -> bytes:
@@ -162,8 +260,25 @@ def main(argv: list[str] | None = None) -> int:
     pack.add_argument("--target", required=True)
     for flag in ("binary", "license", "readme", "notices", "out"):
         pack.add_argument(f"--{flag}", type=Path, required=True)
+    same = sub.add_parser("same", help="check one row's packed copies of the command")
+    same.add_argument("--target", required=True)
+    for flag in ("binary", "archive", "npm"):
+        same.add_argument(f"--{flag}", type=Path, required=True)
+    same.add_argument("--wheel", type=Path)
     ns = parser.parse_args(argv)
     try:
+        if ns.cmd == "same":
+            binary = ns.binary.read_bytes()
+            wheel = ns.wheel.read_bytes() if ns.wheel else None
+            problems = same_binary(
+                ns.target, binary, ns.archive.read_bytes(), ns.npm.read_bytes(), wheel
+            )
+            for line in problems:
+                print(f"archives: {ns.target}: {line}", file=sys.stderr)
+            if problems:
+                return 1
+            print(f"{ns.target}: every packed copy of the command is {_sha256(binary)}")
+            return 0
         if ns.cmd == "names":
             for t in TARGETS:
                 print(f"{t}\t{archive_name(ns.version, t)}\t{binary_name(ns.version, t)}")

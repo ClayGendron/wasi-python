@@ -153,3 +153,109 @@ def test_binstalls_address_names_each_archive() -> None:
         assert url == f"{repo}/releases/download/wasiverse-v{VERSION}/{a.archive_name(VERSION, t)}"
         assert row["pkg-fmt"] == ("zip" if t.endswith("-windows-msvc") else "tgz")
     assert set(overrides) == {t for t in a.TARGETS if t.endswith("-windows-msvc")}
+
+
+NPM = REPO_ROOT / "crates" / "wasiverse-node"
+
+
+def test_each_row_names_its_npm_package_and_whether_it_has_a_wheel() -> None:
+    import json
+
+    a = archives()
+    root = json.loads((NPM / "package.json").read_text(encoding="utf-8"))
+    names = {}
+    for t in a.TARGETS:
+        folder = NPM / "npm" / a.npm_folder(t)
+        names[t] = json.loads((folder / "package.json").read_text(encoding="utf-8"))["name"]
+        assert names[t] == f"@wasiverse/native-{a.npm_folder(t)}"
+        assert a.has_wheel(t) == (not t.endswith("-linux-android"))
+    assert sorted(root["optionalDependencies"]) == sorted(names.values())
+    assert sorted(p.name for p in (NPM / "npm").iterdir()) == sorted(a.NPM_FOLDERS.values())
+    with pytest.raises(ValueError):
+        a.npm_folder("riscv64gc-unknown-linux-gnu")
+
+
+def _npm_tgz(target: str, binary: bytes) -> bytes:
+    """A platform package as `npm pack` writes it: its files under `package/`, gzipped."""
+    a = archives()
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as t:
+        for name, data in (
+            ("package/package.json", b"{}"),
+            (f"package/bin/{a.member_name(target)}", binary),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    return raw.getvalue()
+
+
+def _wheel_with(binary: bytes, script: str = "wasiverse") -> bytes:
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as z:
+        z.writestr("demo/__init__.py", b"")
+        z.writestr(f"demo-1.0.data/scripts/{script}", binary)
+    return raw.getvalue()
+
+
+@pytest.mark.parametrize("target", ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"])
+def test_every_packed_copy_of_the_command_is_the_bare_binary(target: str) -> None:
+    a = archives()
+    binary = b"the command\n" * 50
+    other = b"another build\n" * 50
+    archive = a.make_archive(target, binary, b"l", b"r", b"n")
+    script = a.member_name(target)
+    assert (
+        a.same_binary(
+            target, binary, archive, _npm_tgz(target, binary), _wheel_with(binary, script)
+        )
+        == []
+    )
+    # Each copy that differs is named; the others are not.
+    wrong = a.same_binary(
+        target,
+        binary,
+        a.make_archive(target, other, b"l", b"r", b"n"),
+        _npm_tgz(target, binary),
+        _wheel_with(other, script),
+    )
+    assert [line.split(":")[0] for line in wrong] == ["archive", "wheel"]
+    assert all(a._sha256(other) in line for line in wrong)
+    wrong = a.same_binary(
+        target, binary, archive, _npm_tgz(target, other), _wheel_with(binary, script)
+    )
+    assert [line.split(":")[0] for line in wrong] == ["npm package"]
+    # A row with a wheel must be given it.
+    assert a.same_binary(target, binary, archive, _npm_tgz(target, binary), None) == [
+        f"{target} has a wheel and none was given"
+    ]
+
+
+def test_an_android_row_has_no_wheel_to_check() -> None:
+    a = archives()
+    target = "aarch64-linux-android"
+    binary = b"\x7fELF android\n"
+    archive = a.make_archive(target, binary, b"l", b"r", b"n")
+    assert a.same_binary(target, binary, archive, _npm_tgz(target, binary), None) == []
+    assert a.same_binary(target, binary, archive, _npm_tgz(target, binary), b"x") == [
+        f"{target} has no wheel"
+    ]
+
+
+def test_the_same_command_names_the_copy_that_differs(tmp_path: Path) -> None:
+    a = archives()
+    target = "x86_64-unknown-linux-gnu"
+    files = {
+        "binary": b"bytes\n",
+        "archive": a.make_archive(target, b"bytes\n", b"", b"", b""),
+        "npm": _npm_tgz(target, b"other\n"),
+        "wheel": _wheel_with(b"bytes\n"),
+    }
+    args = ["same", "--target", target]
+    for key, data in files.items():
+        (tmp_path / key).write_bytes(data)
+        args += [f"--{key}", str(tmp_path / key)]
+    assert a.main(args) == 1
+    files["npm"] = _npm_tgz(target, b"bytes\n")
+    (tmp_path / "npm").write_bytes(files["npm"])
+    assert a.main(args) == 0
