@@ -110,6 +110,36 @@ def _zip(members: list[tuple[str, bytes, int]]) -> bytes:
     return out.getvalue()
 
 
+SUM_LINE = re.compile(r"([0-9a-f]{64}) [ *](\S+)")
+
+
+def read_sums(text: str) -> dict[str, str]:
+    """The digest of each file a `sha256sum` listing names. A malformed line, or a name listed
+    twice, is refused."""
+    sums: dict[str, str] = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        m = SUM_LINE.fullmatch(line.rstrip("\r"))
+        if not m:
+            raise ValueError(f"line {n} is not '<sha256>  <name>': {line!r}")
+        digest, name = m.groups()
+        if name in sums:
+            raise ValueError(f"{name} is listed twice")
+        sums[name] = digest
+    return sums
+
+
+def needed_sums(sums: dict[str, str], version: str, targets: list[str]) -> list[tuple[str, str]]:
+    """`(archive name, digest)` for each of `targets`, in order; an archive `sums` lacks is
+    refused, naming every one that is missing."""
+    names = [archive_name(version, t) for t in targets]
+    missing = [n for n in names if n not in sums]
+    if missing:
+        raise ValueError("the archive sums have no line for " + ", ".join(missing))
+    return [(n, sums[n]) for n in names]
+
+
 def make_archive(
     target: str, binary: bytes, license_: bytes, readme: bytes, notices: bytes
 ) -> bytes:

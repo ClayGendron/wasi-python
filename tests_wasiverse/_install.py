@@ -46,7 +46,8 @@ def program_files(name: str) -> list[dict[str, object]]:
 
 
 class GuestServer:
-    """Serves `<tag>/<asset>` from a folder of built guests and counts every request."""
+    """Serves `<tag>/<asset>` from a folder (the built guests, unless another is given) and counts
+    every request. The tag is the catalogue's release unless another is given."""
 
     def __init__(self, folder: Path = GUESTS_DIR, tag: str | None = None) -> None:
         self.folder = folder
