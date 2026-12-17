@@ -168,8 +168,16 @@ def test_a_dispatch_is_unsigned_and_says_so(ref: str, tmp_path: Path) -> None:
         )
         assert done.returncode == 0, done.stdout + done.stderr
         assert done.stdout.strip() == "unsigned: a dispatch run publishes nothing"
+    done = run("check_secrets.py", "--ref", ref, "--summary", str(summary), env=clean_env())
+    assert done.returncode == 0, done.stdout + done.stderr
     text = summary.read_text(encoding="utf-8")
-    assert text.count("unsigned: a dispatch run publishes nothing") == 2
+    assert text.count("unsigned: a dispatch run publishes nothing") == 3
+
+
+def test_a_tag_names_the_platform_whose_secrets_it_checks() -> None:
+    done = run("check_secrets.py", "--ref", TAG, env=clean_env())
+    assert done.returncode == 1
+    assert "--platform" in done.stderr
 
 
 def test_the_secrets_check_prints_no_value() -> None:
@@ -427,3 +435,208 @@ def test_a_tool_whose_digest_differs_from_its_pin_is_refused(tmp_path: Path) -> 
     assert done.returncode != 0
     assert "SHA-256" in done.stderr
     assert target.read_bytes() == b"MZ unsigned"
+
+
+# The macOS signature and its notarization, judged on made-up output
+
+CDHASH = "0123456789abcdef0123456789abcdef01234567"
+TEAM = "ABCDE12345"
+
+
+def codesign_output(
+    *,
+    cdhash: str = CDHASH,
+    flags: str = "flags=0x10000(runtime)",
+    authority: str = f"Developer ID Application: Example Person ({TEAM})",
+    team: str = TEAM,
+    timestamp: str = "Timestamp=Dec 17, 2026 at 10:00:00 AM",
+) -> str:
+    """What `codesign -dvvv` prints for a signed command, in its shape."""
+    return "\n".join(
+        [
+            "Executable=/tmp/x/wasiverse",
+            "Identifier=wasiverse",
+            "Format=Mach-O thin (arm64)",
+            f"CodeDirectory v=20500 size=99999 {flags} hashes=3115+7 location=embedded",
+            "Hash type=sha256 size=32",
+            f"CandidateCDHash sha256={cdhash}",
+            f"CandidateCDHashFull sha256={cdhash}{'0' * 24}",
+            "Hash choices=sha256",
+            f"CDHash={cdhash}",
+            "Signature size=9046",
+            f"Authority={authority}",
+            "Authority=Developer ID Certification Authority",
+            "Authority=Apple Root CA",
+            timestamp,
+            "Info.plist=not bound",
+            f"TeamIdentifier={team}",
+            "Runtime Version=15.0.0",
+            "Sealed Resources=none",
+            "Internal requirements count=1 size=180",
+        ]
+    )
+
+
+def notary_log(*cdhashes: str, status: str = "Accepted") -> str:
+    """Apple's notary log for one submitted zip, in its shape."""
+    tickets = [
+        {"path": "wasiverse.zip/wasiverse", "digestAlgorithm": "SHA-256", "cdhash": h}
+        for h in cdhashes
+    ]
+    doc = {
+        "logFormatVersion": 1,
+        "jobId": "2efe2717-52ef-43a5-96dc-0797e4ca1041",
+        "status": status,
+        "statusSummary": "Ready for distribution",
+        "archiveFilename": "wasiverse.zip",
+        "ticketContents": tickets,
+        "issues": None,
+    }
+    return json.dumps(doc)
+
+
+def judge(tmp_path: Path, *args: str, out: str, log: str | None = None) -> int:
+    (tmp_path / "codesign.txt").write_text(out, encoding="utf-8")
+    extra: list[str] = []
+    if log is not None:
+        (tmp_path / "log.json").write_text(log, encoding="utf-8")
+        extra = ["--log", str(tmp_path / "log.json")]
+    done = run("check_signature.py", *args, *extra, str(tmp_path / "codesign.txt"), env=clean_env())
+    return done.returncode
+
+
+def test_the_notarization_is_judged_by_the_cdhash_in_the_log(tmp_path: Path) -> None:
+    good = codesign_output()
+    assert judge(tmp_path, "notarized", out=good, log=notary_log(CDHASH)) == 0
+    assert judge(tmp_path, "notarized", out=good, log=notary_log(CDHASH.upper())) == 0
+    assert judge(tmp_path, "notarized", out=good, log=notary_log("f" * 40, CDHASH)) == 0
+    assert judge(tmp_path, "notarized", out=good, log=notary_log("f" * 40)) == 1
+    assert judge(tmp_path, "notarized", out=good, log=notary_log()) == 1
+    assert judge(tmp_path, "notarized", out=good, log=notary_log(CDHASH, status="Invalid")) == 1
+    assert judge(tmp_path, "notarized", out=good, log="not json") == 1
+    no_hash = "\n".join(x for x in good.splitlines() if not x.startswith("CDHash="))
+    assert judge(tmp_path, "notarized", out=no_hash, log=notary_log(CDHASH)) == 1
+
+
+def test_the_signature_is_judged_by_authority_team_runtime_and_timestamp(tmp_path: Path) -> None:
+    assert judge(tmp_path, "codesign", out=codesign_output()) == 0
+    assert judge(tmp_path, "codesign", "--team-id", TEAM, out=codesign_output()) == 0
+    assert judge(tmp_path, "codesign", "--team-id", "ZZZZZ99999", out=codesign_output()) == 1
+    bad = [
+        codesign_output(flags="flags=0x20002(adhoc,linker-signed)"),
+        codesign_output(flags="flags=0x0(none)"),
+        codesign_output(authority="Apple Development: Example Person (ABCDE12345)"),
+        codesign_output(team="ZZZZZ99999"),
+        codesign_output(team="not set"),
+        codesign_output(timestamp="Signed Time=Dec 17, 2026 at 10:00:00 AM"),
+    ]
+    for out in bad:
+        assert judge(tmp_path, "codesign", out=out) == 1, out
+
+
+# The macOS signing script, against stand-in Apple tools
+
+FAKE_APPLE_TOOL = """#!/bin/sh
+printf '%s\\n' "$(basename "$0") $*" >> "$FAKE_TOOL_LOG"
+case "$(basename "$0") $1" in
+  "security find-identity")
+    echo '  1) 1111111111111111111111111111111111111111 "Apple Development: A (ZZZZZ99999)"'
+    echo '  2) 2222222222222222222222222222222222222222 "Developer ID Application: B (ABCDE12345)"'
+    echo '     2 valid identities found' ;;
+  "security import")
+    for a; do case "$a" in *.p12) cp "$a" "$FAKE_TOOL_DIR/imported.p12" ;; esac; done ;;
+  "security list-keychains")
+    echo '    "/Users/runner/Library/Keychains/login.keychain-db"' ;;
+  "codesign -dvvv")
+    cat "$FAKE_TOOL_DIR/codesign.txt" >&2 ;;
+  "ditto -c")
+    : > "$5" ;;
+  "xcrun notarytool")
+    case "$2" in
+      submit) echo '{"id":"2efe2717-52ef-43a5","status":"Accepted","message":"ok"}' ;;
+      log) cp "$FAKE_TOOL_DIR/notary-log.json" "$4" ;;
+    esac ;;
+esac
+exit 0
+"""
+
+
+def apple_tools(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    folder = tmp_path / "fake-tools"
+    folder.mkdir()
+    for name in ("security", "codesign", "xcrun", "ditto"):
+        path = folder / name
+        path.write_text(FAKE_APPLE_TOOL, encoding="utf-8")
+        path.chmod(0o755)
+    (folder / "codesign.txt").write_text(codesign_output(), encoding="utf-8")
+    (folder / "notary-log.json").write_text(notary_log(CDHASH), encoding="utf-8")
+    log = tmp_path / "tools.log"
+    env = clean_env(
+        PATH=f"{folder}{os.pathsep}{os.environ['PATH']}",
+        FAKE_TOOL_LOG=str(log),
+        FAKE_TOOL_DIR=str(folder),
+        TMPDIR=str(tmp_path),
+        APPLE_DEVELOPER_ID_P12="cDEyLWJ5dGVz",
+        APPLE_DEVELOPER_ID_P12_PASSWORD="value-of-p12-password",
+        APPLE_TEAM_ID=TEAM,
+        APPLE_NOTARY_KEY_P8="cDgtYnl0ZXM=",
+        APPLE_NOTARY_KEY_ID="value-of-key-id",
+        APPLE_NOTARY_ISSUER_ID="value-of-issuer-id",
+    )
+    return env, log
+
+
+def macos(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+    script = SIGNING / "sign_macos.sh"
+    return subprocess.run(
+        ["sh", str(script), *args], capture_output=True, text=True, env=env, cwd=REPO_ROOT
+    )
+
+
+def test_the_macos_script_signs_notarizes_and_cleans_up(tmp_path: Path) -> None:
+    env, log = apple_tools(tmp_path)
+    keychain = tmp_path / "signing.keychain-db"
+    target = tmp_path / "macos-aarch64" / "wasiverse"
+    target.parent.mkdir()
+    target.write_bytes(b"\xcf\xfa\xed\xfe unsigned")
+    entitlements = str(SIGNING / "wasiverse.entitlements")
+    notary = tmp_path / "notary" / "notary-log-macos-aarch64.json"
+    steps = (
+        ("keychain", str(keychain)),
+        ("sign", str(keychain), entitlements, str(target)),
+        ("notarize", str(target), str(notary)),
+        ("cleanup", str(keychain)),
+    )
+    for step in steps:
+        done = macos(env, *step)
+        assert done.returncode == 0, (step, done.stdout + done.stderr)
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert (Path(env["FAKE_TOOL_DIR"]) / "imported.p12").read_bytes() == b"p12-bytes"
+    sign = [c for c in calls if c.startswith("codesign --force")]
+    assert sign == [
+        "codesign --force --options runtime --timestamp --entitlements "
+        f"{entitlements} --keychain {keychain} "
+        f"--sign 2222222222222222222222222222222222222222 {target}"
+    ]
+    assert f"codesign --verify --strict --verbose=2 {target}" in calls
+    submit = [c for c in calls if c.startswith("xcrun notarytool submit")]
+    assert len(submit) == 1
+    assert "--key-id value-of-key-id --issuer value-of-issuer-id --wait" in submit[0]
+    assert json.loads(notary.read_text(encoding="utf-8"))["ticketContents"][0]["cdhash"] == CDHASH
+    assert calls[-1] == f"security delete-keychain {keychain}"
+    # The certificate and the key live only in the step's own temporary folder.
+    leftovers = [p.name for p in tmp_path.iterdir() if p.name.startswith("tmp")]
+    assert leftovers == []
+    assert "value-of-p12-password" not in "".join(macos(env, "cleanup", str(keychain)).stdout)
+
+
+def test_the_macos_script_refuses_a_log_without_the_command(tmp_path: Path) -> None:
+    env, _ = apple_tools(tmp_path)
+    (Path(env["FAKE_TOOL_DIR"]) / "notary-log.json").write_text(
+        notary_log("f" * 40), encoding="utf-8"
+    )
+    target = tmp_path / "wasiverse"
+    target.write_bytes(b"\xcf\xfa\xed\xfe signed")
+    done = macos(env, "notarize", str(target), str(tmp_path / "log.json"))
+    assert done.returncode != 0
+    assert CDHASH in done.stderr

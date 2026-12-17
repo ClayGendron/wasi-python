@@ -1,12 +1,13 @@
 """Check that the signing secrets are there before a tag signs anything.
 
-    python3 -I release/signing/check_secrets.py --ref <GITHUB_REF> --platform macos|windows
+    python3 -I release/signing/check_secrets.py --ref <GITHUB_REF> [--platform macos|windows]
         [--summary <file>]
 
-On a tag (`--ref` starting `refs/tags/`), every secret the platform's signing needs must be set
-and not blank in the environment this runs in, where the job's `env:` puts them from the `signing`
-environment. Every empty one is named on its own line and the exit status is 1: the run is red and
-nothing is published, never an unsigned release. A secret's value is never printed.
+On a tag (`--ref` starting `refs/tags/`), which needs `--platform`, every secret the platform's
+signing needs must be set and not blank in the environment this runs in, where the job's `env:`
+puts them from the `signing` environment. Every empty one is named on its own line and the exit
+status is 1: the run is red and nothing is published, never an unsigned release. A secret's value
+is never printed.
 
 macOS needs Apple's Developer ID certificate and its password, the team id, and the App Store
 Connect API key with its key id and issuer id. Windows needs the secrets of one signing service,
@@ -92,7 +93,7 @@ def empty(names: tuple[str, ...], environ: dict[str, str]) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--ref", required=True)
-    parser.add_argument("--platform", required=True, choices=("macos", "windows"))
+    parser.add_argument("--platform", choices=("macos", "windows"))
     parser.add_argument("--summary", type=Path)
     ns = parser.parse_args(argv)
     if not ns.ref.startswith("refs/tags/"):
@@ -102,6 +103,9 @@ def main(argv: list[str] | None = None) -> int:
                 handle.write(f"{UNSIGNED}\n")
         return 0
     tag = ns.ref[len("refs/tags/") :]
+    if ns.platform is None:
+        print(f"ERROR: {tag} is a tag; --platform names whose secrets to check", file=sys.stderr)
+        return 1
     environ = dict(os.environ)
     try:
         missing = empty(needed(ns.platform, environ), environ)

@@ -156,11 +156,15 @@ def test_build_then_sign_then_pack(wf: dict[str, Any]) -> None:
         assert "needs.plan-lane.outputs.build_runners == 'true'" in condition
         assert "lane ==" not in condition and "lane !=" not in condition
         assert job(wf, sign)["environment"] == "signing"
-    assert {"build-runners", "sign-macos", "sign-windows"} <= set(needs(wf, "pack"))
+    assert {"build-runners", "sign-macos", "sign-windows", "run-signed-macos"} <= set(
+        needs(wf, "pack")
+    )
     condition = job(wf, "pack")["if"]
-    # On a tag each sign job must have succeeded; a skipped one packs nothing.
+    # On a tag each sign job, and the signed macOS commands' runs, must have succeeded; a
+    # skipped one packs nothing.
     assert "needs.sign-macos.result == 'success'" in condition
     assert "needs.sign-windows.result == 'success'" in condition
+    assert "needs.run-signed-macos.result == 'success'" in condition
     assert "needs.plan-lane.outputs.is_tag != 'true' ||" in condition
     text = scripts(job(wf, "pack"))
     assert in_order(
@@ -174,6 +178,142 @@ def test_build_then_sign_then_pack(wf: dict[str, Any]) -> None:
     )
 
 
+SIGN_JOBS = ("sign-macos", "sign-windows")
+MACOS_SECRETS = (
+    "APPLE_DEVELOPER_ID_P12",
+    "APPLE_DEVELOPER_ID_P12_PASSWORD",
+    "APPLE_TEAM_ID",
+    "APPLE_NOTARY_KEY_P8",
+    "APPLE_NOTARY_KEY_ID",
+    "APPLE_NOTARY_ISSUER_ID",
+)
+WINDOWS_SECRETS = (
+    "AZURE_TENANT_ID",
+    "AZURE_CLIENT_ID",
+    "AZURE_SUBSCRIPTION_ID",
+    "TRUSTED_SIGNING_ENDPOINT",
+    "TRUSTED_SIGNING_ACCOUNT",
+    "TRUSTED_SIGNING_PROFILE",
+    "WINDOWS_SIGNING_API_KEY",
+    "WINDOWS_SIGNING_CREDENTIAL",
+    "WINDOWS_SIGNING_CERTIFICATE_ID",
+    "AZURE_KEY_VAULT_URL",
+    "AZURE_KEY_VAULT_CERTIFICATE",
+)
+ACTIONS = re.compile(r"actions/(checkout|download-artifact|upload-artifact)@[0-9a-f]{40}$")
+
+
+def only_signing_folder(j: dict[str, Any]) -> None:
+    """The job checks out `release/signing/` alone, with no credential left behind."""
+    checkouts = [s for s in j["steps"] if "actions/checkout@" in str(s.get("uses", ""))]
+    assert len(checkouts) == 1
+    w = checkouts[0]["with"]
+    assert w["sparse-checkout"].strip() == "/release/signing/"
+    assert w["sparse-checkout-cone-mode"] is False
+    assert w["persist-credentials"] is False
+    assert "repository" not in w and "ref" not in w
+
+
+def test_the_sign_jobs_build_nothing_and_read_only_the_signing_folder(wf: dict[str, Any]) -> None:
+    for name in SIGN_JOBS:
+        j = job(wf, name)
+        assert j["environment"] == "signing"
+        want = {"contents": "read"}
+        if name == "sign-windows":
+            # Two of the three Windows services sign in by the job's OIDC token.
+            want["id-token"] = "write"
+        assert j["permissions"] == want, name
+        only_signing_folder(j)
+        text = scripts(j)
+        for tool in ("cargo", "maturin", "npm", "rustup", "uv ", "pip "):
+            assert not re.search(rf"(^|[^-\w]){re.escape(tool)}", text), (name, tool)
+        for s in j["steps"]:
+            if "uses" in s:
+                assert ACTIONS.match(s["uses"].split(" ")[0]), (name, s["uses"])
+        # The first step that runs anything checks the secrets, on a tag and the same way on a
+        # runner lane's tag.
+        first = next(s for s in j["steps"] if "run" in s)
+        platform = name.removeprefix("sign-")
+        assert (
+            f'release/signing/check_secrets.py --ref "$GITHUB_REF" --platform {platform}'
+            in first["run"]
+        )
+        # Each command is checked against its build row's sums before it is signed.
+        for p in (f"{platform}-x86_64", f"{platform}-aarch64"):
+            downloads = [s for s in j["steps"] if s.get("with", {}).get("name") == f"built-{p}"]
+            assert len(downloads) == 1 and downloads[0]["with"]["digest-mismatch"] == "error"
+            uploads = [s for s in j["steps"] if s.get("with", {}).get("name") == f"signed-{p}"]
+            assert len(uploads) == 1, p
+            assert uploads[0]["with"]["if-no-files-found"] == "error"
+        assert in_order(text, "sha256sum -c BUILD_SHA256SUMS", "release/signing/sign_")
+
+
+def test_only_the_sign_jobs_read_the_signing_secrets(wf: dict[str, Any]) -> None:
+    for name, j in wf["jobs"].items():
+        text = str(j)
+        for secret in (*MACOS_SECRETS, *WINDOWS_SECRETS):
+            if f"secrets.{secret}" in text:
+                want = "sign-macos" if secret in MACOS_SECRETS else "sign-windows"
+                assert name == want, (name, secret)
+    for name, secrets in (("sign-macos", MACOS_SECRETS), ("sign-windows", WINDOWS_SECRETS)):
+        text = str(job(wf, name))
+        for secret in secrets:
+            assert f"${{{{ secrets.{secret} }}}}" in text, (name, secret)
+    windows = job(wf, "sign-windows")
+    service = "${{ vars.WASIVERSE_WINDOWS_SIGNING_SERVICE }}"
+    for s in windows["steps"]:
+        if "check_secrets.py" in s.get("run", "") or "sign_windows.py" in s.get("run", ""):
+            assert s["env"]["WASIVERSE_WINDOWS_SIGNING_SERVICE"] == service
+    assert 'release/signing/sign_windows.py "$WASIVERSE_WINDOWS_SIGNING_SERVICE"' in scripts(
+        windows
+    )
+
+
+def test_the_macos_job_signs_notarizes_keeps_the_log_and_deletes_its_keychain(
+    wf: dict[str, Any],
+) -> None:
+    j = job(wf, "sign-macos")
+    assert j["runs-on"] == "macos-15"
+    text = scripts(j)
+    assert in_order(
+        text,
+        "release/signing/check_secrets.py",
+        "sign_macos.sh keychain",
+        "sign_macos.sh sign",
+        "release/signing/wasiverse.entitlements",
+        "sign_macos.sh notarize",
+    )
+    last = [s for s in j["steps"] if "sign_macos.sh cleanup" in s.get("run", "")]
+    assert len(last) == 1 and last[0]["if"] == "always()"
+    for p in ("macos-x86_64", "macos-aarch64"):
+        logs = [s for s in j["steps"] if s.get("with", {}).get("name") == f"notary-log-{p}"]
+        assert len(logs) == 1, p
+        assert logs[0]["with"]["if-no-files-found"] == "error"
+    script = (REPO_ROOT / "release" / "signing" / "sign_macos.sh").read_text(encoding="utf-8")
+    assert "codesign --force --options runtime --timestamp --entitlements" in script
+    assert "ditto -c -k --keepParent" in script
+    assert "notarytool submit" in script and "--wait" in script
+    assert "notarytool log" in script
+    assert "security delete-keychain" in script
+
+
+def test_the_signed_macos_commands_run_before_anything_is_packed(wf: dict[str, Any]) -> None:
+    j = job(wf, "run-signed-macos")
+    assert "environment" not in j
+    assert "secrets." not in str(j)
+    assert j["permissions"] == {"contents": "read"}
+    assert "sign-macos" in needs(wf, "run-signed-macos")
+    assert "needs.sign-macos.result == 'success'" in j["if"]
+    assert {r["platform"]: r["runner"] for r in rows(j)} == {
+        "macos-x86_64": "macos-15-intel",
+        "macos-aarch64": "macos-15",
+    }
+    only_signing_folder(j)
+    assert "sh release/signing/run_signed.sh incoming/signed/wasiverse" in scripts(j)
+    script = (REPO_ROOT / "release" / "signing" / "run_signed.sh").read_text(encoding="utf-8")
+    assert in_order(script, '"compiled": ?1', '"compiled": ?0')
+
+
 def test_a_dispatch_publishes_nothing_and_says_its_commands_are_unsigned(
     wf: dict[str, Any],
 ) -> None:
@@ -185,7 +325,12 @@ def test_a_dispatch_publishes_nothing_and_says_its_commands_are_unsigned(
     for s in attest["steps"]:
         if "actions/attest@" in str(s.get("uses", "")) or "gh attestation verify" in str(s):
             assert s["if"] == "startsWith(github.ref, 'refs/tags/')"
-    assert "unsigned: a dispatch run publishes nothing" in scripts(attest)
+    # The secrets check prints the unsigned line for any ref that is not a tag.
+    i = step_index(attest, "release/signing/check_secrets.py")
+    assert i >= 0
+    step = attest["steps"][i]
+    assert step["if"].startswith("needs.plan-lane.outputs.is_tag != 'true'")
+    assert '--ref "$GITHUB_REF" --summary "$GITHUB_STEP_SUMMARY"' in step["run"]
 
 
 def test_every_test_job_holds_the_attest_job(wf: dict[str, Any]) -> None:
@@ -577,6 +722,7 @@ def test_actionlint_and_shellcheck_pass() -> None:
     )
     assert done.returncode == 0, done.stdout + done.stderr
     shell = sorted((REPO_ROOT / "release").glob("*.sh"))
+    shell += sorted((REPO_ROOT / "release" / "signing").glob("*.sh"))
     assert shell
     done = subprocess.run(
         [shellcheck, *map(str, shell)], cwd=REPO_ROOT, capture_output=True, text=True
