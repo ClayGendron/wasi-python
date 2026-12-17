@@ -370,6 +370,27 @@ def test_a_dead_site_link_is_refused(tmp_path: Path) -> None:
     assert dead_site_links(tmp_path, [], [f"{SITE}gone/"]) == [f"(built): {SITE}gone/"]
 
 
+def test_the_site_deploys_only_from_wasiverses_tags_and_repository() -> None:
+    """The site workflow builds both sites on a pull request, runs on wasiverse's release tags
+    and by hand, and deploys only from the repository named for wasiverse: under another name
+    the address it would publish at is another product's."""
+    workflow = (ROOT / ".github" / "workflows" / "docs.yml").read_text(encoding="utf-8")
+    on = workflow[workflow.index("\non:\n") : workflow.index("\npermissions:")]
+    assert "  pull_request:\n" in on
+    assert re.findall(r"tags: \[([^\]]*)\]", on) == ['"wasiverse-v*"']
+    assert "branches" not in on
+    assert "  workflow_dispatch:\n" in on
+    builds = re.findall(r"^\s+run: uv run --group docs mkdocs build --strict(.*)$", workflow, re.M)
+    assert builds[0] == ""
+    assert builds[1].startswith(" -f wasi-python/mkdocs.yml -d ")
+    deploy = workflow[workflow.index("\n  deploy:\n") :]
+    guard = re.search(r"^    if: (.*)$", deploy, re.M)
+    assert guard is not None
+    assert guard[1].startswith("github.repository == 'ClayGendron/wasiverse' && (")
+    assert "startsWith(github.ref, 'refs/tags/wasiverse-v')" in guard[1]
+    assert "refs/tags/v'" not in guard[1]
+
+
 @pytest.mark.parametrize(
     ("path", "kept"),
     [
