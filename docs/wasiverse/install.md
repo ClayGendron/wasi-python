@@ -30,7 +30,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/ClayGendron/wasi-p
 
 The script checks the archive's SHA-256 against the release's `SHA256SUMS` and against the digests written into the script. It unpacks nothing until both match. It prints the platform, the address, the digest and which check it made.
 
-It needs no root and no administrator. It installs `wasiverse` into `~/.local/bin`, into `$PREFIX/bin` in Termux, and into `%LOCALAPPDATA%\Programs\wasiverse\bin` on Windows. It changes no shell file. When the folder is not on your path, it prints the line that adds it. On Windows, `-AddToPath` adds it to your user path.
+It needs no root and no administrator. It installs `wasiverse` into `~/.local/bin`, into `$PREFIX/bin` in Termux, and into `%LOCALAPPDATA%\Programs\wasiverse\bin` on Windows. It changes no shell file. When the folder is not on your path, it says how to add it. On Windows, `-AddToPath` adds it to your user path and keeps the path's other entries as they are.
 
 Each release's script installs that release. For another version, use that release's script: change the version in the address.
 
@@ -63,7 +63,11 @@ sh install.sh
 
 ## Homebrew, winget and Scoop
 
-Each release attaches a Homebrew formula, `wasiverse.rb`, a winget manifest in three files, `ClayGendron.Wasiverse.yaml`, `ClayGendron.Wasiverse.installer.yaml` and `ClayGendron.Wasiverse.locale.en-US.yaml`, and a Scoop manifest, `wasiverse.json`. Each names that release's archives and their SHA-256 digests. Homebrew installs the macOS and Linux (glibc) archives, and winget and Scoop the Windows ones. winget puts `wasiverse` on the path as a portable command.
+Each release attaches three package manifests. Each names that release's archives and their SHA-256 digests.
+
+- `wasiverse.rb` is a Homebrew formula for the macOS and Linux (glibc) archives. It is for a Homebrew tap.
+- `ClayGendron.Wasiverse.yaml`, `ClayGendron.Wasiverse.installer.yaml` and `ClayGendron.Wasiverse.locale.en-US.yaml` are a winget manifest for the Windows archives. They are for winget's package repository.
+- `wasiverse.json` is a Scoop manifest for the Windows archives.
 
 Scoop installs from the manifest's address.
 

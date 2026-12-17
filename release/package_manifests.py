@@ -13,9 +13,11 @@ It reads the release's archive names from `release/archives.py` and their SHA-25
 
 Every address names the release's own tag, `wasiverse-v<version>`. Homebrew's `livecheck` and
 Scoop's `checkver` read the repository's tags and keep those that start `wasiverse-v`, since the
-repository's other tags are another product's. The release attaches these files; putting them in
-a tap, in winget's repository or in a Scoop bucket is done by hand. An archive the sums lack makes
-it fail, naming each one, and write nothing. Standard library only.
+repository's other tags are another product's. Scoop reads the first page of the repository's
+tags only, so a run of other tags after the last wasiverse one hides it from Scoop's check; the
+bucket's automatic updates are the owner's to watch. The release attaches these files; putting
+them in a tap, in winget's repository or in a Scoop bucket is done by hand. An archive the sums
+lack makes it fail, naming each one, and write nothing. Standard library only.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -36,7 +39,8 @@ PUBLISHER = "Clay Gendron"
 IDENTIFIER = "ClayGendron.Wasiverse"
 WINGET_SCHEMA = "1.6.0"
 TAG_REGEX = r"^wasiverse-v(\d+(?:\.\d+)*)$"
-SCOOP_REGEX = r"wasiverse-v([\d.]+)"
+# Anchored to the tag's link and its closing quote, so `wasiverse-v0.3.0-rc1` is not read as 0.3.0.
+SCOOP_REGEX = r"/releases/tag/wasiverse-v([\d.]+)\""
 
 # (Homebrew's outer block, its inner block, the Rust target) per archive the formula names.
 BREW = (
@@ -61,12 +65,28 @@ def _archives() -> ModuleType:
     return module
 
 
+VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+-]*")
+NAME = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]*")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def check(version: str, digests: dict[str, tuple[str, str]]) -> None:
+    """Refuse a version, an archive name or a digest outside its own pattern: each is written
+    into a quoted string of Ruby, YAML or JSON, so a quote or a line break must not reach it."""
+    if not VERSION.fullmatch(version):
+        raise ValueError(f"{version!r} is not a version")
+    for name, digest in digests.values():
+        if not NAME.fullmatch(name) or not DIGEST.fullmatch(digest):
+            raise ValueError(f"{name!r} {digest!r} is not an archive name and its SHA-256")
+
+
 def download_url(version: str, name: str) -> str:
     return f"{REPOSITORY}/releases/download/wasiverse-v{version}/{name}"
 
 
 def homebrew(version: str, digests: dict[str, tuple[str, str]]) -> str:
     """The formula; `digests` maps a target to its archive's name and SHA-256."""
+    check(version, digests)
     out = [
         "# The wasiverse command, from the release's archives. Written by the release.",
         "class Wasiverse < Formula",
@@ -115,6 +135,7 @@ def _yaml(kind: str, lines: list[str]) -> str:
 
 def winget(version: str, digests: dict[str, tuple[str, str]]) -> dict[str, str]:
     """The three files of the winget manifest, by file name."""
+    check(version, digests)
     ids = [f"PackageIdentifier: {IDENTIFIER}", f"PackageVersion: {version}"]
     installers = []
     for arch, _, target in WINDOWS:
@@ -175,6 +196,7 @@ def winget(version: str, digests: dict[str, tuple[str, str]]) -> dict[str, str]:
 def scoop(version: str, digests: dict[str, tuple[str, str]]) -> str:
     """The Scoop manifest. Its `autoupdate` addresses are the archive names with Scoop's
     `$version` in place of the version."""
+    check(version, digests)
     arch = {}
     auto = {}
     for _, scoop_arch, target in WINDOWS:

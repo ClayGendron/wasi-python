@@ -16,7 +16,7 @@
     "bin": "wasiverse.exe",
     "checkver": {
         "url": "https://github.com/ClayGendron/wasi-python/tags",
-        "regex": "wasiverse-v([\\d.]+)"
+        "regex": "/releases/tag/wasiverse-v([\\d.]+)\\\""
     },
     "autoupdate": {
         "architecture": {

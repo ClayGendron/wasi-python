@@ -113,6 +113,18 @@ def test_an_archive_holds_the_four_files_at_its_root(tmp_path: Path, target: str
     ]
     assert [m[1] for m in got] == [0o755, 0o644, 0o644, 0o644]
 
+    # No time of packing reaches the bytes: the gzip header carries no time and no name (its
+    # flags byte is 0 and its MTIME field zero), and every member carries one fixed time.
+    if name.endswith(".tar.gz"):
+        assert data[:3] == b"\x1f\x8b\x08"
+        assert data[3] == 0 and data[4:8] == b"\0\0\0\0"
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as t:
+            assert {m.mtime for m in t.getmembers()} == {315532800}
+            assert {(m.uid, m.gid, m.uname, m.gname) for m in t.getmembers()} == {(0, 0, "", "")}
+    else:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            assert {i.date_time for i in z.infolist()} == {(1980, 1, 1, 0, 0, 0)}
+
     # The same inputs give the same bytes, whenever and wherever they are packed.
     for path in files.values():
         path.touch()

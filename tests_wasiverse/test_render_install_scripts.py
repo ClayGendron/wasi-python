@@ -125,3 +125,22 @@ def test_the_scripts_name_the_archives_as_the_release_does() -> None:
     for target in windows:
         assert f"$target = '{target}'" in ps1
     assert a.archive_name("1.0", windows[0]) == f"wasiverse-1.0-{windows[0]}.zip"
+
+
+@pytest.mark.parametrize(
+    ("version", "sums"),
+    [
+        ("1'; id; '", []),
+        ("1.2.3\nid", []),
+        (VERSION, [("wasiverse-1.2.3-x'.tar.gz", "0" * 64)]),
+        (VERSION, [("wasiverse-1.2.3-x\n.tar.gz", "0" * 64)]),
+        (VERSION, [("wasiverse-1.2.3-x.tar.gz", "0" * 63 + "'")]),
+    ],
+)
+def test_render_refuses_a_value_that_would_leave_its_quotes(
+    version: str, sums: list[tuple[str, str]]
+) -> None:
+    r = renderer()
+    for script in ("install.sh", "install.ps1"):
+        with pytest.raises(r.RenderError):
+            r.render((TEMPLATES / script).read_text(), script, version, sums)

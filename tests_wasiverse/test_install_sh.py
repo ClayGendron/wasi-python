@@ -11,12 +11,16 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import io
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
+import threading
 import tomllib
 from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
 
@@ -77,16 +81,30 @@ def env_for(home: Path | str, path: str | None = None, **extra: str) -> dict[str
     return env
 
 
+def mirrored(env: dict[str, str], args: tuple[str, ...] = ()) -> dict[str, str]:
+    """`env` with a loopback mirror, unless the run already names one: the one place that keeps
+    every run of the script off the default address, github.com."""
+    named = any(a == "--base-url" or a.startswith("--base-url=") for a in args)
+    if named or "WASIVERSE_INSTALL_BASE_URL" in env:
+        return env
+    return {**env, "WASIVERSE_INSTALL_BASE_URL": dead_url()}
+
+
 def run(
     script: Path, *args: str, env: dict[str, str], sh: str = "dash"
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [shell(sh), str(script), *args],
-        env=env,
+        env=mirrored(env, args),
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
     )
+
+
+def run_piped(sh: str, text: bytes, env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+    """The script's text piped to a shell, as `curl … | sh` runs it."""
+    return subprocess.run([shell(sh)], input=text, env=mirrored(env), capture_output=True)
 
 
 def host_target() -> str:
@@ -128,14 +146,19 @@ class Release:
     """A made-up release of `OWN` for this machine, whose command is a small shell script, and
     install.sh rendered for it."""
 
-    def __init__(self, tmp: Path, target: str | None = None) -> None:
+    def __init__(self, tmp: Path, target: str | None = None, archive: bytes | None = None) -> None:
         a = archives()
         self.tmp = tmp
         self.target = target or host_target()
         self.version = OWN
         self.name = a.archive_name(OWN, self.target)
-        self.archive = a.make_archive(self.target, FAKE_BINARY, b"l\n", b"r\n", b"n\n")
+        if archive is None:
+            archive = a.make_archive(self.target, FAKE_BINARY, b"l\n", b"r\n", b"n\n")
+        self.archive = archive
         self.digest = sha256(self.archive)
+        # The script's temporary folder is made here, so a check can see it is removed.
+        self.tmpdir = tmp / "tmpdir"
+        self.tmpdir.mkdir()
         self.script = render_script(tmp, OWN, [(self.name, self.digest)])
         self.home = tmp / "home"
         self.home.mkdir()
@@ -158,10 +181,13 @@ class Release:
                 *args,
                 "--base-url",
                 server.url,
-                env=env_for(self.home, path, **env),
+                env=env_for(self.home, path, **{"TMPDIR": str(self.tmpdir), **env}),
                 sh=sh,
             )
         return done, server
+
+    def assert_tmp_removed(self) -> None:
+        assert list(self.tmpdir.iterdir()) == [], "the temporary folder was left behind"
 
 
 @pytest.fixture
@@ -227,7 +253,7 @@ def test_it_installs_the_command_and_the_command_runs(
     assert done.stdout.splitlines()[:4] == [
         f"target: {host_target()}",
         f"from: {server.url}/{tag}/{name}",
-        f"sha256: {digest} (verified against this script's digests)",
+        f"sha256: {digest}, verified against this script's digests",
         f"installed: {dest}/wasiverse",
     ]
     assert sorted(p.name for p in dest.iterdir()) == ["wasiverse"]
@@ -260,6 +286,7 @@ def assert_stopped(done: subprocess.CompletedProcess[str], release: Release, log
     assert "nothing was installed" in done.stderr
     assert not release.dest.exists()
     assert not log.exists(), "tar ran"
+    release.assert_tmp_removed()
 
 
 @pytest.mark.parametrize("sh", SHELLS)
@@ -299,7 +326,7 @@ def test_sha256sums_that_disagrees_with_the_script_stops_it(release: Release, sh
 
 
 HASHLESS_TOOLS = ("uname", "ldd", "getconf", "curl", "tar", "gzip", "mktemp")
-HASHLESS_TOOLS += ("rm", "mkdir", "cp", "chmod", "mv")
+HASHLESS_TOOLS += ("rm", "mkdir", "cp", "chmod", "mv", "tr")
 
 
 @pytest.mark.parametrize("sh", SHELLS)
@@ -322,6 +349,15 @@ LOGGED_TOOLS = ("uname", "ldd", "getconf", "sysctl", "curl", "tar", "gzip", "mkt
 LOGGED_TOOLS += ("sha256sum", "shasum", "rm", "mkdir", "cp", "chmod", "mv")
 
 
+def logged_tools(release: Release) -> tuple[str, Path]:
+    """A PATH where every program the script may call only records that it was called."""
+    log = release.tmp / "ran.log"
+    tools = make_tools(
+        release.tmp / "logged", {t: f'echo "{t} $*" >> "{log}"\n' for t in LOGGED_TOOLS}
+    )
+    return str(tools), log
+
+
 @pytest.mark.parametrize("sh", SHELLS)
 @pytest.mark.parametrize("fraction", [0.2, 0.4, 0.6, 0.8, 0.95])
 def test_a_script_cut_mid_line_runs_nothing(release: Release, sh: str, fraction: float) -> None:
@@ -329,36 +365,30 @@ def test_a_script_cut_mid_line_runs_nothing(release: Release, sh: str, fraction:
     cut = int(len(text) * fraction)
     while text[cut - 1 : cut] in (b"\n", b" "):
         cut += 1
-    log = release.tmp / "ran.log"
-    tools = make_tools(
-        release.tmp / "logged", {t: f'echo "{t} $*" >> "{log}"\n' for t in LOGGED_TOOLS}
-    )
-    done = subprocess.run(
-        [shell(sh)],
-        input=text[:cut],
-        env=env_for(release.home, str(tools)),
-        capture_output=True,
-    )
+    path, log = logged_tools(release)
+    done = run_piped(sh, text[:cut], env_for(release.home, path))
     assert done.returncode != 0
     assert not log.exists(), log.read_text()
     assert not release.dest.exists()
 
 
-def test_the_script_without_its_last_line_runs_nothing(release: Release) -> None:
+LAST_LINE = b'{ main "$@"; }\n'
+
+
+@pytest.mark.parametrize("sh", SHELLS)
+def test_the_last_line_cut_at_any_byte_runs_nothing(release: Release, sh: str) -> None:
+    # Every cut inside the last line leaves its braces open, a syntax error; a cut before it
+    # defines `main` and never calls it.
     text = release.script.read_bytes()
-    assert text.endswith(b'\nmain "$@"\n')
-    log = release.tmp / "ran.log"
-    tools = make_tools(
-        release.tmp / "logged", {t: f'echo "{t} $*" >> "{log}"\n' for t in LOGGED_TOOLS}
-    )
-    done = subprocess.run(
-        [shell("dash")],
-        input=text[: -len(b'main "$@"\n')],
-        env=env_for(release.home, str(tools)),
-        capture_output=True,
-    )
-    assert (done.returncode, done.stdout) == (0, b"")
-    assert not log.exists()
+    assert text.endswith(b"\n" + LAST_LINE)
+    path, log = logged_tools(release)
+    head = len(text) - len(LAST_LINE)
+    for cut in range(head, len(text) - 1):
+        done = run_piped(sh, text[:cut], env_for(release.home, path))
+        assert done.stdout == b"", text[head:cut]
+        assert not log.exists(), (text[head:cut], log.read_text())
+        assert (done.returncode == 0) == (cut == head), text[head:cut]
+    assert not release.dest.exists()
 
 
 # --- telling platforms apart --------------------------------------------------------------------
@@ -558,6 +588,7 @@ def test_the_loopback_mirror_installs(release: Release) -> None:
     assert done.returncode == 0, done.stderr
     assert server.hits == 2
     assert (release.dest / "wasiverse").read_bytes() == FAKE_BINARY
+    release.assert_tmp_removed()
 
 
 def test_another_version_from_a_mirror_needs_the_flag(release: Release) -> None:
@@ -584,7 +615,10 @@ def test_another_version_from_a_mirror_needs_the_flag(release: Release) -> None:
     )
     assert done.returncode == 0, done.stderr
     host = server.url.removeprefix("http://")
-    assert f"sha256: {release.digest} (verified against SHA256SUMS from {host} only)" in done.stdout
+    assert (
+        f"sha256: {release.digest}, checked against SHA256SUMS from {host} only "
+        "(not verified by this script's digests)"
+    ) in done.stdout
     assert server.paths == [f"/wasiverse-v{OTHER}/{name}", f"/wasiverse-v{OTHER}/SHA256SUMS"]
 
 
@@ -619,4 +653,222 @@ def test_it_lands_by_rename_while_the_old_one_runs(release: Release) -> None:
 def test_it_prints_the_line_that_puts_the_folder_on_path(release: Release) -> None:
     done, _ = release.install("--to", str(release.dest))
     assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines()[-1] == f'  export PATH="{release.dest}:$PATH"'
+    assert done.stdout.splitlines()[-1] == f"  export PATH='{release.dest}':\"$PATH\""
+
+
+def test_the_printed_path_line_is_safe_to_paste_for_any_folder(release: Release) -> None:
+    # A folder whose name holds quotes and a command: pasted, the line sets PATH and runs nothing.
+    dest = release.tmp / "a\"$(touch PWNED)`touch PWNED`'b"
+    done, _ = release.install("--to", str(dest))
+    assert done.returncode == 0, done.stderr
+    line = done.stdout.splitlines()[-1].strip()
+    pasted = subprocess.run(
+        ["sh", "-c", line + '\nprintf %s "$PATH"'],
+        cwd=release.tmp,
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
+    assert pasted.returncode == 0, pasted.stderr
+    assert pasted.stdout == f"{dest}:/usr/bin:/bin"
+    assert not (release.tmp / "PWNED").exists()
+
+
+# --- the safety properties, each held by its own check ----------------------------------------
+
+
+def logging_curl(folder: Path) -> tuple[str, Path]:
+    """A PATH whose `curl` records its arguments, one per line, before running the real one."""
+    real = shutil.which("curl")
+    assert real
+    log = folder / "curl.log"
+    body = f'for a in "$@"; do printf "%s\\n" "$a" >> "{log}"; done\nexec "{real}" "$@"\n'
+    make_tools(folder / "curlwrap", {"curl": body})
+    return f"{folder / 'curlwrap'}{os.pathsep}{os.environ['PATH']}", log
+
+
+def test_https_downloads_are_held_to_https_and_tls_1_2(release: Release) -> None:
+    path, log = logging_curl(release.tmp)
+    port = dead_url().rsplit(":", 1)[1]
+    url = f"https://127.0.0.1:{port}"
+    done = run(
+        release.script,
+        "--to",
+        str(release.dest),
+        "--base-url",
+        url,
+        env=env_for(release.home, path),
+    )
+    assert done.returncode == 1
+    args = log.read_text().splitlines()
+    joined = " ".join(args)
+    assert "--proto =https --proto-redir =https --tlsv1.2" in joined, joined
+    assert "--max-filesize 536870912" in joined and "--globoff" in args
+
+
+def test_a_loopback_mirror_is_redirected_only_to_https(release: Release) -> None:
+    path, log = logging_curl(release.tmp)
+    done, _ = release.install("--to", str(release.dest), path=path)
+    assert done.returncode == 0, done.stderr
+    joined = " ".join(log.read_text().splitlines())
+    assert "--proto =http,https --proto-redir =https" in joined, joined
+    assert "--max-filesize 1048576" in joined
+
+    # A loopback mirror that redirects to plain http is not followed.
+    served = publish(release.tmp / "served", release.files)
+    with serving(served, f"wasiverse-v{OWN}") as target:
+
+        class Redirect(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802 - the name http.server calls
+                self.send_response(302)
+                self.send_header("Location", target.url + self.path)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            mirror = f"http://127.0.0.1:{httpd.server_address[1]}"
+            done = run(
+                release.script,
+                "--to",
+                str(release.dest / "again"),
+                "--base-url",
+                mirror,
+                env=env_for(release.home),
+            )
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+    assert done.returncode == 1
+    assert "could not download" in done.stderr
+    assert target.hits == 0
+    assert not (release.dest / "again").exists()
+
+
+def test_tar_extracts_the_one_member(release: Release) -> None:
+    path, log = logging_tar(release.tmp)
+    done, _ = release.install("--to", str(release.dest), path=path)
+    assert done.returncode == 0, done.stderr
+    calls = log.read_text().splitlines()
+    assert len(calls) == 1
+    assert calls[0].startswith("-xzf ") and calls[0].endswith(" wasiverse"), calls[0]
+    assert sorted(p.name for p in release.dest.iterdir()) == ["wasiverse"]
+
+
+def tar_gz(members: list[tarfile.TarInfo], data: dict[str, bytes]) -> bytes:
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+        for info in members:
+            body = data.get(info.name)
+            if body is not None:
+                info.size = len(body)
+            tar.addfile(info, io.BytesIO(body) if body is not None else None)
+    return raw.getvalue()
+
+
+def test_a_symlink_member_is_refused(tmp_path: Path) -> None:
+    link = tarfile.TarInfo("wasiverse")
+    link.type = tarfile.SYMTYPE
+    link.linkname = "/bin/sh"
+    release = Release(tmp_path, archive=tar_gz([link], {}))
+    # The packaged GNU tar, which keeps a symlink a symlink; a machine may put a wrapper first on
+    # PATH that turns links into files.
+    real = Path("/usr/bin/tar")
+    path = None
+    if real.is_file():
+        make_tools(tmp_path / "gnutar", {"tar": f'exec "{real}" "$@"\n'})
+        path = f"{tmp_path / 'gnutar'}{os.pathsep}{os.environ['PATH']}"
+    done, _ = release.install("--to", str(release.dest), path=path)
+    assert done.returncode == 1
+    assert f"{release.name} holds no file named wasiverse" in done.stderr
+    assert not release.dest.exists()
+    release.assert_tmp_removed()
+
+
+def test_sums_lines_are_read_as_sha256sum_writes_them(release: Release) -> None:
+    # A byte-order mark, an upper-case digest, a `*` before the name and a carriage return.
+    line = f"\ufeff{release.digest.upper()} *{release.name}\r\n".encode()
+    release.files["SHA256SUMS"] = line
+    done, _ = release.install("--to", str(release.dest))
+    assert done.returncode == 0, done.stderr
+    assert f"sha256: {release.digest}, verified against this script's digests" in done.stdout
+
+
+def test_two_disagreeing_lines_are_refused(release: Release) -> None:
+    other = "0" * 64
+    release.files["SHA256SUMS"] = sums_text([(release.name, release.digest), (release.name, other)])
+    path, log = logging_tar(release.tmp)
+    done, _ = release.install("--to", str(release.dest), path=path)
+    assert_stopped(done, release, log)
+    assert f"gives two different digests for {release.name}: {release.digest} and {other}" in (
+        done.stderr
+    )
+
+
+def test_a_digest_that_is_not_sha256_is_refused(release: Release) -> None:
+    release.files["SHA256SUMS"] = f"{release.digest[:-1]}g  {release.name}\n".encode()
+    path, log = logging_tar(release.tmp)
+    done, _ = release.install("--to", str(release.dest), path=path)
+    assert_stopped(done, release, log)
+    assert "which is not a SHA-256 of 64 hex digits" in done.stderr
+
+
+def test_a_sums_file_too_large_is_refused(release: Release) -> None:
+    filler = b"".join(b"%064x  padding-%d\n" % (i, i) for i in range(14000))
+    release.files["SHA256SUMS"] = sums_text([(release.name, release.digest)]) + filler
+    assert len(release.files["SHA256SUMS"]) > 1 << 20
+    path, log = logging_tar(release.tmp)
+    done, _ = release.install("--to", str(release.dest), path=path)
+    assert_stopped(done, release, log)
+    assert "SHA256SUMS is larger than 1048576 bytes" in done.stderr
+
+
+@pytest.mark.parametrize("version", ["1;id", "../1.2.3", "1/2", "$(id)", "1 2", "1'2"])
+def test_a_version_outside_the_pattern_is_refused(release: Release, version: str) -> None:
+    done, server = release.install("--version", version, "--allow-unverified-mirror")
+    assert done.returncode == 2
+    assert "is not a version" in done.stderr
+    assert server.hits == 0
+
+
+def test_a_failing_mktemp_says_so(release: Release) -> None:
+    done, server = release.install(
+        "--to", str(release.dest), TMPDIR=str(release.tmp / "no" / "such")
+    )
+    assert done.returncode == 1
+    assert done.stderr.strip() == (
+        "error: could not make a temporary folder; nothing was installed."
+    )
+    assert server.hits == 0 and not release.dest.exists()
+
+
+def test_a_failing_copy_says_so(release: Release) -> None:
+    tools = make_tools(release.tmp / "failing", {"cp": "exit 1\n"})
+    path = f"{tools}{os.pathsep}{os.environ['PATH']}"
+    done, _ = release.install("--to", str(release.dest), path=path)
+    assert done.returncode == 1
+    assert done.stderr.strip().endswith(
+        f"could not write into {release.dest}; nothing was installed."
+    )
+    assert list(release.dest.iterdir()) == []
+    release.assert_tmp_removed()
+
+
+def test_a_folder_named_wasiverse_is_refused(release: Release) -> None:
+    (release.dest / "wasiverse").mkdir(parents=True)
+    done, server = release.install("--to", str(release.dest))
+    assert done.returncode == 1
+    assert "is a folder; nothing was installed" in done.stderr
+    assert server.hits == 0
+
+
+def test_an_unknown_option_is_refused(release: Release) -> None:
+    done, server = release.install("--frobnicate")
+    assert done.returncode == 2
+    assert "unknown option '--frobnicate'" in done.stderr
+    assert server.hits == 0

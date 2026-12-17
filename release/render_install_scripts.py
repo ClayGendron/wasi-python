@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -26,6 +27,8 @@ HERE = Path(__file__).resolve().parent
 TEMPLATES = HERE / "install"
 BEGIN = "# release data begins"
 END = "# release data ends"
+NAME = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]*")
+DIGEST = re.compile(r"[0-9a-f]{64}")
 # Per script: its template's two empty lines, and how a value is written in its language.
 EMPTY = {
     "install.sh": ("own_version=''", "own_sums=''"),
@@ -61,7 +64,15 @@ def data_block(text: str, script: str) -> tuple[int, int]:
 
 
 def render(template: str, script: str, version: str, sums: list[tuple[str, str]]) -> str:
-    """`template` with its release-data block holding `version` and `sums`."""
+    """`template` with its release-data block holding `version` and `sums`. The values are
+    written inside single quotes, so a version, a name or a digest outside its own pattern (a
+    quote or a line break among them) is refused here, whoever calls."""
+    archives = _archives()
+    if not archives.VERSION.fullmatch(version):
+        raise RenderError(f"{version!r} is not a version")
+    for name, digest in sums:
+        if not NAME.fullmatch(name) or not DIGEST.fullmatch(digest):
+            raise RenderError(f"{name!r} {digest!r} is not an archive name and its SHA-256")
     lines = template.split("\n")
     begin, end = data_block(template, script)
     body = [line.strip() for line in lines[begin + 1 : end]]

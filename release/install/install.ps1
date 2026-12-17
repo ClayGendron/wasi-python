@@ -11,8 +11,8 @@ place. The licence and notices go beside the bin folder.
     powershell -ExecutionPolicy Bypass -c "irm https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v<version>/install.ps1 | iex"
     & ([scriptblock]::Create((irm <url>))) -Version <v>
 
-The whole script is one script block, called on its last line: a download cut short leaves the
-block unclosed, which PowerShell refuses to parse, so nothing runs.
+The whole script is one script block, called on its last line inside an `if` block: a download
+cut short leaves a block unclosed, which PowerShell refuses to parse, so nothing runs.
 
 .PARAMETER Version
 Install release wasiverse-v<Version> (default: this script's own).
@@ -30,7 +30,8 @@ With BaseUrl, install a version other than this script's own, checked against th
 SHA256SUMS only.
 
 .PARAMETER AddToPath
-Add the folder to your user Path. Without it, the script prints the command that does.
+Add the folder to your user Path, keeping the Path's other entries as they are stored. Without
+it, the script says how to add the folder.
 #>
 param(
     [string]$Version = '',
@@ -60,6 +61,10 @@ $WasiverseInstall = {
     # release data ends
 
     $GitHub = 'https://github.com/ClayGendron/wasi-python/releases/download'
+    # The largest download each file may be: the archive well above any build of the command,
+    # SHA256SUMS a list of names.
+    $ArchiveLimit = 536870912
+    $SumsLimit = 1048576
 
     # The command's rule for a download address: https://, or plain http to a loopback host,
     # with or without a port, and never with a user part before an `@`.
@@ -89,7 +94,7 @@ $WasiverseInstall = {
             if ($null -eq $raw) {
                 continue
             }
-            $line = $raw.TrimEnd("`r")
+            $line = $raw.TrimStart([char]0xFEFF).TrimEnd("`r")
             $space = $line.IndexOf(' ')
             if ($space -lt 1) {
                 continue
@@ -103,6 +108,9 @@ $WasiverseInstall = {
                 $rest = $rest.Substring(1)
             }
             if ($rest -ceq $Name) {
+                if ($digest -cnotmatch '^[0-9a-f]{64}$') {
+                    throw "$Source gives '$digest' for $Name, which is not a SHA-256 of 64 hex digits; nothing was installed."
+                }
                 if ($found -and $found -cne $digest) {
                     throw "$Source gives two different digests for ${Name}: $found and $digest; nothing was installed."
                 }
@@ -112,11 +120,14 @@ $WasiverseInstall = {
         return $found
     }
 
-    function Get-File([string]$Url, [string]$Path) {
+    function Get-File([string]$Url, [string]$Path, [long]$Limit) {
         try {
             Invoke-WebRequest -Uri $Url -OutFile $Path -UseBasicParsing
         } catch {
             throw "could not download ${Url}: $($_.Exception.Message); nothing was installed."
+        }
+        if ((Get-Item -LiteralPath $Path).Length -gt $Limit) {
+            throw "$Url is larger than $Limit bytes; nothing was installed."
         }
     }
 
@@ -207,8 +218,8 @@ $WasiverseInstall = {
         Write-Host "from: $url"
         $zip = Join-Path $tmp $archive
         $sumsFile = Join-Path $tmp 'SHA256SUMS'
-        Get-File $url $zip
-        Get-File $sumsUrl $sumsFile
+        Get-File $url $zip $ArchiveLimit
+        Get-File $sumsUrl $sumsFile $SumsLimit
 
         $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
         $fromSums = Find-Sum @(Get-Content -LiteralPath $sumsFile) $archive "SHA256SUMS from $mirrorHost"
@@ -226,12 +237,12 @@ $WasiverseInstall = {
             $checked = "verified against this script's digests"
         } else {
             $fromScript = $fromSums
-            $checked = "verified against SHA256SUMS from $mirrorHost only"
+            $checked = "checked against SHA256SUMS from $mirrorHost only (not verified by this script's digests)"
         }
         if ($actual -cne $fromScript) {
             throw "$archive has SHA-256 $actual, but the release gives $fromScript; nothing was installed."
         }
-        Write-Host "sha256: $actual ($checked)"
+        Write-Host "sha256: $actual, $checked"
 
         $unpacked = Join-Path $tmp 'unpacked'
         Expand-Archive -LiteralPath $zip -DestinationPath $unpacked
@@ -278,19 +289,30 @@ $WasiverseInstall = {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
 
-    $userPath = [string][Environment]::GetEnvironmentVariable('Path', 'User')
-    $entries = @($userPath.Split(';') | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') })
+    # The user's Path is read from the registry as stored, with its %VARIABLES% unexpanded, and
+    # written back as an expandable string, so entries such as %USERPROFILE%\... stay as they
+    # are. Setting and clearing a throwaway user variable through .NET then tells running
+    # programs (Explorer among them) that the environment changed, with no compiled code.
+    $envKey = Get-Item -LiteralPath 'HKCU:\Environment'
+    $userPath = [string]$envKey.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    $entries = @($userPath.Split(';') | Where-Object { $_ } |
+        ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') })
     if ($entries -notcontains $dir.TrimEnd('\')) {
         if ($AddToPath) {
-            $newPath = if ($userPath) { "$dir;$userPath" } else { $dir }
-            [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+            if ($userPath) {
+                $newPath = "$dir;$userPath"
+            } else {
+                $newPath = $dir
+            }
+            New-ItemProperty -LiteralPath 'HKCU:\Environment' -Name 'Path' -Value $newPath -PropertyType ExpandString -Force | Out-Null
+            [Environment]::SetEnvironmentVariable('WASIVERSE_INSTALL_PATH_CHANGED', '1', 'User')
+            [Environment]::SetEnvironmentVariable('WASIVERSE_INSTALL_PATH_CHANGED', $null, 'User')
             $env:Path = "$dir;$env:Path"
-            Write-Host "added $dir to your user Path; terminals opened from now on find wasiverse."
+            Write-Host "added $dir to your user Path; programs started from now on find wasiverse."
         } else {
-            Write-Host "$dir is not on your user Path. To add it, run:"
-            Write-Host "  [Environment]::SetEnvironmentVariable('Path', '$dir;' + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')"
+            Write-Host "$dir is not on your user Path. Run this script again with -AddToPath, or add the folder in Settings under 'Edit environment variables for your account'."
         }
     }
 }
 
-& $WasiverseInstall -Version $Version -BaseUrl $BaseUrl -InstallDir $InstallDir -AllowUnverifiedMirror $AllowUnverifiedMirror.IsPresent -AddToPath $AddToPath.IsPresent
+if ($true) { & $WasiverseInstall -Version $Version -BaseUrl $BaseUrl -InstallDir $InstallDir -AllowUnverifiedMirror $AllowUnverifiedMirror.IsPresent -AddToPath $AddToPath.IsPresent }

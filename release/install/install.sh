@@ -8,8 +8,8 @@
 # checks the archive's SHA-256 against both that file and the digests written into this script,
 # and only then unpacks the one file `wasiverse` and moves it into place. It edits no shell file.
 #
-# The whole script is the function `main`, called on its last line: a download cut short defines
-# an unfinished function and runs nothing.
+# The whole script is the function `main`, called on its last line inside braces: a download cut
+# short defines an unfinished function, or leaves the braces open, and runs nothing.
 
 main() {
     set -eu
@@ -24,11 +24,16 @@ main() {
     github='https://github.com/ClayGendron/wasi-python/releases/download'
     glibc_floor_major=2
     glibc_floor_minor=28
+    # The largest download each file may be: the archive well above any build of the command,
+    # SHA256SUMS a list of names. A larger body is refused before it fills the disk.
+    archive_limit=536870912
+    sums_limit=1048576
     tmp=''
     partial=''
     nl='
 '
     cr=$(printf '\r')
+    bom=$(printf '\357\273\277')
 
     say() {
         printf '%s\n' "$*"
@@ -222,17 +227,35 @@ main() {
         usage_fail "refusing the mirror '$1': it must be https://, or http:// to 127.0.0.1, localhost or [::1]."
     }
 
-    # The digest one sums file gives `$2`, from file `$1`, in `found`; empty when it has no line
-    # for it. Two lines that disagree are refused.
+    # `$1` in lower case, in `lowered`.
+    lower() {
+        lowered=$(printf '%s' "$1" | tr 'ABCDEF' 'abcdef')
+    }
+
+    # The digest one sums file gives `$2`, from file `$1`, in `found`, in lower case; empty when
+    # it has no line for it. A byte-order mark and a carriage return are dropped, and a `*`
+    # before the name. A digest that is not 64 hex digits, and two lines that disagree, are
+    # refused.
     sum_for() {
         found=''
         while IFS= read -r s_line || [ -n "$s_line" ]; do
+            s_line=${s_line#"$bom"}
             s_line=${s_line%"$cr"}
             s_digest=${s_line%% *}
             s_name=${s_line#* }
             s_name=${s_name# }
             s_name=${s_name#\*}
             if [ "$s_name" = "$2" ] && [ "$s_digest" != "$s_line" ]; then
+                lower "$s_digest"
+                s_digest=$lowered
+                case $s_digest in
+                    *[!0-9a-f]*)
+                        fail "$3 gives '$s_digest' for $2, which is not a SHA-256 of 64 hex digits; nothing was installed."
+                        ;;
+                esac
+                if [ ${#s_digest} -ne 64 ]; then
+                    fail "$3 gives '$s_digest' for $2, which is not a SHA-256 of 64 hex digits; nothing was installed."
+                fi
                 if [ -n "$found" ] && [ "$found" != "$s_digest" ]; then
                     fail "$3 gives two different digests for $2: $found and $s_digest; nothing was installed."
                 fi
@@ -353,7 +376,7 @@ main() {
         fail "$dir/wasiverse is a folder; nothing was installed."
     fi
 
-    for tool in curl tar mktemp; do
+    for tool in curl tar mktemp tr; do
         if ! have "$tool"; then
             fail "$tool is not installed; nothing was installed."
         fi
@@ -371,34 +394,51 @@ main() {
     url="$base/$tag/$archive"
     sums_url="$base/$tag/SHA256SUMS"
     case $base in
-        https://*) set -- --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 ;;
-        *) set -- --globoff --proto '=http,https' --proto-redir '=https' ;;
+        https://*) https=1 ;;
+        *) https=0 ;;
     esac
+
+    # Download `$1` into `$2`, at most `$3` bytes: over https only, with TLS 1.2 or later, and
+    # from a loopback mirror over http, redirected only to https.
+    fetch() {
+        f_status=0
+        if [ "$https" = 1 ]; then
+            curl -fsSL --globoff --proto '=https' --proto-redir '=https' --tlsv1.2 \
+                --max-filesize "$3" -o "$2" "$1" || f_status=$?
+        else
+            curl -fsSL --globoff --proto '=http,https' --proto-redir '=https' \
+                --max-filesize "$3" -o "$2" "$1" || f_status=$?
+        fi
+        if [ "$f_status" = 63 ]; then
+            fail "$1 is larger than $3 bytes; nothing was installed."
+        fi
+        if [ "$f_status" != 0 ]; then
+            fail "could not download $1; nothing was installed."
+        fi
+    }
 
     trap cleanup EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    tmp=$(mktemp -d 2>/dev/null || mktemp -d -t wasiverse)
+    tmp=$(mktemp -d 2>/dev/null || mktemp -d -t wasiverse.XXXXXXXX 2>/dev/null) ||
+        fail 'could not make a temporary folder; nothing was installed.'
     if [ -z "$tmp" ] || [ ! -d "$tmp" ]; then
-        fail 'could not make a temporary folder.'
+        fail 'could not make a temporary folder; nothing was installed.'
     fi
 
     say "target: $target"
     say "from: $url"
-    if ! curl -fsSL "$@" -o "$tmp/$archive" "$url"; then
-        fail "could not download $url; nothing was installed."
-    fi
-    if ! curl -fsSL "$@" -o "$tmp/SHA256SUMS" "$sums_url"; then
-        fail "could not download $sums_url; nothing was installed."
-    fi
+    fetch "$url" "$tmp/$archive" "$archive_limit"
+    fetch "$sums_url" "$tmp/SHA256SUMS" "$sums_limit"
 
     if [ "$hash_tool" = sha256sum ]; then
         h_out=$(sha256sum "$tmp/$archive")
     else
         h_out=$(shasum -a 256 "$tmp/$archive")
     fi
-    actual=${h_out%% *}
+    lower "${h_out%% *}"
+    actual=$lowered
     case $actual in
         *[!0-9a-f]* | '')
             fail "could not read the SHA-256 of $archive from $hash_tool."
@@ -423,12 +463,12 @@ main() {
         checked="verified against this script's digests"
     else
         from_script=$from_sums
-        checked="verified against SHA256SUMS from $host only"
+        checked="checked against SHA256SUMS from $host only (not verified by this script's digests)"
     fi
     if [ "$actual" != "$from_script" ]; then
         fail "$archive has SHA-256 $actual, but the release gives $from_script; nothing was installed."
     fi
-    say "sha256: $actual ($checked)"
+    say "sha256: $actual, $checked"
 
     mkdir "$tmp/unpacked"
     if ! tar -xzf "$tmp/$archive" -C "$tmp/unpacked" wasiverse; then
@@ -439,24 +479,43 @@ main() {
     fi
 
     if ! mkdir -p "$dir"; then
-        fail "could not make the folder $dir."
+        fail "could not make the folder $dir; nothing was installed."
     fi
     # The new file is written beside its target and renamed over it, so a wasiverse that is
     # running keeps its own file and the folder never holds half a binary.
     partial="$dir/.wasiverse.install.$$"
-    cp "$tmp/unpacked/wasiverse" "$partial"
-    chmod 755 "$partial"
-    mv -f "$partial" "$dir/wasiverse"
+    cp "$tmp/unpacked/wasiverse" "$partial" ||
+        fail "could not write into $dir; nothing was installed."
+    chmod 755 "$partial" ||
+        fail "could not make $partial executable; nothing was installed."
+    mv -f "$partial" "$dir/wasiverse" ||
+        fail "could not move wasiverse into place in $dir; nothing was installed."
     partial=''
     say "installed: $dir/wasiverse"
 
     case ":${PATH:-}:" in
         *":$dir:"*) ;;
         *)
+            # The folder in single quotes, each quote in its name written '\'', so the line
+            # runs nothing from the name when it is pasted.
+            q_rest=$dir
+            q_out=''
+            while :; do
+                case $q_rest in
+                    *\'*)
+                        q_out=$q_out${q_rest%%\'*}"'\''"
+                        q_rest=${q_rest#*\'}
+                        ;;
+                    *)
+                        q_out=$q_out$q_rest
+                        break
+                        ;;
+                esac
+            done
             say "$dir is not on PATH. To add it, put this line in your shell's startup file:"
-            say "  export PATH=\"$dir:\$PATH\""
+            say "  export PATH='$q_out':\"\$PATH\""
             ;;
     esac
 }
 
-main "$@"
+{ main "$@"; }

@@ -10,6 +10,8 @@ import re
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 from tests_wasiverse._fixtures import REPO_ROOT
 from tests_wasiverse.test_release_archives import load
 from tests_wasiverse.test_render_install_scripts import VERSION, archives, made_up_sums
@@ -22,7 +24,7 @@ FILES = [
     "winget/ClayGendron.Wasiverse.locale.en-US.yaml",
     "winget/ClayGendron.Wasiverse.yaml",
 ]
-TAGS = ["v0.2.1", "wasiverse-v0.2.0", "v0.2.0", "wasiverse-v0.2.0-rc"]
+TAGS = ["v0.2.1", "wasiverse-v0.3.0-rc1", "wasiverse-v0.2.0", "v0.2.0"]
 
 
 def generator() -> ModuleType:
@@ -100,9 +102,31 @@ def test_the_version_checks_pick_wasiverses_tags_only(tmp_path: Path) -> None:
     picked = [m.group(1) for tag in TAGS if (m := brew_regex.search(tag))]
     assert picked == ["0.2.0"]
 
-    # Scoop matches its regex against the tags page and takes the first match.
+    # Scoop matches its regex against the tags page and takes the first match; the pre-release
+    # listed first is not read as 0.3.0.
     scoop = json.loads((out / "wasiverse.json").read_text())
     assert scoop["checkver"]["url"] == "https://github.com/ClayGendron/wasi-python/tags"
     page = "\n".join(f'<a href="/ClayGendron/wasi-python/releases/tag/{t}">{t}</a>' for t in TAGS)
     first = re.search(scoop["checkver"]["regex"], page)
     assert first and first.group(1) == "0.2.0"
+
+
+@pytest.mark.parametrize(
+    ("version", "name", "digest"),
+    [
+        ('1.2.3"', "wasiverse-1.2.3-x.zip", "0" * 64),
+        ("1.2.3\nx", "wasiverse-1.2.3-x.zip", "0" * 64),
+        ("1.2.3", 'wasiverse-1.2.3-x".zip', "0" * 64),
+        ("1.2.3", "wasiverse-1.2.3-x\n.zip", "0" * 64),
+        ("1.2.3", "wasiverse-1.2.3-x.zip", "0" * 63 + '"'),
+    ],
+)
+def test_each_writer_refuses_a_value_that_would_leave_its_quotes(
+    version: str, name: str, digest: str
+) -> None:
+    g = generator()
+    targets = [t for _, _, t in g.BREW] + [t for _, _, t in g.WINDOWS]
+    digests = {t: (name, digest) for t in targets}
+    for writer in (g.homebrew, g.winget, g.scoop):
+        with pytest.raises(ValueError):
+            writer(version, digests)
