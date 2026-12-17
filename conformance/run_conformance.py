@@ -4,7 +4,8 @@ Compiles ``conformance/fixtures/*.wat`` into a temporary directory at runtime (z
 tracked ``.wasm`` binaries), runs every case in ``conformance/cases.json`` across
 all four hosts, validates expected outputs, and asserts exact byte-for-byte parity
 on ``exit_code``, ``stdout_b64``, ``stderr_b64``, ``trapped``, ``fuel_used``,
-``output_truncated``, and committed ``fs_after`` state.
+``output_truncated``, and committed ``fs_after`` state. Then runs each catalogue program's first
+manual example through the command, Python, Node, Bun and Rust (``programs.py``).
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
+
+from programs import run_program_cases
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFORMANCE_DIR = REPO_ROOT / "conformance"
@@ -354,6 +357,7 @@ def main() -> int:
         f"CONFORMANCE PASS: {len(cases)} cases verified identically across "
         "rust, python, node, and bun (including exact fuel_used, output caps, mounts, and grants)."
     )
+    run_program_cases()
     return 0
 
 

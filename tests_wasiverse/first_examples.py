@@ -95,14 +95,20 @@ def _local_paths(program: str) -> dict[str, str]:
 def stage(command: Path, store: Path, program: str) -> None:
     """Put `program` in `store` with no request. A guest is installed by the command from the
     folder of built guests, which checks each pin; the Python set is linked where the store keeps
-    it, since copying it would cost hundreds of megabytes, and the run checks its pins."""
+    it, since copying it would cost hundreds of megabytes, and the run checks its pins. The link
+    is a hard link where the file system allows one, because the Python library will not open a
+    store file through a symbolic link."""
     if program == "python":
         base = store / release_tag()
         for asset, local in _local_paths(program).items():
             target = base / local
             target.parent.mkdir(parents=True, exist_ok=True)
             if not target.exists():
-                target.symlink_to(TEST_ARTIFACTS_DIR / PYTHON_STAGED[asset])
+                source = TEST_ARTIFACTS_DIR / PYTHON_STAGED[asset]
+                try:
+                    os.link(source, target)
+                except OSError:
+                    target.symlink_to(source)
         return
     done = subprocess.run(
         [str(command), "download", "--dir", str(store), "--from", str(GUESTS_DIR), program],
