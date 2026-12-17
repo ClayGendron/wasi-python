@@ -11,9 +11,10 @@ repository variable `WASIVERSE_WINDOWS_SIGNING_SERVICE`, so it does not change w
                       signs through Microsoft's client library (`Azure.CodeSigning.Dlib.dll`, from
                       its NuGet package, pinned), which signs in with the job's OIDC token as the
                       federated credential's workload identity. RFC 3161 timestamp from Microsoft.
-    ca-cloud-hsm      A certificate authority's cloud HSM, through that authority's own signing
-                      tool, pinned. Which authority is the owner's choice, so its tool is pinned,
-                      and its command line written, when that choice is made.
+    ca-cloud-hsm      A certificate authority's cloud HSM. No authority is chosen yet, so this
+                      fails in one line before it reads a pin, downloads or runs anything: the
+                      authority's tool, its pin and its command line are a reviewed change of
+                      their own, made with the choice.
     azure-key-vault   Azure Key Vault holding a certificate authority's certificate, through
                       AzureSignTool, pinned; the job's OIDC token is exchanged for a Key Vault
                       access token. RFC 3161 timestamp.
@@ -57,7 +58,6 @@ PINS = HERE / "SHA256SUMS"
 DIGEST = re.compile(r"[0-9a-f]{64}")
 TIMEOUT = 120
 TRUSTED_SIGNING_CLIENT = "microsoft.trusted.signing.client.1.0.95.nupkg"
-CA_SIGNING_TOOL = "ca-signing-tool"
 AZURE_SIGN_TOOL = "AzureSignTool-x64.exe"
 # Microsoft's timestamp authority, the one its Trusted Signing client documents.
 TRUSTED_SIGNING_TIMESTAMP = "http://timestamp.acs.microsoft.com"
@@ -70,10 +70,6 @@ KEY_VAULT_SCOPE = "https://vault.azure.net/.default"
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 # What the owner supplies for a tool not yet pinned, by the tool's name in the pins file.
 OWNER_SUPPLIES = {
-    CA_SIGNING_TOOL: (
-        "the owner chooses the certificate authority and supplies its signing tool's https "
-        "address and SHA-256 there, with the tool's command line in sign_windows.py"
-    ),
     AZURE_SIGN_TOOL: (
         "the owner supplies the https address and SHA-256 of AzureSignTool's x64 release "
         "executable there, read from its release page"
@@ -258,13 +254,6 @@ def sign(service: str, files: list[Path], ns: argparse.Namespace, env: dict[str,
     text = ns.pins.read_text(encoding="utf-8")
     where = str(ns.pins)
     child = child_environment(service, env)
-    if service == "ca-cloud-hsm":
-        # The authority's tool reads its credentials from these names in its environment; its
-        # arguments are the chosen tool's own, written here when it is pinned.
-        signer = tool(CA_SIGNING_TOOL, text, ns.tools, where)
-        for target in files:
-            run_signer([str(signer), "sign", str(target)], child, target)
-        return
     if service == "azure-key-vault":
         signer = tool(AZURE_SIGN_TOOL, text, ns.tools, where)
         access = key_vault_access_token(env, github_oidc_token(env))
@@ -312,6 +301,8 @@ def main(argv: list[str] | None = None) -> int:
         if ns.service not in SECRETS.WINDOWS:
             known = ", ".join(sorted(SECRETS.WINDOWS))
             raise SigningError(f"unknown Windows signing service {ns.service!r}; one of {known}")
+        if ns.service in SECRETS.UNCHOSEN:
+            raise SigningError(SECRETS.UNCHOSEN[ns.service])
         empty = SECRETS.empty(SECRETS.WINDOWS[ns.service], env)
         if empty:
             raise SigningError(f"{ns.service} needs these empty secrets: {', '.join(empty)}")

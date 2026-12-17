@@ -14,7 +14,8 @@
 # secure timestamp and the entitlements; then verified strictly and judged.
 # notarize: the signed file, zipped for submission only, sent to Apple's notary service with the
 # App Store Connect key (APPLE_NOTARY_KEY_P8 in base64, APPLE_NOTARY_KEY_ID,
-# APPLE_NOTARY_ISSUER_ID), waited for; Apple's log is kept, and the file's CDHash must be in it.
+# APPLE_NOTARY_ISSUER_ID), waited for; Apple's log is kept, even for a refused submission, and the
+# file's CDHash must be in it.
 # cleanup: deletes the keychain; the job runs it whatever happened before.
 #
 # The certificate and the key are written only into a temporary folder that each step removes on
@@ -91,13 +92,20 @@ notarize() {
   # the signed file itself. No ticket can be stapled to a bare binary.
   zip="$tmp/$(basename "$f").zip"
   ditto -c -k --keepParent "$f" "$zip"
+  # A refused submission must not end the step before Apple's log, which says why, is kept: the
+  # status is held, the log fetched whenever a submission id came back, and then the step fails.
+  submitted=0
   xcrun notarytool submit "$zip" --key "$tmp/notary-key.p8" \
     --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID" \
-    --wait --output-format json > "$tmp/submission.json"
-  id="$(judge submission "$tmp/submission.json")"
-  mkdir -p "$(dirname "$log")"
-  xcrun notarytool log "$id" "$log" --key "$tmp/notary-key.p8" \
-    --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID"
+    --wait --output-format json > "$tmp/submission.json" || submitted=$?
+  id="$(judge submission "$tmp/submission.json")" || id=""
+  if [ -n "$id" ]; then
+    mkdir -p "$(dirname "$log")"
+    xcrun notarytool log "$id" "$log" --key "$tmp/notary-key.p8" \
+      --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID"
+  fi
+  [ "$submitted" -eq 0 ] || fail "notarytool submit exited $submitted for $f; Apple's log is $log"
+  [ -n "$id" ] || fail "notarytool returned no submission id for $f"
   codesign -dvvv "$f" > "$tmp/codesign.txt" 2>&1
   judge notarized --log "$log" "$tmp/codesign.txt"
   echo "notarized $f; Apple's log is $log"

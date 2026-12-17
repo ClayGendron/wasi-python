@@ -270,6 +270,8 @@ jobs:
           # The checks import no Python binding: pytest and the tree's debug command are enough.
           uv sync --group dev
           uv run --no-sync pytest tests_wasiverse/test_install_ps1.py -q
+          uv run --no-sync pytest -q \
+            "tests_wasiverse/test_release_signing.py::test_verify_windows_judges_status_signer_and_timestamp"
       - name: Save Cargo cache
         if: github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

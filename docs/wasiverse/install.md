@@ -134,7 +134,7 @@ codesign -dvvv wasiverse
 spctl --assess --type execute -vv wasiverse
 ```
 
-`codesign -dvvv` shows `Authority=Developer ID Application: …`, a `TeamIdentifier` and `flags=0x10000(runtime)`. `spctl` may answer that the code does not seem to be an app, since the command is not inside one.
+`codesign -dvvv` shows `Authority=Developer ID Application: …`, a `TeamIdentifier` and `flags=0x10000(runtime)`. The release refuses a command whose `TeamIdentifier` is not the project's Apple team. `spctl` may answer that the code does not seem to be an app, since the command is not inside one.
 
 On Windows, `wasiverse.exe` carries an Authenticode signature with a timestamp.
 
@@ -142,7 +142,7 @@ On Windows, `wasiverse.exe` carries an Authenticode signature with a timestamp.
 Get-AuthenticodeSignature .\wasiverse.exe
 ```
 
-It shows `Status` `Valid` and the signer. SmartScreen may still warn about a new release until the release has a reputation.
+It shows `Status` `Valid` and the signer. The release refuses a command signed by any name but the project's. SmartScreen may still warn about a new release until the release has a reputation.
 
 The Linux and Android commands are not signed. `SHA256SUMS` and the attestation check them, as they check every file.
 

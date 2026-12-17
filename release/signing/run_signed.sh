@@ -7,10 +7,12 @@
 # entitlement, and the engine does exactly that for the code it compiles and for the precompiled
 # code it loads. So the command downloads jq (from the folder when given, else from the
 # catalogue's release), runs `jq -n 1` with an empty module cache, which must compile it
-# (`compiled` 1), and again with the cache the download filled, which must load it precompiled
-# (`compiled` 0). Either run failing stops the release.
+# (`compiled` 1, `loaded` 0), and again with the cache the download filled, which must load it
+# precompiled (`compiled` 0, `loaded` 1). Each run's JSON is read by judge_run.py, as JSON.
+# Either run failing stops the release.
 set -eu
 
+here="$(cd "$(dirname "$0")" && pwd)"
 bin="$1"
 from="${2:-}"
 work="$(mktemp -d)"
@@ -31,15 +33,15 @@ else
   "$bin" download jq --dir "$work/store" --cache-dir "$work/cache" || fail "download jq failed"
 fi
 
-compiled="$("$bin" run --no-download --dir "$work/store" --cache-dir "$work/empty" --json jq -n 1)" \
-  || fail "the signed command could not compile and run jq"
-echo "$compiled"
-echo "$compiled" | grep -q '"stdout":"1\\n"' || fail "jq -n 1 did not print 1 when compiled"
-echo "$compiled" | grep -Eq '"compiled": ?1[,}]' || fail "the run did not compile jq"
+"$bin" run --no-download --dir "$work/store" --cache-dir "$work/empty" --json jq -n 1 \
+  > "$work/compiled.json" || fail "the signed command could not compile and run jq"
+cat "$work/compiled.json"
+python3 -I "$here/judge_run.py" --compiled 1 --loaded 0 "$work/compiled.json" \
+  || fail "the run from an empty cache did not compile and run jq"
 
-loaded="$("$bin" run --no-download --dir "$work/store" --cache-dir "$work/cache" --json jq -n 1)" \
-  || fail "the signed command could not load the precompiled jq"
-echo "$loaded"
-echo "$loaded" | grep -q '"stdout":"1\\n"' || fail "jq -n 1 did not print 1 when precompiled"
-echo "$loaded" | grep -Eq '"compiled": ?0[,}]' || fail "the precompiled jq was compiled again"
+"$bin" run --no-download --dir "$work/store" --cache-dir "$work/cache" --json jq -n 1 \
+  > "$work/loaded.json" || fail "the signed command could not load the precompiled jq"
+cat "$work/loaded.json"
+python3 -I "$here/judge_run.py" --compiled 0 --loaded 1 "$work/loaded.json" \
+  || fail "the run did not load jq precompiled"
 echo "ok: the signed command compiles jq and loads it precompiled"

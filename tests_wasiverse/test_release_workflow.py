@@ -190,7 +190,6 @@ MACOS_SECRETS = (
 WINDOWS_SECRETS = (
     "AZURE_TENANT_ID",
     "AZURE_CLIENT_ID",
-    "AZURE_SUBSCRIPTION_ID",
     "TRUSTED_SIGNING_ENDPOINT",
     "TRUSTED_SIGNING_ACCOUNT",
     "TRUSTED_SIGNING_PROFILE",
@@ -200,6 +199,8 @@ WINDOWS_SECRETS = (
     "AZURE_KEY_VAULT_URL",
     "AZURE_KEY_VAULT_CERTIFICATE",
 )
+TEAM = "${{ vars.WASIVERSE_APPLE_TEAM_ID }}"
+SIGNER = "${{ vars.WASIVERSE_WINDOWS_SIGNER }}"
 ACTIONS = re.compile(r"actions/(checkout|download-artifact|upload-artifact)@[0-9a-f]{40}$")
 
 
@@ -267,6 +268,23 @@ def test_only_the_sign_jobs_read_the_signing_secrets(wf: dict[str, Any]) -> None
     assert 'release/signing/sign_windows.py "$WASIVERSE_WINDOWS_SIGNING_SERVICE"' in scripts(
         windows
     )
+    # A secret the code no longer reads is not passed to it.
+    assert "AZURE_SUBSCRIPTION_ID" not in WORKFLOW.read_text(encoding="utf-8")
+
+
+def test_each_sign_job_names_the_signer_the_release_is_judged_against(
+    wf: dict[str, Any],
+) -> None:
+    mac = job(wf, "sign-macos")
+    check = next(s for s in mac["steps"] if "check_secrets.py" in s.get("run", ""))
+    assert check["env"]["WASIVERSE_APPLE_TEAM_ID"] == TEAM
+    windows = job(wf, "sign-windows")
+    check = next(s for s in windows["steps"] if "check_secrets.py" in s.get("run", ""))
+    assert check["env"]["WASIVERSE_WINDOWS_SIGNER"] == SIGNER
+    verify = [s for s in windows["steps"] if "verify_windows.ps1" in s.get("run", "")]
+    assert len(verify) == 1
+    assert verify[0]["env"]["WASIVERSE_WINDOWS_SIGNER"] == SIGNER
+    assert '-Signer "$env:WASIVERSE_WINDOWS_SIGNER"' in verify[0]["run"]
 
 
 def test_the_macos_job_signs_notarizes_keeps_the_log_and_deletes_its_keychain(
@@ -288,7 +306,13 @@ def test_the_macos_job_signs_notarizes_keeps_the_log_and_deletes_its_keychain(
     for p in ("macos-x86_64", "macos-aarch64"):
         logs = [s for s in j["steps"] if s.get("with", {}).get("name") == f"notary-log-{p}"]
         assert len(logs) == 1, p
-        assert logs[0]["with"]["if-no-files-found"] == "error"
+        # A refused notarization still keeps Apple's log; a missing log is an error only when
+        # nothing earlier failed.
+        assert logs[0]["if"] == "always()", p
+        assert (
+            logs[0]["with"]["if-no-files-found"]
+            == "${{ job.status == 'success' && 'error' || 'warn' }}"
+        ), p
     script = (REPO_ROOT / "release" / "signing" / "sign_macos.sh").read_text(encoding="utf-8")
     assert "codesign --force --options runtime --timestamp --entitlements" in script
     assert "ditto -c -k --keepParent" in script
@@ -311,7 +335,46 @@ def test_the_signed_macos_commands_run_before_anything_is_packed(wf: dict[str, A
     only_signing_folder(j)
     assert "sh release/signing/run_signed.sh incoming/signed/wasiverse" in scripts(j)
     script = (REPO_ROOT / "release" / "signing" / "run_signed.sh").read_text(encoding="utf-8")
-    assert in_order(script, '"compiled": ?1', '"compiled": ?0')
+    assert in_order(
+        script,
+        'judge_run.py" --compiled 1 --loaded 0',
+        'judge_run.py" --compiled 0 --loaded 1',
+    )
+    assert "grep" not in script
+
+
+def test_a_dispatch_rehearses_the_entitlement_with_an_ad_hoc_signature(
+    wf: dict[str, Any],
+) -> None:
+    j = job(wf, "run-signed-macos")
+    # On a tag the commands must have been signed; a dispatch that built them rehearses with
+    # an ad-hoc signature, and pack's own condition is untouched.
+    assert j["if"].startswith("always() && (needs.sign-macos.result == 'success' || (")
+    assert "needs.plan-lane.outputs.is_tag != 'true'" in j["if"]
+    assert "needs.build-runners.result == 'success'" in j["if"]
+    assert "build-runners" in needs(wf, "run-signed-macos")
+    assert "signing" not in str(j.get("environment", ""))
+    assert "secrets." not in str(j)
+    tagged = "needs.sign-macos.result == 'success'"
+    dispatched = "needs.sign-macos.result != 'success'"
+    named = {s.get("with", {}).get("name"): s for s in j["steps"]}
+    assert named["signed-${{ matrix.platform }}"]["if"] == tagged
+    assert named["built-${{ matrix.platform }}"]["if"] == dispatched
+    rehearsal = [s for s in j["steps"] if "rehearse_macos.sh" in s.get("run", "")]
+    assert len(rehearsal) == 1 and rehearsal[0]["if"] == dispatched
+    assert in_order(
+        rehearsal[0]["run"],
+        "sha256sum -c BUILD_SHA256SUMS",
+        "chmod 755",
+        "codesign --force --sign - --options runtime --entitlements"
+        " release/signing/wasiverse.entitlements",
+        "codesign --force --sign - --options runtime ",
+        'sh release/signing/rehearse_macos.sh "$control" "$entitled" "$GITHUB_STEP_SUMMARY"',
+    )
+    tag = [s for s in j["steps"] if "run_signed.sh incoming/signed/wasiverse" in s.get("run", "")]
+    assert len(tag) == 1 and tag[0]["if"] == tagged
+    script = (REPO_ROOT / "release" / "signing" / "rehearse_macos.sh").read_text(encoding="utf-8")
+    assert in_order(script, 'run_signed.sh" "$control"', 'run_signed.sh" "$entitled"')
 
 
 def test_the_packed_and_the_published_commands_signatures_are_judged(wf: dict[str, Any]) -> None:
@@ -333,6 +396,11 @@ def test_the_packed_and_the_published_commands_signatures_are_judged(wf: dict[st
         assert win[0]["shell"] == "pwsh"
         assert steps.index(logs[0]) < steps.index(mac[0])
         assert "incoming/notary/notary-log-${TARGET_PLATFORM}.json" in mac[0]["run"]
+        # Each is judged against the team and the signer the project states.
+        assert mac[0]["env"]["WASIVERSE_APPLE_TEAM_ID"] == TEAM, name
+        assert '"$WASIVERSE_APPLE_TEAM_ID"' in mac[0]["run"], name
+        assert win[0]["env"]["WASIVERSE_WINDOWS_SIGNER"] == SIGNER, name
+        assert '-Signer "$env:WASIVERSE_WINDOWS_SIGNER"' in win[0]["run"], name
     script = (REPO_ROOT / "release" / "signing" / "judge_macos.sh").read_text(encoding="utf-8")
     assert in_order(
         script,
@@ -346,6 +414,7 @@ def test_the_packed_and_the_published_commands_signatures_are_judged(wf: dict[st
     assert script.rstrip().splitlines()[-1].startswith("echo ")
     ps1 = (REPO_ROOT / "release" / "signing" / "verify_windows.ps1").read_text(encoding="utf-8")
     assert "Get-AuthenticodeSignature" in ps1 and "-ne 'Valid'" in ps1
+    assert "GetNameInfo('SimpleName', $false)" in ps1 and "-cne $Signer" in ps1
 
 
 def test_a_dispatch_publishes_nothing_and_says_its_commands_are_unsigned(
@@ -580,6 +649,11 @@ def test_the_ci_windows_leg_runs_install_ps1_where_a_skip_fails(wf: dict[str, An
     ps1 = [s for s in windows if "tests_wasiverse/test_install_ps1.py" in s.get("run", "")]
     assert len(ps1) == 1
     assert ps1[0]["env"] == {"WASIVERSE_TEST_USER_PATH": "1", "WASIVERSE_REQUIRE_POWERSHELL": "1"}
+    # The Windows signature check runs under both PowerShells here too, a skip failing.
+    assert (
+        "tests_wasiverse/test_release_signing.py::"
+        "test_verify_windows_judges_status_signer_and_timestamp"
+    ) in ps1[0]["run"]
     # The checks need no Python binding, so the leg builds none, and it has room to run them.
     assert "maturin" not in text and "third_party_notices" not in text
     assert int(core["timeout-minutes"]) >= 45

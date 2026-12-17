@@ -9,12 +9,20 @@ puts them from the `signing` environment. Every empty one is named on its own li
 status is 1: the run is red and nothing is published, never an unsigned release. A secret's value
 is never printed.
 
+Two repository variables say whose signature a release carries, so that every job after the
+signing can judge it: `WASIVERSE_APPLE_TEAM_ID`, the Apple team id, and `WASIVERSE_WINDOWS_SIGNER`,
+the Windows signing certificate's common name. Both are public, as every signature shows them. On a
+tag the platform's variable must be set, and for macOS it must equal the `APPLE_TEAM_ID` secret;
+when they differ the script says so and prints neither.
+
 macOS needs Apple's Developer ID certificate and its password, the team id, and the App Store
 Connect API key with its key id and issuer id. Windows needs the secrets of one signing service,
 named by the repository variable `WASIVERSE_WINDOWS_SIGNING_SERVICE`, which the job puts in its
 environment under the same name: `trusted-signing` (Microsoft's Trusted Signing),
 `ca-cloud-hsm` (a certificate authority's cloud HSM) or `azure-key-vault` (Azure Key Vault with
-a certificate authority's certificate). An empty or unknown service is named and fails too.
+a certificate authority's certificate). An empty or unknown service is named and fails too. No
+certificate authority is chosen yet, so `ca-cloud-hsm` fails in one line before anything else: its
+tool, its pin and its command line are added by a reviewed change once one is.
 
 Any other ref is a dispatch run, which signs nothing and publishes nothing: the script prints
 `unsigned: a dispatch run publishes nothing` (and appends it to `--summary`, the run's summary
@@ -31,6 +39,15 @@ from pathlib import Path
 
 UNSIGNED = "unsigned: a dispatch run publishes nothing"
 SERVICE_VARIABLE = "WASIVERSE_WINDOWS_SIGNING_SERVICE"
+TEAM_VARIABLE = "WASIVERSE_APPLE_TEAM_ID"
+SIGNER_VARIABLE = "WASIVERSE_WINDOWS_SIGNER"
+# A service whose secret names are known but which no tag can sign with yet, and why.
+UNCHOSEN = {
+    "ca-cloud-hsm": (
+        "ca-cloud-hsm cannot sign: the certificate authority is not chosen, so its signing tool, "
+        "its pin and its command line are not written; a reviewed change adds them"
+    ),
+}
 MACOS = (
     "APPLE_DEVELOPER_ID_P12",
     "APPLE_DEVELOPER_ID_P12_PASSWORD",
@@ -43,7 +60,6 @@ WINDOWS = {
     "trusted-signing": (
         "AZURE_TENANT_ID",
         "AZURE_CLIENT_ID",
-        "AZURE_SUBSCRIPTION_ID",
         "TRUSTED_SIGNING_ENDPOINT",
         "TRUSTED_SIGNING_ACCOUNT",
         "TRUSTED_SIGNING_PROFILE",
@@ -76,6 +92,8 @@ def windows_service(environ: dict[str, str]) -> str:
         raise SigningSetupError(
             f"the repository variable {SERVICE_VARIABLE} is {shown}; it must name one of {known}"
         )
+    if service in UNCHOSEN:
+        raise SigningSetupError(UNCHOSEN[service])
     return service
 
 
@@ -88,6 +106,18 @@ def needed(platform: str, environ: dict[str, str]) -> tuple[str, ...]:
 
 def empty(names: tuple[str, ...], environ: dict[str, str]) -> list[str]:
     return [name for name in names if not environ.get(name, "").strip()]
+
+
+def identity_problems(platform: str, environ: dict[str, str]) -> list[str]:
+    """What is wrong with the variables that name the release's signer; never their values."""
+    variable = TEAM_VARIABLE if platform == "macos" else SIGNER_VARIABLE
+    value = environ.get(variable, "").strip()
+    if not value:
+        return [f"the repository variable {variable} is empty"]
+    secret = environ.get("APPLE_TEAM_ID", "").strip()
+    if platform == "macos" and secret and value != secret:
+        return [f"the repository variable {variable} and the secret APPLE_TEAM_ID differ"]
+    return []
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -112,14 +142,12 @@ def main(argv: list[str] | None = None) -> int:
     except SigningSetupError as error:
         print(f"ERROR: {error}; {tag} signs nothing and publishes nothing", file=sys.stderr)
         return 1
-    for name in missing:
-        print(f"ERROR: the secret {name} is empty in the environment signing", file=sys.stderr)
-    if missing:
-        print(
-            f"ERROR: {len(missing)} signing secret(s) empty; {tag} signs nothing and publishes "
-            "nothing",
-            file=sys.stderr,
-        )
+    problems = [f"the secret {name} is empty in the environment signing" for name in missing]
+    problems += identity_problems(ns.platform, environ)
+    for problem in problems:
+        print(f"ERROR: {problem}", file=sys.stderr)
+    if problems:
+        print(f"ERROR: {tag} signs nothing and publishes nothing", file=sys.stderr)
         return 1
     print(f"every {ns.platform} signing secret is set for {tag}")
     return 0
