@@ -76,3 +76,15 @@ Read: `f2f5292` (the fix: `README.md`, `SECURITY.md`, `docs/wasiverse/install.md
 Ran (EXECUTED): `tests_wasiverse/test_front_pages.py` and `test_install_page.py` → 24 passed; `tests/lint` → 14 passed. Mutated 7 times, each file copied first and restored, its SHA-256 compared and `git status` empty after: script, stray path, `<use>` in all three, `onload` in all three (missed: finding 7), a newline in all three (allowed, passes), the README's wheel sentence and the install table's Android cell. The fix introduced nothing else that I found.
 
 The verdict stands: Lands. Finding 7 is a write-in Low, and 2 and 6 are `context/` text.
+
+## Third read, 2026-12-17
+
+Read: `4cd02ae`, which adds two lines to `tests_wasiverse/test_front_pages.py` refusing `\son\w+\s*=` in any case.
+
+7. Fixed (EXECUTED). Each of these mutations, made to all three files, now turns `test_the_wordmark_is_three_outline_drawings` red: `onload="alert(1)"`, `ONClick = "alert(1)"` with spaces around `=`, and `onload` after a newline. The files were copied first and restored, the SHA-256s matched afterwards, and `git status` was empty. The three real files still pass. No `on` followed by a letter appears in them (EXECUTED, grep count 0).
+
+False positives (READ, INFERRED): the pattern reads the whole file, so text such as ` one = …` in `<title>` or `<style>` would be refused too. The drawing holds no such text today, and the title is fixed to "WASIVERSE", so the risk is small and fails safe.
+
+Ran (EXECUTED): `test_front_pages.py` → 22 passed; `tests/lint` → 14 passed.
+
+The verdict stands: Lands. Findings 2 and 6 stay with the code owner, in `context/`.
