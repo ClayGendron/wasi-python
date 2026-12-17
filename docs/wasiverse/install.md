@@ -14,6 +14,63 @@ wasiverse is one native command, `wasiverse`, and a library for Python, Node, Bu
 
 On any other platform, build the command from source with `cargo install wasiverse`.
 
+## Install script
+
+On Linux, macOS and Android (Termux), one line installs the command from the release archive for your machine.
+
+```sh
+curl -LsSf https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0/install.sh | sh
+```
+
+On Windows, run this in PowerShell.
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0/install.ps1 | iex"
+```
+
+The script checks the archive's SHA-256 against the release's `SHA256SUMS` and against the digests written into the script. It unpacks nothing until both match. It prints the platform, the address, the digest and which check it made.
+
+It needs no root and no administrator. It installs `wasiverse` into `~/.local/bin`, into `$PREFIX/bin` in Termux, and into `%LOCALAPPDATA%\Programs\wasiverse\bin` on Windows. It changes no shell file. When the folder is not on your path, it prints the line that adds it. On Windows, `-AddToPath` adds it to your user path.
+
+Each release's script installs that release. For another version, use that release's script: change the version in the address.
+
+| `install.sh` | `install.ps1` | What it does |
+|---|---|---|
+| `--to <folder>` | `-InstallDir <folder>` | Installs into another folder. `WASIVERSE_INSTALL_DIR` does the same. |
+| `--version <v>` | `-Version <v>` | Installs version `<v>`, checked against that release's `SHA256SUMS` alone. |
+| `--base-url <url>` | `-BaseUrl <url>` | Downloads from a mirror that holds each release's files under its tag. It must be `https://`, or `http://` on a loopback address. `WASIVERSE_INSTALL_BASE_URL` does the same. |
+| `--allow-unverified-mirror` | `-AllowUnverifiedMirror` | Lets a mirror serve a version other than the script's own. Its only check is then the mirror's own `SHA256SUMS`, so it is refused without this. |
+| `--print-target` | | Prints the archive's platform for this machine and stops. |
+
+Options follow `sh -s --` in a pipe. PowerShell takes them through a script block.
+
+```sh
+curl -LsSf https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0/install.sh | sh -s -- --to ~/bin
+```
+
+```powershell
+$url = "https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0/install.ps1"
+& ([scriptblock]::Create((irm $url))) -Version <v>
+```
+
+To check the script before you run it, download it and verify its attestation.
+
+```sh
+curl -LsSfO https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0/install.sh
+gh attestation verify install.sh --repo ClayGendron/wasi-python
+sh install.sh
+```
+
+## Homebrew, winget and Scoop
+
+Each release attaches a Homebrew formula, `wasiverse.rb`, a winget manifest in three files, `ClayGendron.Wasiverse.yaml`, `ClayGendron.Wasiverse.installer.yaml` and `ClayGendron.Wasiverse.locale.en-US.yaml`, and a Scoop manifest, `wasiverse.json`. Each names that release's archives and their SHA-256 digests. Homebrew installs the macOS and Linux (glibc) archives, and winget and Scoop the Windows ones. winget puts `wasiverse` on the path as a portable command.
+
+Scoop installs from the manifest's address.
+
+```powershell
+scoop install https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0/wasiverse.json
+```
+
 ## Python
 
 ```sh
@@ -50,14 +107,13 @@ As a library, add `wasiverse` to `Cargo.toml` with `default-features = false` to
 Each release attaches one archive per platform, named for its version and target. Name the version in the address. An address with `latest` in it points at wasi-python's release, not wasiverse's.
 
 ```sh
-version=0.1.0
-target=x86_64-unknown-linux-gnu
-base=https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v$version
-curl -fLO "$base/wasiverse-$version-$target.tar.gz"
+base=https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0
+archive=wasiverse-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+curl -fLO "$base/$archive"
 curl -fLO "$base/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify "wasiverse-$version-$target.tar.gz" --repo ClayGendron/wasi-python
-tar -xzf "wasiverse-$version-$target.tar.gz"
+gh attestation verify "$archive" --repo ClayGendron/wasi-python
+tar -xzf "$archive"
 ```
 
 Windows archives end in `.zip`. The command, `wasiverse`, sits at the archive's top level; put it anywhere on your path.
