@@ -22,35 +22,35 @@ manual_sha256 = { "python.txt" = "7dc53306665e0a65f2bb7cf9c4a7e0180e17fc8a5c5548
 role = "snapshot"
 local_path = "python/python-snapshot.wasm"
 asset_name = "python-snapshot.wasm"
-sha256 = "dfe0ea1c81c875fd279477d295ac4bd8372bd9cb376cfe65b2bc900fac9eef29"
-size_bytes = 118592564
+sha256 = "9c4c5b5c01de6099869a007f401dcce87ff2a65bc23f3200c2130534ab421562"
+size_bytes = 118591830
 
 [[programs.files]]
 role = "plain"
 local_path = "python/python.wasm"
 asset_name = "python.wasm"
-sha256 = "a6a22c243881a33587a5c8a896be00aee7675c6dbb841825caa02621c96f4655"
-size_bytes = 111234551
+sha256 = "b03b4dc33d8fd487902b908fc2c2e9fe114bd4a3e0c884ab6f6489d03ba28f33"
+size_bytes = 111237093
 
 [[programs.files]]
 role = "stdlib"
 local_path = "python/python-stdlib.zip"
 asset_name = "python-stdlib.zip"
-sha256 = "f194b4185e2d29deb1fcc7d079087f0f350a7bca9349c8ef29a8b89d964f4cdb"
-size_bytes = 78545909
+sha256 = "ad20fc2bf65460dcee0b18d0dc8e415479412b10399880e4763b364de081d68b"
+size_bytes = 78545917
 
 [[programs.files]]
 role = "manifest"
 local_path = "python/MANIFEST"
 asset_name = "python-MANIFEST"
-sha256 = "3fe54cdbe36d79df02f8e24ce6deb9f379909ae99cc9052c7ed761165a877532"
+sha256 = "313e16df62220ef9106a5145c4ba268bf94c5b12726d1e7ba447480cfe5e86ad"
 size_bytes = 66851
 
 [[programs.files]]
 role = "checksums"
 local_path = "python/SHA256SUMS"
 asset_name = "python-SHA256SUMS"
-sha256 = "c656ca0f82cdde98e8a7e597b11199d8417eb46f1915b3c7427371adfbb3dc61"
+sha256 = "d12b5063d67dadf6d05005d160483fa40dd2219cd4716a8480f253599f2eccca"
 size_bytes = 10581
 
 [[programs]]
@@ -72,10 +72,10 @@ manual_sha256 = { "bun.txt" = "d752d8c58b5d8c22b754672563d39c92e863eea8912b9635e
 role = "plain"
 local_path = "js/js.wasm"
 asset_name = "js.wasm.zst"
-sha256 = "900741eec29784e086f9b89f520465fbb2a984c3018eb44af2558af2b9f4e83d"
-size_bytes = 4520087
-compressed_sha256 = "11977623c814ae884de1a3678b461ef9375159a9b327f5c3525cd8cfe4e8a7ce"
-compressed_size_bytes = 1271175
+sha256 = "53de14ba5c69c46c96850a76ed64c043e76777700ebaa791e7b0a129d8a9f6cf"
+size_bytes = 4522030
+compressed_sha256 = "a64063da0336f8336ba45fce0ec8c9e473b95c08c35146ea6b32a668636d9a99"
+compressed_size_bytes = 1271189
 
 [[programs.files]]
 role = "notices"
@@ -103,19 +103,19 @@ manual_sha256 = { "perl.txt" = "abcd7a7f05c1c0deaacd273c7ad47aac1cb0a0569ac6ba69
 role = "plain"
 local_path = "perl/perl.wasm"
 asset_name = "perl.wasm.zst"
-sha256 = "578bbbbf1a9c51739e1bdcc6ee9dec01159cf13b149db859c5ec68114b7efbfa"
-size_bytes = 8675833
-compressed_sha256 = "f744366630870c6d58aaf9fc20e58b751c45991849a09fb92a58b29fec228efc"
-compressed_size_bytes = 2108681
+sha256 = "24a1adb194218b4a40f5ccdfcb54ff78bbe8d5fd7c7b5d191f35f0233a89e0d8"
+size_bytes = 8676048
+compressed_sha256 = "9705066aa67ec3a764915cdefb94e5eca12c8084076c27700927f29a8fa40e9b"
+compressed_size_bytes = 2111025
 
 [[programs.files]]
 role = "reactor"
 local_path = "perl/perl-reactor.wasm"
 asset_name = "perl-reactor.wasm.zst"
-sha256 = "bc430b4514a55d9c7b8a4296c8bcb52dd031a7b1320b2d72510b8ed747118fac"
-size_bytes = 8678483
-compressed_sha256 = "6f382da58333f1758691b52cf48f5a49930222e6fa695a90dd9b8cb3a0960887"
-compressed_size_bytes = 2109605
+sha256 = "60567031f0eb3f90e1156e1e2ee304ad0847e4edd7703699416438a547bad9fc"
+size_bytes = 8678666
+compressed_sha256 = "deea3d2755481444fe58aab403c085408786ba58cd0e5846d5dac6245a403e91"
+compressed_size_bytes = 2115324
 
 [[programs.files]]
 role = "stdlib"
@@ -150,10 +150,10 @@ manual_sha256 = { "jq.txt" = "5a209e6f211f8cfae008c05cf38809c5bc4d4254a0656dbb65
 role = "plain"
 local_path = "jq/jq.wasm"
 asset_name = "jq.wasm.zst"
-sha256 = "98de8d289ff5a828554decf99cd96752f3593c802dc41708aec0945ca2bcc2f1"
-size_bytes = 3033770
-compressed_sha256 = "7c4b4b7c08d950523b8f309e40107fd20f851719588b3a1121ff52311434162f"
-compressed_size_bytes = 681060
+sha256 = "bad8f56f98cf3e08f73db63b2fc74b35dc72fb27068421cd6f603b4372ccc808"
+size_bytes = 3035870
+compressed_sha256 = "db3607750ded86d8feffedc6b680a0a8d458bd45579caaa06cf27d66e3f2cf1b"
+compressed_size_bytes = 681929
 
 [[programs.files]]
 role = "notices"
@@ -185,10 +185,10 @@ manual_sha256 = { "awk.txt" = "f3236af24a7a63e92795c6c3baac8bd10fbbdabbd65253032
 role = "plain"
 local_path = "awk/awk.wasm"
 asset_name = "awk.wasm.zst"
-sha256 = "9b1474c87f6dfda204e0ff2cad6c6ea69238c144967575b486e84af56b02017c"
-size_bytes = 287371
-compressed_sha256 = "e68d2a9848e067912febd9adc7a5b81e4a83bdbf6629c781e331bc8efee9a0ea"
-compressed_size_bytes = 77727
+sha256 = "70fe0ff3709ca6dc38995987489183de664bc12dfc4d02aabc270167b9ae63c9"
+size_bytes = 288956
+compressed_sha256 = "a42b2da8097365136869ac76af83cd4a0ff2a65906731c70a2131f8d1c7ee8dc"
+compressed_size_bytes = 78405
 
 [[programs.files]]
 role = "notices"
@@ -216,10 +216,10 @@ manual_sha256 = { "base64.txt" = "2739e764ac494991399d96315ea8ba00fd49afa50873eb
 role = "plain"
 local_path = "utils/wasiverse-utils.wasm"
 asset_name = "wasiverse-utils.wasm.zst"
-sha256 = "df9c95808524d8ae3cdaf56a7b940ceed4d7fa58d6cd084e6ae49fd7b988d2fc"
-size_bytes = 195062
-compressed_sha256 = "85db0c1621e403613be295a37898a5a335e0060327d83d8e197c06879771d28e"
-compressed_size_bytes = 69668
+sha256 = "defa89c7ab7c1f612ff1e623a80d255f352d7e1692d18d31ad254a04db2e4eda"
+size_bytes = 196522
+compressed_sha256 = "c4ad026b107e2f7c58161b77df384e52cd398eb50891fcd6b195a5be1064bcb7"
+compressed_size_bytes = 70217
 
 [[programs.files]]
 role = "notices"
@@ -247,10 +247,10 @@ manual_sha256 = { "sqlite3.txt" = "b2d58f3235fd872e4f3a29354abb41adaf3ad37f37b8d
 role = "plain"
 local_path = "sqlite3/sqlite3.wasm"
 asset_name = "sqlite3.wasm.zst"
-sha256 = "3fd3d17205311a1b5873b4f7837e87be22e35e054a087e0a4b11157b23fe64e2"
-size_bytes = 1809541
-compressed_sha256 = "a48b6e986d2fc1541ac735f31d8d39e3f3d0ee28180f0a64024396deee4b7651"
-compressed_size_bytes = 571026
+sha256 = "b7a899800d44a23357e6ab1cb175dee31642a7dbc7031a8f522f4b298e880ca2"
+size_bytes = 1809868
+compressed_sha256 = "de96c31c7f8750ab91681124b7ec91bc3ed16418128b6b6e217157ffddaeb79c"
+compressed_size_bytes = 571108
 
 [[programs.files]]
 role = "notices"
@@ -278,10 +278,10 @@ manual_sha256 = { "rg.txt" = "3d8f69e19756083c2acde95b3ce253d1ac6bc1e44093763275
 role = "plain"
 local_path = "rg/rg.wasm"
 asset_name = "rg.wasm.zst"
-sha256 = "66f7a3ec1a0364be9f19d57fd91e917722f6884c34eef0e0f10a5ec8c8ae47cd"
-size_bytes = 2225494
-compressed_sha256 = "e6b05b4e5d499566025545ae2e11d7619d909f128f90ba0256d8fdd862dbc861"
-compressed_size_bytes = 639844
+sha256 = "d4d3419942bd49216b7fb985a54033c6869e73703534fe546f4bb9957206cdcf"
+size_bytes = 2227722
+compressed_sha256 = "687abb88c700a64fa191c25289d39e8ff8c52877be5d739bac5c21f8ecc39ff6"
+compressed_size_bytes = 640849
 
 [[programs.files]]
 role = "notices"
@@ -313,10 +313,10 @@ manual_sha256 = { "sed.txt" = "1c2a8aad2bbb3b59966a6809047388040716c1444b1747b18
 role = "plain"
 local_path = "sed/sed.wasm"
 asset_name = "sed.wasm.zst"
-sha256 = "9ddb490073d5fd793d1e513e5d2db2d66390efb91142a61e34d26af249415938"
-size_bytes = 131147
-compressed_sha256 = "4f50d885ad0544db139e6aa471bf90141818fb7c2331fecd42b90b506155c0c1"
-compressed_size_bytes = 44535
+sha256 = "6c38ede82718905329377af4be5154ef4587caee441092881d296b6de04a0966"
+size_bytes = 132617
+compressed_sha256 = "7ef640751d1cd744aa95a8a389d44f8df3d8d9f601be0a8acee0a9006d8ef6d8"
+compressed_size_bytes = 45049
 
 [[programs.files]]
 role = "notices"
