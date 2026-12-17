@@ -1036,32 +1036,54 @@
     return spec;
   }
 
+  function isFile(p) {
+    try {
+      return G.__fs_stat(p, false).isFile === true;
+    } catch {
+      return false;
+    }
+  }
+
+  // A name with no extension may match one file among these, or one index file in a folder of
+  // that name. Two matches are refused: a file planted beside the one a reader sees would
+  // otherwise run in its place.
+  const EXTENSIONS = [".ts", ".tsx", ".js", ".mjs", ".cjs", ".json"];
+  const INDEX_FILES = ["/index.ts", "/index.js"];
+
+  function onlyMatch(spec, paths) {
+    const found = paths.filter(isFile);
+    if (found.length > 1) {
+      throw new Error(`Cannot load module '${spec}': it matches ${found.join(" and ")}; name the file with its extension`);
+    }
+    return found[0];
+  }
+
   function resolveFilePath(baseFile, spec) {
     const baseDir = baseFile && baseFile.startsWith("/") ? nodePath.dirname(baseFile) : proc.cwd();
     const candidate = spec.startsWith("/") ? nodePath.normalize(spec) : nodePath.resolve(baseDir, spec);
-    const tryPaths = [
-      candidate,
-      `${candidate}.ts`,
-      `${candidate}.tsx`,
-      `${candidate}.js`,
-      `${candidate}.mjs`,
-      `${candidate}.cjs`,
-      `${candidate}.json`,
-      `${candidate}/index.ts`,
-      `${candidate}/index.js`,
-    ];
-    for (const p of tryPaths) {
-      if (nodeFs.existsSync(p) && nodeFs.statSync(p).isFile()) return p;
+    if (isFile(candidate)) return candidate;
+    return (
+      onlyMatch(spec, EXTENSIONS.map((ext) => candidate + ext)) ||
+      onlyMatch(spec, INDEX_FILES.map((index) => candidate + index)) ||
+      candidate
+    );
+  }
+
+  // A module name is a built-in, or a path that begins with ".", "/" or "..". There is no package
+  // lookup, so a bare name is refused before any file is touched, as Node refuses one it cannot
+  // find among its packages.
+  function refuseBareName(spec) {
+    if (!spec.startsWith(".") && !spec.startsWith("/")) {
+      throw new Error(`Cannot find module '${spec}'`);
     }
-    return candidate;
   }
 
   G.__resolve_module_specifier = function __resolve_module_specifier(baseName, name) {
     const canon = canonicalBuiltin(name);
     if (REFUSED_MODULES.has(canon)) return `__refused__:${name}`;
     if (Object.prototype.hasOwnProperty.call(BUILTINS, canon)) return `__builtin__:${canon}`;
-    if (name.startsWith(".") || name.startsWith("/")) return resolveFilePath(baseName, name);
-    return name;
+    refuseBareName(name);
+    return resolveFilePath(baseName, name);
   };
 
   G.__load_module_source = function __load_module_source(modName) {
@@ -1077,7 +1099,8 @@
       return `const __m = globalThis.__wasiverse_builtins[${JSON.stringify(key)}];\n${exports}\nexport default __m;\n`;
     }
     const raw = nodeFs.readFileSync(modName, "utf8");
-    if (modName.endsWith(".json")) return `export default ${raw};\n`;
+    // Data, never code: the text is parsed, so a statement in it fails as JSON.
+    if (modName.endsWith(".json")) return `export default JSON.parse(${JSON.stringify(raw)});\n`;
     if (/\.(ts|tsx|jsx)$/.test(modName)) return G.__oxc_transpile(raw, modName);
     return raw;
   };
@@ -1090,6 +1113,7 @@
         throw new Error(`${spec} is not available in the sandbox`);
       }
       if (Object.prototype.hasOwnProperty.call(BUILTINS, canon)) return BUILTINS[canon];
+      refuseBareName(spec);
       const resolved = resolveFilePath(fromFile, spec);
       if (cjsCache.has(resolved)) return cjsCache.get(resolved).exports;
       const mod = { exports: {} };
