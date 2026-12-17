@@ -65,8 +65,8 @@ jobs:
           version: "0.13.5"
           checksum: "f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f"
           enable-cache: false
-      - name: Install Python dev tooling
-        run: uv sync --group dev
+      - name: Install Python dev tooling and the release's linters
+        run: uv sync --group dev --group release-lint
       - name: Python lint and format checks
         run: |
           set -euo pipefail
@@ -76,6 +76,16 @@ jobs:
           uv run pytest tests_wasiverse/test_ci_classifier.py -q
           uv run pytest tests_wasiverse/test_ci_python_set.py -q
           uv run pytest tests_wasiverse/test_front_pages.py -q
+      - name: The release workflow's order and flags, actionlint and shellcheck, and the publish rehearsals
+        env:
+          # The linters and PyYAML come from the release-lint group installed above; a check
+          # that would skip for want of one fails here.
+          WASIVERSE_REQUIRE_RELEASE_LINT: "1"
+        run: |
+          set -euo pipefail
+          uv run ruff check release/
+          uv run ruff format --check release/
+          uv run pytest tests_wasiverse/test_release_workflow.py tests_wasiverse/test_release_publish.py tests_wasiverse/test_release_archives.py -q
       - name: Rust formatting and repository hygiene
         run: |
           set -euo pipefail

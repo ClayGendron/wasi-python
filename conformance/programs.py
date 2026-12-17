@@ -4,10 +4,14 @@ Bun and Rust against one store.
 The store is made with no request: the guests this tree built are installed from their folder and
 the Python set it staged is linked in place. A program whose files this tree has not built is
 skipped, by name, and the summary says how many ran and how many were skipped; with none run it
-begins `PROGRAMS SKIPPED` and never claims a pass. Where `WASIVERSE_REQUIRE_PROGRAM_CASES` is
-`1`, as in CI, a Python set that is not staged, or a surface that is absent, fails the run instead.
-Each surface's exit code, stdout and stderr must equal the command's byte for byte, and the
-command's must equal its recorded output.
+begins `PROGRAMS SKIPPED` and never claims a pass. Each surface's exit code, stdout and stderr
+must equal the command's byte for byte, and the command's must equal its recorded output.
+
+Two variables turn a gap into a failure, and they say different things. Where
+`WASIVERSE_REQUIRE_PROGRAM_CASES` is `1`, as in CI, Python's case must run on every surface: a
+Python set that is not staged, or a surface that is absent, fails the run. Where
+`WASIVERSE_REQUIRE_BUILT_GUESTS` is `1`, as in the release, every guest was just built here, so
+a program whose files are missing fails at once instead of being skipped.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tests_wasiverse._fixtures import REQUIRE_BUILT_GUESTS  # noqa: E402
 from tests_wasiverse._install import built_command, built_example  # noqa: E402
 from tests_wasiverse.first_examples import (  # noqa: E402
     command_argv,
@@ -125,6 +130,9 @@ def run_program_cases() -> int:
         for prog in programs():
             name = str(prog["name"])
             missing = missing_files(name)
+            if missing and os.environ.get(REQUIRE_BUILT_GUESTS) == "1":
+                # The guests were just built here, so a missing one is a broken build.
+                raise AssertionError(f"program {name}: {', '.join(missing)} is missing")
             if missing:
                 print(f"skip {name}: this tree has not built {', '.join(missing)}")
                 skipped.append(name)

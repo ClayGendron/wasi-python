@@ -141,6 +141,33 @@ def _command_in_wheel(target: str, data: bytes) -> bytes:
         return z.read(scripts[0])
 
 
+def _wheel_record_problems(target: str, data: bytes, binary: bytes) -> list[str]:
+    """What the wheel says of its command that is not the bare binary: the mode an installer
+    gives the script, and the hash RECORD gives it, which an installer checks."""
+    import base64
+    import csv
+
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        names = z.namelist()
+        scripts = [n for n in names if n.endswith(f".data/scripts/{member_name(target)}")]
+        records = [n for n in names if n.endswith(".dist-info/RECORD")]
+        if len(scripts) != 1 or len(records) != 1:
+            return ["wheel: no single command and RECORD to read"]
+        problems = []
+        mode = (z.getinfo(scripts[0]).external_attr >> 16) & 0o777
+        if mode != 0o755:
+            problems.append(f"wheel: the command's mode is {oct(mode)}, not 0o755")
+        want = "sha256=" + (
+            base64.urlsafe_b64encode(hashlib.sha256(binary).digest()).rstrip(b"=").decode()
+        )
+        rows = csv.reader(io.StringIO(z.read(records[0]).decode("utf-8")))
+        given = [row[1] for row in rows if row and row[0] == scripts[0]]
+        if given != [want]:
+            shown = ", ".join(given) or "no line"
+            problems.append(f"wheel: RECORD gives the command {shown}; the bare binary is {want}")
+        return problems
+
+
 def _command_in_npm(target: str, data: bytes) -> bytes:
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as t:
         found = t.extractfile(f"package/bin/{member_name(target)}")
@@ -153,8 +180,9 @@ def same_binary(
     target: str, binary: bytes, archive: bytes, npm: bytes, wheel: bytes | None
 ) -> list[str]:
     """One line for each packed copy of the command whose SHA-256 is not the bare binary's, or
-    that is missing; none when every copy is the same bytes. A row with a wheel must be given it,
-    and a row without one must not."""
+    that is missing; none when every copy is the same bytes. The wheel's command must also have
+    mode 755 and its RECORD line the bare binary's hash. A row with a wheel must be given it, and
+    a row without one must not."""
     _check("0", target)
     want = _sha256(binary)
     copies: list[tuple[str, bytes, Callable[[str, bytes], bytes]]] = [
@@ -175,6 +203,8 @@ def same_binary(
             continue
         if got != want:
             problems.append(f"{what}: the command's SHA-256 is {got}, the bare binary's {want}")
+        elif what == "wheel":
+            problems += _wheel_record_problems(target, data, binary)
     return problems
 
 

@@ -190,11 +190,24 @@ def _npm_tgz(target: str, binary: bytes) -> bytes:
     return raw.getvalue()
 
 
-def _wheel_with(binary: bytes, script: str = "wasiverse") -> bytes:
+def _wheel_with(
+    binary: bytes, script: str = "wasiverse", mode: int = 0o755, recorded: bytes | None = None
+) -> bytes:
+    """A wheel holding `binary` as its script, at `mode`, with a RECORD line for `recorded`
+    (the binary itself unless given)."""
+    import base64
+    import hashlib
+
+    name = f"demo-1.0.data/scripts/{script}"
+    digest = hashlib.sha256(binary if recorded is None else recorded).digest()
+    line = f"{name},sha256={base64.urlsafe_b64encode(digest).rstrip(b'=').decode()},{len(binary)}"
     raw = io.BytesIO()
     with zipfile.ZipFile(raw, "w") as z:
         z.writestr("demo/__init__.py", b"")
-        z.writestr(f"demo-1.0.data/scripts/{script}", binary)
+        info = zipfile.ZipInfo(name)
+        info.external_attr = (0o100000 | mode) << 16
+        z.writestr(info, binary)
+        z.writestr("demo-1.0.dist-info/RECORD", f"{line}\ndemo-1.0.dist-info/RECORD,,\n")
     return raw.getvalue()
 
 
@@ -240,6 +253,20 @@ def test_an_android_row_has_no_wheel_to_check() -> None:
     assert a.same_binary(target, binary, archive, _npm_tgz(target, binary), b"x") == [
         f"{target} has no wheel"
     ]
+
+
+def test_the_wheels_record_line_and_mode_must_say_the_same() -> None:
+    a = archives()
+    target = "x86_64-unknown-linux-gnu"
+    binary = b"the command\n" * 50
+    archive = a.make_archive(target, binary, b"l", b"r", b"n")
+    npm = _npm_tgz(target, binary)
+    assert a.same_binary(target, binary, archive, npm, _wheel_with(binary, mode=0o755)) == []
+    assert a.same_binary(target, binary, archive, npm, _wheel_with(binary, mode=0o644)) == [
+        "wheel: the command's mode is 0o644, not 0o755"
+    ]
+    wrong = a.same_binary(target, binary, archive, npm, _wheel_with(binary, recorded=b"x"))
+    assert len(wrong) == 1 and wrong[0].startswith("wheel: RECORD gives the command sha256=")
 
 
 def test_the_same_command_names_the_copy_that_differs(tmp_path: Path) -> None:
