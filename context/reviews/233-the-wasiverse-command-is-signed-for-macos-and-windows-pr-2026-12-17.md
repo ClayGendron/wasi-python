@@ -81,4 +81,73 @@ Bytes (READ): `pack` takes `incoming/signed/` on a tag. Archive, bare asset, npm
 10. Done in the rebase onto 9bbf7ac. The one conflict was in `post-publish-confirm`'s "Run the command from the published archive" step. I kept both sides: 231's `chmod 755` first, then this change's `command=` output. `id: published` and its `command` output survive. `test_release_workflow.py` merged without a conflict.
 
 ## Verdict
-Does not land yet: finding 1 (High) and findings 2 to 4 (Medium) stand.
+Lands at 93ddcd6 (second round, below); findings 11 to 13 are Lows with their fix text, for the author to fix or answer in writing.
+
+Round one, at e327f7b: Does not land yet: finding 1 (High) and findings 2 to 4 (Medium) stand.
+
+## Second round, 2026-12-17
+
+- **Reviewed:** `00f42f7..93ddcd6` (the fix commit, 15 files, after the rebase onto 231's fix round at 9bbf7ac) and the Disposition at 0848548.
+- **Re-ran (EXECUTED):**
+  - The eight check files (`test_release_workflow`, `test_release_publish`, `test_release_signing`, `test_install_page`, `test_install_ps1`, `test_ci_classifier`, `test_check_glibc_floor`, `test_packaging`), with the scratch `pwsh` on PATH: 212 passed, 22 skipped, 1 error. The error is `test_packaging.py::test_the_python_readmes_first_example_prints_what_it_says` at setup, `No module named 'wasiverse'`: the borrowed venv has no Python binding, and 233 touches no Python package.
+  - `tests/lint`: 14 passed.
+  - `ruff check`, `ruff format --check`, and `mypy --strict release/signing/*.py` (4 files): clean.
+  - `shellcheck release/signing/*.sh release/*.sh`: clean.
+  - `actionlint` on both workflows: clean.
+- **Not run:** the whole of `tests_wasiverse`. Windows PowerShell 5.1.
+
+### Each finding
+1. **Closed.**
+   - `run_signed.sh` against my own stand-in, which replays the main tree command's real `--json` with its counters set per cache, prints `ok` under dash and under bash (EXECUTED).
+   - The real command's own output passes `judge_run.py --compiled 1 --loaded 0` and is refused for `--compiled 0 --loaded 1` (EXECUTED).
+   - A real precompiled load passes `--compiled 0 --loaded 1` (EXECUTED): `download jq --from <folder> --compile`, then `run --no-download --json jq -n 1`.
+   - `run_signed.sh` driving the real command passes its compile half. Its load half fails here only because no Linux `.cwasm` is at hand (EXECUTED).
+2. **Closed.**
+   - A tag reaches `run-signed-macos` only when `sign-macos` succeeded, so it can only take the signed path. `pack`'s condition is unchanged (line 1307). The dispatch path names no environment and reads no secret (READ).
+   - Owner's steps 11 and 12 match the workflow job by job (READ):
+     - With publishing off, the plan skips the ancestry check.
+     - The attest steps ask only for a tag.
+     - `publish-github-release`, every registry job, `post-publish-assets` and `post-publish-confirm` are skipped.
+     - The device-record step never fails.
+   - New Low 11 is about the rehearsal's summary line.
+3. **Closed.**
+   - My "CN=Anyone Else" probe now exits 1 (EXECUTED). So does a signer that differs only in case.
+   - An empty `-Signer` is refused at binding under an emulation of the runner's `pwsh` wrapper (EXECUTED); that the runner wraps steps this way is INFERRED. Run bare under `-Command`, the same binding error exits 0, but no step runs it that way.
+   - Each of these mutations fails a check (EXECUTED): the signer comparison removed (2 failed), the team-versus-secret comparison removed (1 failed), `--team-id` dropped from `judge_macos.sh` (1 failed).
+   - `check_secrets.py` prints neither the variable nor the secret (READ, and its test).
+4. **Closed.** `ca-cloud-hsm` refuses in `check_secrets.py` and again in `sign_windows.py`, before any pin is read or anything is downloaded (READ). With the `sign_windows.py` refusal removed, 1 check fails (EXECUTED).
+5. **Closed.** With `|| submitted=$?` removed, so a failed submit ends the script at once, 1 check fails (EXECUTED). The `job.status` expression gives `error` on success and `warn` after a failure (READ; actionlint accepts it). New Low 12 is a message.
+6. **Answered in writing, accepted.** The landing notes carry the (c) token case.
+7. **Closed.** Decision 5 is amended, owner's step 1 is extended, and `AZURE_SUBSCRIPTION_ID` no longer appears in the workflow (READ).
+8. **Partly closed.** With the https refusal removed, 1 check now fails (EXECUTED). With the `Valid` status test disabled, 72 still pass (EXECUTED), because the stub's only non-`Valid` case has no signer and is caught by the next branch. The rest is new Low 13.
+9. **Answered in writing, accepted.** The page promises only what a reader can run.
+10. **Done.** `id: published`, 231's `chmod 755 "$cmd"` and the `command=` output all stand, at lines 2560, 2590 and 2593 (READ).
+
+Specification (READ):
+- Decision 5's amendment and the INFERRED mark on ad-hoc enforcement are right.
+- At 1,995 words, the cut I would keep is Decision 1's Smart App Control sentence, the trigger for signing the DLLs later. It is not load-bearing for this build.
+- The Disposition's claims about what step 12 does are borne out by the workflow (READ).
+- Step 11's "It signs nothing" now meets an ad-hoc signature. That is harmless, since nothing ad-hoc signed is packed (READ).
+- Every other fact the steps state is marked INFERRED or read from the workflow.
+
+Writing rule: code files say "a reviewed change". That names no review, specification or `context/` path (EXECUTED grep).
+
+### New findings
+11. **Low: the rehearsal can say more than it showed** (`release/signing/rehearse_macos.sh:27-29`, `:35-39`). Any failure of the control counts as the entitlement's proof. In my test, a control whose `download` fails beside an entitled command that passes writes "the entitlement is what lets the engine make its code executable", exit 0 (EXECUTED). Kin: on a `sec-runner` dispatch with no Stage 1, both commands download jq from the live release. Before the first release that fails, and the summary blames "compile or load". The lane's other live-download job already depends on that release (READ). Fix: download jq once into a shared store before either run. Then have `run_signed.sh` exit with its own code when a `run` fails, and let the rehearsal claim the entitlement only on that code.
+12. **Low: a misleading failure message** (`release/signing/sign_macos.sh:107`). When submit fails and no id came back, the failure says "Apple's log is <path>", but no log was fetched (READ). Fix: test the id first, or name the log only when it exists.
+13. **Low: the Windows status test is unproven** (`tests_wasiverse/test_release_signing.py`, the stub of `test_verify_windows_judges_status_signer_and_timestamp`). No case has a non-`Valid` status with a signer and a timestamp present, which is what a file changed after signing gives (INFERRED). So disabling the `Valid` test survives. Fed such a case (`HashMismatch` with the expected signer), my probe exits 1 on the script and 0 on the mutated script (EXECUTED). Fix: add a `HashMismatch` case.
+
+### Mutations (copied first, restored, SHA-256 compared equal; EXECUTED)
+| Mutation | Result |
+|---|---|
+| `Valid` test disabled | survived (72 passed) |
+| https pin refusal removed | 1 failed |
+| signer comparison removed | 2 failed |
+| team-versus-secret comparison removed | 1 failed |
+| `--team-id` dropped from `judge_macos.sh` | 1 failed |
+| rehearsal always claims the entitlement | 2 failed |
+| submit under `set -e` | 1 failed |
+| `sign_windows.py`'s `ca-cloud-hsm` refusal removed | 1 failed |
+
+### Verdict
+Lands: findings 1 to 10 are closed or answered, and 11 to 13 are Lows with their fix text.
