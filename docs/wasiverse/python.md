@@ -71,6 +71,24 @@ A relative path, a `..` part, a trailing `/`, a folder nothing serves, or `PWD` 
 
 Resource limits are set per call or globally via `set_defaults(Defaults(...))`: `fuel`, `deadline_s`, `memory_bytes`, `output_bytes`, `output_keep`, `max_file_calls`, `max_open_files`, `max_tool_calls`, `max_host_request_bytes`, and `max_tool_request_bytes`.
 
+## Imports from the program's folder
+
+Pass `local_imports=True` to let a Python program import the files beside it. `run`, `run_async` and `Session` take it. It is off by default, and with it off the import path is the standard library and `import_path` alone.
+
+```python
+res = wasiverse.run(["/work/main.py"], mounts=[wasiverse.Mount(store, "/work")], local_imports=True)
+```
+
+The folder is the one that holds the script. A relative script name is read against `cwd`. For `-c`, `-m`, standard input and a session, the folder is the working directory as the call starts. It is fixed then, so a later `os.chdir` does not move it, and a session restored from a checkpoint with `local_imports=True` keeps the folder of its opening. A script that is itself a folder or a zip is already first on the path, as in CPython, and gains no other folder. The folder `/` is never added: a script at the top level, or `-c` with no `cwd`, imports from no folder.
+
+The folder comes last. The import path is the standard library, then `import_path` in the order given, then the folder. A stored `random.py` never replaces the runtime's module, and a module in an `import_path` entry wins over a stored file of the same name. This differs from CPython, which puts the folder first.
+
+A name the runtime lacks can still come from the folder. `import pandas` looks for names it does not ship, such as `pyarrow` and `numexpr`, so a stored `pyarrow.py` is imported by pandas and breaks it. A starting image that already imported pandas looks for none. A package in `import_path` that has no `__init__.py` also takes the modules of a folder of the same name beside the program.
+
+Each miss costs one file call. An import of a top-level name that the standard library and `import_path` lack makes one `stat` of the folder, counted against `max_file_calls`, and the first one also lists it. `import pandas` on the plain binary makes 26 more file calls with the folder than without it.
+
+Stored code is read from its `.py` source alone and nothing is written; [the security model](security.md) says why. A session imports a module once: a stored file changed between turns is read again only by `importlib.reload`. A value of `local_imports` that is not a `bool` raises `TypeError`. `local_imports=True` with any program but Python raises `ValueError`, and so does an `argv` that begins with `-Xhost-local-imports`, the flag that carries the switch to the guest.
+
 ## Sessions, snapshots, and tools
 
 - **`Session`** keeps one Python interpreter alive across turns (`session.run(code)` / `await session.run_async(code)`), enforces idle and lifetime bounds, and supports `session.checkpoint()` to capture live interpreter memory into a reusable `Snapshot`.

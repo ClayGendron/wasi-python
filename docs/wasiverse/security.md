@@ -20,6 +20,14 @@ Guests see no host files by default.
 - **Virtual mounts and rollback.** Writable virtual mounts buffer changes until the call exits cleanly; a trap, cancellation, or fuel exhaustion discards uncommitted writes.
 - **No overlapping grants or mounts.** Duplicate or overlapping guest mount paths, and grants targeting the runtime's own artifact directories, are refused before execution starts.
 
+## Imports from stored files
+
+With `local_imports` off, the runtime puts no stored folder on a Python program's import path. The one exception is a script that is itself a folder or a zip, which runs with itself first on the path and is read with its bytecode files, as CPython reads it.
+
+With `local_imports` on, the files beside the program are code, as the program file already is. Every folder that was not on the import path when the call started is then read from `.py` source alone. That covers the program's folder, its packages, a script that is a folder, and a folder the program adds to `sys.path` itself. A bytecode file in `__pycache__`, or a lone `.pyc`, is never loaded, so the code that runs is the source a reader sees. The standard library and the `import_path` entries are read as before, bytecode included. A zip archive is one stored file and is read as CPython reads it. A module kept only as a `.pyc` outside `import_path` does not import. The guest writes no bytecode.
+
+The sandbox, the limits and the grants are the same with the switch on or off. The switch is how an embedder gets the source-only rule for stored code. Turn it on only where whoever names the program may trust the files in its folder.
+
 ## Resource limits and deterministic execution
 
 Every call runs under explicit bounds enforced inside Rust:
