@@ -17,7 +17,12 @@ from types import ModuleType
 import pytest
 
 from tests_wasiverse._fixtures import REPO_ROOT, require_built_guest
-from tests_wasiverse._install import built_command, clean_env, serving
+from tests_wasiverse._install import (
+    built_command,
+    clean_env,
+    current_install,  # noqa: F401 - a fixture, requested by name
+    serving,
+)
 
 PUBLISHED = ("wasiverse", "wasiverse-core", "wasiverse-manifest", "wasiverse-wasi-p1")
 NOTICES = REPO_ROOT / "release" / "third_party_notices.py"

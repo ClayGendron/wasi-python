@@ -17,6 +17,7 @@ from tests_wasiverse._install import (
     DemoCatalogue,
     built_command,
     clean_env,
+    current_install,  # noqa: F401 - a fixture, requested by name
     dead_url,
     format_bytes,
     program_files,
