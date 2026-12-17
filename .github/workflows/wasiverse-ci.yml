@@ -303,10 +303,18 @@ jobs:
           uv pip install --python build/linker-venv --require-hashes -r release/linker.txt
           cargo clippy -p wasiverse-py --all-targets -- -D warnings
           mkdir -p build/wheels
+          python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
           (cd python && PATH="$PWD/../build/linker-venv/bin:$PATH" ../build/maturin-venv/bin/maturin build --release \
             --target x86_64-unknown-linux-gnu --compatibility manylinux_2_28 --zig -o ../build/wheels)
+          # The wheel's command is linked against the same glibc floor as its extension.
+          PATH="$PWD/build/linker-venv/bin:$PATH" cargo zigbuild --release --locked \
+            --target x86_64-unknown-linux-gnu.2.28 -p wasiverse
+          python3 -I release/check_glibc_floor.py --floor 2.28 target/x86_64-unknown-linux-gnu/release/wasiverse
+          python3 -I release/pack_wheel.py build/wheels/wasiverse-*.whl target/x86_64-unknown-linux-gnu/release/wasiverse
           python3 -I release/check_glibc_floor.py --floor 2.28 build/wheels/wasiverse-*.whl
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
+          WASIVERSE_WHEEL="$(ls build/wheels/wasiverse-*.whl)"
+          export WASIVERSE_WHEEL
           uv run --no-sync ruff check python/ tests_wasiverse/
           uv run --no-sync ruff format --check python/ tests_wasiverse/
           uv run --no-sync mypy --strict python/wasiverse
@@ -344,6 +352,8 @@ jobs:
           unzip -q -o build/bun/bun-linux-x64.zip -d build/bun
           node --test crates/wasiverse-node/test/node_bun.test.mjs
           ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/node_bun.test.mjs
+          node --test crates/wasiverse-node/test/platform.test.mjs
+          ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/platform.test.mjs
 
   conformance:
     name: Cross-host conformance
@@ -370,6 +380,7 @@ jobs:
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
           mkdir -p build/wheels build/bun
+          python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
           (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
           cargo build -p wasiverse-node --release
@@ -383,6 +394,7 @@ jobs:
           uv run --no-sync ruff check conformance/
           uv run --no-sync ruff format --check conformance/
           uv run --no-sync python conformance/run_conformance.py
+          WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" uv run --no-sync pytest tests_wasiverse/test_npm.py -q
 
   guests:
     name: Guest build and license verification
@@ -448,10 +460,31 @@ jobs:
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
           mkdir -p build/wheels
+          python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
           (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
           uv run --no-sync python -m tests_wasiverse.manual_examples \
             --programs utils --guests guests/utils/target/wasm32-wasip1/release --floor 34
+
+  rust-version:
+    name: Build the published crates with their declared rust-version
+    needs: classify
+    if: needs.classify.outputs.rust_core == 'true' || needs.classify.outputs.cli == 'true' || needs.classify.outputs.full == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build with the oldest toolchain the crates claim
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])')"
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" build --locked -p wasiverse -p wasiverse-core -p wasiverse-manifest -p wasiverse-wasi-p1
 
   ci-summary:
     name: Wasiverse CI summary
@@ -466,6 +499,7 @@ jobs:
       - node-binding
       - conformance
       - guests
+      - rust-version
     runs-on: ubuntu-24.04
     permissions: {}
     steps:

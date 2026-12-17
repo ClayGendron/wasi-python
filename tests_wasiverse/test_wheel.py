@@ -22,6 +22,7 @@ from tests_wasiverse._install import (
     EXE,
     built_command,
     check_the_commands,
+    check_the_help,
     clean_env,
     stocked_store,
     version_line,
@@ -192,5 +193,6 @@ def test_the_wheels_command_passes_from_every_door(tmp_path: Path) -> None:
     env = clean_env(WASIVERSE_ARTIFACTS=str(store), WASIVERSE_NO_DOWNLOAD="1")
     check_the_commands([str(installed)], env, expected)
     check_the_commands([str(scripts / f"python{EXE}"), "-m", "wasiverse"], env, expected)
+    check_the_help([str(scripts / f"python{EXE}"), "-m", "wasiverse"], [str(installed)], env)
     # The binary built from this tree, which the wheel's is a release build of.
     check_the_commands([str(cmd)], env, version_line(cmd))

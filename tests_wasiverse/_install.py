@@ -295,3 +295,26 @@ def check_the_signal(prefix: list[str], env: dict[str, str], cwd: Path | None = 
     assert proc.wait() == -signal.SIGTERM
     assert proc.stdin
     proc.stdin.close()
+
+
+SUBCOMMANDS = ("run", "download", "catalog", "manual", "packages", "compile", "verify")
+
+
+def check_the_help(
+    prefix: list[str], reference: list[str], env: dict[str, str], cwd: Path | None = None
+) -> None:
+    """`--help` and each subcommand's `--help` through `prefix` give the bytes the binary
+    `reference` gives, on standard output with status 0; bare `wasiverse` exits 2 with its help on
+    standard error."""
+
+    def run(argv: list[str]) -> tuple[int, bytes, bytes]:
+        done = subprocess.run(argv, env=env, cwd=cwd, capture_output=True, stdin=subprocess.DEVNULL)
+        return done.returncode, done.stdout, done.stderr
+
+    for args in (["--help"], *([sub, "--help"] for sub in SUBCOMMANDS)):
+        want = run([*reference, *args])
+        assert want[0] == 0 and want[1] and not want[2], args
+        assert run([*prefix, *args]) == want, args
+    bare = run(prefix)
+    assert bare[0] == 2 and bare[1] == b""
+    assert bare[2] == run([*reference, "--help"])[1]

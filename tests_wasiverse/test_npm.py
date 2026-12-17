@@ -18,6 +18,7 @@ from tests_wasiverse._install import (
     EXE,
     built_command,
     check_the_commands,
+    check_the_help,
     check_the_signal,
     clean_env,
     dead_url,
@@ -177,6 +178,7 @@ def test_npx_runs_the_command_offline(tmp_path: Path) -> None:
     check_the_commands(npx, run_env, expected, cwd=project, signal=False)
     shim = project / "node_modules" / ".bin" / "wasiverse"
     check_the_signal([_need("node"), str(shim)], run_env, cwd=project)
+    check_the_help([_need("node"), str(shim)], [str(cmd)], run_env, cwd=project)
 
 
 def test_bun_runs_the_shim_itself(tmp_path: Path) -> None:
@@ -201,6 +203,7 @@ def test_bun_runs_the_shim_itself(tmp_path: Path) -> None:
     assert runtimes == {"bun"}, runtimes
     shim = project / "node_modules" / ".bin" / "wasiverse"
     check_the_signal([bun, str(shim)], run_env, cwd=project)
+    check_the_help([bun, str(shim)], [str(cmd)], run_env, cwd=project)
 
 
 def test_bun_runs_the_command_with_no_node_on_path(tmp_path: Path) -> None:
