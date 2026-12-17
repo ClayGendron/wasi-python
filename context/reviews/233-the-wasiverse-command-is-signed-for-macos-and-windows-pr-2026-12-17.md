@@ -79,6 +79,40 @@ Bytes (READ): `pack` takes `incoming/signed/` on a tag. Archive, bare asset, npm
 8. Fixed in 93ddcd6. A pin whose address is not https is refused, and a check now holds it. `verify_windows.ps1` runs under each PowerShell present: `Get-AuthenticodeSignature` is replaced by a function of that name defined in the same session. Valid with the expected signer exits 0. Valid with another signer, no timestamp, and not signed each exit 1. A missing PowerShell skips, unless `WASIVERSE_REQUIRE_POWERSHELL=1`, where it fails. The script and its stub use nothing newer than 5.1's language. `wasiverse-ci.yml`'s `rust-core` Windows leg runs the check by node id beside `test_install_ps1.py`, and `test_the_ci_windows_leg_runs_install_ps1_where_a_skip_fails` holds it. The `pwsh` case failed first on the old script and passes under PowerShell 7.5.5 for Linux (EXECUTED). Windows PowerShell 5.1 was not run here.
 9. Answered. The log stays a run artifact, as Decision 3 says. The page promises only what a reader can run: `codesign --verify`, `codesign -dvvv` and `spctl`, with `spctl`'s possible "not an app" answer stated. It claims no reader-side notarization check. A landing note says publishing the logs as release assets is a later change.
 10. Done in the rebase onto 9bbf7ac. The one conflict was in `post-publish-confirm`'s "Run the command from the published archive" step. I kept both sides: 231's `chmod 755` first, then this change's `command=` output. `id: published` and its `command` output survive. `test_release_workflow.py` merged without a conflict.
+11. Fixed in 79004f8.
+   - `run_signed.sh` now exits with two statuses of its own: 3 when a run of jq failed or was judged wrong, and 2 when anything before that failed (the command did not start, or jq's files could not be had).
+   - It takes `--keep <folder>` to leave its downloaded store and cache behind, and `--ready <folder>` to run from copies of them, downloading nothing.
+   - The rehearsal now runs the entitled command first, with `--keep`, so jq's files are fetched once. It then runs the control with `--ready` on the same files. So one outage cannot fail the control alone, and on a dispatch only the entitled command downloads from the live release.
+   - The summary claims the entitlement only when the control exited 3. A control that ran clean says the rehearsal shows nothing. A control that failed any other way says "the control failed before it ran jq; this rehearsal shows nothing about the entitlement". Neither is red. An entitled command that fails is red, as before.
+   - The tag path is unchanged: download, compile, load.
+   - New checks on stand-ins, which now count downloads and refuse a run from an empty store:
+     - the four `run_signed.sh` exit statuses;
+     - the entitlement claim, with exactly one download, by the entitled command;
+     - a control that never starts;
+     - your case, a control whose own download would fail beside a passing entitled command. It no longer claims the entitlement, and the control downloads nothing.
+     - the entitled command broken or offline, which is red.
+   - Five checks failed first on the old scripts (EXECUTED), among them the claim check, which printed the old "entitlement is what lets" line for a control that never started.
+12. Fixed in 79004f8. The id is tested before the exit status. With no id, the error says the submission came back without one, "so no log could be fetched", and names no path. A fake `xcrun` whose submit returns nothing drives the check. It failed first: the old message named the log's path (EXECUTED).
+13. Fixed in 79004f8. The stub gains a `tampered` case: status `HashMismatch`, with the expected signer and a timestamp, expected to exit 1. I mutated `verify_windows.ps1` with the `Valid` test disabled, then copied it back and confirmed its SHA-256 was unchanged (EXECUTED). Against that mutation:
+   - the old test file still passed (1 passed, the `pwsh` case);
+   - the new one failed (1 failed);
+   - restored, the new one passes.
+   - It ran under PowerShell 7.5.5 for Linux; Windows PowerShell 5.1 was not run.
+
+Rebase onto 231's new tip, 05e9f0c, which carries 234 (`git rebase --onto 05e9f0c 9bbf7ac`, EXECUTED):
+- It conflicted only in this specification, twice:
+  - at the docs commit, in owner's steps 2 to 5;
+  - at the fix commit, in Decisions 1 to 4, owner's steps 0 to 5, and steps 10 to 14.
+- Each time I kept this branch's text and put 234's rename into it: the `wasiverse` repository in every `gh` line, in PyPI's publisher and in the federated credential's subject, plus 234's step 0.
+- The code merged with no conflict. Every file 233 adds or changes already names no old address, and `test_front_pages.py` passes whole (21 passed, EXECUTED). The install page's signature section has no links.
+- In the context commit, the owner's steps gain two things from 234's review, both INFERRED: `wasiverse-v*` on `github-pages`, whose rule was made for `v*`; and one hand run of the `docs` workflow after the rename.
+- Decision 2 now says the order: the entitled command, then the control. The specification is at 1,997 words. To make room I cut:
+  - step 0's wording and the Status line's decision title;
+  - the routes list in Decision 1, now "every route";
+  - the clause on what the signed run needs, in Decision 2;
+  - wording in Decisions 3 to 6;
+  - Scope's restatement of Decision 1;
+  - wording in steps 2, 4, 7, 8, 11 and 12, and the landing notes' first words.
 
 ## Verdict
 Lands at 93ddcd6 (second round, below); findings 11 to 13 are Lows with their fix text, for the author to fix or answer in writing.
