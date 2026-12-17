@@ -88,7 +88,8 @@ testCase("cjs_esm_and_dts_export_parity", async () => {
     assert.equal(platPkg.repository?.type, "git");
     assert.equal(platPkg.repository?.url, expectedRepoUrl);
     assert.equal(platPkg.main, "wasiverse.node");
-    assert.deepEqual(platPkg.files, ["wasiverse.node"]);
+    const command = platPkg.os[0] === "win32" ? "bin/wasiverse.exe" : "bin/wasiverse";
+    assert.deepEqual(platPkg.files, ["wasiverse.node", command, "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"]);
     assert.ok(Array.isArray(platPkg.os) && platPkg.os.length === 1);
     assert.ok(Array.isArray(platPkg.cpu) && platPkg.cpu.length === 1);
     discovered[platPkg.name] = platPkg.version;
