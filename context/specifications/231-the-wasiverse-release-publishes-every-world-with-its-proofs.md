@@ -1,25 +1,59 @@
 # 231: The wasiverse release publishes every world with its proofs
 
-- **Status:** drafted 2026-12-17; the release-workflow part of specification 229 as drafted, reviewed before the build on 2026-12-17 (`../reviews/229-wasiverse-installs-the-way-each-world-expects-spec-2026-12-17.md`, findings 4, 5, 8, 9, 12 and 18); split out and revised to it and to the owner's answers of the same day (`../decisions.md`, "How wasiverse installs, and where (2026-12-17)"). It needs its own review before it is built: it changes the release recipe and what a release publishes (constitution §5.6). That review also reads 232's Decisions 1 to 5, the install scripts a user runs as `curl … | sh`. Not built.
+- **Status:** drafted 2026-12-17, split out of 229; reviewed before the build with 232's Decisions 1 to 5 (`../reviews/231-the-wasiverse-release-publishes-every-world-with-its-proofs-spec-2026-12-17.md`) and revised to it and to the owner's ruling "Sign from the first release" (`../decisions.md`). Signing is specification 233, which the same review covers. Not built.
 - **Owner:** Clay Gendron
-- **Kind:** the release recipe: `.github/workflows/wasiverse-release.yml`, new scripts under `release/`, and their checks under `tests_wasiverse/`. No change to `crates/`, `python/` or any guest. Not structural.
-- **Depends on:** specifications 229 (the crate `wasiverse`, the packages' contents, the contract table), 232 (the install scripts and manifests it attests and attaches), 227 (the glibc floor check) and 228 as built.
-- **Research it stands on:** `../research/2026-12-17-how-wasiverse-installs-everywhere.md`, sections 4 and 9 (READ: the release matrix, its gates and publish jobs; EXECUTED by the review: the crate glob that picks the wrong file).
+- **Kind:** the release recipe (constitution §5.6): `.github/workflows/wasiverse-release.yml`, one Windows check in `wasiverse-ci.yml`, scripts under `release/`, their checks under `tests_wasiverse/`. Its build makes the amendments to 229 listed below. No guest changes. Not structural.
+- **Depends on:** 229, 232, and 227 (the glibc floor check). 233 depends on this one; a tag publishes only once both are built.
+- **Research it stands on:** `../research/2026-12-17-how-wasiverse-installs-everywhere.md`, sections 4 and 9; the review above.
 
 ## Decisions
 
-1. **One function names every archive.** `release/archives.py` gives `archive_name(version, target)`, `wasiverse-<version>-<rust-target>.tar.gz` or `.zip` for Windows targets, and the list of targets from the contract table. The build step, the attest step's subject list, the binstall check (229 Decision 4) and 232's generators all call it.
-2. **The build rows are the contract's rows.** Eight hosted rows as today, plus `aarch64-linux-android` and `x86_64-linux-android` built on Linux with the pinned NDK r27c and Cranelift on. Each row builds the command, packs its archive (binary, `LICENSE`, `README.md`, `THIRD-PARTY-NOTICES.md`), builds the wheel with the binary in its scripts folder (229 Decision 3), and builds the addon and assembles its npm platform package with the binary. The two musl rows now build the addon too, with `-C target-feature=-crt-static` given to the addon's build alone; the command in the same package stays static. Android builds no wheel (229's contract).
-3. **Android is linked and checked like a phone loads it.** Both Android rows link with `-C link-arg=-Wl,-z,max-page-size=16384`; a step reads every `LOAD` segment's alignment with the NDK's `llvm-readelf -l` and fails below `0x4000`.
-4. **The release precompiles for Android too.** The precompile job's target list gains `aarch64-linux-android` and `x86_64-linux-android`; its command is already built with `all-arch`, which is what Wasmtime needs to compile for another triple (READ, the job). The manifest's platform keys `android-aarch64` and `android-x86_64` (already in `current_host_platform`, READ) receive their pins. Why: a first run on a phone should not compile Python. That a module precompiled this way loads on a device with `compiled == 0` is the owner's device check (Decision 7).
-5. **Each row's tests run where the row can run.** As today on the hosted rows, with Bun added by `bunx --bun` wherever Node runs. musl: `docker run` of Alpine 3 on both Linux runners, not a job `container:` (an arm64 runner cannot run JavaScript actions in Alpine), running the command's, the wheel's and the addon's tests. The glibc floor: beside 227's symbol check, one `docker run` of AlmaLinux 8 runs the same tests. macOS x86-64: on GitHub's Intel macOS runner (its label to be confirmed against GitHub's list when built), no longer cross-built only. Android x86-64: on dispatch, an emulator with KVM on `ubuntu-24.04` pushes the archive's binary by `adb`, runs `wasiverse download jq --from` and `wasiverse run jq -n 1`, and loads a precompiled module with `compiled == 0`. On the Windows rows, a run piped to a reader that has exited is checked to print nothing and exit 1, as 229 Decision 6 says; the first release run's result is written into that decision.
-6. **The glibc floor check and the post-publish confirmation read the binary from its archive.** The binary inside each archive is also an attestation subject, so `gh attestation verify` works on an installed `wasiverse`.
-7. **A dispatch run builds every file without publishing, for the owner's device.** `workflow_dispatch` keeps building and attesting nothing for a registry; its run's artifacts hold the Android archives and npm packages. The owner installs them on a device and records the dispatch run's id and the SHA-256 of each archive and npm tarball that ran there. The record lives in the release pull request's description and in the landing notes of the specification the release lands. The tag's run compares each of its Android files with the recorded digest and prints, per file, whether they are equal, in the run's summary. A difference is written into the release's record, not a red run: a rebuild is not promised to give the same bytes. No tag waits on a mechanism: the owner pushes the tag, and the owner tests.
-8. **Every published file carries every proof; the expected sets come from the package files.** Attested and verified before publishing, listed in `SHA256SUMS`, and read back after: each archive and the binary inside it, `install.sh`, `install.ps1` and the three package-manager manifests (232), each wheel (PEP 740 read back), each npm package, the musl and Android platform packages included (SLSA provenance read back), and each crate (crates.io's checksum read back). The npm set is the root's `optionalDependencies` plus the root; the crate set is `wasiverse-manifest`, `wasiverse-wasi-p1`, `wasiverse-core`, `wasiverse`, in that order, read from `cargo metadata`; the wheel set is the built rows. 232's `release/render_install_scripts.py` writes the archives' digests into `install.sh` and `install.ps1` after the archives exist and before the attest step, so the attested scripts are the published ones. No wasiverse release has run, so no earlier proof is dropped.
-9. **Each crate's tarball is named exactly.** `<crate>-<version>.crate`, the version read from `cargo metadata`. A missing file stops the release. The glob `<crate>-*.crate`, which after the rename finds `wasiverse-core-…` when `wasiverse-…` is missing, goes (the review, finding 4, EXECUTED).
-10. **The publish and read-back loops become scripts.** `release/npm_release.py`, `release/crates_release.py` and a wasiverse mode of `release/pypi_readback.py`, each with `publish`, `readback` and `rehearse`. `rehearse` runs against a base URL, so a test points it at a loopback server answering in npm's, crates.io's and PyPI's shapes. The workflow calls them with the derived sets.
-11. **Signing for macOS and Windows: not now.** Without it, an archive a browser downloads on macOS is quarantined, and Gatekeeper refuses its binary until `xattr -d com.apple.quarantine wasiverse` is run; Windows SmartScreen warns on the `.exe` from a browser. `curl`, the install scripts, Homebrew, npm, pip and cargo set no quarantine flag (INFERRED), so they meet none of this. `install.md` says both and that the archives are attested.
-12. **A wasiverse release is never GitHub's "latest".** wasi-python's releases (`v*`, `release.yml`) hold that name, so the wasiverse release is created with "latest" off (`gh release create --latest=false`). Every URL that names a wasiverse file names its `wasiverse-v<version>` tag (232 Decision 1).
+1. **One module names every file.** `release/archives.py` gives the targets of 229's contract table and, per target, `archive_name` (`wasiverse-<version>-<rust-target>.tar.gz`, `.zip` on Windows) and `binary_name` (`wasiverse-<version>-<rust-target>`, `.exe` on Windows). An archive holds `wasiverse[.exe]`, `LICENSE`, `README.md` and `THIRD-PARTY-NOTICES.md` at its root, with no folder, as 229's `bin-dir` needs. Every other step calls it.
+2. **Build, sign, pack: one path for every row.** Ten rows: the eight hosted ones, and `aarch64-linux-android` and `x86_64-linux-android` built on Linux with the pinned NDK r27c, Cranelift on.
+   - The build row makes the raw binary, the addon (on musl with `-C target-feature=-crt-static` for the addon's build alone; the command stays static) and the wheel without the binary. Android builds no wheel.
+   - The macOS and Windows binaries go to 233's sign jobs, which build nothing; the other rows' binaries go on as built.
+   - A `pack` job per row makes, from that one binary, the archive, the npm platform package (`npm pack`, a `.tgz`) and the final wheel. `release/pack_wheel.py` unpacks the wheel, adds `wasiverse-<v>.data/scripts/wasiverse[.exe]` at mode 755, and repacks it with `wheel`, pinned in `uv.lock`, which rewrites `RECORD`. It then reads the result: the `RECORD` line's hash equals the binary's, the mode is 755, and the wheel installs with uv and runs.
+   - Everything after reads the packed files. A row's binary has one digest in its archive, wheel, npm package and bare asset.
+3. **Android is checked as a phone loads it.** Both rows link with `-C link-arg=-Wl,-z,max-page-size=16384`; a step reads every `LOAD` segment of the binary and of the `.node` with `llvm-readelf -l` and fails below `0x4000`.
+4. **The release precompiles for Android too.** The precompile list gains both Android triples; its command has `all-arch`, without which `aarch64-linux-android` is refused (EXECUTED by the review). The manifest's `android-aarch64` and `android-x86_64` keys receive pins, whose engine hash is what a device checks (READ, `artifacts.rs:141-150`).
+5. **Each row's tests run on its packed files, where the row runs, and a red one stops publishing.**
+   - Hosted rows as today, with `bunx --bun` wherever Node runs.
+   - musl: `docker run` of Alpine on both Linux runners. The glibc floor: `docker run` of AlmaLinux 8 beside 227's symbol check. Node, Bun and Python enter each container as pinned archives verified by SHA-256, as the NDK does.
+   - Every image is pinned by digest, in `guests/SHA256SUMS` beside the NDK, one line `<digest>  <name>  docker://<registry>/<image>:<tag>`; the workflow reads its references there, and a check refuses one without a digest. The emulator's system image is pinned there by checksum, and its action by commit. Each digest is read once, when this is built.
+   - macOS x86-64 on `macos-15-intel`. GitHub's changelog of 2025-09-19 says x86-64 macOS runners end when the macOS 15 image retires in fall 2027 (READ by the orchestrator). Then the row is cross-built on arm64 and tested under Rosetta 2 while that image has it; after that, a later specification drops it from the contract.
+   - Android x86-64, on every full dispatch and every tag: an emulator with KVM on `ubuntu-24.04`, with `WASIVERSE_ARTIFACTS` and `WASIVERSE_CACHE` under `/data/local/tmp`, receives the binary by `adb` and runs `download jq --from`, `run jq -n 1`, and a precompiled load with `compiled == 0`.
+   - Windows: a run piped to a reader that has exited prints nothing and exits 1 (229 Decision 6), checked in `wasiverse-ci.yml`'s Windows job too, so the answer is known before a tag.
+   - Every test job is in `stage2-attest-and-verify`'s `needs` and in its lane's required results.
+6. **A dispatch run builds every file and publishes nothing.** The `experimental_android` input and its job go: a full dispatch builds and tests the Android rows as any other. Its macOS and Windows files are unsigned (233 Decision 5), and its summary says so. The Android npm packages set `"os": ["android"]` and `"cpu": ["arm64"]` or `["x64"]`.
+7. **The owner's device record is a committed file the tag's run reads.** The owner installs a dispatch run's Android archive and npm packages on a device and commits, in the release pull request, `context/device-records/wasiverse-v<version>.toml`: `dispatch_run`, `device`, `date`, and one `[[file]]` per file that ran, with `name` and `sha256`. The tag's run prints in its summary, per Android file, whether its digest equals the record's; with no record it prints `no device record for wasiverse-v<version>`. Neither is a red run, and no tag waits: the owner pushes the tag, and the owner tests. The same runner image, toolchain, paths and `SOURCE_DATE_EPOCH` make equal bytes likely (INFERRED), not promised; a difference is recorded, not failed.
+8. **Every published file carries every proof.**
+   - Stage 2 writes `ARCHIVE_SHA256SUMS` (the archives and bare binaries). 232's `release/render_install_scripts.py` and `release/package_manifests.py` read it; then the final `SHA256SUMS` is written, listing every asset: archives, bare binaries, wheels, npm `.tgz` files, `.node` files, crates, scripts and manifests.
+   - Every file is attested and verified before publishing. Read back after: each wheel (PyPI's digest and PEP 740 provenance), each npm `.tgz` (the attested file's sha512 equals `dist.integrity`, and npm's SLSA provenance is present), each crate (crates.io's checksum).
+   - The npm set is the root's `optionalDependencies` plus the root; the crate set is `wasiverse-manifest`, `wasiverse-wasi-p1`, `wasiverse-core`, `wasiverse`, in that order, from `cargo metadata`; the wheel set is the built rows.
+   - No wasiverse release has run, so no earlier proof is dropped.
+9. **Each crate's tarball is named exactly.** `<crate>-<version>.crate`, the version from `cargo metadata`. A missing file stops the release. The glob `<crate>-*.crate` goes (229's review, finding 4, EXECUTED).
+10. **Publishing is scripted and repeats safely.** `release/npm_release.py`, `release/crates_release.py` and a wasiverse mode of `release/pypi_readback.py`, each with `publish`, `readback` and `rehearse` (against a loopback server answering in its registry's shape). `npm publish <file>.tgz --provenance` publishes the attested file. `publish` skips a file the registry already holds with the attested digest, and stops, naming both digests, on any other. npm publishes the platform packages first and the root last, so a partial publish installs nothing. A red publish job is recovered by re-running the failed jobs, never by a new run of the tag.
+11. **The GitHub release is a draft until it is whole.** It is created once, `gh release create --draft --latest=false --notes-file <notes>`, the notes written from a file and never generated against a wasi-python tag. Every asset of both stages is uploaded to the draft, with no `--clobber`; a step checks the uploaded digests against `SHA256SUMS`; then `gh release edit --draft=false --latest=false` publishes it. wasi-python's releases (`v*`) hold "latest", and every wasiverse URL names `wasiverse-v<version>` (232 Decision 1). After publishing, one job downloads every asset and runs `sha256sum -c SHA256SUMS`, and the confirmation runs the archives' binaries.
+
+## What the owner does before the first tag
+
+No workflow or agent runs these (`AGENTS.md`). The owner runs each `gh` line with the `!` prefix.
+
+1. Let the `release`, `pypi`, `npm` and `crates` environments deploy from `wasiverse-v*` tags: `gh api -X POST repos/ClayGendron/wasi-python/environments/<env>/deployment-branch-policies -f name='wasiverse-v*' -f type=tag`, once per environment.
+2. Make the `signing` environment with only that rule: `gh api -X PUT repos/ClayGendron/wasi-python/environments/signing -F 'deployment_branch_policy[protected_branches]=false' -F 'deployment_branch_policy[custom_branch_policies]=true'`, then step 1's line with `signing`.
+3. Get the Apple Developer ID Application certificate and an App Store Connect API key (https://developer.apple.com/account), and the Windows service chosen in 233; add each secret 233 Decision 5 names with `gh secret set <NAME> --env signing < <file>`.
+4. PyPI: a pending trusted publisher at https://pypi.org/manage/account/publishing/ for project `wasiverse`, owner `ClayGendron`, repository `wasi-python`, workflow `wasiverse-release.yml`, environment `pypi`.
+5. npm: the organization `wasiverse` at https://www.npmjs.com/org/create, which claims `@wasiverse`; a granular token that may publish to it; `gh secret set NPM_TOKEN --env npm`.
+6. crates.io: a token with `publish-new` and `publish-update` at https://crates.io/settings/tokens; `gh secret set CARGO_REGISTRY_TOKEN --env crates`.
+7. The Homebrew tap: `gh repo create ClayGendron/homebrew-wasiverse --public` (232 Decision 7).
+8. Read each back, `gh api repos/ClayGendron/wasi-python/environments/<env>/deployment-branch-policies` and `gh secret list --env <env>`; the ids go in the landing notes.
+
+## Amendments to 229 that this build makes
+
+1. 229 Decision 3: the wheel receives its binary from `release/pack_wheel.py`, not from maturin's `data` folder; `[tool.maturin] data` and its copy step go, and 229's criteria 3 and 5 read a wheel the script made.
+2. 229's contract: the Android npm packages gain their `"cpu"` fields (Decision 6).
+3. 229 Decision 6: Windows's broken-pipe answer is read in `wasiverse-ci.yml` before a tag, not first in a release run.
+4. `install.md`: the quarantine line goes; 233's signature checks and offline note come in.
 
 ## Intent
 
@@ -28,37 +62,33 @@ A tagged release publishes every package of every platform in the contract, each
 ## Design
 
 ```
-build-runners       10 rows -> archive, wheel, npm platform package, .node, .crate (linux-x86_64)
-                    android rows: NDK r27c, 16 KB pages checked
-precompile-cwasm    + aarch64-linux-android, x86_64-linux-android
-tests               hosted; docker run alpine (musl); docker run almalinux:8 (floor); Intel mac; emulator (dispatch)
-stage2-attest       subjects: archives, binaries in them, wheels, .node, npm tarballs, .crate, install.*, manifests
-publish-*           release/npm_release.py, release/crates_release.py, release/pypi_readback.py (sets from package files)
+build -> sign (233) -> pack -> tests -> ARCHIVE_SHA256SUMS -> scripts, manifests -> SHA256SUMS -> attest
+-> draft release -> upload -> check -> publish -> npm, crates, PyPI -> read back
 ```
 
 ## Scope
 
-In scope: the workflow's build, test, attest and publish jobs for Decisions 1 to 10 and 12; the scripts; their checks. Out: signing and notarizing (Decision 11 and the owner's choice); pushing to a Homebrew tap or to winget's or Scoop's repositories (232: the owner's); arm64 Android in CI.
+In: Decisions 1 to 11, the scripts and their checks. Out: signing itself (233); pushing to a tap, winget or Scoop (232, the owner's); trusted publishing for npm and crates.io in place of `NPM_TOKEN` and `CARGO_REGISTRY_TOKEN`, a later specification at the owner's word once each name has published; arm64 Android in CI.
 
 ## Build order
 
-Last of 229 to 232, after its own review. 1, then 10 (scripts and their tests, independent of the YAML), then the workflow's edits.
-
-What can be built and checked here with no release run: Decisions 1, 9 and 10 and their tests; the workflow's structure as parsed YAML. What only a release run shows: every row's build and tests, the attestations, the read-backs against the real registries, the emulator, and the owner's device run.
+With 233. Decision 1, then the scripts and their tests, then the workflow. Only a release run shows the rows' builds and tests, the attestations, the read-backs, the emulator and the device.
 
 ## Acceptance criteria
 
-1. `archive_name` gives one name per contract row; the workflow's archive step, the attest subjects, binstall's `pkg-url` (229) and 232's generators all match its output for every target. A check parses the workflow as YAML and the crate's `Cargo.toml`.
-2. Each script's `rehearse` passes against a loopback server answering in its registry's shape, and fails, naming the package, on a wrong checksum, a missing provenance and a missing package. Each failure seen first.
-3. The crate script picks `<crate>-<version>.crate` exactly and stops when `wasiverse-<version>.crate` is absent while `wasiverse-core-<version>.crate` is present.
-4. The npm set read from the root's `optionalDependencies` holds the ten platform packages and the root; a package added to the root without a build row fails the check.
-5. Parsed as YAML: every publish job `needs` the job that verifies the attestations; it calls the scripts with the derived sets; the musl tests run by `docker run`; the Android rows link with the page-size flag and run the alignment step; the precompile list holds both Android triples; the renderer runs after the archive steps and before the attest step; the release is created with "latest" off; the tag's summary compares the Android digests.
-6. The alignment step fails on a binary linked here with `-z max-page-size=4096` and passes on one linked with `16384` (no NDK needed; EXECUTED by the review with `rustc` and `llvm-readelf`).
-7. `uv run --no-sync pytest tests_wasiverse -q` and the lint tier stay green.
+1. `archive_name` and `binary_name` give one name per contract row; an archive made here holds exactly the four files at its root; the workflow, binstall's `pkg-url` and 232's scripts match them.
+2. `pack_wheel.py`, given a wheel built here and the unsigned Linux binary, writes a wheel whose `RECORD` hash equals the binary's, mode 755, which `uv pip install` puts in a fresh venv where `wasiverse --version` runs; the binary in the archive, the wheel and the `.tgz` has the bare asset's digest.
+3. Each script's `rehearse` passes against a loopback server, and fails, naming the package, on a wrong checksum, a missing provenance, a missing package and an npm integrity other than the attested file's; it skips a file held with the attested digest and stops on another; npm's root is published last. Each failure seen first.
+4. The crate script picks `<crate>-<version>.crate` exactly and stops when `wasiverse-<version>.crate` is absent while `wasiverse-core-<version>.crate` is present.
+5. The npm set holds the ten platform packages and the root; a package added to the root without a build row fails.
+6. The workflow passes `actionlint` and `shellcheck`, pinned in `uv.lock`, and, parsed as YAML, holds Decisions 2, 3, 5, 6, 8 and 11's order and flags: test jobs in the attest job's `needs`; build, sign, pack, attest; scripts between the two sums files; one draft `--latest=false` create, no `--clobber` or `--generate-notes`; images by digest; no `experimental` name.
+7. The alignment step fails on a binary and on a shared library linked here with `-z max-page-size=4096`, and passes with `16384`.
+8. The device-record reader prints equal or different per file for a made-up record, and the no-record line for none; it exits 0 in each.
+9. `uv run --no-sync pytest tests_wasiverse -q` and the lint tier stay green.
 
 ## The owner's choices
 
-1. **Signing and notarizing.** (a) Not now: `install.md` gives the quarantine line and the attestation check (recommended while no release has run); (b) notarize the macOS binaries and sign the Windows ones, which needs the owner's Apple and code-signing accounts and certificates.
+None open here; the Windows signing service is 233's.
 
 ## Landing notes
 
