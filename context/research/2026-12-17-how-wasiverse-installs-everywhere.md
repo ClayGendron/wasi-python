@@ -170,3 +170,18 @@ The machine has two Rust targets installed: `wasm32-wasip1` and `x86_64-unknown-
 ## 8. What follows
 
 Specification 229 makes the install the same in every world: one command named `wasiverse`, one store, the registry pages, the platform contract and the checks that install packed packages here. Specification 230 makes the first program the same in each library: Node and Rust gain the catalogue, downloads and runs by name.
+
+## 9. After the review and the owner's answers (2026-12-17)
+
+The review before the build (`../reviews/229-wasiverse-installs-the-way-each-world-expects-spec-2026-12-17.md`) ran probes this memo did not. Its facts, as it reports them, and what they changed:
+
+- **The command does not flush.** `run.rs` writes the guest's output with `write_all` and ignores the result. A binary is flushed by Rust's runtime at exit; a library called from Node, Bun or CPython is not, so output after the last newline was lost (EXECUTED by the review: a small `cdylib` called from CPython and Bun printed only its first line). This, with the next fact, turned the design from the command run inside the bindings to the real binary in every package (specification 229, Decision 1).
+- **Node sets O_NONBLOCK on shared pipes.** Once `process.stdout` or `process.stdin` is touched, fd 1 and fd 0 gain the flag on the open file the pipeline shares (EXECUTED by the review). Clearing it from Rust would need `unsafe` outside the audited seam.
+- **`bunx` honours the shebang.** With `#!/usr/bin/env node` and Node installed, `bunx` runs the bin under Node; `bunx --bun` runs it under Bun (EXECUTED by the review). A Bun check must say `--bun`.
+- **11 crates in the command's graph ship no licence file.** Of 159 registry crates walked from the command for Linux x86-64, 11 Wasmtime and Cranelift crates carry no licence file in their package; two expressions use the old `MIT/Apache-2.0` forms; `aws-lc-sys`, `ring` and `zstd-sys` compile C with notices in their sources; Rust's standard library is in no `Cargo.lock` (EXECUTED by the review, `cargo metadata --offline`). Notices need a committed source of texts (229, Decision 12).
+- **The crate file glob picks the wrong file after the rename.** `ls <crate>-*.crate | head -n 1` with `crate=wasiverse` finds `wasiverse-core-…` when `wasiverse-…` is missing (EXECUTED by the review). Crate files are named exactly (231, Decision 9).
+- **The highest `rust-version` in the graph is 1.97.0** (Wasmtime 51), not the release's 1.100.0 (EXECUTED by the review).
+- **maturin 1.16.0 handles a data folder's `scripts`.** Its binary holds the strings "No such data directory", `.data` and the wheel `scripts` directory rules (EXECUTED here, `strings` of `build/maturin-venv/bin/maturin`). That is how the wheel carries the command (229, Decision 3).
+- **`pwsh` is absent here; `docker` is present** (EXECUTED, `which`). The install script for Windows is tested in CI, or skips here naming `pwsh`.
+
+The owner then answered (`../decisions.md`, "How wasiverse installs, and where (2026-12-17)"): the command downloads a missing program and runs it, while a library never downloads; Android's command-line binaries are published like every platform's, with no word calling them experimental or untested, and the owner tests them on a device; install scripts and package managers are designed now (specification 232); and npm, crates.io and PyPI each answered "not found" for `wasiverse` on 2026-12-17. The release workflow's part moved to specification 231.
