@@ -1,6 +1,6 @@
 # 231: The wasiverse release publishes every world with its proofs
 
-- **Status:** drafted 2026-12-17, split out of 229; reviewed before the build in two rounds with 232's Decisions 1 to 5 (`../reviews/231-the-wasiverse-release-publishes-every-world-with-its-proofs-spec-2026-12-17.md`) and revised to it and to the owner's ruling "Sign from the first release" (`../decisions.md`). Signing is specification 233, which the same review covers. Not built.
+- **Status:** drafted 2026-12-17, split out of 229; reviewed before the build in two rounds with 232's Decisions 1 to 5 (`../reviews/231-the-wasiverse-release-publishes-every-world-with-its-proofs-spec-2026-12-17.md`) and revised to it and to the owner's ruling "Sign from the first release" (`../decisions.md`). Signing is specification 233, which the same review covers. Built and reviewed 2026-12-17: the pull request's review reads "Lands" (`../reviews/231-the-wasiverse-release-publishes-every-world-with-its-proofs-pr-2026-12-17.md`); landed on pull request 151's branch (the landing notes).
 - **Owner:** Clay Gendron
 - **Kind:** the release recipe (constitution §5.6): `.github/workflows/wasiverse-release.yml`, one Windows check in `wasiverse-ci.yml`, scripts under `release/`, their checks under `tests_wasiverse/`. Its build makes the amendments to 229 listed below. No guest changes. Not structural.
 - **Depends on:** 229, 232, and 227 (the glibc floor check). 233 depends on this one; a tag publishes only once both are built.
@@ -82,9 +82,19 @@ The Windows signing service is 233's. One is open: whether a runner lane should 
 
 ## Landing notes
 
-Built, in review. What only a run can show (each INFERRED until then):
+Built 2026-12-17 by an agent (Claude Opus 5.5), a sub-agent of https://claude.ai/code/session_01BD1pVHH8rHm6TApnVz8VM4, on `spec/231-release`, rebased onto 234 at `f23deac`. Reviewed by a fresh sub-agent of the same session, not the author. No news file and no CHANGELOG line, by the owner's ruling of 2026-12-16 for this work. The release workflow has never run: nothing here is published, and no tag exists.
 
-- Before the first tag, a `workflow_dispatch` run of the full lane publishes nothing and shows every item below. That run is the owner's to start.
+- **Commits** (after the rebase): `39bb200`, `f15dd81`, `3ce32b9`, `3829bd7`, `372fbf4`, `4ce1e5c` (the build); `464c08b` (review, round one); `4303a4e` (fix round one); `949718e` (its disposition); `6784d3f` (review, round two); `1c28371` (234's addresses in the packages, and PyPI's listings named when unreadable); `2559002` (context); `77715f0` (the reviewer's read after the rebase).
+- **The review.** Round one: does not land yet, two Highs, five Mediums, eleven Lows. The Highs: a bare command downloaded between jobs had lost its execute bit before the test jobs ran it, and the Bun step called `bunx`, which Bun's release zip does not hold. All eighteen were fixed or answered in `4303a4e`. Round two: "Lands", with Lows 19 and 20, closed in `1c28371` and `2559002`; the reviewer read both after the rebase, made four more mutations, each red, and signed.
+- **The code owner's rulings.** A `sec-runner-*` release renders no install scripts and no package manifests, and its summary page says so (Decision 12's amendment; the choice it leaves is under the owner's choices). The npm `repository.url` check is strict only on a publishing tag. `rust-core` has 45 minutes, and its Windows leg no longer builds the binding.
+- **Runs on this machine** (the coordinating session's, on the rebased branch, loopback `WASIVERSE_BASE_URL`). With the release linters in a tool environment of their own: the ten check files of the release, the install scripts and the front pages with `tests/lint`, 278 passed, 16 skipped (`install.ps1`'s Windows cases); `actionlint` with `shellcheck` clean on every workflow; `ruff` clean. In the main tree on the tree's Python set: Node's and Bun's `node_bun`, `platform` and `programs` runs pass, and all of `tests_wasiverse` gives 762 passed, 42 skipped (the 16 above; 25 workflow checks that need the linters, which ran in the 278; one other). The npm, crates and PyPI rehearsals against loopback registries end as they should.
+- **PowerShell.** `install.ps1` ran here only under PowerShell 7.5.5 for Linux, with its Windows guard switched off in a scratch copy: seven of nine cases passed, one skipped, one stopped at the registry read. Windows PowerShell 5.1 has run it nowhere; CI's Windows leg runs it for the first time on the push that carries this work.
+- **One slip by the builder, recorded.** A run of `release/pypi_readback.py rehearse` in its old mode sent one read-only request to pypi.org. The wasiverse mode's rehearsal names a loopback registry, and the checks run only that.
+- **wasi-python's judge.** `pyproject.toml` and `uv.lock` gain the `release-lint` group (actionlint, shellcheck, pyyaml, each pinned), so the scoreboard's "judge changed" line names them.
+- **For the owner.** Before the first tag, one `workflow_dispatch` run of the full lane publishes nothing and shows every item below; it is theirs to start. `windows-11-arm`, the Android emulator and the registries' own rules are met there for the first time.
+
+What only a run can show (each INFERRED until then):
+
 - Python's processor on `windows-11-arm`, with `UV_PYTHON_DOWNLOADS: never`: an x64 Python would not install the `win_arm64` wheel in `pack` or `test-hosted`, and `post-publish-confirm` runs Python there too.
 - The musl Node addon linked by Ubuntu's `cc`: the Alpine legs of `test-containers` load it before anything is attested.
 - The artifact actions' loss of file modes, and the `chmod` after each download.
