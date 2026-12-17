@@ -22,15 +22,15 @@ manual_sha256 = { "python.txt" = "7dc53306665e0a65f2bb7cf9c4a7e0180e17fc8a5c5548
 role = "snapshot"
 local_path = "python/python-snapshot.wasm"
 asset_name = "python-snapshot.wasm"
-sha256 = "d71ea9980db6ddf2ec977f9670970f60d64dafed48d5883ce0d3b0d88c739425"
-size_bytes = 118610097
+sha256 = "d9c3a096be9b1efff657c409a08415213d639b976d7eabd3f41d1e09494298d2"
+size_bytes = 118617951
 
 [[programs.files]]
 role = "plain"
 local_path = "python/python.wasm"
 asset_name = "python.wasm"
-sha256 = "5aa268db3bbee2c35e812059c582f43fe7de86ebfa9f4fe078f9decaad9ccba5"
-size_bytes = 111244709
+sha256 = "2d3027e3c6ccdd0c67cddee85c67896def8ddc9f47933b4ca248d9638f20c577"
+size_bytes = 111245157
 
 [[programs.files]]
 role = "stdlib"
@@ -43,14 +43,14 @@ size_bytes = 78545917
 role = "manifest"
 local_path = "python/MANIFEST"
 asset_name = "python-MANIFEST"
-sha256 = "bbd593d8accd2e84d23407f3e21db3704bb2f1afdbbc7eb6b655ff9b37b48498"
-size_bytes = 66851
+sha256 = "24be4ce6f596a0426daa57be10c832590c7cfd09cadcd9228f253efef7aef6e7"
+size_bytes = 66893
 
 [[programs.files]]
 role = "checksums"
 local_path = "python/SHA256SUMS"
 asset_name = "python-SHA256SUMS"
-sha256 = "4e3f97213bd93de338168166c65ef3294ea3de4f195817bce6eebeabcc6dbc07"
+sha256 = "88e504138b9154d87092a73bc1fa4627aeaba7c5c5d4972446f5f223ea41d7d8"
 size_bytes = 10581
 
 [[programs]]
