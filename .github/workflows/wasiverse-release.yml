@@ -284,7 +284,16 @@ jobs:
             else
               uv run --no-sync python guests/verify_all.py --require-upstream
               uv run --no-sync python -m tests_wasiverse.manual_examples \
-                --programs js,perl,jq,awk,sqlite3,rg,sed --guests build/guests --floor 18
+                --programs js,perl,jq,awk,sqlite3,rg,sed --guests build/guests --floor 21
+              # The checks of the working directory and of the files beside a program, against the
+              # guests this job has just built: a guest that is absent fails. Their Python variants
+              # run on the set this job built from the tree, and skip with the reason when it built none.
+              python_set=""
+              if [ "$BUILD_PYTHON" = "true" ]; then
+                python_set="1"
+              fi
+              WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_TREE_PYTHON_SET="$python_set" \
+                uv run --no-sync pytest tests_wasiverse/test_cwd.py tests_wasiverse/test_files_beside_a_program.py -q
             fi
             while IFS= read -r art; do
               [ -f "$art" ] || continue

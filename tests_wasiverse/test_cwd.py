@@ -25,12 +25,15 @@ from wasiverse import Grant, Mount, _artifacts
 from tests_wasiverse._fixtures import (
     PYTHON_START_RECIPES,
     REPO_ROOT,
+    REQUIRE_BUILT_GUESTS,
     REQUIRE_TREE_SET,
     TEST_ARTIFACTS_DIR,
     _wasiverse_test_env,
     artifacts_ready,
+    find_built_guests,
     python_from_this_tree,
     python_set_predates_tree,
+    require_built_guest,
     require_python_from_this_tree,
     require_staged_python_set,
 )
@@ -121,26 +124,13 @@ def _guest(v: Variant) -> str:
     return next(name for name in NINE if READS[name] is v.read)
 
 
-def _guest_absent(v: Variant, guests: Path | None = None) -> str | None:
-    """Why `v` cannot start here for want of its own guest's files, or `None` when they are
-    all under `guests` (the Python variants need none there)."""
-    guests = GUESTS if guests is None else guests
-    missing = [n for n in v.guest_files if not (guests / n).is_file()]
-    if not missing:
-        return None
-    return f"the {_guest(v)} guest is not built: {', '.join(missing)} absent under build/guests/"
-
-
 def _catalogue_for(v: Variant, monkeypatch: pytest.MonkeyPatch, tmp: Path) -> Path:
     """Find the variant's own guest in `build/guests`, or Python in `build/artifacts`, as built
     here; a variant skips only for its own guest's files."""
     if v.read.program == "python":
         require_staged_python_set()
-    reason = _guest_absent(v)
-    if reason is not None:
-        pytest.skip(reason)
-    monkeypatch.setattr(_artifacts, "_REPO_ROOT", REPO_ROOT)
-    monkeypatch.setattr(_artifacts, "_default_store_dir", lambda: None)
+    require_built_guest(_guest(v), v.guest_files, GUESTS)
+    find_built_guests(monkeypatch, GUESTS)
     (tmp / "lib").mkdir(exist_ok=True)  # the folder granted at /lib for the import-path case
     return tmp
 
@@ -680,6 +670,8 @@ def test_a_python_set_from_other_start_recipes_skips_with_the_reason(
 def test_with_no_other_guest_built_only_the_python_variants_run(
     python_from_this_tree: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    # The skip as a developer's machine takes it, also where the release turns it into a failure.
+    monkeypatch.delenv(REQUIRE_BUILT_GUESTS, raising=False)
     empty = tmp_path / "no-guests"
     empty.mkdir()
     monkeypatch.setattr(sys.modules[__name__], "GUESTS", empty)

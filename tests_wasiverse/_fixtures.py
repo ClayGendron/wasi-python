@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -103,3 +104,59 @@ def python_from_this_tree(artifacts_ready: Path) -> Path:
     """The staged Python set, when it was built from this tree's start recipes; else a skip."""
     require_python_from_this_tree(artifacts_ready / "MANIFEST")
     return artifacts_ready
+
+
+# The guests other than Python, as this tree builds them.
+GUESTS_DIR = REPO_ROOT / "build" / "guests"
+
+# Set to "1" in the release's guest job, which has just built every guest under build/guests: there
+# a guest that is absent is a broken build, and the skip for it is a failure. The catalogue then
+# takes the digests of the files that job built, because the release writes its manifest from those
+# same files and the tree's pins may name another machine's build of them.
+REQUIRE_BUILT_GUESTS = "WASIVERSE_REQUIRE_BUILT_GUESTS"
+
+
+def built_guests_required() -> bool:
+    return os.environ.get(REQUIRE_BUILT_GUESTS) == "1"
+
+
+def require_built_guest(guest: str, names: tuple[str, ...], folder: Path = GUESTS_DIR) -> None:
+    """Skip, naming `guest`, unless every file of `names` is under `folder`; where the environment
+    says the guests were just built, the same reason fails the test instead."""
+    missing = [n for n in names if not (folder / n).is_file()]
+    if not missing:
+        return
+    reason = f"the {guest} guest is not built: {', '.join(missing)} absent under build/guests/"
+    if built_guests_required():
+        pytest.fail(reason, pytrace=False)
+    pytest.skip(reason)
+
+
+def find_built_guests(monkeypatch: pytest.MonkeyPatch, folder: Path = GUESTS_DIR) -> None:
+    """Make a catalogue run find its guest under `folder`, as a checkout does. Where the guests
+    were just built, the catalogue's digests become those of the files there."""
+    from wasiverse import _artifacts
+
+    monkeypatch.setattr(_artifacts, "_REPO_ROOT", REPO_ROOT)
+    monkeypatch.setattr(_artifacts, "_default_store_dir", lambda: None)
+    if built_guests_required():
+        pinned = _catalogue_of(folder, _artifacts._catalog())
+        monkeypatch.setattr(_artifacts, "_catalog", lambda: pinned)
+
+
+def _catalogue_of(folder: Path, cat: Any) -> Any:
+    """`cat` with each guest file found by name in `folder` pinned to that file's SHA-256."""
+    import copy
+    import hashlib
+
+    programs = copy.deepcopy(cat.programs)
+    by_name: dict[str, dict[str, object]] = {}
+    for entry in programs:
+        if entry["name"] != "python":
+            for item in entry.get("files", []):
+                found = folder / Path(str(item.get("local_path", ""))).name
+                if found.is_file():
+                    item["sha256"] = hashlib.sha256(found.read_bytes()).hexdigest()
+        for name in [entry["name"], *entry.get("aliases", [])]:
+            by_name[str(name)] = entry
+    return cat._replace(by_name=by_name, programs=programs)
