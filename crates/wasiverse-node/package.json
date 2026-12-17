@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "description": "Zero-dependency Node 22 and Bun 1.2 WebAssembly sandbox runtime backed by wasiverse-core",
   "license": "Apache-2.0",
-  "homepage": "https://claygendron.github.io/wasi-python/wasiverse/",
+  "homepage": "https://claygendron.github.io/wasiverse/",
   "bugs": {
-    "url": "https://github.com/ClayGendron/wasi-python/issues"
+    "url": "https://github.com/ClayGendron/wasiverse/issues"
   },
   "keywords": [
     "webassembly",
@@ -16,7 +16,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/ClayGendron/wasi-python.git",
+    "url": "https://github.com/ClayGendron/wasiverse.git",
     "directory": "crates/wasiverse-node"
   },
   "main": "./index.cjs",

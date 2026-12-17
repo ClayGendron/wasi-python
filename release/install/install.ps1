@@ -8,7 +8,7 @@ SHA256SUMS, checks the zip's SHA-256 against both that file and the digests writ
 script, and only then unpacks it into a temporary folder and copies wasiverse.exe alone into
 place. The licence and notices go beside the bin folder.
 
-    powershell -ExecutionPolicy Bypass -c "irm https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v<version>/install.ps1 | iex"
+    powershell -ExecutionPolicy Bypass -c "irm https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v<version>/install.ps1 | iex"
     & ([scriptblock]::Create((irm <url>))) -Version <v>
 
 The whole script is one script block, called on its last line inside an `if` block: a download
@@ -60,7 +60,7 @@ $WasiverseInstall = {
     $OwnSums = ''
     # release data ends
 
-    $GitHub = 'https://github.com/ClayGendron/wasi-python/releases/download'
+    $GitHub = 'https://github.com/ClayGendron/wasiverse/releases/download'
     # The largest download each file may be: the archive well above any build of the command,
     # SHA256SUMS a list of names.
     $ArchiveLimit = 536870912

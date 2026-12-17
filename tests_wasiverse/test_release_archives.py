@@ -141,7 +141,7 @@ def test_binstalls_address_names_each_archive() -> None:
     meta = tomllib.loads((REPO_ROOT / "crates" / "wasiverse" / "Cargo.toml").read_text())
     binstall = meta["package"]["metadata"]["binstall"]
     overrides = binstall.get("overrides", {})
-    repo = "https://github.com/ClayGendron/wasi-python"
+    repo = "https://github.com/ClayGendron/wasiverse"
     for t in a.TARGETS:
         row = {**binstall, **overrides.get(t, {})}
         url = (

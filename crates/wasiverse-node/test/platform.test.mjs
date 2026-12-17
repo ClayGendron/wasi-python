@@ -15,7 +15,7 @@ const PKG_DIR = path.resolve(__dirname, "..");
 const SUPPORTED =
   "Supported: Linux x86-64 (glibc), Linux aarch64 (glibc), Linux x86-64 (musl), " +
   "Linux aarch64 (musl), macOS x86-64, macOS aarch64, Windows x86-64, Windows aarch64, " +
-  "Android x86-64, Android aarch64. See https://claygendron.github.io/wasi-python/wasiverse/install/";
+  "Android x86-64, Android aarch64. See https://claygendron.github.io/wasiverse/install/";
 
 const ROWS = [
   [{ platform: "linux", arch: "x64", libc: "glibc" }, "linux-x86_64", "Linux x86-64 (glibc)"],
@@ -56,7 +56,7 @@ testCase("every_published_row_names_its_package_when_it_is_missing", () => {
       problem.message,
       `wasiverse needs ${pkg} on ${label}, and it is not installed. ` +
         `Install it with 'npm install ${pkg}', or reinstall wasiverse with optional dependencies. ` +
-        "See https://claygendron.github.io/wasi-python/wasiverse/install/"
+        "See https://claygendron.github.io/wasiverse/install/"
     );
     const missing = () => {
       throw Object.assign(new Error("not found"), { code: "MODULE_NOT_FOUND" });

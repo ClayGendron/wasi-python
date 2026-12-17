@@ -23,11 +23,11 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://claygendron.github.io/wasi-python/wasiverse/"
-Documentation = "https://claygendron.github.io/wasi-python/wasiverse/python/"
-Install = "https://claygendron.github.io/wasi-python/wasiverse/install/"
-Source = "https://github.com/ClayGendron/wasi-python"
-Issues = "https://github.com/ClayGendron/wasi-python/issues"
+Homepage = "https://claygendron.github.io/wasiverse/"
+Documentation = "https://claygendron.github.io/wasiverse/python/"
+Install = "https://claygendron.github.io/wasiverse/install/"
+Source = "https://github.com/ClayGendron/wasiverse"
+Issues = "https://github.com/ClayGendron/wasiverse/issues"
 
 [tool.maturin]
 python-source = "."

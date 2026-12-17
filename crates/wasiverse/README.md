@@ -45,9 +45,9 @@ The default `cli` feature builds the command. A library that leaves it out picks
 wasiverse = { version = "0.1", default-features = false, features = ["cranelift", "download"] }
 ```
 
-- Install on every platform: https://claygendron.github.io/wasi-python/wasiverse/install/
-- From Rust and the command: https://claygendron.github.io/wasi-python/wasiverse/
-- The command: https://claygendron.github.io/wasi-python/wasiverse/cli/
-- Source: https://github.com/ClayGendron/wasi-python
+- Install on every platform: https://claygendron.github.io/wasiverse/install/
+- From Rust and the command: https://claygendron.github.io/wasiverse/
+- The command: https://claygendron.github.io/wasiverse/cli/
+- Source: https://github.com/ClayGendron/wasiverse
 
 Licensed under the Apache License 2.0.

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the wasiverse command on Linux, macOS or Android (Termux), without root.
 #
-#   curl -LsSf https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v<version>/install.sh | sh
+#   curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v<version>/install.sh | sh
 #   sh install.sh --help
 #
 # The script works out which archive this machine needs, downloads it and the release's SHA256SUMS,
@@ -21,7 +21,7 @@ main() {
     own_sums=''
     # release data ends
 
-    github='https://github.com/ClayGendron/wasi-python/releases/download'
+    github='https://github.com/ClayGendron/wasiverse/releases/download'
     glibc_floor_major=2
     glibc_floor_minor=28
     # The largest download each file may be: the archive well above any build of the command,

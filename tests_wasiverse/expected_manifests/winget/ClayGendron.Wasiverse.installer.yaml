@@ -9,10 +9,10 @@ NestedInstallerFiles:
     PortableCommandAlias: wasiverse
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v1.2.3/wasiverse-1.2.3-x86_64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v1.2.3/wasiverse-1.2.3-x86_64-pc-windows-msvc.zip
     InstallerSha256: A73C25DA9ED5287811D279EB03721A08B0A784D38E29E715D2D96E992D767062
   - Architecture: arm64
-    InstallerUrl: https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v1.2.3/wasiverse-1.2.3-aarch64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v1.2.3/wasiverse-1.2.3-aarch64-pc-windows-msvc.zip
     InstallerSha256: 4F0D80C8F75339F79DA8BD1526084D34D4FBB54C6B087FB71F28FED6DDE736F1
 ManifestType: installer
 ManifestVersion: 1.6.0

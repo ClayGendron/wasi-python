@@ -19,13 +19,13 @@ On any other platform, build the command from source with `cargo install wasiver
 On Linux, macOS and Android (Termux), one line installs the command from the release archive for your machine.
 
 ```sh
-curl -LsSf https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0/install.sh | sh
+curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.sh | sh
 ```
 
 On Windows, run this in PowerShell.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.ps1 | iex"
 ```
 
 The script checks the archive's SHA-256 against the release's `SHA256SUMS` and against the digests written into the script. It unpacks nothing until both match. It prints the platform, the address, the digest and which check it made.
@@ -45,19 +45,19 @@ Each release's script installs that release. For another version, use that relea
 Options follow `sh -s --` in a pipe. PowerShell takes them through a script block.
 
 ```sh
-curl -LsSf https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0/install.sh | sh -s -- --to ~/bin
+curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.sh | sh -s -- --to ~/bin
 ```
 
 ```powershell
-$url = "https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0/install.ps1"
+$url = "https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.ps1"
 & ([scriptblock]::Create((irm $url))) -Version <v>
 ```
 
 To check the script before you run it, download it and verify its attestation.
 
 ```sh
-curl -LsSfO https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0/install.sh
-gh attestation verify install.sh --repo ClayGendron/wasi-python
+curl -LsSfO https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.sh
+gh attestation verify install.sh --repo ClayGendron/wasiverse
 sh install.sh
 ```
 
@@ -72,7 +72,7 @@ Each release attaches three package manifests. Each names that release's archive
 Scoop installs from the manifest's address.
 
 ```powershell
-scoop install https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0/wasiverse.json
+scoop install https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/wasiverse.json
 ```
 
 ## Python
@@ -108,15 +108,15 @@ As a library, add `wasiverse` to `Cargo.toml` with `default-features = false` to
 
 ## Release archives
 
-Each release attaches one archive per platform, named for its version and target. Name the version in the address. An address with `latest` in it points at wasi-python's release, not wasiverse's.
+Each release attaches one archive per platform, named for its version and target. Name the version in the address. The repository's latest release may be another product's.
 
 ```sh
-base=https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v0.1.0
+base=https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0
 archive=wasiverse-0.1.0-x86_64-unknown-linux-gnu.tar.gz
 curl -fLO "$base/$archive"
 curl -fLO "$base/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify "$archive" --repo ClayGendron/wasi-python
+gh attestation verify "$archive" --repo ClayGendron/wasiverse
 tar -xzf "$archive"
 ```
 

@@ -5,9 +5,9 @@ PackageVersion: 1.2.3
 PackageLocale: en-US
 Publisher: Clay Gendron
 PackageName: wasiverse
-PackageUrl: https://claygendron.github.io/wasi-python/wasiverse/
+PackageUrl: https://claygendron.github.io/wasiverse/
 License: Apache-2.0
-LicenseUrl: https://github.com/ClayGendron/wasi-python/blob/main/LICENSE
+LicenseUrl: https://github.com/ClayGendron/wasiverse/blob/main/LICENSE
 ShortDescription: Run WebAssembly programs such as Python, jq and ripgrep in a sandbox.
 Moniker: wasiverse
 Tags:

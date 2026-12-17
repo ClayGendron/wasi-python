@@ -1,7 +1,7 @@
 schema_version = 1
 release_tag = "wasiverse-v0.1.0"
 wasmtime_version = "51.0"
-base_url = "https://github.com/ClayGendron/wasi-python/releases/download"
+base_url = "https://github.com/ClayGendron/wasiverse/releases/download"
 
 [[programs]]
 name = "python"

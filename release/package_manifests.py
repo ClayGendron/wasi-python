@@ -31,8 +31,8 @@ from pathlib import Path
 from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
-REPOSITORY = "https://github.com/ClayGendron/wasi-python"
-HOMEPAGE = "https://claygendron.github.io/wasi-python/wasiverse/"
+REPOSITORY = "https://github.com/ClayGendron/wasiverse"
+HOMEPAGE = "https://claygendron.github.io/wasiverse/"
 DESCRIPTION = "Run WebAssembly programs such as Python, jq and ripgrep in a sandbox"
 LICENSE = "Apache-2.0"
 PUBLISHER = "Clay Gendron"

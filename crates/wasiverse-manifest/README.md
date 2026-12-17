@@ -4,6 +4,6 @@ The catalogue of programs wasiverse runs: each program's files, their pinned SHA
 
 It is a part of the `wasiverse` crate and command.
 
-- Source: https://github.com/ClayGendron/wasi-python
+- Source: https://github.com/ClayGendron/wasiverse
 
 Licensed under the Apache License 2.0.

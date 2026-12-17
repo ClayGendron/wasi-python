@@ -4,6 +4,6 @@ The WASI preview 1 layer of wasiverse, in Rust: the system calls a guest makes, 
 
 It is a part of the `wasiverse` crate and command.
 
-- Source: https://github.com/ClayGendron/wasi-python
+- Source: https://github.com/ClayGendron/wasiverse
 
 Licensed under the Apache License 2.0.

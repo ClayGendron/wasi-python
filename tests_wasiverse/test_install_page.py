@@ -13,7 +13,7 @@ from tests_wasiverse.test_package_manifests import generate
 from tests_wasiverse.test_render_install_scripts import made_up_sums
 
 PAGE = REPO_ROOT / "docs" / "wasiverse" / "install.md"
-DOWNLOAD = "https://github.com/ClayGendron/wasi-python/releases/download/"
+DOWNLOAD = "https://github.com/ClayGendron/wasiverse/releases/download/"
 LATEST = "releases/latest"
 
 
@@ -62,4 +62,4 @@ def test_every_install_line_names_the_crates_release() -> None:
     url = DOWNLOAD + tag
     assert f"curl -LsSf {url}/install.sh | sh" in lines
     assert f'powershell -ExecutionPolicy Bypass -c "irm {url}/install.ps1 | iex"' in lines
-    assert "gh attestation verify install.sh --repo ClayGendron/wasi-python" in lines
+    assert "gh attestation verify install.sh --repo ClayGendron/wasiverse" in lines

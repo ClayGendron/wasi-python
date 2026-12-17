@@ -1,34 +1,34 @@
 {
     "version": "1.2.3",
     "description": "Run WebAssembly programs such as Python, jq and ripgrep in a sandbox.",
-    "homepage": "https://claygendron.github.io/wasi-python/wasiverse/",
+    "homepage": "https://claygendron.github.io/wasiverse/",
     "license": "Apache-2.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v1.2.3/wasiverse-1.2.3-x86_64-pc-windows-msvc.zip",
+            "url": "https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v1.2.3/wasiverse-1.2.3-x86_64-pc-windows-msvc.zip",
             "hash": "a73c25da9ed5287811d279eb03721a08b0a784d38e29e715d2d96e992d767062"
         },
         "arm64": {
-            "url": "https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v1.2.3/wasiverse-1.2.3-aarch64-pc-windows-msvc.zip",
+            "url": "https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v1.2.3/wasiverse-1.2.3-aarch64-pc-windows-msvc.zip",
             "hash": "4f0d80c8f75339f79da8bd1526084d34d4fbb54c6b087fb71f28fed6dde736f1"
         }
     },
     "bin": "wasiverse.exe",
     "checkver": {
-        "url": "https://github.com/ClayGendron/wasi-python/tags",
+        "url": "https://github.com/ClayGendron/wasiverse/tags",
         "regex": "/releases/tag/wasiverse-v([\\d.]+)\\\""
     },
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v$version/wasiverse-$version-x86_64-pc-windows-msvc.zip"
+                "url": "https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v$version/wasiverse-$version-x86_64-pc-windows-msvc.zip"
             },
             "arm64": {
-                "url": "https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v$version/wasiverse-$version-aarch64-pc-windows-msvc.zip"
+                "url": "https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v$version/wasiverse-$version-aarch64-pc-windows-msvc.zip"
             }
         },
         "hash": {
-            "url": "https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v$version/SHA256SUMS"
+            "url": "https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v$version/SHA256SUMS"
         }
     }
 }

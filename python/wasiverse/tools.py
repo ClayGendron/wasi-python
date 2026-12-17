@@ -23,7 +23,7 @@ The guest calls it as `from host import tools; tools.lookup_region("EMEA")`, and
 `PROTOCOL` is the number of the protocol this host speaks. The rules for its frames, the schema
 subset and the bounds are the protocol's own, not the host Python's, so an answer is the same
 on every host; they change only with `PROTOCOL` (the documentation's *Tool protocol* page,
-https://claygendron.github.io/wasi-python/reference/tool-protocol/).
+https://claygendron.github.io/wasiverse/tool-protocol/).
 """
 
 # The tool protocol in three modules, importing one way. `_tool_schema` holds the schema rules:

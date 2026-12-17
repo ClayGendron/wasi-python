@@ -30,9 +30,9 @@ Under Bun, `bunx --bun wasiverse` runs the command without Node.
 
 The package installs one platform package beside it, which holds the native addon and the command for your machine. No install script runs.
 
-- Install on every platform: https://claygendron.github.io/wasi-python/wasiverse/install/
-- From Node and Bun: https://claygendron.github.io/wasi-python/wasiverse/node/
-- The command: https://claygendron.github.io/wasi-python/wasiverse/cli/
-- Source: https://github.com/ClayGendron/wasi-python
+- Install on every platform: https://claygendron.github.io/wasiverse/install/
+- From Node and Bun: https://claygendron.github.io/wasiverse/node/
+- The command: https://claygendron.github.io/wasiverse/cli/
+- Source: https://github.com/ClayGendron/wasiverse
 
 Licensed under the Apache License 2.0.

@@ -20,8 +20,8 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Clay Gendron"]
-repository = "https://github.com/ClayGendron/wasi-python"
-homepage = "https://claygendron.github.io/wasi-python/wasiverse/"
+repository = "https://github.com/ClayGendron/wasiverse"
+homepage = "https://claygendron.github.io/wasiverse/"
 # The highest rust-version in the published crates' dependency graph (Wasmtime's).
 rust-version = "1.97.0"
 

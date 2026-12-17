@@ -3,14 +3,14 @@
   "version": "0.1.0",
   "description": "The wasiverse command and native addon for Android x86-64",
   "license": "Apache-2.0",
-  "homepage": "https://claygendron.github.io/wasi-python/wasiverse/",
+  "homepage": "https://claygendron.github.io/wasiverse/",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ClayGendron/wasi-python.git",
+    "url": "https://github.com/ClayGendron/wasiverse.git",
     "directory": "crates/wasiverse-node/npm/android-x86_64"
   },
   "bugs": {
-    "url": "https://github.com/ClayGendron/wasi-python/issues"
+    "url": "https://github.com/ClayGendron/wasiverse/issues"
   },
   "main": "wasiverse.node",
   "files": [

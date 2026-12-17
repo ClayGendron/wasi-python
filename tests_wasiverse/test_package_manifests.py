@@ -58,7 +58,7 @@ def test_each_file_names_every_archive_its_platforms_need(tmp_path: Path) -> Non
     brew = (out / "wasiverse.rb").read_text()
     winget = (out / "winget" / "ClayGendron.Wasiverse.installer.yaml").read_text()
     scoop = json.loads((out / "wasiverse.json").read_text())
-    base = f"https://github.com/ClayGendron/wasi-python/releases/download/wasiverse-v{VERSION}/"
+    base = f"https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v{VERSION}/"
     for target in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
         name = a.archive_name(VERSION, target)
         assert f'url "{base}{name}"\n      sha256 "{sums[name]}"' in brew
@@ -105,8 +105,8 @@ def test_the_version_checks_pick_wasiverses_tags_only(tmp_path: Path) -> None:
     # Scoop matches its regex against the tags page and takes the first match; the pre-release
     # listed first is not read as 0.3.0.
     scoop = json.loads((out / "wasiverse.json").read_text())
-    assert scoop["checkver"]["url"] == "https://github.com/ClayGendron/wasi-python/tags"
-    page = "\n".join(f'<a href="/ClayGendron/wasi-python/releases/tag/{t}">{t}</a>' for t in TAGS)
+    assert scoop["checkver"]["url"] == "https://github.com/ClayGendron/wasiverse/tags"
+    page = "\n".join(f'<a href="/ClayGendron/wasiverse/releases/tag/{t}">{t}</a>' for t in TAGS)
     first = re.search(scoop["checkver"]["regex"], page)
     assert first and first.group(1) == "0.2.0"
 

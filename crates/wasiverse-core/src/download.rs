@@ -415,7 +415,7 @@ mod tests {
     fn the_host_of_a_base_url_keeps_its_port() {
         assert_eq!(url_host("http://127.0.0.1:8080/base"), "127.0.0.1:8080");
         assert_eq!(
-            url_host("https://github.com/ClayGendron/wasi-python/releases/download"),
+            url_host("https://github.com/ClayGendron/wasiverse/releases/download"),
             "github.com"
         );
     }

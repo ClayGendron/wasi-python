@@ -74,7 +74,7 @@ testCase("cjs_esm_and_dts_export_parity", async () => {
   }
   const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../package.json"), "utf8"));
   assert.deepEqual(pkg.dependencies || {}, {}, "package.json must have zero runtime dependencies");
-  const expectedRepoUrl = "https://github.com/ClayGendron/wasi-python.git";
+  const expectedRepoUrl = "https://github.com/ClayGendron/wasiverse.git";
   assert.equal(pkg.repository?.type, "git");
   assert.equal(pkg.repository?.url, expectedRepoUrl);
   assert.ok(!pkg.files.includes("wasiverse.node"), "root package must not bundle a single-platform .node binary");

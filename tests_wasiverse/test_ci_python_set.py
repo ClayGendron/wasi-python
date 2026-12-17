@@ -186,7 +186,8 @@ def _index(steps: list[dict], pred) -> int | None:
 
 def published_set_problems(text: str) -> list[str]:
     problems = []
-    if re.search(r"github\.com/ClayGendron/wasi-python/releases", text, re.IGNORECASE):
+    # The repository by its old name and its new: a release under either carries a Python set.
+    if re.search(r"github\.com/ClayGendron/(?:wasi-python|wasiverse)/releases", text, re.I):
         problems.append("names a release of this repository")
     if "urlretrieve" in text:
         problems.append("fetches with urlretrieve")
@@ -195,13 +196,22 @@ def published_set_problems(text: str) -> list[str]:
     if re.search(r"\bgh\s+release\s+download\b", text):
         problems.append("downloads a release with gh")
     for line in text.splitlines():
-        if re.search(r"ClayGendron/wasi-python(?![\w-]).*releases", line, re.IGNORECASE):
+        if re.search(r"ClayGendron/(?:wasi-python|wasiverse)(?![\w-]).*releases", line, re.I):
             problems.append("names this repository's releases, on some host")
         if re.search(r"\bwasi[-_]python\s*(?:==|~=|>=|<=|@)", line, re.IGNORECASE):
             problems.append("pins the wasi-python distribution, which carries a published set")
         if re.search(r"\binstall\b.*\bwasi[-_]python(?![\w-])", line, re.IGNORECASE):
             problems.append("installs the wasi-python distribution, which carries a published set")
     return problems
+
+
+@pytest.mark.parametrize("name", ["wasi-python", "wasiverse"])
+def test_a_release_of_the_repository_by_either_name_is_refused(name: str) -> None:
+    """The repository is renamed: a release under its old name or its new carries a set."""
+    url = f"https://github.com/ClayGendron/{name}/releases/download/v0.1.8/python.wasm"
+    assert "names a release of this repository" in published_set_problems(f"curl -O {url}\n")
+    line = f"mirror: ClayGendron/{name} releases\n"
+    assert published_set_problems(line) == ["names this repository's releases, on some host"]
 
 
 def test_no_job_downloads_a_published_python_set() -> None:

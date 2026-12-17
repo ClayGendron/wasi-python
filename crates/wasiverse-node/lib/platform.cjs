@@ -6,8 +6,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const SITE = "https://claygendron.github.io/wasi-python";
-const INSTALL_PAGE = `${SITE}/wasiverse/install/`;
+const SITE = "https://claygendron.github.io/wasiverse";
+const INSTALL_PAGE = `${SITE}/install/`;
 const { ERROR_CODES } = require("./errors.cjs");
 
 const UNSUPPORTED = ERROR_CODES.UNSUPPORTED_PLATFORM;

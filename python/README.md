@@ -27,8 +27,8 @@ wasiverse run jq -n '[1,2]|add'
 python -m wasiverse run jq -n '[1,2]|add'
 ```
 
-- Install on every platform: https://claygendron.github.io/wasi-python/wasiverse/install/
-- The Python API: https://claygendron.github.io/wasi-python/wasiverse/python/
-- Source: https://github.com/ClayGendron/wasi-python
+- Install on every platform: https://claygendron.github.io/wasiverse/install/
+- The Python API: https://claygendron.github.io/wasiverse/python/
+- Source: https://github.com/ClayGendron/wasiverse
 
 Licensed under the Apache License 2.0. The wheel's `THIRD-PARTY-NOTICES.md` holds the licences of the code compiled into it.
