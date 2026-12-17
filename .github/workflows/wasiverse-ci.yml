@@ -75,6 +75,7 @@ jobs:
           uv run pytest tests/lint -q
           uv run pytest tests_wasiverse/test_ci_classifier.py -q
           uv run pytest tests_wasiverse/test_ci_python_set.py -q
+          uv run pytest tests_wasiverse/test_front_pages.py -q
       - name: Rust formatting and repository hygiene
         run: |
           set -euo pipefail

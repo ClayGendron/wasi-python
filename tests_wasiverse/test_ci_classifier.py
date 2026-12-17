@@ -42,6 +42,26 @@ def _all_true() -> dict[str, bool]:
         ("empty_diff", [], _expected()),
         ("readme_only", ["README.md"], _expected()),
         (
+            "front_pages_and_site",
+            [
+                "README.md",
+                "SECURITY.md",
+                "docs/wasiverse/index.md",
+                "docs/wasiverse/assets/wasiverse-dark.svg",
+            ],
+            _expected(),
+        ),
+        (
+            "wasi_pythons_front_pages",
+            ["wasi-python/README.md", "wasi-python/SECURITY.md", "wasi-python/mkdocs.yml"],
+            _expected(),
+        ),
+        (
+            "front_page_check",
+            ["tests_wasiverse/test_front_pages.py"],
+            _expected(python_binding=True, conformance=True),
+        ),
+        (
             "docs_and_metadata_only",
             [
                 "docs/usage.md",
@@ -291,6 +311,28 @@ def test_parse_name_status_renames_classify_both_sides() -> None:
     assert CLF.classify_paths(parsed) == _expected(
         rust_core=True, cli=True, python_binding=True, node_binding=True, conformance=True
     )
+
+
+def test_front_pages_moved_into_their_folder_run_no_track() -> None:
+    """wasi-python's README and policy moving into their folder is a change to pages alone."""
+    parsed = CLF.parse_name_status_lines(
+        [
+            "R100\tREADME.md\twasi-python/README.md",
+            "R100\tSECURITY.md\twasi-python/SECURITY.md",
+        ]
+    )
+    assert "wasi-python/README.md" in parsed
+    assert CLF.classify_paths(parsed) == _expected()
+
+
+def test_the_front_page_checks_run_in_the_job_with_no_condition() -> None:
+    """A change to the front pages alone runs no track, so the checks that hold them run in the
+    lint job, which every pull request runs and which builds nothing they need."""
+    ci = (REPO_ROOT / ".github" / "workflows" / "wasiverse-ci.yml").read_text(encoding="utf-8")
+    job = ci[ci.index("\n  lint-and-hygiene:\n") :]
+    job = job[: job.index("\n\n  ")]
+    assert "\n    if:" not in job
+    assert "uv run pytest tests_wasiverse/test_front_pages.py -q" in job
 
 
 def test_cli_files_stdin_and_github_output(tmp_path: Path) -> None:
