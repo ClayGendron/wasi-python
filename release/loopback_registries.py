@@ -25,13 +25,13 @@ is recorded in order in `uploads`. No request leaves the machine: the server bin
 from __future__ import annotations
 
 import base64
-import email.parser
-import email.policy
 import hashlib
 import json
 import struct
 import threading
 from dataclasses import dataclass, field
+from email.parser import BytesParser
+from email.policy import HTTP as HTTP_POLICY
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import quote, unquote
@@ -237,7 +237,7 @@ class Loopback:
     def _pypi(self, method: str, path: str, body: bytes, headers: Any) -> tuple[int, Any]:
         if method == "POST" and path == "/legacy/":
             raw = b"Content-Type: " + headers["Content-Type"].encode() + b"\r\n\r\n" + body
-            parsed = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(raw)
+            parsed = BytesParser(policy=HTTP_POLICY).parsebytes(raw)
             fields: dict[str, Any] = {}
             for part in parsed.iter_parts():
                 name = part.get_param("name", header="content-disposition")

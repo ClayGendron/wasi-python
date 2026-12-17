@@ -159,7 +159,7 @@ jobs:
               "https://pypi.org/pypi/wasiverse/${VERSION}/json" \
               "https://registry.npmjs.org/wasiverse/${VERSION}" \
               "https://crates.io/api/v1/crates/wasiverse/${VERSION}"; do
-              code="$(curl --proto '=https' --tlsv1.2 -s -o /dev/null -w '%{http_code}' -A 'wasiverse-release-plan' "$url")"
+              code="$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 -s -o /dev/null -w '%{http_code}' -A 'wasiverse-release-plan' "$url")"
               if [ "$code" != "404" ]; then
                 echo "ERROR: a sec-runner tag needs an unpublished version; $url answered $code for $VERSION" >&2
                 exit 1
