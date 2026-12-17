@@ -63,10 +63,44 @@ With the script's own version, a mirror cannot change a byte the user installs: 
 - §7 never-do list: nothing tripped by the change. My one request to github.com, above, is mine, not the change's.
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
-1. —
-2. —
-3. —
-4. to 12. —
+1. to 12. Fixed in `ac0d6a0`; each confirmed in "Second round" below.
 
 ## Verdict
-Does not land yet: findings 1 to 3 (the scripts' promised safety properties held by checks, a lossless `-AddToPath`, and the documented Windows PowerShell route run by a check), each with its fix above; the Lows may be answered in writing or fixed in the same commit.
+Lands, at `ac0d6a0` with this review on top: every finding of round one is fixed and confirmed (second round, below), and the three Lows it raises may be answered in writing.
+
+Round one: does not land yet: findings 1 to 3 (the scripts' promised safety properties held by checks, a lossless `-AddToPath`, and the documented Windows PowerShell route run by a check), each with its fix above; the Lows may be answered in writing or fixed in the same commit.
+
+## Second round (2026-12-17)
+
+- **Reviewer:** the same agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHH8rHm6TApnVz8VM4; not the author.
+- **Reviewed:** `5d5c76f..ac0d6a0`, the builder's one fix commit, against the fix brief's rulings (every finding "fix").
+- **Re-ran:** with a private `--basetemp` (EXECUTED): the six check files → 104 passed, 16 skipped (all PowerShell: `powershell` and `pwsh` absent, or not Windows, or `WASIVERSE_TEST_USER_PATH` unset), exit 0; `ruff check`, `ruff format --check`, `mypy --strict` on the three `release/` modules clean; `dash -n` and `bash -n` clean; the lint tier before the commit. Seventeen mutations, each restored by copying the saved file back and checked by SHA-256 (EXECUTED). My round-one hostile cases that no check holds, again, under `dash` and `bash` (EXECUTED).
+- **A slip of mine:** one probe ran without `--to` and without my private `HOME`, so it installed my stand-in `wasiverse` (a two-line shell script) into `/root/.local/bin` of this machine. Every other file there is dated 1980, so I believe none was there before, but `mv -f` would have replaced one without a trace. I removed my file at once. No request left loopback in this round.
+
+### The mutations of round one, made again
+- All red now (EXECUTED; failing counts of `test_install_sh.py`'s 79): deleting `trap cleanup EXIT` 12; dropping the https flags 1; dropping the loopback flags 1; the symlink refusal 1; extracting the whole archive 1; the CR strip 1; the `*` strip 1; the refusal of disagreeing lines 1; the version pattern 6. New ones, also red: the BOM strip 1; the lowercasing 1; the old last line `main "$@"` 2; the old unquoted `PATH` line 2; `--max-filesize` dropped for https 1 and for loopback 2; a silent `cp` failure 1; the gzip header's time (`test_release_archives.py`) 1.
+
+### Dispositions
+1. **Fixed.** Each property has its own check, and each check goes red when its property is removed (above). `vv1` is now taken as `v1`, which is a fair reading; `1;id`, `../1.2.3`, `1/2`, `$(id)`, `1 2` and `1'2` are refused with exit 2 and no request.
+2. **Fixed** (READ; nothing ran on Windows). `install.ps1:292-316` (the Path step): `Get-Item HKCU:\Environment` returns a `RegistryKey`, and `GetValue('Path', '', 'DoNotExpandEnvironmentNames')` reads the stored text unexpanded; membership compares expanded entries, so an entry held as `%LOCALAPPDATA%\…` counts; `New-ItemProperty -PropertyType ExpandString -Force` replaces the value and its kind; without the switch only a sentence is printed. The broadcast: what is known from the code is that it calls `[Environment]::SetEnvironmentVariable` for a user variable twice; that .NET follows each such call with `WM_SETTINGCHANGE` "Environment" to every window is from my memory of .NET's source (Framework and Core alike), not checked here, and the registry check cannot see it. A `REG_SZ` `Path` becomes `REG_EXPAND_SZ`, which reads the same unless an entry holds a literal `%`. The registry check (`test_add_to_path_keeps_the_stored_path`) reads the value and kind with `winreg`, which does not expand, and restores them in `finally` on every path after its first read, deleting the value if there was none; it does not remove the throwaway variable on a failure path (Low 13).
+3. **Fixed in the checks; not run.** Every PowerShell check takes the `ps` fixture over `powershell` and `pwsh`; the `Invoke-Expression` install and the registry check exist. They skip here, so the evidence round one named (green in a Windows leg) waits for the Windows job, and a skip there would look green (Low 14).
+4. **Fixed.** `{ main "$@"; }` and `if ($true) { … }`; `test_the_last_line_cut_at_any_byte_runs_nothing[dash|bash]` cuts the last line at every byte and is red with the old line (2 failed). The PowerShell cut check runs every cut through `Invoke-Expression` with the loopback mirror and the install folder in the environment, so a cut that ran would be seen as a request; it swallows each error, so it proves only that nothing ran, which is the property.
+5. **Fixed.** Both scripts lowercase and refuse anything but 64 hex digits, with their own message; a BOM is dropped; the printed line is `checked against SHA256SUMS from <host> only (not verified by this script's digests)`. A line with leading spaces is now refused as "gives ''", which is right.
+6. **Fixed.** `mktemp`, `cp`, `chmod` and `mv` each end with the script's own line and "nothing was installed"; checks for `mktemp` and `cp`.
+7. **Fixed.** `--max-filesize` with 512 MiB and 1 MiB, and the same bound in PowerShell after the download. EXECUTED: a 3 MB `SHA256SUMS` sent with no `Content-Length` is refused by curl 8.5 here. curl releases before 8.4 apply the flag only when the length is announced (INFERRED from curl's history); GitHub announces it, so this is a note, not a finding.
+8. **Fixed.** Scoop's regex is `/releases/tag/wasiverse-v([\d.]+)"`; the check lists `wasiverse-v0.3.0-rc1` first and reads `0.2.0`. The module's docstring says what one page of tags means for the owner.
+9. **Fixed.** The `sh` line is `export PATH='<folder>':"$PATH"` with each `'` written `'\''`; `test_the_printed_path_line_is_safe_to_paste_for_any_folder` pastes it for a folder holding `"`, `$(…)`, backticks and `'`, and sees `PATH` set and nothing run. PowerShell prints no command at all.
+10. **Fixed.** The check reads the gzip FLG and MTIME bytes, every tar member's time and owner, and every zip member's time.
+11. **Fixed.** `render()` and each manifest writer check the version, names and digests themselves; quotes and line breaks are refused in each.
+12. **Fixed.** The page lists the three manifests and what each is for, and gives only Scoop's command.
+
+### What the Windows jobs must run
+- The builder's exact lines did not reach me, so I give what a runner needs. On `windows-latest` (where `powershell` and `pwsh` are both on `PATH`, INFERRED), a step in `wasiverse-ci.yml`'s Windows job and in the release workflow's Windows test jobs: `env: WASIVERSE_TEST_USER_PATH: "1"` and `run: uv run --no-sync pytest tests_wasiverse/test_install_ps1.py -q -rs --basetemp "$env:RUNNER_TEMP\install-ps1"`. The checks build the command with `cargo build` (debug) through `built_command()`, so in the release workflow they test the tree's debug build and not the signed, packed zip; 231's build decides whether that is enough there.
+
+### New findings
+13. **Low: the registry check can leave its throwaway variable behind** (`tests_wasiverse/test_install_ps1.py`, the `finally` of `test_add_to_path_keeps_the_stored_path`; READ). If the install fails between setting and clearing `WASIVERSE_INSTALL_PATH_CHANGED`, the runner's user environment keeps it. Fix: delete that value in the same `finally`.
+14. **Low: a Windows leg that skips looks green** (`tests_wasiverse/test_install_ps1.py:53-62`, `:224-227`; READ). A runner without `powershell`, or a job that forgets `WASIVERSE_TEST_USER_PATH`, passes with skips. Fix: a variable the CI sets (as `WASIVERSE_REQUIRE_TREE_PYTHON_SET` does elsewhere) turns each of these skips into a failure, or the step fails on any skip in this file.
+15. **Low: a failure to read `HKCU:\Environment` reports an error after a good install** (`release/install/install.ps1:296-297`; READ). The read runs with or without `-AddToPath`, under `Stop`; where it is refused (Constrained Language Mode may refuse method calls on `RegistryKey`, unsure), the user sees an error and a non-zero exit though `wasiverse.exe` is in place. Fix: wrap the read and the Path step in `try`, and on failure print that the command is installed and the Path was not checked.
+
+### Verdict of the second round
+Lands: findings 1 to 12 are fixed and each fix holds under its mutation; 13 to 15 are Lows that may be answered in writing, and finding 3's run on Windows belongs to the Windows jobs above.
