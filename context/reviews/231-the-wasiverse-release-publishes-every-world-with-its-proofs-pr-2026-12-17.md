@@ -66,5 +66,111 @@ npm: the full packument at `/<name>` with `versions.<v>.dist.integrity` and `dis
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
 
+The author's answers, in fix commit `856a0c2` unless a finding says "answered". Each new check was seen failing first. Each was run against `8478a7c`'s file, or the file was mutated, saved, restored by copy and compared.
+
+1. **H1, fixed.**
+   - A `chmod 755` now comes before each run of a downloaded command:
+     - `test-hosted`'s bare binary, and its Windows closed-pipe step;
+     - `verify-w3`'s `$cmd`;
+     - `container_check.sh`, which copies the bare binary into `$work` and makes the copy runnable, since the mount is read-only;
+     - `post-publish-confirm`'s unpacked command.
+   - `pack` already set the mode on its copies. The emulator script already runs `chmod 755` on the device.
+   - New check: `test_every_downloaded_command_is_made_executable_before_it_runs`, with its self-test `test_the_chmod_check_sees_a_run_with_no_chmod`.
+     - It follows each command downloaded from `packed-*`, `built-*` or `signed-*` through assignments, `for` loops and `cp`, and into the `release/*.sh` scripts a step runs with their arguments.
+     - It failed on `8478a7c`'s workflow ("test-hosted runs ['$binary', '$binary'] with no chmod").
+     - Dropping the container's `chmod` fails it ("test-containers runs ['$work/wasiverse']"); so does dropping `verify-w3`'s.
+2. **H2, fixed.** `bun x --bun wasiverse --version`. The check asserts that literal and that `bunx` appears nowhere in `test-hosted`. The old literal fails it.
+3. **M3, fixed.**
+   - New `release/npm_release.py repository --dir --root --repository [--strict] [--summary]`. It reads `package/package.json` in every file of the set and compares `repository.url` with `https://github.com/<repository>`, with `git+`, `.git` and a trailing slash stripped and case folded.
+   - Stage 2 runs it after the sums and before the attestations. It is `--strict` (an error naming the package and both addresses) only when `PUBLISHING` is true, meaning a tag with `ENABLE_WASIVERSE_PUBLISH`. On a dispatch each difference goes to the summary page and the step passes.
+   - Checks: `test_every_npm_package_names_the_repository_that_publishes_it` (failed first: no such function) and `test_the_npm_set_names_this_repository_before_the_attestations` (failed on `8478a7c`).
+   - Today all eleven packages (the main one and ten platform packages) name `ClayGendron/wasi-python` (READ). A dispatch from the renamed repository will show eleven summary lines until 234 moves the fields. A tag would be refused before anything is attested.
+4. **M4, fixed by the code owner's ruling.**
+   - On `class_a_runner`, stage 2 still writes `ARCHIVE_SHA256SUMS` but renders no install script and no package manifest. It writes three summary lines instead:
+     - no `install.sh`/`install.ps1`;
+     - no Homebrew, Scoop or winget manifest (each route stays on the last `wasiverse-v*` release until the next one);
+     - `cargo binstall` builds this version from source.
+   - Decision 12 has the amending sentence. "The owner's choices" holds the open item: whether a runner lane should release under `wasiverse-v<version>`, which needs the workflow to create that tag.
+   - Check: `test_a_runner_lane_renders_no_install_script_or_package_manifest`, which failed on `8478a7c`.
+5. **M5, fixed.**
+   - The loopback registry gains the faults `repository`, `ref` and `workflow` for npm's SLSA statement, and `repository`, `workflow` and `environment` for PyPI's publisher.
+   - New rehearsal cases: npm has 10 in all, PyPI 9. New parametrized cases sit in `test_npm_read_back_fails_naming_the_package` and `test_pypi_read_back_fails_naming_the_wheel`.
+   - The reviewer's three mutations, each restored by copy (`cmp` equal after):
+
+| Mutation | Result | Cases that went red |
+|---|---|---|
+| npm `and wf.get("ref") == ref` → `and True` | 2 failed, 37 passed | `test_npm_read_back_fails_naming_the_package[ref-…]` and `test_npm_rehearsal_passes` |
+| npm's repository comparison → `and True` | 2 failed, 37 passed | `…[repository-…]` and `test_npm_rehearsal_passes` |
+| PyPI `and _same(publisher.get("repository"), repository)` → `and True` | 2 failed, 37 passed | `test_pypi_read_back_fails_naming_the_wheel[repository-…]` and `test_pypi_wasiverse_rehearsal_passes_and_each_case_names_the_wheel` |
+
+6. **M6, fixed.**
+   - `rust-core`'s `timeout-minutes` is now 45.
+   - The Windows leg no longer runs the notices script, the maturin venv, `maturin build` or the wheel install. It keeps `uv sync --group dev` and pytest.
+   - `test_install_ps1.py` and `test_broken_pipe.py` import no binding. Their imports from `_fixtures` and `_install` bring no autouse fixture, and `_install`'s one `import wasiverse` is inside `stale_install_reason`, which neither calls.
+   - Shown here with `build/venv231`, where `import wasiverse` fails with `ModuleNotFoundError`: both files collect and run (2 passed, 16 skipped for the absent PowerShell).
+   - The CI check now also asserts no `maturin` or `third_party_notices` on the leg and a limit of at least 45. It failed before the edit.
+7. **M7, fixed.**
+   - `read_record` refuses a `file` that is not a list and an entry that is not a table.
+   - The line is `the device record for <tag> could not be read: <path>: <fault>`, and the exit is 0.
+   - Check: `test_a_record_in_another_shape_is_named_and_exits_0` with one table, a string and a list of strings. All three failed first (exit 1, traceback).
+8. **L8, fixed.**
+   - `post-publish-confirm` now has setup-uv, each row's checksum copied from `test-hosted`, `UV_PYTHON_DOWNLOADS: never`, and `py -m zipfile -e`.
+   - Check: `test_the_confirmation_reads_the_json_and_unpacks_with_python` (no `unzip`), which failed on `8478a7c`.
+9. **L9, fixed.**
+   - `said(text, output)` compares with all whitespace removed. Every error-text check in `test_install_ps1.py` uses it.
+   - `test_a_message_the_host_wraps_still_matches` runs on any host and failed first (`said` undefined).
+   - No `exit` was added to the script.
+10. **L10, answered.**
+    - The musl addon is linked at `build-runners` lines 884–885.
+    - The Alpine legs of `test-containers` load that `.node` before anything is attested or published. The step is "Run the packed files in the container, its image pinned by digest" (`wasiverse-release.yml:1464`). Inside it, `container_check.sh` requires the addon to load under Node (`:71`, "the addon did not load under Node") and under Bun (`:77`).
+    - A `.node` that needs glibc fails there and holds stage 2. The fix the review names (`musl-gcc` as the linker, or zigbuild) is taken then.
+11. **L11, answered.** Not knowable here. It is the first item after the dispatch run in the specification's landing notes.
+12. **L12, fixed.**
+    - The publish step sets a trap that removes `~/.npmrc` on every exit. It writes `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}` literally, so the file holds no token, then publishes.
+    - The read-back is its own step. It has no token in its environment and fails if `~/.npmrc` is still there.
+    - Check: `test_the_npm_token_lives_in_the_publish_step_alone`, which failed on `8478a7c`.
+13. **L13, fixed.**
+    - The emulator step passes `BINARY` and `FROM` through `env:`, and its `script:` reads `"$BINARY" "$FROM"`.
+    - Check: `test_no_expression_reaches_a_shell_but_through_env` covers every `run:`, `script:` and `pre-emulator-launch-script:`. It failed on `8478a7c`.
+14. **L14, answered.**
+    - Alpine's `apk add libstdc++ libgcc` and the emulator action's SDK, emulator and platform tools are test tools inside a throwaway container and emulator. They are not inputs of any released file.
+    - The images and the system image are pinned by digest and hash.
+15. **L15, fixed.**
+    - `publish_common.fetch_url` follows a redirect only to the same scheme, host and port. It reads at most `MAX_BODY` (32 MiB) and raises `Wrong` past it.
+    - `publish_each` and `read_back` turn `ValueError`, `TypeError`, `AttributeError`, `KeyError` and `IndexError` from an answer into "the registry's answer is not in the shape it documents (…)", never a traceback.
+    - Checks:
+      - `test_a_read_follows_a_redirect_only_on_its_host_and_caps_the_body`, against a loopback server for same host, other host, other scheme, and over the cap;
+      - `test_npm_read_back_fails_naming_the_package[shape-…]`, using the loopback registry's new `shape` fault.
+    - Both failed with `8478a7c`'s `publish_common.py` swapped in.
+16. **L16, fixed.** The confirmation parses the JSON and requires `exit_code == 0`, `stdout == "42\n"`, `compiled == 0` and `loaded == 1`. Same check as item 8.
+17. **L17, answered.**
+    - The release's `install.ps1` check (`wasiverse-release.yml:1389`) is a check of the script.
+    - The packed archive is checked by these lines:
+      - `pack`'s `release/archives.py same` (`:1182`): the command inside the archive, the npm package and the wheel is the bare binary byte for byte, plus the wheel's mode and RECORD.
+      - `test-hosted` runs that bare binary.
+      - `container_check.sh:46–47` unpacks the `.tar.gz` and runs its command on the Linux rows.
+      - `post-publish-confirm` (`:2261`, unpacking at `:2286–2287`, running at `:2292`) downloads the published archive on all six hosted systems, checks it against `SHA256SUMS` and runs it.
+18. **L18, fixed.**
+    - `github_release.find` lists every release with `gh api --paginate` and no `--jq`. It parses each page's JSON array and compares `tag_name` in Python.
+    - Check: `test_the_tag_is_matched_in_python_never_inside_a_filter` uses a tag holding `"`. The stand-in `gh` refuses a `--jq` and returns two pages. That test and three others failed first (4 failed).
+
+**Where the pins in `guests/SHA256SUMS` came from.** All were READ on 2026-12-17 between 15:32 and 15:57 UTC, once each, with a plain client and no account. None is from memory. Each pinned line was compared with the saved answer when it was written.
+- `alpine-3.24.4` `f59abe65…` and `almalinux-8.10-20261114` `768bedc3…`: the `Docker-Content-Digest` header of `registry-1.docker.io/v2/library/alpine/manifests/3.24.4` and `…/almalinux/manifests/8.10-20261114`, with an anonymous pull token (the digests read from the response headers in the build session; the tag lists saved).
+- Node v22.24.0 glibc x64 and arm64: `https://nodejs.org/dist/v22.24.0/SHASUMS256.txt`. Musl x64 and arm64: `https://unofficial-builds.nodejs.org/download/release/v22.24.0/SHASUMS256.txt`. Both saved; all four lines match.
+- Bun 1.2.14, seven files: `https://github.com/oven-sh/bun/releases/download/bun-v1.2.14/SHASUMS256.txt`, saved; all seven match. Bun publishes no Windows arm64 build.
+- CPython 3.13.14+20260718, four Linux triples: `https://github.com/astral-sh/python-build-standalone/releases/download/20260718/SHA256SUMS`, saved; all four match.
+- `android-sysimg-x86_64-34_r04.zip` `b57f6386…`: the SHA-1 `5f6a249f…` was read from `https://dl.google.com/android/repository/sys-img/android/sys-img2-3.xml` (saved; the SHA-1 appears in it). The zip was downloaded once and hashed as a stream to SHA-1 (matching) and SHA-256, and not kept.
+- NDK r27c: unchanged from before 231.
+- The emulator action's commit `a421e438…` came from `git ls-remote` of its repository (saved).
+- uv 0.13.5's two macOS checksums came from the release's `.sha256` files (saved).
+
+**Counts at `856a0c2`** (EXECUTED; `build/venv231`, `--no-sync`, `WASIVERSE_REQUIRE_RELEASE_LINT=1`, private basetemp):
+- The lint job's five check files plus `test_install_ps1.py`, `test_broken_pipe.py` and `test_conformance_programs.py`: 145 passed, 16 skipped (PowerShell absent).
+- `tests/lint`: 14 passed.
+- actionlint on both workflows: clean. shellcheck on `release/*.sh` and `guests/download.sh`: clean.
+- ruff check and format: clean.
+- `mypy --strict` on the six release modules touched, other than `pypi_readback.py`: clean. `pypi_readback.py` keeps its three errors from before 231.
+- Rehearsals: npm 10 cases, crates 5, PyPI (wasiverse) 9, each exit 0.
+
 ## Verdict
 Does not land yet: findings 1 and 2 make every run that builds the host files red before it can publish, and findings 3 to 7 each need a fix or a ruling in 231's text before the first tag.
