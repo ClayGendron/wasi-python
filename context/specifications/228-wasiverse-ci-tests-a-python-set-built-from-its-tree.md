@@ -63,10 +63,10 @@ A cold build of the set takes 22 minutes 47 seconds on this machine (4 cores, EX
 5. The set job runs when `rust_core`, `python_binding` or `full` is true and not otherwise. `ci-summary` needs it and treats its failure as a failure.
 6. The classifier turns on `rust_core` and `python_binding` for one path of each kind the key reads: a file under `recipes/`, one under `scripts/`, `downloads/SHA256SUMS`, `release/set_key.py`, `release/build-constraints.txt`, and one gate module under `tests/harness/`. Each case is a row of the classifier's test, and one more check walks the whole closure; both are seen failing with the catch-all rule narrowed.
 7. The Python job fails when a test would skip for a set from another tree, or for no set. The check that proves the first runs the skip's own test on a `MANIFEST` with one changed hash and sees the failure; the second, on a folder with no set. Both consumers refuse an id that is not all digits and check the downloaded files against `SHA256SUMS`; a check holds both steps in both jobs, on every system of the matrix.
-7a. With the eight other guests absent and the tree's Python set staged, the three Python variants of the nine-program checks run and pass, and the other variants skip naming their guest. A check counts them.
-8. The steps of the set job run here, in a fresh clone, as the file holds them: the key step prints a key; with the main tree's set copied in as a restored cache, the verify step passes; with one byte of one set file changed, the verify step fails. The build step itself is not re-run for this; the 2026-12-16 build stands for it.
-9. Every action is pinned by commit, as its neighbours are, and the job's permissions are `contents: read`.
-10. `uv run --no-sync pytest tests_wasiverse -q`, the lint tier and `cargo test -p wasiverse-core --test repo_hygiene` stay green.
+8. With the eight other guests absent and the tree's Python set staged, the three Python variants of the nine-program checks run and pass, and the other variants skip naming their guest. A check counts them.
+9. The steps of the set job run here, in a fresh clone, as the file holds them: the key step prints a key; with the main tree's set copied in as a restored cache, the verify step passes; with one byte of one set file changed, the verify step fails. The build step itself is not re-run for this; the 2026-12-16 build stands for it.
+10. Every action is pinned by commit, as its neighbours are, and the job's permissions are `contents: read`.
+11. `uv run --no-sync pytest tests_wasiverse -q`, the lint tier and `cargo test -p wasiverse-core --test repo_hygiene` stay green.
 
 ## What this does not prove
 
