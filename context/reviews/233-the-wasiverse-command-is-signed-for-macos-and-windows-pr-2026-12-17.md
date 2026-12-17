@@ -115,7 +115,7 @@ Rebase onto 231's new tip, 05e9f0c, which carries 234 (`git rebase --onto 05e9f0
   - wording in steps 2, 4, 7, 8, 11 and 12, and the landing notes' first words.
 
 ## Verdict
-Lands at 93ddcd6 (second round, below); findings 11 to 13 are Lows with their fix text, for the author to fix or answer in writing.
+Lands, as signed after the third read (the last section), at bc5b0b3 and 5a4851d. Findings 14 and 15 there are Lows with their fix text.
 
 Round one, at e327f7b: Does not land yet: finding 1 (High) and findings 2 to 4 (Medium) stand.
 
@@ -185,3 +185,38 @@ Writing rule: code files say "a reviewed change". That names no review, specific
 
 ### Verdict
 Lands: findings 1 to 10 are closed or answered, and 11 to 13 are Lows with their fix text.
+
+## Third read, 2026-12-17
+
+- **Read:** `bc5b0b3` (code) and `5a4851d` (context), on base `77715f0`. Against `93ddcd6`, `a833503` changes nothing under `release/signing/`, in `test_release_signing.py`, or in the release workflow, so the rebase carried 233's code unchanged (EXECUTED `git diff --stat`).
+- **Re-ran (EXECUTED):** `test_release_signing.py`, `test_release_workflow.py`, `test_front_pages.py` and `test_install_page.py`, with the scratch `pwsh` on PATH: 99 passed, 2 skipped (the built-jq check, and the `powershell` case). `tests/lint`: 14 passed, before and after this edit.
+
+### Findings 11 to 13
+11. **Fixed.**
+    - Rehearsal with the real command (EXECUTED). Both the control and the entitled copy were the main tree's built command on Linux, wrapped so its `download` also compiles jq into the cache, standing in for the release's precompiled file. Under umask 022 and 077, both commands printed `ok`, the summary said the control "ran clean … shows nothing", and the exit was 0.
+    - So the store and cache copied by `--ready`, with the mode `cp -R` gives them, load precompiled exactly as the kept originals do. A copy cannot by itself make the control exit 3.
+    - In the control, exit 3 comes only from a jq run that fails or is judged wrong. Those runs use the same files and the same `judge_run.py` that the entitled command has just passed (READ). The one cause left is the command itself, which is what the rehearsal means to show.
+    - A control refused at `--version` exits 2, and the summary says it "failed before it ran jq … shows nothing" (READ).
+    - A control whose `sh` is killed by a signal gives 128+n. That falls in the same arm, which claims nothing, though its words "before it ran jq" may then be wrong (READ).
+12. **Fixed.** The submission id is tested before the exit status, and the message without an id names no log (READ). Putting the status test first fails a check (EXECUTED).
+13. **Fixed.** The stub's `tampered` case is `HashMismatch` with the expected signer and a timestamp. Disabling the `Valid` test now fails 1 check, under `pwsh` (EXECUTED). Windows PowerShell 5.1 was not run here.
+
+### Mutations (copied first, restored, SHA-256 compared equal; EXECUTED)
+| Mutation | Result |
+|---|---|
+| `ran` exits 2 | 3 failed |
+| `before` exits 3 | 3 failed |
+| the entitlement claimed for any failure | 2 failed |
+| the entitlement claimed on exit 2 | 2 failed |
+| status tested before id | 1 failed |
+| `Valid` test disabled | 1 failed |
+
+### New findings
+14. **Low: the jq runs read whatever standard input the step gives them** (`release/signing/run_signed.sh:64`, `:70`). The command reads standard input whole when it is a pipe or a file. My first rehearsal ran with an open pipe as stdin and waited until I stopped it; the same run with `</dev/null` finished (EXECUTED). That a runner step's standard input is never an open pipe is INFERRED, so on a runner this is likely harmless. Fix: add `</dev/null` to both `run` lines, so a held-open input cannot hold the job until its 30-minute timeout.
+15. **Low: three cuts made to stay within the word limit lose something the owner needs** (the specification, `context/` only).
+    - Step 2 drops "read it first". The owner then sends reviewers they have not read, into a `PUT` that may clear them. Fix text: "If one exists, read it first (`gh api repos/ClayGendron/wasiverse/environments/<env>`) and send its reviewers in the same `PUT`".
+    - Step 12's "push the tag again" lost "delete the tag and". Git refuses to push a tag that already exists. Re-pushing the same tag at the same commit starts no run, which is INFERRED. Fix text: "or delete the tag, here and on GitHub, and push it again".
+    - Decision 4 (a) lost "open to some countries only (INFERRED)". That fact bears on the owner's choice of service. Restore it, or accept the loss in writing.
+
+### Verdict
+Lands: findings 11 to 13 are fixed, and 14 and 15 are Lows with their fix text.
