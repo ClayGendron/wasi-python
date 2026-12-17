@@ -2,6 +2,7 @@
 
 - **Date:** 2026-12-17
 - **Reviewer:** an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHH8rHm6TApnVz8VM4; not the author
+- **Reviewer, round 2:** the same agent (Claude), a fresh sub-agent of https://claude.ai/code/session_01BD1pVHH8rHm6TApnVz8VM4; not the author. It read the fix commit `92d4fdf` and the owner's context-only `1e0a87c` and `33535fd`.
 - **Reviewed:** `693a87a..ccc14f8` on `spec/228-ci-tree-set` (builder commits `8b5b61c`, `3616e32`, `c4fbbd3`; the orchestrator's context-only `ccc14f8`)
 - **Run:** none. No pull request is open and pushes to this branch start no run. The workflow is judged by reading it.
 - **Re-ran:** `uv run --no-sync pytest tests_wasiverse/test_ci_classifier.py tests_wasiverse/test_check_glibc_floor.py tests_wasiverse/test_ci_python_set.py -q` → 91 passed, exit 0; the same with `WASIVERSE_REQUIRE_TREE_PYTHON_SET=1` → 91 passed; `uv run --no-sync pytest tests/lint -q` → 14 passed; `ruff check` and `ruff format --check` on `tests_wasiverse release` → clean (29 files formatted); `cargo fmt --all --check` → exit 0; `cargo test -p wasiverse-core --test repo_hygiene` → 2 passed. 37 workflow mutations and 2 classifier narrowings (below). The criterion-8 simulation in a fresh clone. The whole `tests_wasiverse` suite needs the native module and a staged set. It is not mine to run: the orchestrator runs it in the main tree.
@@ -38,12 +39,64 @@ The orchestrator's correction `ccc14f8` is honest. The classifier's catch-all al
 - §7 never-do list: none tripped. No run was dispatched, no `gh` was called and no third-party host was probed.
 
 ## Disposition (filled in by the author, then confirmed by the reviewer)
-1.
-2.
-3.
-4.
-5.
-6.
+1. Fixed in code. One local composite action, `.github/actions/python-set/action.yml`, modelled on `verify-artifact`, is used by `rust-core` (all three systems) and `python-binding` after their checkout and before their first test step. It refuses a `set-id` that is not all digits, downloads by that id alone into `build/artifacts` with `digest-mismatch: error`, then holds `SHA256SUMS` to the new second output `sums-sha256` of `python-set` (a step `id: sums` after verify, on every path), every file to `SHA256SUMS` (`sha256sum`, or `shasum -a 256`), and no other file. `SHA256SUMS` lists the `LICENSES/` files, so "no other file" is held over `find -type f`. `consumer_problems`, `action_problems` and `set_job_problems` hold the action's use, its three steps and the second output. A new test runs the action's own two scripts on a small set: whole passes, and an empty or non-numeric id, one changed byte, a missing `SHA256SUMS`, an extra file and a wrong hash fail. Also tried on a copy of the main tree's set (EXECUTED): whole passes; an empty id, `abc`, one changed byte of `python-stdlib.zip` (`python-stdlib.zip: FAILED`) and a missing `SHA256SUMS` fail.
+2. Fixed in code. The verify step's keys are held to exactly `name`, `env` and `run`, and its `run` to the one line. `continue-on-error` and any quoted key are refused anywhere in `python-set`, `rust-core` and `python-binding`. The four mutations now go red.
+3. Fixed in code. The check also refuses `gh release download`, this repository's name followed by `releases` on one line on any host, a pin of `wasi-python` or `wasi_python` (`==`, `~=`, `>=`, `<=`, `@`), and an `install` of either name, bare. `wasi-python-set` is not matched. The three steps now go red, and so does a bare `uv pip install wasi_python`.
+4. Fixed in code. `condition_problems` holds the summary's `if: always()`. `if: success()` now goes red.
+5. Fixed by the orchestrator in `1e0a87c` (context only): the Design line now reads "(on every build input of the set already, by the catch-all)".
+6. Fixed in code. `lint-and-hygiene` runs `uv run pytest tests_wasiverse/test_ci_python_set.py -q` beside the classifier's tests. The file passes with the dev tools alone and no `build/artifacts` (EXECUTED: `wasiverse` is not importable in that venv; 16 passed). A check holds the line, and that the lint job needs no other job.
+7. Added by the owner's ruling in the fix round (Decision 8 as widened). Where `WASIVERSE_REQUIRE_TREE_PYTHON_SET=1`, `artifacts_ready` fails instead of skipping when no set is staged. The reason is the same as before ("build/artifacts/python-snapshot.wasm not present"). The fixture now calls `require_staged_python_set(folder)`, whose folder defaults to the staged one, so callers see the same thing. Tested in-process on an empty folder, with and without the switch. Both fail checks now treat a skip as red, not as a skipped test.
+8. Added by the owner's ruling in the fix round (Decision 9, criterion 7a). In `test_cwd.py`, each variant names its own guest's files, and `catalogue` skips a variant only when its own files are absent. The skip names the guest. The Python variants need only the staged set: their runs read only `build/artifacts`, since `_start` adds a grant of the test's own `lib` folder and `_library_grants` serves only the Perl command variant. A check patches `GUESTS` to an empty folder, runs the three Python variants (they pass) and counts the other nine variants, each skipping with its guest's name.
+
+## Round 2
+
+Read: `git show 92d4fdf` whole; `.github/actions/python-set/action.yml` line by line against `verify-artifact/action.yml`; the Disposition; the specification after `1e0a87c` and `33535fd`. The Disposition's "criterion 7a" is criterion 8 since `33535fd`. I left the author's text as it is.
+
+A correction to round 1: my report to the orchestrator said 8 of the 37 mutations stayed green. It was 11. They were findings 2 to 4 (eight mutations), plus `rust-core` with `if: always() && …`, `rm -rf build/artifacts` in `python-binding`'s script, and a line in the summary's script that drops `failure`.
+
+Ran (EXECUTED, in the worktree, with the owner's staged set, guests and wheel):
+- The three workflow-check files: 97 passed, and 97 passed with `WASIVERSE_REQUIRE_TREE_PYTHON_SET=1`.
+- The whole `tests_wasiverse`: 365 passed, 0 skipped, both with and without the switch.
+- With `build/guests` moved aside and the switch on: 281 passed, 84 skipped. 82 of the skips name their own guest. The other two are `test_audit_regressions.py:78` and `:126`, the utilities and Perl, not Python. The three Python variants ran.
+- With `build/artifacts` moved aside too: with the switch, 2 failed, 207 passed, 92 skipped and 64 errors. The errors are `artifacts_ready` failing at setup. The two failures are `make_package_snapshot` and `test_wasm_run_async.py`'s `run_async` case, which asks for `artifacts_ready` inside its body. Without the switch: 1 failed (`make_package_snapshot`), 157 skipped.
+- Both folders were moved back. Logs are in `build/r228/`.
+- `tests/lint`: 14 passed. Ruff check and format check: clean. `cargo fmt --all --check`: exit 0.
+
+Mutations (EXECUTED; each restored):
+- **The round-1 greens.** Eight of the eleven are red now: the three download spellings, the summary's `success()`, the two `continue-on-error`s, the quoted `"if":` and the `|| true`. Three stay green, and green is right for each:
+  - `always()` on a consumer: its run now stops at the action's guard on an empty id, and the summary is red from the set job anyway.
+  - `rm -rf build/artifacts` in the script: a deliberate edit, and `artifacts_ready` now fails under the switch.
+  - A line added to the summary's script to drop `failure`: a deliberate rewrite of logic this change did not write.
+- **The action and its use, 25 new mutations.** 24 went red:
+  - The guard: refusing no empty id, or exiting 0.
+  - The download: by name, another path, `digest-mismatch: warn`, no pin.
+  - The checks: no check of the handed-on hash, no file-by-file check, the "no other file" comparison neutered or narrowed by `-maxdepth 1`, `|| true` after the check, `shell: pwsh`, an `if:` on a step.
+  - The consumers: the action in `rust-core` only, the action and a second direct download, the action after the first test step, the action before checkout, `sums-sha256` fed from `set-id`, the action named at a remote ref, and a `curl` beside the action.
+  - The set job: `sums` before verify, `sums` of `MANIFEST`, `sums` only on a miss, and a constant `sums-sha256`.
+  - One stayed green, harmless: dropping the 64-character length test. The `case` still refuses empty or non-hex input, and a short hex value fails at `sha256sum -c`.
+- **The action's two scripts by hand,** on a copy of the real set, run as `bash -eo pipefail`, as `shell: bash` does:
+  - Guard: id `123456` passes; empty, `12a` and ` 1` exit 1.
+  - Check, whole set: exit 0. Each of these exits 1: one changed byte of `python-snapshot.wasm` (`FAILED`), an extra `LICENSES/extra.txt`, a missing `SHA256SUMS`, a wrong hash, and a missing `python.wasm`.
+  - Two things pass that `verify-artifact` would refuse: an extra symlink, and an empty folder. `find -type f` sees neither, and `LICENSES/` makes `-type f` necessary. `upload-artifact` stores neither, so neither can arrive from the artifact.
+- **Rulings 7 and 8.** Red in each case: `require_staged_python_set` skipping always, never checking, or ignoring the switch; `_catalogue_for` making Python need every guest, or skipping Python; `_guest_absent` never reporting; a `python` entry in `GUEST_FILES`; a skip text without the guest's name. Two stayed green:
+  - `_catalogue_for` without its `require_staged_python_set` call. Harmless: a Python variant with no set then errors and does not skip.
+  - The one-line `catalogue` fixture made to skip Python variants (finding 9).
+
+Windows and macOS, as far as reading tells (READ): every `run` step is `shell: bash`. On Windows that is Git Bash, whose `/usr/bin` gives GNU `sha256sum`, `find`, `sort` and `awk`, as `verify-artifact` already relies on in `release.yml`. On macOS, `shasum -a 256 -c` is the fallback, BSD `find . -type f` prints `./x`, and `LC_ALL=C sort` matches. Paths are `/`-joined in bash. `SHA256SUMS` was written on Linux and arrives as bytes (EXECUTED `file`: ASCII text, LF), so CRLF does not arise. The action needs checkout first, and the check holds that order.
+
+Per finding:
+1. Closed (EXECUTED above). The action matches `verify-artifact` in its guard, its download by id and its hash. It differs only in `find -type f`, which `LICENSES/` requires.
+2. Closed.
+3. Closed.
+4. Closed.
+5. Closed by `1e0a87c`.
+6. Closed. The lint job runs the file, and a check holds that line.
+7. Ruling 7 is sound and belongs in this change. Without it, the action's guard alone stood between a missing set and a quiet skip; with it, a test fails too. The three skips it does not cover (`test_audit_regressions.py`, `test_download_and_manifest.py:182`, `test_legacy_parity.py:23`) are moot in CI: the action's red step comes before any test. Rust's e2e "skipping" is moot for the same reason. None needs a closer here.
+8. Ruling 8 is sound and belongs in this change. It is what makes the Python cwd checks run in the pull request's job, which is the Intent. The 84 skips that remain each name a non-Python guest, and Decision 9 names their closer. The owner's `make_package_snapshot` defect changes nothing here: in CI the set is always staged, or the action is red first.
+
+New finding:
+
+9. **Low: the `catalogue` fixture is not exercised by the count check** (`tests_wasiverse/test_cwd.py`, `catalogue`). The check calls `_catalogue_for` directly, so a fixture edited to skip Python variants stays green. In the suite this shows only as three "s". Fix: have `test_with_no_other_guest_built_only_the_python_variants_run` reach the variants through the fixture (`request.getfixturevalue` inside a parametrised test), or assert the fixture's body is the one call. It may be answered in writing: it takes a deliberate edit of a two-line fixture.
 
 ## Verdict
-Does not land yet: the two consumers must refuse an empty set id and check the downloaded set (finding 1), or a green run can hide that no Python guest ran.
+Lands: findings 1 to 6 are closed in `92d4fdf` and `1e0a87c`, rulings 7 and 8 hold under mutation and belong here, and the one new Low (9) may be answered in writing.
