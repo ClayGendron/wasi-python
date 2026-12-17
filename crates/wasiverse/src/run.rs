@@ -11,7 +11,9 @@ use crate::output::{self, errln};
 use serde_json::json;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use wasiverse::program;
+use wasiverse::{Error, PrepareStep};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::artifacts::{ArtifactStore, VerifiedFile};
 use wasiverse_core::config::{
@@ -20,12 +22,8 @@ use wasiverse_core::config::{
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_core::platform::default_artifacts_dir;
 use wasiverse_core::process::process;
-use wasiverse_core::step::{CancelHandle, HostReply, HostRequest, RunOutput, Step, sleep_bounded};
-use wasiverse_manifest::{ExecModel, ProgramEntry};
+use wasiverse_core::step::RunOutput;
 use wasiverse_wasi_p1::determinism::{ClockMode, DeterminismConfig, RandomMode};
-use wasiverse_wasi_p1::{
-    DEFAULT_MAX_STAGED_BYTES, MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs,
-};
 
 const DEFAULT_MAX_STDIN_BYTES: usize = 64 * 1024 * 1024;
 
@@ -340,16 +338,12 @@ fn read_bounded_stdin(max_bytes: usize) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-fn build_run_config(
-    opts: &RunOpts,
-    argv0: String,
-    entrypoint: Entrypoint,
-) -> Result<RunConfig, String> {
+/// The run's settings from the command's options, without its standard input: `args` are the
+/// guest's arguments as the run starts them.
+fn build_run_config(opts: &RunOpts, args: Vec<String>, entrypoint: Entrypoint) -> RunConfig {
     let mut cfg = RunConfig {
         entrypoint,
-        args: std::iter::once(argv0)
-            .chain(opts.guest_args.iter().cloned())
-            .collect(),
+        args,
         memory_bytes: opts.memory_bytes,
         deadline: opts.deadline,
         fuel_limit: opts.fuel_limit,
@@ -380,66 +374,7 @@ fn build_run_config(
         det.normalize_filestat = true;
         cfg.determinism = det;
     }
-    cfg.stdin = read_bounded_stdin(opts.max_stdin_bytes)?;
-    Ok(cfg)
-}
-
-fn cli_host_reply(
-    seq: u64,
-    req: HostRequest,
-    deadline_at: Option<Instant>,
-    cancel: &CancelHandle,
-) -> HostReply {
-    match req {
-        HostRequest::OutputFlush { .. } => HostReply::OutputFlushed {
-            seq,
-            broken_pipe: false,
-        },
-        HostRequest::ToolCall { .. } | HostRequest::ToolCallOversize { .. } => {
-            HostReply::ToolCall {
-                seq,
-                response: None,
-            }
-        }
-        HostRequest::Sleep { duration_ns } => {
-            sleep_bounded(duration_ns, deadline_at, cancel);
-            HostReply::Slept { seq }
-        }
-        HostRequest::ClockTimeGet { .. } => HostReply::ClockTime {
-            seq,
-            result: Err(wasiverse_wasi_p1::Errno::NoSys),
-        },
-        HostRequest::RandomGet { .. } => HostReply::RandomBytes {
-            seq,
-            result: Err(wasiverse_wasi_p1::Errno::NoSys),
-        },
-        HostRequest::Fs(_) => HostReply::Fs {
-            seq,
-            result: Err(wasiverse_wasi_p1::FsError::errno(
-                wasiverse_wasi_p1::Errno::NoSys,
-            )),
-        },
-    }
-}
-
-fn run_with_real_sleep(
-    engine: &SandboxEngine,
-    pre: wasiverse_core::wasmtime::InstancePre<wasiverse_core::step::StoreState>,
-    cfg: RunConfig,
-) -> Result<RunOutput, wasiverse_core::error::CoreError> {
-    let deadline_at = cfg.deadline.and_then(|d| Instant::now().checked_add(d));
-    let mut machine = engine.start_step_machine(pre, cfg)?;
-    let cancel = machine.cancel_handle();
-    let mut reply: Option<HostReply> = None;
-    loop {
-        match machine.step(reply.take())? {
-            Step::NeedsHost { seq, request, .. } => {
-                reply = Some(cli_host_reply(seq, request, deadline_at, &cancel));
-            }
-            Step::Yielded { .. } => {}
-            Step::Done(out) => return Ok(out),
-        }
-    }
+    cfg
 }
 
 fn run_arbitrary_wasm(engine: &SandboxEngine, opts: &RunOpts, wasm_path: &Path) -> u8 {
@@ -463,24 +398,28 @@ fn run_arbitrary_wasm(engine: &SandboxEngine, opts: &RunOpts, wasm_path: &Path) 
     } else if let Some(d) = default_artifacts_dir() {
         judge_ctx.artifacts_dirs.push(d);
     }
-    let (grant_mounts, _grant_guard) = match engine.prepare_host_grants(&opts.grants, &judge_ctx) {
+    let (grant_mounts, grant_guard) = match engine.prepare_host_grants(&opts.grants, &judge_ctx) {
         Ok(g) => g,
         Err(e) => {
             errln!("error: {e}");
             return 1;
         }
     };
-    let mut cfg = match build_run_config(opts, wasm_path.display().to_string(), Entrypoint::Command)
-    {
-        Ok(c) => c,
+    let label = wasm_path.display().to_string();
+    let args = std::iter::once(label.clone())
+        .chain(opts.guest_args.iter().cloned())
+        .collect();
+    let mut cfg = build_run_config(opts, args, Entrypoint::Command);
+    cfg.stdin = match read_bounded_stdin(opts.max_stdin_bytes) {
+        Ok(s) => s,
         Err(e) => {
             errln!("error: {e}");
             return 2;
         }
     };
     cfg.mounts.extend(grant_mounts);
-    match run_with_real_sleep(engine, pre, cfg) {
-        Ok(out) => emit_run_output(opts, &wasm_path.display().to_string(), out),
+    match program::drive_module(engine, pre, Some(grant_guard), cfg, program::command_reply) {
+        Ok(out) => emit_run_output(opts, &label, out),
         Err(e) => {
             errln!("error: {e}");
             1
@@ -507,86 +446,32 @@ fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &st
             return 1;
         }
     };
-    let store = ArtifactStore::new(store_dir.clone(), manifest);
-    let verified = match store.verify_program_readonly(&entry.name) {
-        Ok(v) => v,
-        Err(_) if is_absent(&store, &entry) => {
-            match first_run_download(engine, opts, &store, &entry.name, is_custom_manifest) {
-                Ok(v) => v,
-                Err(reason) => {
-                    errln!(
-                        "error: {name} is not downloaded and could not be fetched ({reason}); \
-                         run 'wasiverse download {name}', or \
-                         'wasiverse download --from <folder> {name}' without a network",
-                        name = entry.name
-                    );
-                    return 3;
-                }
-            }
-        }
-        Err(e) => {
-            errln!(
-                "error: {name} is in the store but does not match its pins ({e}); \
-                 run 'wasiverse download {name}' to fetch it again",
-                name = entry.name
-            );
-            return 3;
-        }
-    };
-    let Some(guest) = entry.primary_guest_file().and_then(|p| {
-        verified
-            .iter()
-            .find(|f| f.role == p.role && f.sha256 == p.sha256)
-    }) else {
+    let store = ArtifactStore::new(store_dir, manifest);
+    if !program::installed(&store, &entry)
+        && let Err(reason) =
+            first_run_download(engine, opts, &store, &entry.name, is_custom_manifest)
+    {
         errln!(
-            "error: program '{}' has no guest binary; run 'wasiverse download {}'",
-            entry.name,
-            entry.name
+            "error: {name} is not downloaded and could not be fetched ({reason}); \
+             run 'wasiverse download {name}', or \
+             'wasiverse download --from <folder> {name}' without a network",
+            name = entry.name
         );
         return 3;
-    };
-    let (module, _) = match engine.load_or_compile_wasm_file(&guest.path, Some(&guest.sha256)) {
-        Ok(m) => m,
-        Err(e) => {
-            errln!("error: loading '{}' failed: {e}", guest.path.display());
-            return 1;
-        }
-    };
-    let pre = match engine.prepare_module(&module, entry.has_host_door) {
+    }
+    let mut cfg = build_run_config(opts, opts.guest_args.clone(), Entrypoint::Command);
+    let prepared = match program::prepare(engine, &store, program_name, &opts.grants, &mut cfg) {
         Ok(p) => p,
-        Err(e) => {
-            errln!("error: preparing module failed: {e}");
-            return 1;
-        }
+        Err(e) => return report_prepare_error(&e),
     };
-    let mut judge_ctx = GrantJudgeContext::default();
-    judge_ctx.artifacts_dirs.push(store_dir);
-    let (grant_mounts, _grant_guard) = match engine.prepare_host_grants(&opts.grants, &judge_ctx) {
-        Ok(g) => g,
-        Err(e) => {
-            errln!("error: {e}");
-            return 1;
-        }
-    };
-    let ep = select_entrypoint(entry.exec_model, &guest.role);
-    let argv0 = if entry.name == "python" {
-        "/usr/local/bin/python.wasm".to_string()
-    } else {
-        program_name.to_string()
-    };
-    let mut cfg = match build_run_config(opts, argv0, ep) {
-        Ok(c) => c,
+    cfg.stdin = match read_bounded_stdin(opts.max_stdin_bytes) {
+        Ok(s) => s,
         Err(e) => {
             errln!("error: {e}");
             return 2;
         }
     };
-    if let Err(e) = attach_program_stdlib(&entry, &verified, &opts.grants, &mut cfg) {
-        errln!("error: mounting stdlib for '{}': {e}", entry.name);
-        return 1;
-    }
-    cfg.mounts.extend(grant_mounts);
-    match run_with_real_sleep(engine, pre, cfg) {
+    match program::drive(engine, prepared, cfg, program::command_reply) {
         Ok(out) => emit_run_output(opts, &entry.name, out),
         Err(e) => {
             errln!("error: {e}");
@@ -595,14 +480,45 @@ fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &st
     }
 }
 
-/// Whether a file of the program is missing from the store, rather than present with other
-/// bytes: only a missing program is fetched by a run. A changed file is reported, not replaced.
-fn is_absent(store: &ArtifactStore, entry: &ProgramEntry) -> bool {
-    entry
-        .files
-        .iter()
-        .filter(|f| f.role != "cwasm")
-        .any(|f| !store.local_path_for(entry, f).exists())
+/// Say why a program could not be prepared, in the command's words, and return its status: 3 when
+/// the store does not hold a usable copy, 1 when the engine refused.
+fn report_prepare_error(e: &Error) -> u8 {
+    match e {
+        Error::Prepare {
+            program,
+            step: PrepareStep::Guest,
+            ..
+        } => {
+            errln!(
+                "error: program '{program}' has no guest binary; run 'wasiverse download {program}'"
+            );
+            3
+        }
+        Error::Prepare {
+            program,
+            step: PrepareStep::Library,
+            reason,
+        } => {
+            errln!("error: mounting stdlib for '{program}': {reason}");
+            1
+        }
+        Error::Prepare {
+            step: PrepareStep::Verify,
+            ..
+        }
+        | Error::NotInstalled { .. } => {
+            errln!("error: {e}");
+            3
+        }
+        Error::UnknownProgram { .. } => {
+            errln!("error: {e}");
+            2
+        }
+        _ => {
+            errln!("error: {e}");
+            1
+        }
+    }
 }
 
 /// Fetch a program a run needs, saying so on standard error first; the reason it could not be
@@ -635,121 +551,6 @@ fn first_run_download(
     let verified = fetch_program(store, name, None, None, cache, &opts.cpu_profile)?;
     errln!("wasiverse: verified {name}");
     Ok(verified)
-}
-
-fn grant_overlaps_mount(grants: &[HostGrant], mount: &str) -> bool {
-    let prefix = format!("{mount}/");
-    grants.iter().any(|g| {
-        if g.guest_path == "/" {
-            return false;
-        }
-        g.guest_path == mount
-            || g.guest_path.starts_with(&prefix)
-            || mount.starts_with(&format!("{}/", g.guest_path))
-    })
-}
-
-/// Whether a guest path is the folder a Python run mounts its standard library at, or under it:
-/// neither a grant nor the working directory may name it.
-fn reserved_for_python(guest_path: &str) -> bool {
-    guest_path == "/usr/local/lib" || guest_path.starts_with("/usr/local/lib/")
-}
-
-fn attach_program_stdlib(
-    entry: &ProgramEntry,
-    verified: &[VerifiedFile],
-    grants: &[HostGrant],
-    cfg: &mut RunConfig,
-) -> Result<(), String> {
-    let Some(stdlib) = verified.iter().find(|f| f.role == "stdlib") else {
-        return Ok(());
-    };
-    match entry.name.as_str() {
-        "python" => {
-            let named = grants.iter().map(|g| g.guest_path.as_str());
-            if let Some(bad) = named
-                .chain(cfg.cwd.as_deref())
-                .find(|p| reserved_for_python(p))
-            {
-                return Err(format!(
-                    "guest path '{bad}' is reserved for the Python runtime (/usr/local/lib)"
-                ));
-            }
-            let mut parts = entry.version.split('.');
-            let ver_tag = match (parts.next(), parts.next()) {
-                (Some(maj), Some(min)) => format!("{maj}{min}"),
-                _ => "315".to_string(),
-            };
-            let zip_name = format!("python{ver_tag}.zip");
-            let lib_fs = MemFs::new(false, 256 * 1024 * 1024);
-            lib_fs
-                .add_readonly_host_file(&zip_name, stdlib.path.clone())
-                .map_err(|e| e.to_string())?;
-            let has_tmp_overlap = grant_overlaps_mount(grants, "/tmp");
-            let guest_home = if has_tmp_overlap {
-                "/tmp"
-            } else {
-                let ro_home = MemFs::new(false, 0);
-                cfg.mounts.push(MountSpec::builtin(
-                    "/tmp/.home-wasiverse".to_string(),
-                    MountBackend::Inline(ro_home.into_arc()),
-                ));
-                "/tmp/.home-wasiverse"
-            };
-            cfg.mounts.push(MountSpec::builtin(
-                "/usr/local/lib".to_string(),
-                MountBackend::Inline(lib_fs.into_arc()),
-            ));
-            let shared_budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
-            if let Ok(mpl_fs) = ZipFs::from_inner_member_with_budget(
-                &stdlib.path,
-                "matplotlib/mpl-data.zip",
-                shared_budget,
-            ) {
-                cfg.mounts.push(MountSpec::builtin(
-                    format!("/usr/local/lib/{zip_name}/matplotlib/mpl-data"),
-                    MountBackend::Inline(mpl_fs.into_arc()),
-                ));
-            }
-            cfg.env
-                .entry("HOME".to_string())
-                .or_insert_with(|| guest_home.to_string());
-            cfg.env
-                .entry("TMPDIR".to_string())
-                .or_insert_with(|| "/tmp".to_string());
-            cfg.env.entry("PYTHONTZPATH".to_string()).or_default();
-        }
-        "perl" => {
-            let shared_budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
-            if !grant_overlaps_mount(grants, "/usr/local") {
-                let zip_bytes = std::fs::read(&stdlib.path).map_err(|e| e.to_string())?;
-                let perl_fs = ZipFs::from_bytes_with_budget(zip_bytes, shared_budget)
-                    .map_err(|e| e.message)?;
-                cfg.mounts.push(MountSpec::builtin(
-                    "/usr/local".to_string(),
-                    MountBackend::Inline(perl_fs.into_arc()),
-                ));
-            }
-            if !grant_overlaps_mount(grants, "/dev") {
-                let dev_fs = MemFs::new(false, 1024);
-                dev_fs.add_file_bytes("null", Vec::new());
-                cfg.mounts.push(MountSpec::builtin(
-                    "/dev".to_string(),
-                    MountBackend::Inline(dev_fs.into_arc()),
-                ));
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn select_entrypoint(exec_model: ExecModel, guest_role: &str) -> Entrypoint {
-    if exec_model == ExecModel::Reactor && matches!(guest_role, "snapshot" | "reactor") {
-        Entrypoint::ReactorRun
-    } else {
-        Entrypoint::Command
-    }
 }
 
 fn emit_run_output(opts: &RunOpts, label: &str, out: RunOutput) -> u8 {
@@ -794,44 +595,4 @@ fn emit_run_output(opts: &RunOpts, label: &str, out: RunOutput) -> u8 {
         }
     }
     cli_exit
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use wasiverse_manifest::CatalogManifest;
-
-    fn python_attach(grants: &[HostGrant], cwd: Option<&str>) -> Result<(), String> {
-        let catalog = CatalogManifest::embedded().unwrap();
-        let entry = catalog.resolve_program("python").unwrap().clone();
-        let stdlib = VerifiedFile {
-            program: "python".to_string(),
-            role: "stdlib".to_string(),
-            // Any readable file stands in: only the refusals are under test.
-            path: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
-            sha256: String::new(),
-            size_bytes: 0,
-        };
-        let mut cfg = RunConfig {
-            cwd: cwd.map(str::to_string),
-            ..RunConfig::default()
-        };
-        attach_program_stdlib(&entry, &[stdlib], grants, &mut cfg)
-    }
-
-    #[test]
-    fn a_python_run_refuses_cwd_where_it_refuses_a_grant() {
-        let grant = |guest: &str| HostGrant {
-            host_path: PathBuf::from("/tmp"),
-            guest_path: guest.to_string(),
-            writable: false,
-        };
-        for reserved in ["/usr/local/lib", "/usr/local/lib/python315.zip"] {
-            let by_grant = python_attach(&[grant(reserved)], None).unwrap_err();
-            let by_cwd = python_attach(&[grant("/")], Some(reserved)).unwrap_err();
-            assert_eq!(by_cwd, by_grant);
-        }
-        assert!(python_attach(&[grant("/")], Some("/usr/local")).is_ok());
-        assert!(python_attach(&[grant("/")], Some("/usr/local/libx")).is_ok());
-    }
 }
