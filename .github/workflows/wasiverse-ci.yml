@@ -356,6 +356,8 @@ jobs:
           ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/node_bun.test.mjs
           node --test crates/wasiverse-node/test/platform.test.mjs
           ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/platform.test.mjs
+          node --test crates/wasiverse-node/test/programs.test.mjs
+          ./build/bun/bun-linux-x64/bun run crates/wasiverse-node/test/programs.test.mjs
 
   conformance:
     name: Cross-host conformance

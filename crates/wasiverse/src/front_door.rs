@@ -202,24 +202,7 @@ impl Wasiverse {
 
     /// Every catalogue program, by tier and then name, and whether the store holds it.
     pub fn catalog(&self) -> Vec<Program> {
-        let mut entries: Vec<_> = self.store.manifest().programs.iter().collect();
-        entries.sort_by(|a, b| (a.tier, &a.name).cmp(&(b.tier, &b.name)));
-        entries
-            .into_iter()
-            .map(|p| Program {
-                name: p.name.clone(),
-                aliases: p.aliases.clone(),
-                tier: p.tier,
-                version: p.version.clone(),
-                licence: p.licence.clone(),
-                description: p.description.clone(),
-                exec_model: p.exec_model,
-                has_host_door: p.has_host_door,
-                supports_sessions: p.supports_sessions,
-                supports_snapshots: p.supports_snapshots,
-                installed: program::installed(&self.store, p),
-            })
-            .collect()
+        program::catalog(&self.store)
     }
 
     /// The manual of any name the built-in catalogue answers to, whether or not it is installed.

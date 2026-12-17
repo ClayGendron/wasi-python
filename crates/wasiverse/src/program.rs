@@ -7,6 +7,7 @@
 //! sets the entry point and the guest's first argument. [`drive`] runs what it prepared, answering
 //! a sleep itself and passing every other request to the caller. Neither ever downloads.
 
+use crate::Program;
 use crate::error::{Error, PrepareStep};
 use std::time::Instant;
 use wasiverse_core::SandboxEngine;
@@ -58,6 +59,28 @@ pub fn installed(store: &ArtifactStore, entry: &ProgramEntry) -> bool {
         .iter()
         .filter(|f| f.role != "cwasm")
         .all(|f| store.local_path_for(entry, f).exists())
+}
+
+/// Every program of the store's catalogue, by tier and then name, and whether the store holds it.
+pub fn catalog(store: &ArtifactStore) -> Vec<Program> {
+    let mut entries: Vec<&ProgramEntry> = store.manifest().programs.iter().collect();
+    entries.sort_by(|a, b| (a.tier, &a.name).cmp(&(b.tier, &b.name)));
+    entries
+        .into_iter()
+        .map(|p| Program {
+            name: p.name.clone(),
+            aliases: p.aliases.clone(),
+            tier: p.tier,
+            version: p.version.clone(),
+            licence: p.licence.clone(),
+            description: p.description.clone(),
+            exec_model: p.exec_model,
+            has_host_door: p.has_host_door,
+            supports_sessions: p.supports_sessions,
+            supports_snapshots: p.supports_snapshots,
+            installed: installed(store, p),
+        })
+        .collect()
 }
 
 /// Prepare the catalogue program `name` for a run, as [`prepare_judged`] does with no other

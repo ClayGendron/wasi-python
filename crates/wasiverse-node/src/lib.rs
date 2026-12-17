@@ -7,6 +7,7 @@
 
 mod convert;
 mod process;
+pub mod programs;
 mod worker;
 
 use crate::convert::{
@@ -15,6 +16,7 @@ use crate::convert::{
     run_output_to_json, shutdown_outcome_str, turn_output_to_json,
 };
 use crate::process::{acquire_worker_pool, begin_env_task, install_warning_callback};
+use crate::programs::{default_store, lib_err_to_napi};
 use crate::worker::WorkerPool;
 use napi::bindgen_prelude::Buffer;
 use napi::{Env, JsFunction, JsObject, Result};
@@ -626,6 +628,32 @@ impl NativeEngine {
         if let Some(guard) = grant_guard {
             machine = machine.with_grant_guard(guard);
         }
+        let cancel = machine.cancel_handle();
+        Ok(NativeStepMachine {
+            cancel,
+            closed: Arc::new(AtomicBool::new(false)),
+            in_flight: Arc::new(AtomicBool::new(false)),
+            inner: Arc::new(Mutex::new(Some(machine))),
+            pool: Arc::clone(&self.pool),
+        })
+    }
+
+    /// Start a catalogue program by name (or alias) from the store, never downloading: the same
+    /// step machine `start_wasm` returns, with the program's entry point, first argument and
+    /// library set. `options.args` are the words after the program's name.
+    #[napi]
+    pub fn start_program(&self, name: String, options: Option<Value>) -> Result<NativeStepMachine> {
+        let engine = self.active_engine()?;
+        let (mut cfg, grants, judge_ctx) = parse_run_options(options)?;
+        let store = default_store()?;
+        let prepared = wasiverse::program::prepare_judged(
+            &engine, &store, &name, &grants, &judge_ctx, &mut cfg,
+        )
+        .map_err(lib_err_to_napi)?;
+        let machine = engine
+            .start_step_machine(prepared.pre, cfg)
+            .map_err(core_err_to_napi)?
+            .with_grant_guard(prepared.grant_guard);
         let cancel = machine.cancel_handle();
         Ok(NativeStepMachine {
             cancel,

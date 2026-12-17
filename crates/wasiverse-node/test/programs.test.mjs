@@ -1,0 +1,236 @@
+// Catalogue programs from Node and Bun: download, run and runAsync by name, catalog and manual.
+// Each check runs the package in a child process of the same runtime, with its own store and a
+// loopback server that serves the guests this tree built and counts every request, so nothing
+// reaches another host. Runs under `node --test` and `bun run`.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PKG_DIR = path.resolve(__dirname, "..");
+const REPO_ROOT = path.resolve(PKG_DIR, "../..");
+const GUESTS_DIR = path.join(REPO_ROOT, "build", "guests");
+const MANIFEST = path.join(REPO_ROOT, "crates", "wasiverse-manifest", "artifacts.toml");
+const TEST_CACHE = path.join(REPO_ROOT, "build", "wasiverse-test-cache");
+const JQ_FILES = ["jq.wasm.zst", "jq-notices.zip"];
+const FIELDS = [
+  "name",
+  "aliases",
+  "tier",
+  "version",
+  "licence",
+  "description",
+  "execModel",
+  "hasHostDoor",
+  "supportsSessions",
+  "supportsSnapshots",
+  "installed",
+];
+
+fs.mkdirSync(TEST_CACHE, { recursive: true, mode: 0o700 });
+const releaseTag = /^release_tag = "([^"]+)"$/m.exec(fs.readFileSync(MANIFEST, "utf8"))[1];
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-programs-test-"));
+
+function serveGuests() {
+  const server = { hits: 0, paths: [] };
+  server.http = http.createServer((req, res) => {
+    server.hits += 1;
+    server.paths.push(req.url);
+    const prefix = `/${releaseTag}/`;
+    const name = req.url.startsWith(prefix) ? req.url.slice(prefix.length) : "";
+    const file = path.join(GUESTS_DIR, name);
+    if (!name || name.includes("/") || !fs.existsSync(file)) {
+      res.writeHead(404, { "Content-Length": 0 });
+      res.end();
+      return;
+    }
+    const body = fs.readFileSync(file);
+    res.writeHead(200, { "Content-Length": body.length });
+    res.end(body);
+  });
+  return new Promise((resolve) => {
+    server.http.listen(0, "127.0.0.1", () => {
+      server.url = `http://127.0.0.1:${server.http.address().port}`;
+      resolve(server);
+    });
+  });
+}
+
+let scriptCount = 0;
+
+// Run `body` as a module in a child of this runtime, with `api` bound to the package, in an
+// environment that names only `store` and `baseUrl`; resolve with what it printed as JSON.
+function child(body, { store, baseUrl }) {
+  scriptCount += 1;
+  const file = path.join(scratch, `child-${scriptCount}.mjs`);
+  const entry = JSON.stringify(path.join(PKG_DIR, "index.mjs"));
+  fs.writeFileSync(
+    file,
+    `import * as api from ${entry};\n` +
+      `const out = await (async () => {\n${body}\n})();\n` +
+      `process.stdout.write(JSON.stringify(out));\n`
+  );
+  const env = { ...process.env, WASIVERSE_ARTIFACTS: store, WASIVERSE_BASE_URL: baseUrl };
+  env.WASIVERSE_CACHE = TEST_CACHE;
+  delete env.WASIVERSE_NO_DOWNLOAD;
+  return new Promise((resolve, reject) => {
+    const proc = spawn(process.execPath, [file], { env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    proc.stdout.on("data", (d) => (stdout += d));
+    proc.stderr.on("data", (d) => (stderr += d));
+    proc.on("close", (code) => {
+      if (code !== 0) reject(new Error(`child exited ${code}: ${stderr}`));
+      else resolve(JSON.parse(stdout));
+    });
+  });
+}
+
+function freshStore() {
+  return fs.mkdtempSync(path.join(scratch, "store-"));
+}
+
+const tests = [];
+function testCase(name, fn) {
+  tests.push({ name, fn });
+}
+
+testCase("the_five_functions_are_exported_from_cjs_esm_and_typed", async (server) => {
+  const out = await child(
+    `const { createRequire } = await import("node:module");
+     const cjs = createRequire(import.meta.url)(${JSON.stringify(path.join(PKG_DIR, "index.cjs"))});
+     return ["download", "run", "runAsync", "catalog", "manual"].map(
+       (k) => [k, typeof api[k], typeof cjs[k], typeof api.default[k]]);`,
+    { store: freshStore(), baseUrl: server.url }
+  );
+  for (const [name, esm, cjs, dflt] of out) {
+    assert.deepEqual([esm, cjs, dflt], ["function", "function", "function"], name);
+  }
+  const dts = fs.readFileSync(path.join(PKG_DIR, "index.d.ts"), "utf8");
+  for (const name of ["download", "run", "runAsync", "catalog", "manual"]) {
+    assert.match(dts, new RegExp(`export declare function ${name}\\b`), name);
+  }
+  assert.match(dts, /NOT_INSTALLED: "ERR_WASIVERSE_NOT_INSTALLED"/);
+});
+
+testCase("catalog_has_eleven_fields_and_manual_answers_to_an_alias", async (server) => {
+  const out = await child(
+    `const list = api.catalog();
+     return { list, jq: api.manual("jq"), jaq: api.manual("jaq"), none: api.manual("nosuch") };`,
+    { store: freshStore(), baseUrl: server.url }
+  );
+  assert.ok(out.list.length >= 9);
+  for (const p of out.list) assert.deepEqual(Object.keys(p).sort(), [...FIELDS].sort(), p.name);
+  const order = out.list.map((p) => [p.tier, p.name]);
+  const sorted = [...order].sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  assert.deepEqual(order, sorted);
+  const jq = out.list.find((p) => p.name === "jq");
+  assert.deepEqual(jq.aliases, ["jaq"]);
+  assert.equal(jq.execModel, "command");
+  assert.equal(jq.installed, false);
+  assert.ok(out.jq.startsWith("NAME\n"));
+  assert.equal(out.jaq, out.jq);
+  assert.equal(out.none, null);
+  assert.equal(server.hits, 0);
+});
+
+testCase("an_unknown_name_throws_naming_the_catalogue", async (server) => {
+  const out = await child(
+    `const caught = [];
+     for (const call of [() => api.run("nosuch", []), () => api.runAsync("nosuch", [])]) {
+       try { await call(); caught.push(null); } catch (e) { caught.push([e.code, e.message]); }
+     }
+     try { await api.download([]); caught.push(null); } catch (e) { caught.push([e.code, e.message]); }
+     return caught;`,
+    { store: freshStore(), baseUrl: server.url }
+  );
+  for (const [code, message] of out.slice(0, 2)) {
+    assert.equal(code, "ERR_WASIVERSE_UNKNOWN_PROGRAM");
+    assert.match(message, /nosuch/);
+    assert.match(message, /\bjq\b/);
+    assert.match(message, /\bpython\b/);
+  }
+  assert.equal(out[2][0], "ERR_WASIVERSE_UNKNOWN_PROGRAM");
+  assert.match(out[2][1], /\bjq\b/);
+  assert.equal(server.hits, 0);
+});
+
+testCase("a_program_not_downloaded_throws_not_installed_and_makes_no_request", async (server) => {
+  const store = freshStore();
+  const out = await child(
+    `const caught = [];
+     for (const call of [() => api.run("jq", ["-n", "1"]), () => api.runAsync("jaq", ["-n", "1"])]) {
+       try { await call(); caught.push(null); } catch (e) { caught.push([e.code, e.message]); }
+     }
+     return caught;`,
+    { store, baseUrl: server.url }
+  );
+  for (const [code, message] of out) {
+    assert.equal(code, "ERR_WASIVERSE_NOT_INSTALLED");
+    assert.match(message, /wasiverse download jq/);
+  }
+  assert.equal(server.hits, 0);
+  assert.deepEqual(fs.readdirSync(store), []);
+});
+
+testCase("download_then_run_and_runAsync_print_3", async (server) => {
+  const missing = JQ_FILES.filter((f) => !fs.existsSync(path.join(GUESTS_DIR, f)));
+  if (missing.length) {
+    console.log(`SKIP the jq guest is not built: ${missing.join(", ")} absent under build/guests/`);
+    return "skipped";
+  }
+  const store = freshStore();
+  const out = await child(
+    `const files = await api.download(["jq"]);
+     const done = await api.runAsync("jq", ["-n", "[1,2]|add"]);
+     const sync = api.run("jaq", [".a"], { stdin: '{"a":1}' });
+     const jq = api.catalog().find((p) => p.name === "jq");
+     return {
+       files: files.map((f) => [f.program, f.role, typeof f.path, f.sha256.length, typeof f.sizeBytes]),
+       done: [done.exitCode, done.stdout.toString(), done.stderr.toString()],
+       sync: [sync.exitCode, sync.stdout.toString()],
+       installed: jq.installed,
+     };`,
+    { store, baseUrl: server.url }
+  );
+  assert.deepEqual(out.done, [0, "3\n", ""]);
+  assert.deepEqual(out.sync, [0, "1\n"]);
+  assert.equal(out.installed, true);
+  assert.deepEqual(
+    out.files.map((f) => f[1]).sort(),
+    ["notices", "plain"]
+  );
+  for (const f of out.files) assert.deepEqual([f[0], f[2], f[3], f[4]], ["jq", "string", 64, "number"]);
+  assert.equal(server.hits, 2);
+  // A second download finds the files in place and makes no request.
+  await child(`await api.download(["jq"]); return null;`, { store, baseUrl: server.url });
+  assert.equal(server.hits, 2);
+});
+
+async function main() {
+  let passed = 0;
+  let skipped = 0;
+  try {
+    for (const tc of tests) {
+      const server = await serveGuests();
+      try {
+        const verdict = await tc.fn(server);
+        if (verdict === "skipped") skipped += 1;
+        else passed += 1;
+        console.log(`${verdict === "skipped" ? "SKIP" : "PASS"} ${tc.name}`);
+      } finally {
+        await new Promise((resolve) => server.http.close(resolve));
+      }
+    }
+    const runtime = process.versions.bun ? `bun ${process.versions.bun}` : `node ${process.versions.node}`;
+    console.log(`ALL ${passed}/${tests.length} programs tests passed (${skipped} skipped) on ${runtime}`);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+await main();

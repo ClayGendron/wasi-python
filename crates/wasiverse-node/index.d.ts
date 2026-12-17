@@ -9,7 +9,9 @@ export interface WasiverseError extends Error {
     | "ERR_WASIVERSE_CONCURRENT_STEP"
     | "ERR_WASIVERSE_RUNTIME"
     | "ERR_WASIVERSE_UNSUPPORTED_PLATFORM"
-    | "ERR_WASIVERSE_NATIVE_PACKAGE_MISSING";
+    | "ERR_WASIVERSE_NATIVE_PACKAGE_MISSING"
+    | "ERR_WASIVERSE_NOT_INSTALLED"
+    | "ERR_WASIVERSE_UNKNOWN_PROGRAM";
 }
 
 export declare const ERROR_CODES: Readonly<{
@@ -25,6 +27,10 @@ export declare const ERROR_CODES: Readonly<{
   UNSUPPORTED_PLATFORM: "ERR_WASIVERSE_UNSUPPORTED_PLATFORM";
   /** This machine's platform has a native package, and it is not installed. */
   NATIVE_PACKAGE_MISSING: "ERR_WASIVERSE_NATIVE_PACKAGE_MISSING";
+  /** The program is in the catalogue and not downloaded; the message names `wasiverse download`. */
+  NOT_INSTALLED: "ERR_WASIVERSE_NOT_INSTALLED";
+  /** No catalogue program has this name; the message lists the catalogue. */
+  UNKNOWN_PROGRAM: "ERR_WASIVERSE_UNKNOWN_PROGRAM";
 }>;
 
 export interface EngineOptions {
@@ -197,6 +203,34 @@ export interface TurnResult extends RunResult {
   endedSession: boolean;
 }
 
+/** One catalogue program: the same eleven fields in every library. */
+export interface Program {
+  name: string;
+  aliases: string[];
+  tier: number;
+  version: string;
+  licence: string;
+  description: string;
+  execModel: "command" | "reactor";
+  hasHostDoor: boolean;
+  supportsSessions: boolean;
+  supportsSnapshots: boolean;
+  /** Whether every file a run of the program reads is in the store. */
+  installed: boolean;
+}
+
+/** One file a download checked against its pin and keeps in the store. */
+export interface DownloadedFile {
+  program: string;
+  role: string;
+  path: string;
+  sha256: string;
+  sizeBytes: number;
+}
+
+/** How a catalogue program runs: a module's options, without `args`, `entrypoint` and the door's. */
+export type ProgramRunOptions = Omit<RunOptions, "args" | "entrypoint">;
+
 export type SessionPhase = "open" | "in_turn" | "stopping" | "ended";
 
 export interface ProcessStats {
@@ -240,6 +274,13 @@ export declare class Engine {
   startWasm(wasmBytes: Buffer | Uint8Array, options?: RunOptions): { machine: StepMachine; mountTable: Map<number, unknown> };
   runWasm(wasmBytes: Buffer | Uint8Array, options?: RunOptions): RunResult;
   runWasmAsync(wasmBytes: Buffer | Uint8Array, options?: RunOptions): Promise<RunResult>;
+  startProgram(
+    name: string,
+    args?: string[],
+    options?: ProgramRunOptions
+  ): { machine: StepMachine; mountTable: Map<number, unknown> };
+  run(name: string, args?: string[], options?: ProgramRunOptions): RunResult;
+  runAsync(name: string, args?: string[], options?: ProgramRunOptions): Promise<RunResult>;
   openSession(wasmBytes: Buffer | Uint8Array, options?: RunOptions): Session;
   stats(): ProcessStats;
   close(): void;
@@ -249,6 +290,20 @@ export declare class Engine {
 export declare function runWasm(wasmBytes: Buffer | Uint8Array, options?: RunOptions): RunResult;
 export declare function runWasmAsync(wasmBytes: Buffer | Uint8Array, options?: RunOptions): Promise<RunResult>;
 export declare function openSession(wasmBytes: Buffer | Uint8Array, options?: RunOptions): Session;
+/** Fetch each named catalogue program once, checking every file against its pin. */
+export declare function download(names: string[]): Promise<DownloadedFile[]>;
+/** Run a downloaded catalogue program by name or alias; it never downloads. */
+export declare function run(name: string, args?: string[], options?: ProgramRunOptions): RunResult;
+/** Run a downloaded catalogue program by name or alias off the JavaScript thread. */
+export declare function runAsync(
+  name: string,
+  args?: string[],
+  options?: ProgramRunOptions
+): Promise<RunResult>;
+/** Every catalogue program, by tier and then name. */
+export declare function catalog(): Program[];
+/** The manual of any name the catalogue answers to, or `null`. */
+export declare function manual(name: string): string | null;
 export declare function stats(): ProcessStats;
 export declare function setWarningHandler(handler?: ((category: string, message: string) => void) | null): void;
 export declare function resetStatsForTest(): void;
@@ -263,6 +318,11 @@ declare const defaultExport: {
   runWasm: typeof runWasm;
   runWasmAsync: typeof runWasmAsync;
   openSession: typeof openSession;
+  download: typeof download;
+  run: typeof run;
+  runAsync: typeof runAsync;
+  catalog: typeof catalog;
+  manual: typeof manual;
   stats: typeof stats;
   setWarningHandler: typeof setWarningHandler;
   resetStatsForTest: typeof resetStatsForTest;
