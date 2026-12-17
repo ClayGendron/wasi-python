@@ -16,8 +16,8 @@ The **Python set** is `python.wasm`, `python-snapshot.wasm`, `python-stdlib.zip`
 2. **One job provides the set, built from the pull request's tree.** It computes the set's key. It restores a set kept under that key from the Actions cache. On a miss it runs `scripts/00_download.sh` and `scripts/build.sh`, as `set-cache.yml` does, and saves the set under the key. Hit or miss, it runs `release/set_key.py verify` with the key before anything uses the set. It hands the set to the other jobs as a workflow artifact.
 3. **The jobs that run the Python guest take the set from that job.** `rust-core` (all three systems) and `python-binding` download the artifact into `build/artifacts`. A set is the same bytes on every system, so one build serves the three.
 4. **The job's environment is the build's.** The key hashes five variables (`set_key.py`'s `ENV`). The job sets them to `release.yml`'s values, name for name, and installs the uv that `UV_VERSION` names. So a tree whose inputs equal `dev`'s reads the set `dev` already keeps, and builds nothing.
-5. **A change to a build input runs the jobs that use the set.** The classifier turns on `rust_core` and `python_binding` for a path under `recipes/` or `scripts/`, for `downloads/SHA256SUMS`, and for every other file `set_key.py`'s closure names. Today such a change runs neither.
-6. **The set job runs only when a job that uses it runs.** A pull request that touches only documentation, or only the Node host, builds and restores nothing.
+5. **A change to a build input runs the jobs that use the set.** The classifier turns on `rust_core` and `python_binding` for a path under `recipes/` or `scripts/`, for `downloads/SHA256SUMS`, and for every other file `set_key.py`'s closure names. It does so already, by its rule that a path no rule names runs everything (READ at build, 2026-12-17; the draft said such a change ran neither, which was wrong). So the classifier does not change. A check holds the property for every file of the closure, so a later narrowing of that rule cannot drop one quietly.
+6. **The set job runs only when a job that uses it runs.** A pull request that touches only documentation restores and builds nothing. One that touches only the Node host turns on `rust_core`, so it restores the set; its key is unchanged, so it builds nothing.
 7. **The set is trusted because it is checked, not because it is cached.** `verify` checks every file against the set's `SHA256SUMS`, allows no other file, and holds `MANIFEST`'s `pin` and `recipe` lines equal to the checkout. A pull request's cache is readable only by that pull request, its base branch and the default branch, and the release still builds its own set from the pins. So a planted cache entry reaches no release.
 8. **The skip that names a set from another tree stays, and CI never takes it.** `tests_wasiverse/_fixtures.py` skips a check of how the Python guest starts when the staged set's `MANIFEST` does not match the tree. That is right on a developer's machine with an old set. In CI the set is the tree's, so the Python jobs fail if any test reports that skip.
 
@@ -45,7 +45,7 @@ The job and step names are suggestions.
 
 ## Scope
 
-In scope: `wasiverse-ci.yml`, the classifier, the checks that read both, and the comment of `crates/wasiverse-core/tests/python_snapshot_e2e.rs` that names the published set.
+In scope: `wasiverse-ci.yml`, the checks that read it and the classifier, and the comment of `crates/wasiverse-core/tests/python_snapshot_e2e.rs` that names the published set.
 
 Out of scope: `wasiverse-release.yml` (it builds its own set already), `release.yml`, `set-cache.yml` and `release/set_key.py` (read, not changed), and the digests of the Python set in the wasiverse manifest.
 
@@ -60,7 +60,7 @@ A cold build of the set takes 22 minutes 47 seconds on this machine (4 cores, EX
 3. `rust-core` and `python-binding` need that job and place its artifact in `build/artifacts` before their first test step. A check holds both.
 4. The set job's five variables equal `release.yml`'s top-level values. A check reads both files and compares them, so a change to one without the other is red.
 5. The set job runs when `rust_core`, `python_binding` or `full` is true and not otherwise. `ci-summary` needs it and treats its failure as a failure.
-6. The classifier turns on `rust_core` and `python_binding` for one path of each kind the key reads: a file under `recipes/`, one under `scripts/`, `downloads/SHA256SUMS`, `release/set_key.py`, `release/build-constraints.txt`, and one gate module under `tests/harness/`. Each case is a row of the classifier's test, seen failing first.
+6. The classifier turns on `rust_core` and `python_binding` for one path of each kind the key reads: a file under `recipes/`, one under `scripts/`, `downloads/SHA256SUMS`, `release/set_key.py`, `release/build-constraints.txt`, and one gate module under `tests/harness/`. Each case is a row of the classifier's test, and one more check walks the whole closure; both are seen failing with the catch-all rule narrowed.
 7. The Python jobs fail when a test skips for a set from another tree. The check that proves it runs the skip's own test on a `MANIFEST` with one changed hash and sees the failure.
 8. The steps of the set job run here, in a fresh clone, as the file holds them: the key step prints a key; with the main tree's set copied in as a restored cache, the verify step passes; with one byte of one set file changed, the verify step fails. The build step itself is not re-run for this; the 2026-12-16 build stands for it.
 9. Every action is pinned by commit, as its neighbours are, and the job's permissions are `contents: read`.
