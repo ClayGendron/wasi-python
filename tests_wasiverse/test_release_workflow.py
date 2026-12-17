@@ -314,6 +314,40 @@ def test_the_signed_macos_commands_run_before_anything_is_packed(wf: dict[str, A
     assert in_order(script, '"compiled": ?1', '"compiled": ?0')
 
 
+def test_the_packed_and_the_published_commands_signatures_are_judged(wf: dict[str, Any]) -> None:
+    gate = {
+        "test-hosted": "needs.plan-lane.outputs.is_tag == 'true'",
+        "post-publish-confirm": "needs.plan-lane.outputs.build_runners == 'true'",
+    }
+    for name, condition in gate.items():
+        j = job(wf, name)
+        steps = j["steps"]
+        log_name = "notary-log-${{ matrix.platform }}"
+        logs = [s for s in steps if s.get("with", {}).get("name") == log_name]
+        mac = [s for s in steps if "release/signing/judge_macos.sh" in s.get("run", "")]
+        win = [s for s in steps if "release/signing/verify_windows.ps1" in s.get("run", "")]
+        assert len(logs) == len(mac) == len(win) == 1, name
+        for s in (*logs, *mac):
+            assert s["if"] == f"runner.os == 'macOS' && {condition}", name
+        assert win[0]["if"] == f"runner.os == 'Windows' && {condition}", name
+        assert win[0]["shell"] == "pwsh"
+        assert steps.index(logs[0]) < steps.index(mac[0])
+        assert "incoming/notary/notary-log-${TARGET_PLATFORM}.json" in mac[0]["run"]
+    script = (REPO_ROOT / "release" / "signing" / "judge_macos.sh").read_text(encoding="utf-8")
+    assert in_order(
+        script,
+        'codesign --verify --strict --verbose=2 "$cmd"',
+        'codesign -dvvv "$cmd"',
+        'check_signature.py" codesign',
+        'check_signature.py" notarized --log',
+        'spctl --assess --type execute -vv "$cmd" 2>&1 || true',
+    )
+    # spctl's answer is printed, never judged; everything before it is.
+    assert script.rstrip().splitlines()[-1].startswith("echo ")
+    ps1 = (REPO_ROOT / "release" / "signing" / "verify_windows.ps1").read_text(encoding="utf-8")
+    assert "Get-AuthenticodeSignature" in ps1 and "-ne 'Valid'" in ps1
+
+
 def test_a_dispatch_publishes_nothing_and_says_its_commands_are_unsigned(
     wf: dict[str, Any],
 ) -> None:

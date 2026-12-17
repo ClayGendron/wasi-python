@@ -1580,6 +1580,32 @@ jobs:
           cp build/package/wasiverse.node crates/wasiverse-node/wasiverse.node
           node --test crates/wasiverse-node/test/node_bun.test.mjs
           rm -f crates/wasiverse-node/wasiverse.node
+      - name: Download Apple's notary log for this command
+        if: runner.os == 'macOS' && needs.plan-lane.outputs.is_tag == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notary-log-${{ matrix.platform }}
+          path: incoming/notary
+          digest-mismatch: error
+      - name: macOS - judge the packed command's signature and notarization
+        if: runner.os == 'macOS' && needs.plan-lane.outputs.is_tag == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan-lane.outputs.release_version }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          TARGET_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          sh release/signing/judge_macos.sh "incoming/packed/wasiverse-${VERSION}-${RUST_TARGET}" \
+            "incoming/notary/notary-log-${TARGET_PLATFORM}.json"
+      - name: Windows - judge the packed command's signature
+        if: runner.os == 'Windows' && needs.plan-lane.outputs.is_tag == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.plan-lane.outputs.release_version }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        run: |
+          ./release/signing/verify_windows.ps1 "incoming/packed/wasiverse-$env:VERSION-$env:RUST_TARGET.exe"
       - name: The source's own tests on this platform
         shell: bash
         run: |
@@ -2483,6 +2509,7 @@ jobs:
           checksum: ${{ matrix.uv_checksum }}
           enable-cache: false
       - name: Run the command from the published archive, and a published program with it
+        id: published
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2513,6 +2540,12 @@ jobs:
           cmd="$live/unpacked/wasiverse${exe}"
           # Python's zipfile keeps no file modes; on Windows the mode is not read.
           chmod 755 "$cmd"
+          # Windows PowerShell reads the path the judging step is given, so it gets Windows' form.
+          if command -v cygpath >/dev/null; then
+            echo "command=$(cygpath -w "$cmd")" >> "$GITHUB_OUTPUT"
+          else
+            echo "command=$cmd" >> "$GITHUB_OUTPUT"
+          fi
           "$cmd" --version
           if [ "$BUILD_GUESTS" = "true" ]; then
             mkdir -p "$live/store" "$live/cache"
@@ -2529,3 +2562,26 @@ jobs:
           PY
             echo "the published command downloads awk and runs it precompiled"
           fi
+      - name: Download Apple's notary log for this command
+        if: runner.os == 'macOS' && needs.plan-lane.outputs.build_runners == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notary-log-${{ matrix.platform }}
+          path: incoming/notary
+          digest-mismatch: error
+      - name: macOS - judge the published command's signature and notarization
+        if: runner.os == 'macOS' && needs.plan-lane.outputs.build_runners == 'true'
+        shell: bash
+        env:
+          PUBLISHED: ${{ steps.published.outputs.command }}
+          TARGET_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          sh release/signing/judge_macos.sh "$PUBLISHED" "incoming/notary/notary-log-${TARGET_PLATFORM}.json"
+      - name: Windows - judge the published command's signature
+        if: runner.os == 'Windows' && needs.plan-lane.outputs.build_runners == 'true'
+        shell: pwsh
+        env:
+          PUBLISHED: ${{ steps.published.outputs.command }}
+        run: |
+          ./release/signing/verify_windows.ps1 "$env:PUBLISHED"

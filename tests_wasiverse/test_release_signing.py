@@ -640,3 +640,39 @@ def test_the_macos_script_refuses_a_log_without_the_command(tmp_path: Path) -> N
     done = macos(env, "notarize", str(target), str(tmp_path / "log.json"))
     assert done.returncode != 0
     assert CDHASH in done.stderr
+
+
+def test_a_reader_s_checks_judge_codesign_and_the_log_and_print_spctl(tmp_path: Path) -> None:
+    env, _ = apple_tools(tmp_path)
+    folder = Path(env["FAKE_TOOL_DIR"])
+    spctl = folder / "spctl"
+    spctl.write_text(
+        '#!/bin/sh\necho "$1: rejected (the code is valid but does not seem to be an app)"\n'
+        "exit 3\n",
+        encoding="utf-8",
+    )
+    spctl.chmod(0o755)
+    target = tmp_path / "wasiverse"
+    target.write_bytes(b"\xcf\xfa\xed\xfe signed")
+    good = tmp_path / "good.json"
+    good.write_text(notary_log(CDHASH), encoding="utf-8")
+    script = str(SIGNING / "judge_macos.sh")
+    done = subprocess.run(
+        ["sh", script, str(target), str(good)], capture_output=True, text=True, env=env
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "does not seem to be an app" in done.stdout
+    assert f"CDHash={CDHASH} is in the notary log" in done.stdout
+    bad = tmp_path / "bad.json"
+    bad.write_text(notary_log("f" * 40), encoding="utf-8")
+    done = subprocess.run(
+        ["sh", script, str(target), str(bad)], capture_output=True, text=True, env=env
+    )
+    assert done.returncode != 0
+    (folder / "codesign.txt").write_text(
+        codesign_output(flags="flags=0x20002(adhoc,linker-signed)"), encoding="utf-8"
+    )
+    done = subprocess.run(
+        ["sh", script, str(target), str(good)], capture_output=True, text=True, env=env
+    )
+    assert done.returncode != 0
