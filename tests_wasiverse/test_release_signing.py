@@ -636,6 +636,7 @@ case "$(basename "$0") $1" in
     case "$2" in
       submit)
         status="${FAKE_SUBMIT_STATUS:-Accepted}"
+        [ "$status" != Unreached ] || { echo "notarytool: the service did not answer" >&2; exit 1; }
         printf '{"id":"2efe2717-52ef-43a5","status":"%s","message":"m"}\\n' "$status"
         [ "$status" = Accepted ] || exit 1 ;;
       log) cp "$FAKE_TOOL_DIR/notary-log.json" "$4" ;;
@@ -727,6 +728,20 @@ def test_a_refused_notarization_still_keeps_apple_s_log(tmp_path: Path) -> None:
         c.startswith("xcrun notarytool log 2efe2717-52ef-43a5")
         for c in log.read_text(encoding="utf-8").splitlines()
     )
+
+
+def test_a_submission_with_no_id_names_no_log(tmp_path: Path) -> None:
+    env, log = apple_tools(tmp_path)
+    env["FAKE_SUBMIT_STATUS"] = "Unreached"
+    target = tmp_path / "wasiverse"
+    target.write_bytes(b"\xcf\xfa\xed\xfe signed")
+    kept = tmp_path / "notary" / "log.json"
+    done = macos(env, "notarize", str(target), str(kept))
+    assert done.returncode != 0
+    assert not kept.exists()
+    assert "no log could be fetched" in done.stderr
+    assert str(kept) not in done.stderr
+    assert not any(" log " in c for c in log.read_text(encoding="utf-8").splitlines())
 
 
 def test_the_macos_script_refuses_a_log_without_the_command(tmp_path: Path) -> None:
@@ -831,11 +846,24 @@ REAL_LOADED_RUN = REAL_COMPILED_RUN.replace('"compiled": 1,', '"compiled": 0,').
     '"loaded": 0,', '"loaded": 1,'
 )
 STAND_IN = """#!/bin/sh
-# A stand-in for the signed command: it replays the real command's output.
+# A stand-in for the signed command: it replays the real command's output. Its download leaves a
+# mark in the store and is counted; a run reads only a store holding that mark.
+store=""
+prev=""
+for a in "$@"; do
+  [ "$prev" != "--dir" ] || store="$a"
+  prev="$a"
+done
 case "$1" in
-  --version) echo "wasiverse 0.1.0" ;;
-  download) exit 0 ;;
+  --version)
+    [ -z "{dead}" ] || {{ echo "cannot execute" >&2; exit 126; }}
+    echo "wasiverse 0.1.0" ;;
+  download)
+    echo download >> "{folder}/downloads.log"
+    [ -z "{offline}" ] || {{ echo "wasiverse: cannot reach the release" >&2; exit 1; }}
+    touch "$store/jq.fetched" ;;
   run)
+    [ -f "$store/jq.fetched" ] || {{ echo "wasiverse: jq is not downloaded" >&2; exit 3; }}
     [ -z "{broken}" ] || {{ echo "wasiverse: cannot make the code executable" >&2; exit 125; }}
     case "$*" in
       *"/empty "*) cat "{folder}/compiled.json" ;;
@@ -845,12 +873,22 @@ esac
 """
 
 
-def stand_in(folder: Path, *, broken: bool = False, second: str = "loaded") -> Path:
+def stand_in(
+    folder: Path,
+    *,
+    broken: bool = False,
+    second: str = "loaded",
+    offline: bool = False,
+    dead: bool = False,
+) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "compiled.json").write_text(REAL_COMPILED_RUN, encoding="utf-8")
     (folder / "loaded.json").write_text(REAL_LOADED_RUN, encoding="utf-8")
     command = folder / "wasiverse"
-    text = STAND_IN.format(broken="yes" if broken else "", folder=folder, second=second)
+    flags = {"broken": broken, "offline": offline, "dead": dead}
+    text = STAND_IN.format(
+        folder=folder, second=second, **{k: "yes" if v else "" for k, v in flags.items()}
+    )
     command.write_text(text, encoding="utf-8")
     command.chmod(0o755)
     return command
@@ -867,10 +905,12 @@ def test_the_signed_run_passes_on_the_command_s_real_output(shell: str, tmp_path
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert "ok: the signed command compiles jq and loads it precompiled" in done.stdout
-    # A second run that compiles again, and a command that cannot run, both fail it.
-    for bad in (
-        stand_in(tmp_path / "again", second="compiled"),
-        stand_in(tmp_path / "x", broken=True),
+    # A run of jq that fails or is judged wrong exits 3; a failure before jq runs exits 2.
+    for bad, want in (
+        (stand_in(tmp_path / "again", second="compiled"), 3),
+        (stand_in(tmp_path / "x", broken=True), 3),
+        (stand_in(tmp_path / "offline", offline=True), 2),
+        (stand_in(tmp_path / "dead", dead=True), 2),
     ):
         done = subprocess.run(
             [shell, str(SIGNING / "run_signed.sh"), str(bad)],
@@ -878,7 +918,7 @@ def test_the_signed_run_passes_on_the_command_s_real_output(shell: str, tmp_path
             text=True,
             env=clean_env(TMPDIR=str(tmp_path)),
         )
-        assert done.returncode != 0, bad
+        assert done.returncode == want, (bad, done.stdout + done.stderr)
 
 
 def test_the_run_judge_reads_the_counters_the_command_prints(tmp_path: Path) -> None:
@@ -957,12 +997,40 @@ def rehearse(tmp_path: Path, control: Path, entitled: Path) -> tuple[int, str]:
     return done.returncode, text
 
 
+def downloads(*commands: Path) -> int:
+    logs = [c.parent / "downloads.log" for c in commands]
+    return sum(len(log.read_text().splitlines()) for log in logs if log.exists())
+
+
 def test_the_rehearsal_says_the_entitlement_is_what_lets_the_engine_run(tmp_path: Path) -> None:
     control = stand_in(tmp_path / "control", broken=True)
     entitled = stand_in(tmp_path / "entitled")
     code, summary = rehearse(tmp_path, control, entitled)
     assert code == 0
     assert "the entitlement is what lets the engine make its code executable" in summary
+    # jq's files are fetched once, by the entitled command, and the control reads that store.
+    assert downloads(entitled) == 1 and downloads(control) == 0
+
+
+def test_the_rehearsal_claims_nothing_when_the_control_failed_before_jq(tmp_path: Path) -> None:
+    control = stand_in(tmp_path / "control", dead=True)
+    entitled = stand_in(tmp_path / "entitled")
+    code, summary = rehearse(tmp_path, control, entitled)
+    assert code == 0
+    assert "the control failed before it ran jq" in summary
+    assert "shows nothing about the entitlement" in summary
+    assert "the entitlement is what lets" not in summary
+
+
+def test_an_outage_cannot_fail_the_control_alone(tmp_path: Path) -> None:
+    # The control's own download would fail; it never downloads, so it is judged by its runs.
+    control = stand_in(tmp_path / "control", offline=True)
+    entitled = stand_in(tmp_path / "entitled")
+    code, summary = rehearse(tmp_path, control, entitled)
+    assert code == 0
+    assert "the entitlement is what lets" not in summary
+    assert "shows nothing" in summary
+    assert downloads(control) == 0
 
 
 def test_the_rehearsal_says_when_it_shows_nothing(tmp_path: Path) -> None:
@@ -974,10 +1042,12 @@ def test_the_rehearsal_says_when_it_shows_nothing(tmp_path: Path) -> None:
 
 def test_the_rehearsal_is_red_when_the_entitled_command_fails(tmp_path: Path) -> None:
     for control_broken in (True, False):
-        control = stand_in(tmp_path / f"c{control_broken}", broken=control_broken)
-        entitled = stand_in(tmp_path / f"e{control_broken}", broken=True)
-        code, _ = rehearse(tmp_path, control, entitled)
-        assert code != 0
+        for how in ("broken", "offline"):
+            control = stand_in(tmp_path / f"c{control_broken}{how}", broken=control_broken)
+            entitled = stand_in(tmp_path / f"e{control_broken}{how}", **{how: True})
+            code, summary = rehearse(tmp_path, control, entitled)
+            assert code != 0, (control_broken, how)
+            assert "the entitlement is what lets" not in summary
 
 
 # The Windows signature check, under whichever PowerShell is here
@@ -1002,6 +1072,10 @@ function Get-AuthenticodeSignature {
         $stamper = New-StubCertificate 'Example Timestamps'
     } elseif ($env:STUB_CASE -eq 'other') {
         $signer = New-StubCertificate 'Anyone Else'
+        $stamper = New-StubCertificate 'Example Timestamps'
+    } elseif ($env:STUB_CASE -eq 'tampered') {
+        $status = 'HashMismatch'
+        $signer = New-StubCertificate 'Example Signer'
         $stamper = New-StubCertificate 'Example Timestamps'
     } elseif ($env:STUB_CASE -eq 'unstamped') {
         $signer = New-StubCertificate 'Example Signer'
@@ -1032,7 +1106,13 @@ def test_verify_windows_judges_status_signer_and_timestamp(shell: str, tmp_path:
     target.write_bytes(b"MZ")
     script = SIGNING / "verify_windows.ps1"
     command = f". '{stub}'; & '{script}' -Signer 'Example Signer' '{target}'; exit $LASTEXITCODE"
-    for case, want in (("valid", 0), ("other", 1), ("unstamped", 1), ("unsigned", 1)):
+    for case, want in (
+        ("valid", 0),
+        ("other", 1),
+        ("tampered", 1),
+        ("unstamped", 1),
+        ("unsigned", 1),
+    ):
         done = subprocess.run(
             [
                 found,

@@ -374,7 +374,12 @@ def test_a_dispatch_rehearses_the_entitlement_with_an_ad_hoc_signature(
     tag = [s for s in j["steps"] if "run_signed.sh incoming/signed/wasiverse" in s.get("run", "")]
     assert len(tag) == 1 and tag[0]["if"] == tagged
     script = (REPO_ROOT / "release" / "signing" / "rehearse_macos.sh").read_text(encoding="utf-8")
-    assert in_order(script, 'run_signed.sh" "$control"', 'run_signed.sh" "$entitled"')
+    # jq's files are fetched once, by the entitled command, and the control runs on copies.
+    assert in_order(
+        script,
+        'run_signed.sh" --keep "$shared/jq" "$entitled" "$from"',
+        'run_signed.sh" --ready "$shared/jq" "$control"',
+    )
 
 
 def test_the_packed_and_the_published_commands_signatures_are_judged(wf: dict[str, Any]) -> None:

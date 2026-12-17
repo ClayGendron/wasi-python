@@ -1120,8 +1120,8 @@ jobs:
   # Each signed macOS command runs on its own architecture before anything is packed from it: a
   # compile and a precompiled load, which the hardened runtime allows only with the entitlement.
   # The runs need no secret and name no environment. A dispatch that built the commands, with
-  # nothing signed, rehearses the same runs on an ad-hoc signature: a control with the hardened
-  # runtime and no entitlement first, then one with the entitlement.
+  # nothing signed, rehearses the same runs on an ad-hoc signature: one with the entitlement,
+  # then a control with the hardened runtime and no entitlement, on the same downloaded files.
   run-signed-macos:
     name: Stage 2 - Run the signed macOS command (${{ matrix.platform }})
     needs: [plan-lane, stage1-manifest-and-attest, build-runners, sign-macos]

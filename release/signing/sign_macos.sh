@@ -104,8 +104,8 @@ notarize() {
     xcrun notarytool log "$id" "$log" --key "$tmp/notary-key.p8" \
       --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID"
   fi
+  [ -n "$id" ] || fail "notarytool submit exited $submitted for $f with no submission id, so no log could be fetched"
   [ "$submitted" -eq 0 ] || fail "notarytool submit exited $submitted for $f; Apple's log is $log"
-  [ -n "$id" ] || fail "notarytool returned no submission id for $f"
   codesign -dvvv "$f" > "$tmp/codesign.txt" 2>&1
   judge notarized --log "$log" "$tmp/codesign.txt"
   echo "notarized $f; Apple's log is $log"
