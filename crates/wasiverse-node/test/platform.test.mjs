@@ -82,6 +82,19 @@ testCase("every_out_of_contract_platform_is_told_what_is_supported", () => {
   }
 });
 
+testCase("both_loader_codes_are_exported_and_typed", () => {
+  const { ERROR_CODES } = require("../index.cjs");
+  assert.equal(ERROR_CODES.UNSUPPORTED_PLATFORM, "ERR_WASIVERSE_UNSUPPORTED_PLATFORM");
+  assert.equal(ERROR_CODES.NATIVE_PACKAGE_MISSING, "ERR_WASIVERSE_NATIVE_PACKAGE_MISSING");
+  assert.equal(platform.UNSUPPORTED, ERROR_CODES.UNSUPPORTED_PLATFORM);
+  assert.equal(platform.MISSING, ERROR_CODES.NATIVE_PACKAGE_MISSING);
+  const dts = fs.readFileSync(path.join(PKG_DIR, "index.d.ts"), "utf8");
+  for (const [key, code] of Object.entries(ERROR_CODES)) {
+    assert.ok(dts.includes(`${key}: "${code}";`), `index.d.ts misses ${key}`);
+    assert.ok(dts.includes(`| "${code}"`), `index.d.ts's code union misses ${code}`);
+  }
+});
+
 testCase("the_c_library_is_read_from_the_report_then_from_musls_loader", () => {
   const probe = (glibc, files) => ({
     glibcVersion: () => glibc,

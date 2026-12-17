@@ -5,8 +5,8 @@
 use crate::cache::{ModuleCache, VerifiedCompiledBytes};
 #[cfg(feature = "download")]
 use crate::download::{
-    BASE_URL_ENV, DownloadSource, Progress, Source, effective_base_url, fetch_to_path,
-    fetch_to_vec, validate_download_url,
+    BASE_URL_ENV, DownloadSource, Progress, STALE_TEMP_AGE, Source, effective_base_url,
+    fetch_to_path, fetch_to_vec, remove_stale_temps, validate_download_url,
 };
 use crate::error::CoreError;
 use crate::platform::default_artifacts_dir;
@@ -272,6 +272,10 @@ impl ArtifactStore {
             }
             _ => false,
         };
+        // A download that was stopped leaves its temporary file; clear this program's old ones.
+        for file in program.files.iter().filter(|f| f.role != "cwasm") {
+            remove_stale_temps(&self.local_path_for(program, file), STALE_TEMP_AGE);
+        }
         let (_, total) = self.files_to_fetch(program_name, cache, cpu_profile)?;
         let mut meter = Progress::new(total, progress);
 

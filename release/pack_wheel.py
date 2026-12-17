@@ -11,7 +11,8 @@ The binary is added once it is built, so the wheel carries the very bytes the re
 elsewhere. The new wheel replaces the old one under the same name (in `--out` when given). The
 output depends only on the inputs: members keep maturin's order with the script before the
 `.dist-info` folder, and every member gets one fixed timestamp. A wheel that already holds the
-command is refused. Standard library only.
+command is refused, and so is one without `LICENSE` and `THIRD-PARTY-NOTICES.md` in its
+`.dist-info/licenses/`. Standard library only.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from pathlib import Path
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 SCRIPT_MODE = 0o100755
 FILE_MODE = 0o100644
+REQUIRED_LICENCES = ("LICENSE", "THIRD-PARTY-NOTICES.md")
 
 
 class PackError(Exception):
@@ -59,6 +61,11 @@ def pack(wheel: bytes, binary: bytes, binary_name: str) -> bytes:
         record_name = f"{dist_info}/RECORD"
         if record_name not in names:
             raise PackError("the wheel has no RECORD")
+        # The command is a binary package's own: it ships with the licence and the notices of
+        # the code compiled into it, or not at all.
+        for licence in REQUIRED_LICENCES:
+            if f"{dist_info}/licenses/{licence}" not in names:
+                raise PackError(f"the wheel has no {dist_info}/licenses/{licence}")
         members = {i.filename: (src.read(i), i.external_attr >> 16) for i in infos}
     rows = list(csv.reader(io.StringIO(members[record_name][0].decode("utf-8"))))
     rows = [r for r in rows if r and r[0] != record_name]

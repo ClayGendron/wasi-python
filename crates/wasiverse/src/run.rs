@@ -516,7 +516,8 @@ fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &st
                 Err(reason) => {
                     errln!(
                         "error: {name} is not downloaded and could not be fetched ({reason}); \
-                         run 'wasiverse download {name}', or add '--from <folder>' without a network",
+                         run 'wasiverse download {name}', or \
+                         'wasiverse download --from <folder> {name}' without a network",
                         name = entry.name
                     );
                     return 3;

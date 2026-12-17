@@ -47,7 +47,7 @@ As a library, add `wasiverse` to `Cargo.toml` with `default-features = false` to
 
 ## Release archives
 
-Each release attaches one archive per platform, named for its version and target. Name the version in the address. An address with `latest` in it may point at another project's release.
+Each release attaches one archive per platform, named for its version and target. Name the version in the address. An address with `latest` in it points at wasi-python's release, not wasiverse's.
 
 ```sh
 version=0.1.0

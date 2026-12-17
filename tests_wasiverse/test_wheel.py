@@ -17,20 +17,21 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT, require_built_guest
+from tests_wasiverse._fixtures import REPO_ROOT
 from tests_wasiverse._install import (
     EXE,
+    DemoCatalogue,
     built_command,
     check_the_commands,
     check_the_help,
+    check_the_signal,
     clean_env,
-    stocked_store,
     version_line,
 )
 
 SCRIPT = REPO_ROOT / "release" / "pack_wheel.py"
-JQ_FILES = ("jq.wasm.zst", "jq-notices.zip")
 WHEEL_ENV = "WASIVERSE_WHEEL"
+LICENCE_FILES = ("LICENSE", "THIRD-PARTY-NOTICES.md")
 
 
 def _pack_wheel() -> ModuleType:
@@ -41,8 +42,11 @@ def _pack_wheel() -> ModuleType:
     return module
 
 
-def _plain_wheel(name: str = "demo", version: str = "1.0") -> bytes:
-    """A small wheel as a builder writes it: a package, metadata and RECORD."""
+def _plain_wheel(
+    name: str = "demo", version: str = "1.0", licences: tuple[str, ...] = LICENCE_FILES
+) -> bytes:
+    """A small wheel as a builder writes it: a package, metadata, the licence files named and
+    RECORD."""
     pw = _pack_wheel()
     dist = f"{name}-{version}.dist-info"
     files = {
@@ -51,6 +55,8 @@ def _plain_wheel(name: str = "demo", version: str = "1.0") -> bytes:
         f"{dist}/WHEEL": b"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: false\n"
         b"Tag: py3-none-any\n",
     }
+    for licence in licences:
+        files[f"{dist}/licenses/{licence}"] = f"the text of {licence}\n".encode()
     record = "".join(f"{n},{pw._record_hash(d)},{len(d)}\n" for n, d in files.items())
     record += f"{dist}/RECORD,,\n"
     buf = io.BytesIO()
@@ -84,6 +90,14 @@ def test_packing_is_deterministic_and_refuses_a_second_command() -> None:
     assert pw.pack(plain, b"binary", "wasiverse") == first
     with pytest.raises(pw.PackError, match="already holds wasiverse"):
         pw.pack(first, b"binary", "wasiverse")
+
+
+def test_a_wheel_without_its_licence_or_notices_is_refused() -> None:
+    pw = _pack_wheel()
+    for missing in LICENCE_FILES:
+        kept = tuple(n for n in LICENCE_FILES if n != missing)
+        with pytest.raises(pw.PackError, match=f"has no demo-1.0.dist-info/licenses/{missing}"):
+            pw.pack(_plain_wheel(licences=kept), b"binary", "wasiverse")
 
 
 def test_the_record_check_names_a_member_that_does_not_match() -> None:
@@ -182,17 +196,30 @@ def test_the_wheel_holds_the_command_licences_and_readme() -> None:
 
 
 def test_the_wheels_command_passes_from_every_door(tmp_path: Path) -> None:
-    require_built_guest("jq", JQ_FILES)
     wheel = _release_wheel()
     cmd = built_command()
     scripts = _fresh_venv(tmp_path, wheel)
     installed = scripts / f"wasiverse{EXE}"
     expected = version_line(installed)
     assert expected.startswith(b"wasiverse ")
-    store = stocked_store(installed, tmp_path / "store")
-    env = clean_env(WASIVERSE_ARTIFACTS=str(store), WASIVERSE_NO_DOWNLOAD="1")
-    check_the_commands([str(installed)], env, expected)
-    check_the_commands([str(scripts / f"python{EXE}"), "-m", "wasiverse"], env, expected)
+    env = clean_env(WASIVERSE_NO_DOWNLOAD="1")
+    # Help needs no guest and runs everywhere; the commands below need Linux.
     check_the_help([str(scripts / f"python{EXE}"), "-m", "wasiverse"], [str(installed)], env)
+    demo = DemoCatalogue(tmp_path / "demo")
+    store = demo.stock(installed, tmp_path / "store")
+    env = clean_env(WASIVERSE_ARTIFACTS=str(store), WASIVERSE_NO_DOWNLOAD="1")
+    check_the_commands([str(installed)], env, expected, demo)
+    check_the_commands([str(scripts / f"python{EXE}"), "-m", "wasiverse"], env, expected, demo)
     # The binary built from this tree, which the wheel's is a release build of.
-    check_the_commands([str(cmd)], env, version_line(cmd))
+    check_the_commands([str(cmd)], env, version_line(cmd), demo)
+
+
+def test_the_linux_only_checks_skip_elsewhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    demo = DemoCatalogue(tmp_path / "demo")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(pytest.skip.Exception, match="needs Linux"):
+        check_the_commands(["wasiverse"], {}, b"", demo)
+    with pytest.raises(pytest.skip.Exception, match="needs Linux"):
+        check_the_signal(["wasiverse"], {}, demo)

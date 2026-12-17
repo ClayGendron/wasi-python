@@ -303,6 +303,8 @@ jobs:
           uv pip install --python build/linker-venv --require-hashes -r release/linker.txt
           cargo clippy -p wasiverse-py --all-targets -- -D warnings
           mkdir -p build/wheels
+          # The notices read every crate's manifest offline, so every crate is fetched first.
+          cargo fetch --locked
           python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
           (cd python && PATH="$PWD/../build/linker-venv/bin:$PATH" ../build/maturin-venv/bin/maturin build --release \
             --target x86_64-unknown-linux-gnu --compatibility manylinux_2_28 --zig -o ../build/wheels)
@@ -380,6 +382,8 @@ jobs:
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
           mkdir -p build/wheels build/bun
+          # The notices read every crate's manifest offline, so every crate is fetched first.
+          cargo fetch --locked
           python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
           (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl
@@ -460,6 +464,8 @@ jobs:
           uv venv build/maturin-venv
           uv pip install --python build/maturin-venv --require-hashes -r release/maturin.txt
           mkdir -p build/wheels
+          # The notices read every crate's manifest offline, so every crate is fetched first.
+          cargo fetch --locked
           python3 -I release/third_party_notices.py --target x86_64-unknown-linux-gnu --binary command --binary python --out python/THIRD-PARTY-NOTICES.md
           (cd python && ../build/maturin-venv/bin/maturin build --release -o ../build/wheels)
           uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl

@@ -11,19 +11,18 @@ from pathlib import Path
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT, require_built_guest
+from tests_wasiverse._fixtures import REPO_ROOT
 from tests_wasiverse._install import (
     EXE,
+    DemoCatalogue,
     check_the_commands,
     check_the_help,
     clean_env,
-    stocked_store,
     version_line,
 )
 
 SLOW_ENV = "WASIVERSE_SLOW"
 PUBLISHED = ("wasiverse-manifest", "wasiverse-wasi-p1", "wasiverse-core", "wasiverse")
-JQ_FILES = ("jq.wasm.zst", "jq-notices.zip")
 
 pytestmark = [
     pytest.mark.slow,
@@ -40,13 +39,12 @@ def _cargo(args: list[str], cwd: Path, log: Path, env: dict[str, str]) -> None:
 
 
 def test_the_packed_crate_installs_a_command_that_passes(tmp_path: Path) -> None:
-    require_built_guest("jq", JQ_FILES)
     env = {**clean_env(), "CARGO_BUILD_JOBS": "2", "CARGO_TARGET_DIR": str(tmp_path / "target")}
     log = tmp_path / "cargo.log"
     # The workspace's unpublished members (tools, examples) are left out: they name path
     # dependencies without versions, as crates nobody downloads may.
     selected = [arg for name in PUBLISHED for arg in ("-p", name)]
-    _cargo(["package", "--offline", "--locked", *selected], REPO_ROOT, log, env)
+    _cargo(["package", "--offline", "--locked", "--allow-dirty", *selected], REPO_ROOT, log, env)
     packed = tmp_path / "target" / "package"
     unpacked = tmp_path / "unpacked"
     unpacked.mkdir()
@@ -69,9 +67,11 @@ def test_the_packed_crate_installs_a_command_that_passes(tmp_path: Path) -> None
         args += ["--config", patch]
     _cargo(args, tmp_path, log, env)
     command = root / "bin" / f"wasiverse{EXE}"
-    store = stocked_store(command, tmp_path / "store")
+    demo = DemoCatalogue(tmp_path / "demo")
+    store = demo.stock(command, tmp_path / "store")
     run_env = clean_env(WASIVERSE_ARTIFACTS=str(store), WASIVERSE_NO_DOWNLOAD="1")
     expected = version_line(command)
     assert expected.startswith(b"wasiverse ")
-    check_the_commands([str(command)], run_env, expected)
+    # Help needs no guest and runs everywhere; the commands need Linux.
     check_the_help([str(command)], [str(command)], run_env)
+    check_the_commands([str(command)], run_env, expected, demo)

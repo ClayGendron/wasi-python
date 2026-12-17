@@ -13,23 +13,22 @@ from pathlib import Path
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT, require_built_guest
+from tests_wasiverse._fixtures import REPO_ROOT
 from tests_wasiverse._install import (
     EXE,
+    DemoCatalogue,
     built_command,
     check_the_commands,
     check_the_help,
     check_the_signal,
     clean_env,
     dead_url,
-    stocked_store,
     tool,
     version_line,
 )
 
 NODE_PKG = REPO_ROOT / "crates" / "wasiverse-node"
 ADDON = NODE_PKG / "wasiverse.node"
-JQ_FILES = ("jq.wasm.zst", "jq-notices.zip")
 BUN_ENV = "WASIVERSE_BUN"
 
 
@@ -168,25 +167,25 @@ def _run_env(env: dict[str, str], store: Path, path: str | None = None) -> dict[
 
 
 def test_npx_runs_the_command_offline(tmp_path: Path) -> None:
-    require_built_guest("jq", JQ_FILES)
     project, env = _installed_project(tmp_path)
     cmd = built_command()
-    store = stocked_store(cmd, tmp_path / "store")
+    demo = DemoCatalogue(tmp_path / "demo")
+    store = demo.stock(cmd, tmp_path / "store")
     expected = version_line(cmd)
     run_env = _run_env(env, store)
     npx = [_need("npx"), "--offline", "wasiverse"]
-    check_the_commands(npx, run_env, expected, cwd=project, signal=False)
+    check_the_commands(npx, run_env, expected, demo, cwd=project, signal=False)
     shim = project / "node_modules" / ".bin" / "wasiverse"
-    check_the_signal([_need("node"), str(shim)], run_env, cwd=project)
+    check_the_signal([_need("node"), str(shim)], run_env, demo, cwd=project)
     check_the_help([_need("node"), str(shim)], [str(cmd)], run_env, cwd=project)
 
 
 def test_bun_runs_the_shim_itself(tmp_path: Path) -> None:
-    require_built_guest("jq", JQ_FILES)
     bun = _bun()
     project, env = _installed_project(tmp_path)
     cmd = built_command()
-    store = stocked_store(cmd, tmp_path / "store")
+    demo = DemoCatalogue(tmp_path / "demo")
+    store = demo.stock(cmd, tmp_path / "store")
     expected = version_line(cmd)
     # A preload that records which runtime ran the shim.
     marker = tmp_path / "runtime.txt"
@@ -198,20 +197,20 @@ def test_bun_runs_the_shim_itself(tmp_path: Path) -> None:
     (project / "bunfig.toml").write_text(f"preload = [{json.dumps(str(probe))}]\n")
     run_env = _run_env(env, store)
     bunx = [bun, "x", "--bun", "wasiverse"]
-    check_the_commands(bunx, run_env, expected, cwd=project, signal=False)
+    check_the_commands(bunx, run_env, expected, demo, cwd=project, signal=False)
     runtimes = set(marker.read_text().split())
     assert runtimes == {"bun"}, runtimes
     shim = project / "node_modules" / ".bin" / "wasiverse"
-    check_the_signal([bun, str(shim)], run_env, cwd=project)
+    check_the_signal([bun, str(shim)], run_env, demo, cwd=project)
     check_the_help([bun, str(shim)], [str(cmd)], run_env, cwd=project)
 
 
 def test_bun_runs_the_command_with_no_node_on_path(tmp_path: Path) -> None:
-    require_built_guest("jq", JQ_FILES)
     bun = Path(_bun()).resolve()
     project, env = _installed_project(tmp_path)
     cmd = built_command()
-    store = stocked_store(cmd, tmp_path / "store")
+    demo = DemoCatalogue(tmp_path / "demo")
+    store = demo.stock(cmd, tmp_path / "store")
     only_bun = tmp_path / "only-bun"
     only_bun.mkdir()
     (only_bun / "bun").symlink_to(bun)
@@ -222,8 +221,9 @@ def test_bun_runs_the_command_with_no_node_on_path(tmp_path: Path) -> None:
         [str(only_bun / "bun"), "x", "--bun", "wasiverse"],
         run_env,
         version_line(cmd),
+        demo,
         cwd=project,
         signal=False,
     )
     shim = project / "node_modules" / ".bin" / "wasiverse"
-    check_the_signal([str(only_bun / "bun"), str(shim)], run_env, cwd=project)
+    check_the_signal([str(only_bun / "bun"), str(shim)], run_env, demo, cwd=project)

@@ -191,7 +191,14 @@ def _own_files(crate: Crate) -> list[tuple[str, str]]:
     )
     if crate.licence_file and crate.licence_file not in names:
         names.append(crate.licence_file)
-    names += [n for n in C_NOTICES.get(crate.name, ()) if n not in names]
+    for notice in C_NOTICES.get(crate.name, ()):
+        # A named C notice that is not where it was is a crate update to read, not a text to drop.
+        if not (crate.folder / notice).is_file():
+            raise NoticeError(
+                f"{crate.name} {crate.version}: its C notice {notice} is not in {crate.folder}"
+            )
+        if notice not in names:
+            names.append(notice)
     out = []
     for name in names:
         path = crate.folder / name

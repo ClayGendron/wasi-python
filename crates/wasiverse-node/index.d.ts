@@ -7,7 +7,9 @@ export interface WasiverseError extends Error {
     | "ERR_WASIVERSE_SNAPSHOT_MISMATCH"
     | "ERR_WASIVERSE_PROTOCOL"
     | "ERR_WASIVERSE_CONCURRENT_STEP"
-    | "ERR_WASIVERSE_RUNTIME";
+    | "ERR_WASIVERSE_RUNTIME"
+    | "ERR_WASIVERSE_UNSUPPORTED_PLATFORM"
+    | "ERR_WASIVERSE_NATIVE_PACKAGE_MISSING";
 }
 
 export declare const ERROR_CODES: Readonly<{
@@ -19,6 +21,10 @@ export declare const ERROR_CODES: Readonly<{
   PROTOCOL: "ERR_WASIVERSE_PROTOCOL";
   CONCURRENT_STEP: "ERR_WASIVERSE_CONCURRENT_STEP";
   RUNTIME: "ERR_WASIVERSE_RUNTIME";
+  /** This machine's platform has no native package; the message lists the supported ones. */
+  UNSUPPORTED_PLATFORM: "ERR_WASIVERSE_UNSUPPORTED_PLATFORM";
+  /** This machine's platform has a native package, and it is not installed. */
+  NATIVE_PACKAGE_MISSING: "ERR_WASIVERSE_NATIVE_PACKAGE_MISSING";
 }>;
 
 export interface EngineOptions {

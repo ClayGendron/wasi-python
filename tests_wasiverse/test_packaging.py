@@ -155,6 +155,19 @@ def test_a_crate_without_a_text_or_with_an_unapproved_licence_fails(tmp_path: Pa
     assert "the authors of small (A. Person)" in placed.texts[0][1]
 
 
+def test_a_c_notice_that_has_moved_is_refused(tmp_path: Path) -> None:
+    tpn = _notices()
+    folder = tmp_path / "zstd-sys"
+    (folder / "zstd").mkdir(parents=True)
+    (folder / "LICENSE-MIT").write_text("the crate's own licence\n")
+    crate = tpn.Crate(name="zstd-sys", version="2.0.0", licence="MIT OR Apache-2.0", folder=folder)
+    with pytest.raises(tpn.NoticeError, match="zstd-sys 2.0.0: its C notice zstd/LICENSE"):
+        tpn.place(crate)
+    (folder / "zstd" / "LICENSE").write_text("zstd's own licence\n")
+    placed = tpn.place(crate)
+    assert ("zstd/LICENSE", "zstd's own licence\n") in placed.texts
+
+
 def test_a_changed_committed_text_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -208,6 +221,7 @@ def _first_example(readme: Path, lang: str) -> tuple[str, str]:
     return m.group(1), m.group(2)
 
 
+@pytest.mark.usefixtures("current_install")
 def test_the_python_readmes_first_example_prints_what_it_says(tmp_path: Path) -> None:
     require_built_guest("jq", JQ_FILES)
     code, output = _first_example(REPO_ROOT / "python" / "README.md", "python")

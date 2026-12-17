@@ -406,7 +406,7 @@ fn a_run_that_may_not_or_cannot_fetch_says_how_and_exits_3() {
         assert_eq!(
             text(&out.stderr),
             "error: demo is not downloaded and could not be fetched (downloads are turned off); \
-             run 'wasiverse download demo', or add '--from <folder>' without a network\n"
+             run 'wasiverse download demo', or 'wasiverse download --from <folder> demo' without a network\n"
         );
     }
     assert_eq!(server.hits(), 0);
@@ -430,7 +430,7 @@ fn a_run_that_may_not_or_cannot_fetch_says_how_and_exits_3() {
     assert!(
         last.starts_with("error: demo is not downloaded and could not be fetched (")
             && last.ends_with(
-                "); run 'wasiverse download demo', or add '--from <folder>' without a network"
+                "); run 'wasiverse download demo', or 'wasiverse download --from <folder> demo' without a network"
             ),
         "{err}"
     );

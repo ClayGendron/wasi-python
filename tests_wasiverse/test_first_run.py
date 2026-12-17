@@ -11,14 +11,17 @@ import pytest
 import wasiverse
 from wasiverse import _artifacts
 
-from tests_wasiverse._fixtures import GUESTS_DIR, require_built_guest
+from tests_wasiverse._fixtures import require_built_guest
 from tests_wasiverse._install import (
+    DEMO_TAG,
+    DemoCatalogue,
     built_command,
     clean_env,
     dead_url,
     format_bytes,
     program_files,
     serving,
+    stale_install_reason,
     wire_bytes,
 )
 
@@ -27,7 +30,10 @@ JQ_FILES = ("jq.wasm.zst", "jq-notices.zip")
 
 def _offline_error(name: str, reason_prefix: str = "") -> tuple[str, str]:
     head = f"error: {name} is not downloaded and could not be fetched ({reason_prefix}"
-    tail = f"); run 'wasiverse download {name}', or add '--from <folder>' without a network\n"
+    tail = (
+        f"); run 'wasiverse download {name}', "
+        f"or 'wasiverse download --from <folder> {name}' without a network\n"
+    )
     return head, tail
 
 
@@ -66,7 +72,8 @@ def test_with_downloads_off_or_no_server_a_run_says_how_and_exits_3(tmp_path: Pa
             assert (done.returncode, done.stdout) == (3, b"")
             assert done.stderr.decode() == (
                 "error: jq is not downloaded and could not be fetched (downloads are turned off); "
-                "run 'wasiverse download jq', or add '--from <folder>' without a network\n"
+                "run 'wasiverse download jq', "
+                "or 'wasiverse download --from <folder> jq' without a network\n"
             )
         assert server.hits == 0
     argv = [str(cmd), "run", "--dir", str(tmp_path), "jq", "-n", "1"]
@@ -124,26 +131,42 @@ def test_a_library_run_never_fetches_and_names_the_command(
         assert server.hits == 0
 
 
+@pytest.mark.usefixtures("current_install")
 def test_the_mirror_variable_serves_a_library_download(
-    empty_roots: Path, monkeypatch: pytest.MonkeyPatch
+    empty_roots: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    require_built_guest("jq", JQ_FILES)
-    with serving() as server:
+    demo = DemoCatalogue(tmp_path / "demo")
+    with serving(demo.assets, DEMO_TAG) as server:
         monkeypatch.setenv("WASIVERSE_BASE_URL", server.url)
-        rows = wasiverse.download("jq", dir=empty_roots, cache_dir=False)
-        assert {r["role"] for r in rows} == {"plain", "notices"}
-        assert server.hits == 2
+        rows = wasiverse.download("demo", dir=empty_roots, cache_dir=False, manifest=demo.manifest)
+        assert {r["role"] for r in rows} == {"plain"}
+        assert server.paths == [f"/{DEMO_TAG}/demo.wasm"]
     monkeypatch.setenv("WASIVERSE_BASE_URL", "http://example.com/mirror")
     with pytest.raises(Exception, match=r"\$WASIVERSE_BASE_URL"):
-        wasiverse.download("jq", dir=empty_roots / "other", cache_dir=False)
+        wasiverse.download(
+            "demo", dir=empty_roots / "other", cache_dir=False, manifest=demo.manifest
+        )
 
 
+@pytest.mark.usefixtures("current_install")
 def test_a_library_download_from_a_folder_makes_no_request(
-    empty_roots: Path, monkeypatch: pytest.MonkeyPatch
+    empty_roots: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    require_built_guest("jq", JQ_FILES)
-    with serving() as server:
+    demo = DemoCatalogue(tmp_path / "demo")
+    with serving(demo.assets, DEMO_TAG) as server:
         monkeypatch.setenv("WASIVERSE_BASE_URL", server.url)
-        rows = wasiverse.download("jq", dir=empty_roots, cache_dir=False, from_dir=GUESTS_DIR)
-        assert {r["role"] for r in rows} == {"plain", "notices"}
+        rows = wasiverse.download(
+            "demo", dir=empty_roots, cache_dir=False, manifest=demo.manifest, from_dir=demo.assets
+        )
+        assert {r["role"] for r in rows} == {"plain"}
         assert server.hits == 0
+
+
+def test_a_stale_install_is_named_before_it_can_download() -> None:
+    def old_download(programs: str = "python", *, dir: object = None) -> None:
+        return None
+
+    reason = stale_install_reason(old_download)
+    assert reason is not None and "older than this tree" in reason
+    assert "uv pip install --force-reinstall" in reason
+    assert stale_install_reason(wasiverse.download) is None

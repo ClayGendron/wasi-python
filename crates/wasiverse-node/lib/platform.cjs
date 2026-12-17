@@ -8,8 +8,10 @@ const path = require("node:path");
 
 const SITE = "https://claygendron.github.io/wasi-python";
 const INSTALL_PAGE = `${SITE}/wasiverse/install/`;
-const UNSUPPORTED = "ERR_WASIVERSE_UNSUPPORTED_PLATFORM";
-const MISSING = "ERR_WASIVERSE_NATIVE_PACKAGE_MISSING";
+const { ERROR_CODES } = require("./errors.cjs");
+
+const UNSUPPORTED = ERROR_CODES.UNSUPPORTED_PLATFORM;
+const MISSING = ERROR_CODES.NATIVE_PACKAGE_MISSING;
 
 // Every published platform: Node's names, the libc where it matters, and the package's folder.
 const PLATFORMS = [
