@@ -485,6 +485,9 @@ jobs:
           # Every example on the Node page runs under Node and Bun where its programs are here.
           WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
             uv run --no-sync pytest tests_wasiverse/test_node_page.py -q
+          # The README's examples after its first program run in Python, Node, Bun, and Rust.
+          WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
+            uv run --no-sync pytest tests_wasiverse/test_readme_examples.py -q
 
   guests:
     name: Guest build and license verification
