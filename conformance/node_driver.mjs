@@ -42,14 +42,14 @@ function makeWritableMount(initFiles, sandboxPath) {
   const handlers = {
     stat(p) {
       const k = p.replace(/^\/+/, "");
-      if (k === "") return { fileType: "directory", size: 0 };
+      if (k === "") return { kind: "dir", size: 0 };
       const b = store.get(k);
       if (!b) {
         const e = new Error("not found");
         e.code = "ENOENT";
         throw e;
       }
-      return { fileType: "regular", size: b.length };
+      return { kind: "file", size: b.length };
     },
     list(p) {
       const k = p.replace(/^\/+/, "");

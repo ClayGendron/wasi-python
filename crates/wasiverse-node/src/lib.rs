@@ -44,6 +44,10 @@ pub fn deterministic(seed_hex: String) -> Result<Value> {
     options::deterministic(&seed_hex)
 }
 
+/// The tool protocol's version, as the program sees it.
+#[napi]
+pub const PROTOCOL: u32 = wasiverse::tools::PROTOCOL;
+
 /// The first warning about the compiled-module cache that JavaScript has not yet taken.
 #[napi]
 pub fn take_cache_warning() -> Option<String> {
@@ -103,10 +107,15 @@ impl NativeWasiverse {
     }
 
     #[napi]
-    pub fn download(&self, names: Vec<String>) -> AsyncTask<DownloadTask> {
+    pub fn download(
+        &self,
+        names: Vec<String>,
+        from_dir: Option<String>,
+    ) -> AsyncTask<DownloadTask> {
         AsyncTask::new(DownloadTask {
             door: Arc::clone(&self.inner),
             names,
+            from_dir: from_dir.map(PathBuf::from),
         })
     }
 
@@ -238,6 +247,7 @@ impl NativeWasiverse {
             "snapshotsMade": s.snapshots_made,
             "snapshotsRestored": s.snapshots_restored,
             "sessionsOpen": s.sessions_open,
+            "toolThreadsRunning": s.tool_threads_running,
         })
     }
 }
@@ -256,6 +266,7 @@ pub struct DownloadedFile {
 pub struct DownloadTask {
     door: Arc<Wasiverse>,
     names: Vec<String>,
+    from_dir: Option<PathBuf>,
 }
 
 impl Task for DownloadTask {
@@ -263,7 +274,12 @@ impl Task for DownloadTask {
     type JsValue = Vec<DownloadedFile>;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        self.door.download(&arg_refs(&self.names)).map_err(lib_err)
+        let names = arg_refs(&self.names);
+        match &self.from_dir {
+            Some(folder) => self.door.download_from(&names, folder),
+            None => self.door.download(&names),
+        }
+        .map_err(lib_err)
     }
 
     fn resolve(&mut self, _env: Env, files: Self::Output) -> Result<Self::JsValue> {

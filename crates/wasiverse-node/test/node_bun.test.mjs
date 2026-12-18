@@ -20,6 +20,7 @@ import apiDefault, {
   ERROR_CODES,
   tool,
   deterministic,
+  PROTOCOL,
   runWasm,
   runWasmAsync,
   packages,
@@ -84,6 +85,7 @@ testCase("cjs_esm_and_dts_export_parity", async () => {
     "Display",
     "ERROR_CODES",
     "Mount",
+    "PROTOCOL",
     "Session",
     "Snapshot",
     "Tool",
@@ -241,12 +243,12 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   const roMount = new Mount(
     {
       stat: async (p) => {
-        if (p === "/" || p === "") return { fileType: "directory", size: 0 };
+        if (p === "/" || p === "") return { kind: "dir", size: 0 };
         const buf = roFiles.get(p);
         if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
-        return { fileType: "file", size: buf.length };
+        return { kind: "file", size: buf.length };
       },
-      list: async () => [{ name: "hello.txt", fileType: "file" }],
+      list: async () => [{ name: "hello.txt", kind: "file" }],
       read: async (p) => {
         const buf = roFiles.get(p);
         if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
@@ -273,12 +275,12 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
     new Mount(
       {
         stat: async (p) => {
-          if (p === "/") return { fileType: "directory", size: 0 };
+          if (p === "/") return { kind: "dir", size: 0 };
           const buf = rwStore.get(p);
           if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
-          return { fileType: "file", size: buf.length };
+          return { kind: "file", size: buf.length };
         },
-        list: async () => Array.from(rwStore.keys()).map((k) => ({ name: k.slice(1), fileType: "file" })),
+        list: async () => Array.from(rwStore.keys()).map((k) => ({ name: k.slice(1), kind: "file" })),
         read: async (p) => {
           const buf = rwStore.get(p);
           if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
@@ -526,6 +528,7 @@ testCase("typed_error_codes_and_a_protected_cache", async () => {
     "sessionsOpen",
     "snapshotsMade",
     "snapshotsRestored",
+    "toolThreadsRunning",
     "written",
   ]);
   fs.rmSync(cacheDir, { recursive: true, force: true });
@@ -575,7 +578,7 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
   const eaccesMount = new Mount(
     {
       stat: async (p) => {
-        if (p === "/") return { fileType: "directory", size: 0 };
+        if (p === "/") return { kind: "dir", size: 0 };
         throw Object.assign(new Error("access denied"), { code: "EACCES" });
       },
       list: async () => [],
@@ -627,10 +630,10 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
   const cappedMount = new Mount(
     {
       stat: async (p) => {
-        if (p === "/") return { fileType: "directory", size: 0 };
+        if (p === "/") return { kind: "dir", size: 0 };
         const buf = smallFiles.get(p);
         if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
-        return { fileType: "file", size: buf.length };
+        return { kind: "file", size: buf.length };
       },
       list: async () => [],
       read: async (p) => smallFiles.get(p) || Buffer.alloc(0),
@@ -1186,6 +1189,23 @@ function throwsWith(fn, code, message) {
     return true;
   });
 }
+
+testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switch", async () => {
+  const native = createRequire(import.meta.url)("../wasiverse.node");
+  assert.equal(PROTOCOL, native.PROTOCOL);
+  assert.equal(typeof stats().toolThreadsRunning, "number");
+  const wv = freshFront();
+  await assert.rejects(
+    wv.download(["jq"], { fromDir: path.join(os.tmpdir(), "wasiverse-no-such-folder") }),
+    (err) => typeof err.code === "string" && err.code.startsWith("ERR_WASIVERSE_")
+  );
+  await assert.rejects(wv.download(["jq"], { fromDir: 1 }), (err) => err.code === ERROR_CODES.INVALID);
+  const door = loadWasm("host_door");
+  assert.throws(() => runWasm(door, ["x"]), (err) => typeof err.code === "string");
+  const told = runWasm(door, ["x"], { allowHostDoor: true });
+  assert.equal(typeof told.exitCode, "number");
+  assert.throws(() => runWasm(door, ["x"], { allowHostDoor: 1 }), (err) => err.code === ERROR_CODES.INVALID);
+});
 
 testCase("results_are_python_s_and_figures_come_with_them", () => {
   const wasm = loadWasm("exit_code");

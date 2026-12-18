@@ -104,7 +104,8 @@ export interface DeterminismOptions {
 }
 
 export interface PathStat {
-  fileType?: "file" | "directory";
+  /** `"file"` or `"dir"`, as Python names them; a file when left out. */
+  kind?: "file" | "dir";
   size?: number;
   atimeNs?: number;
   mtimeNs?: number;
@@ -115,7 +116,8 @@ export interface PathStat {
 
 export interface PathListEntry {
   name: string;
-  fileType?: "file" | "directory";
+  /** `"file"` or `"dir"`, as Python names them; a file when left out. */
+  kind?: "file" | "dir";
 }
 
 /** Files a mount holds in memory. A writable one counts against the run's `maxStagedBytes`. */
@@ -274,6 +276,9 @@ export interface RunOptions extends CommonOptions {
 export interface WasmRunOptions extends Omit<RunOptions, "snapshot" | "importPath" | "localImports"> {
   /** `"command"` (`_start`, the default), `"reactor"` (`_initialize`, then `run`), or an export's name. */
   entrypoint?: "command" | "reactor" | string;
+  /** Let a module that imports the raw callback start with no `host` and no `tools`; its
+   * requests are then told there is no host. */
+  allowHostDoor?: boolean;
 }
 
 export interface SessionOptions extends CommonOptions {
@@ -482,13 +487,16 @@ export interface Stats {
   snapshotsMade: number;
   snapshotsRestored: number;
   sessionsOpen: number;
+  /** The tool calls whose threads still run, answered or not. */
+  toolThreadsRunning: number;
 }
 
 /** A store of catalogue programs, and the engines that run them and modules of the caller's own. */
 export declare class Wasiverse {
   constructor(options?: WasiverseOptions);
   /** Fetch each named catalogue program once, checking every file against its pin. */
-  download(names: string[]): Promise<DownloadedFile[]>;
+  /** With `fromDir`, the release's files are read from that folder, not fetched. */
+  download(names: string[], options?: { fromDir?: string }): Promise<DownloadedFile[]>;
   /** Run a downloaded catalogue program by name or alias; it never downloads. */
   run(program: string, args?: string[], options?: RunOptions): Completed;
   runAsync(program: string, args?: string[], options?: RunOptions): Promise<Completed>;
@@ -508,7 +516,10 @@ export declare class Wasiverse {
   stats(): Stats;
 }
 
-export declare function download(names: string[]): Promise<DownloadedFile[]>;
+export declare function download(
+  names: string[],
+  options?: { fromDir?: string }
+): Promise<DownloadedFile[]>;
 export declare function run(program: string, args?: string[], options?: RunOptions): Completed;
 export declare function runAsync(program: string, args?: string[], options?: RunOptions): Promise<Completed>;
 export declare function runWasm(wasm: Buffer | Uint8Array | string, args?: string[], options?: WasmRunOptions): Completed;
@@ -522,6 +533,8 @@ export declare function makeSnapshot(program: string, from: SnapshotFrom, option
 export declare function packages(program: string): Package[];
 export declare function catalog(): Program[];
 export declare function manual(name: string): string | null;
+/** The tool protocol's version, as the program sees it. */
+export declare const PROTOCOL: 1;
 export declare function stats(): Stats;
 /** The library's deterministic preset for a 32-byte seed: every field fixed. */
 export declare function deterministic(seed: Buffer | Uint8Array): Required<DeterminismOptions>;
@@ -548,6 +561,7 @@ declare const defaultExport: {
   packages: typeof packages;
   catalog: typeof catalog;
   manual: typeof manual;
+  PROTOCOL: typeof PROTOCOL;
   stats: typeof stats;
   deterministic: typeof deterministic;
 };
