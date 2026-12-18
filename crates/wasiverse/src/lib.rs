@@ -27,13 +27,17 @@ pub mod store;
 pub mod tools;
 
 pub use drive::{Answer, Event, Next, Run};
-pub use error::{EngineError, Error, Feature, KnownNames, PrepareStep, SnapshotUse};
-pub use front_door::{Completed, Program, SnapshotFrom, Stats, Wasiverse};
+pub use error::{
+    EngineError, EngineErrorKind, Error, Feature, KnownNames, PrepareStep, SnapshotUse,
+};
+pub use front_door::{
+    Cache, Catalogue, Completed, Program, SnapshotFrom, Stats, Wasiverse, WasiverseOptions,
+};
 pub use listing::Package;
 pub use options::{
-    CancelHandle, DEFAULT_TOOL_CALLS, DEFAULT_TOOL_REQUEST_BYTES, DeterminismConfig, Grant, Mount,
-    MountProvider, MountSource, OnOutput, OutputChunk, OutputKeep, OutputStream, RawHost, Root,
-    RunOptions, SessionOptions, TurnOptions,
+    CancelHandle, DEFAULT_TOOL_CALLS, DEFAULT_TOOL_REQUEST_BYTES, DeterminismConfig, Entrypoint,
+    Grant, Mount, MountProvider, MountSource, OnOutput, OutputChunk, OutputKeep, OutputStream,
+    RawHost, Root, RunOptions, SessionOptions, TurnOptions,
 };
 pub use session::Session;
 pub use wasiverse_catalog::{ArtifactStore, VerifiedFile};

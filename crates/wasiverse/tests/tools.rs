@@ -13,11 +13,7 @@ use wasiverse::tools::{Gate, Tool, ToolRecord, Value};
 use wasiverse::{
     Answer, CancelHandle, Error, Event, Next, OnOutput, RawHost, RunOptions, Wasiverse,
 };
-use wasiverse_catalog::ArtifactStore;
-use wasiverse_core::SandboxEngine;
-use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::PoolConfig;
-use wasiverse_manifest::CatalogManifest;
+use wasiverse::{Cache, WasiverseOptions};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -31,16 +27,12 @@ fn frames_program() -> Vec<u8> {
 
 fn front_door() -> Wasiverse {
     let store = tempfile::TempDir::new().unwrap();
-    let store = ArtifactStore::new(
-        store.path().to_path_buf(),
-        CatalogManifest::embedded().unwrap(),
-    );
-    let cache = CacheConfig {
-        dir: None,
-        ..CacheConfig::default()
-    };
-    let engine = SandboxEngine::new(PoolConfig::on_demand(), cache).unwrap();
-    Wasiverse::from_parts(store, engine)
+    Wasiverse::with_options(WasiverseOptions {
+        store_dir: Some(store.path().to_path_buf()),
+        cache: Cache::Off,
+        ..WasiverseOptions::default()
+    })
+    .unwrap()
 }
 
 fn object_schema(props: &str, required: &str) -> Value {

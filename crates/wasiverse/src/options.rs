@@ -56,7 +56,8 @@ pub struct Mount {
 /// Where a mount's files come from.
 #[derive(Clone)]
 pub enum MountSource {
-    /// These files, by path within the mount, held in memory.
+    /// These files, by path within the mount, held in memory. A path that ends in `/` names an
+    /// empty folder.
     Memory(BTreeMap<String, Vec<u8>>),
     /// The files of a zip archive on the host, read-only.
     Zip(PathBuf),
@@ -120,6 +121,9 @@ pub struct DeterminismConfig {
     pub sort_readdir: bool,
     /// Give every file the same times and owner.
     pub normalize_filestat: bool,
+    /// Give every NaN a floating-point instruction makes the same bits, so a run repeats across
+    /// machines. A run that asks for it uses an engine of its own, made at its first use.
+    pub canonicalize_nans: bool,
 }
 
 impl DeterminismConfig {
@@ -134,6 +138,7 @@ impl DeterminismConfig {
             advance_on_poll_sleep: true,
             sort_readdir: true,
             normalize_filestat: true,
+            canonicalize_nans: true,
         }
     }
 
@@ -264,10 +269,25 @@ impl fmt::Debug for CancelHandle {
     }
 }
 
+/// Where a module of the caller's own starts. A catalogue program's entry is its catalogue's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Entrypoint {
+    /// A command: its `_start` export.
+    #[default]
+    Command,
+    /// A reactor: its `_initialize` export, if it has one, then its `run` export.
+    Reactor,
+    /// The export of this name, which takes no arguments.
+    Export(String),
+}
+
 /// What a run may use and how far it may go. The default is the command's: the engine's limits,
 /// no folder of the host, no standard input, and the program starting at `/`.
 #[derive(Debug, Clone)]
 pub struct RunOptions {
+    /// Where a module of the caller's own starts: [`Entrypoint::Command`] by default. A
+    /// catalogue program refuses any other.
+    pub entrypoint: Entrypoint,
     /// The program's environment.
     pub env: BTreeMap<String, String>,
     /// The bytes the program reads on standard input.
@@ -300,6 +320,8 @@ pub struct RunOptions {
     pub max_open_files: Option<usize>,
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
     pub max_host_request_bytes: Option<usize>,
+    /// The most bytes the writable mounts may hold together; `None` for 1 GiB.
+    pub max_staged_bytes: Option<usize>,
     /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
     pub host: Option<RawHost>,
     /// The tools the program may call through the tool protocol; none turns the protocol off.
@@ -325,6 +347,7 @@ impl Default for RunOptions {
     fn default() -> Self {
         let d = Defaults::default();
         Self {
+            entrypoint: Entrypoint::Command,
             env: BTreeMap::new(),
             stdin: Vec::new(),
             grants: Vec::new(),
@@ -341,6 +364,7 @@ impl Default for RunOptions {
             max_file_calls: d.max_file_calls,
             max_open_files: d.max_open_files,
             max_host_request_bytes: d.max_host_request_bytes,
+            max_staged_bytes: None,
             host: None,
             tools: Vec::new(),
             gate: None,
@@ -386,6 +410,8 @@ pub struct SessionOptions {
     pub max_open_files: Option<usize>,
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
     pub max_host_request_bytes: Option<usize>,
+    /// The most bytes the writable mounts may hold together; `None` for 1 GiB.
+    pub max_staged_bytes: Option<usize>,
     /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
     pub host: Option<RawHost>,
     /// The tools the program may call in every turn; none turns the protocol off.
@@ -425,6 +451,7 @@ impl Default for SessionOptions {
             max_file_calls: d.max_file_calls,
             max_open_files: d.max_open_files,
             max_host_request_bytes: d.max_host_request_bytes,
+            max_staged_bytes: None,
             host: None,
             tools: Vec::new(),
             gate: None,

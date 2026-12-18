@@ -91,7 +91,7 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
         local_imports: opts.local_imports,
     };
     python.check(wv.store(), &entry, &opts.grants, &opts.mounts, &[])?;
-    let judge = python.judge(&opts.grants);
+    let judge = wv.judge(python.judge(&opts.grants));
     crate::options::check_tools(&opts.tools, opts.gate.as_ref(), opts.host.as_ref())?;
     let turn_defaults = TurnDefaults {
         deadline: opts.deadline,
@@ -102,7 +102,7 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
         left_running: Default::default(),
     };
     let serves_tools = !turn_defaults.tools.is_empty();
-    let (mounts, providers) = lower::mounts(&opts.mounts)?;
+    let (mounts, providers) = lower::mounts(&opts.mounts, opts.max_staged_bytes)?;
     let writable_home = lower::root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
     let (root_grant, scratch) = lower::root(opts.root.as_ref())?;
     let mut grants: Vec<_> = root_grant.into_iter().collect();
@@ -170,9 +170,10 @@ impl Session {
         program_name: &str,
         opts: SessionOptions,
     ) -> Result<Self, Error> {
+        let engine = wv.engine_for(&opts.determinism)?;
         let mut opened = lower_session(wv, program_name, opts)?;
         let prepared = program::prepare_session_judged(
-            wv.engine(),
+            engine,
             wv.store(),
             program_name,
             &opened.grants,
@@ -181,8 +182,7 @@ impl Session {
             opened.start.as_ref(),
             opened.writable_home,
         )?;
-        let machine = wv
-            .engine()
+        let machine = engine
             .open_session(prepared.program.pre, opened.cfg, direct(&opened.callbacks))?
             .with_grant_guard(prepared.program.grant_guard);
         Ok(Self {
@@ -392,9 +392,10 @@ pub(crate) fn make_snapshot(
     if entry.name != "python" {
         return snapshot_after_a_turn(wv, name, code, opts);
     }
+    let engine = wv.engine_for(&opts.determinism)?;
     let mut opened = lower_session(wv, name, opts)?;
     let prepared = program::prepare_session_judged(
-        wv.engine(),
+        engine,
         wv.store(),
         name,
         &opened.grants,
@@ -408,7 +409,7 @@ pub(crate) fn make_snapshot(
         ..prepared.provenance
     };
     let _guard = prepared.program.grant_guard;
-    let made = wv.engine().prepare_snapshot(
+    let made = engine.prepare_snapshot(
         prepared.program.pre,
         opened.cfg,
         code,

@@ -21,7 +21,6 @@ use wasiverse::{
     PrepareStep, RawHost, Root, Run, RunOptions, Wasiverse,
 };
 use wasiverse_catalog::{ArtifactStore, CatalogError};
-use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::PoolConfig;
 use wasiverse_core::step::HostRequest;
@@ -141,15 +140,15 @@ impl NativeWasiverse {
             allow_system_cache: !disable_cache,
             ..default_cache
         };
-        let engine = SandboxEngine::new(pool, cache).map_err(core_err_to_py)?;
+        let door = Wasiverse::from_parts(store, pool, cache).map_err(error_to_py)?;
         Ok(Self {
-            inner: Arc::new(Wasiverse::from_parts(store, engine)),
+            inner: Arc::new(door),
         })
     }
 
     /// The folder of the store.
     fn store_root(&self) -> String {
-        self.inner.store().root().to_string_lossy().into_owned()
+        self.inner.store_dir().to_string_lossy().into_owned()
     }
 
     /// Every catalogue program, by tier and then name, and whether the store holds the files a run
@@ -380,6 +379,7 @@ fn run_options(d: &Bound<'_, PyDict>) -> PyResult<RunOptions> {
         _ => DeterminismConfig::default(),
     };
     Ok(RunOptions {
+        entrypoint: wasiverse::Entrypoint::Command,
         env: get::<BTreeMap<String, String>>(d, "env")?.unwrap_or_default(),
         stdin: get(d, "stdin")?.unwrap_or_default(),
         grants: grants
@@ -414,6 +414,7 @@ fn run_options(d: &Bound<'_, PyDict>) -> PyResult<RunOptions> {
             .unwrap_or(false)
             .then(|| RawHost::new(|_| None)),
         // The Python library serves tools with its own frame host, through `host`.
+        max_staged_bytes: None,
         tools: Vec::new(),
         gate: None,
         max_tool_calls: None,
@@ -443,5 +444,6 @@ fn determinism(d: &Bound<'_, PyDict>) -> PyResult<DeterminismConfig> {
         advance_on_poll_sleep: get(d, "advance_on_poll_sleep")?.unwrap_or(true),
         sort_readdir: get(d, "sort_readdir")?.unwrap_or(false),
         normalize_filestat: get(d, "normalize_filestat")?.unwrap_or(false),
+        canonicalize_nans: get(d, "canonicalize_nans")?.unwrap_or(false),
     })
 }

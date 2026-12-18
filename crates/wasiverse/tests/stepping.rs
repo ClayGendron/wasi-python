@@ -13,11 +13,7 @@ use wasiverse::{
     Mount, MountProvider, MountSource, Next, OnOutput, OutputChunk, OutputStream, RawHost, Root,
     Run, RunOptions, Wasiverse,
 };
-use wasiverse_catalog::ArtifactStore;
-use wasiverse_core::SandboxEngine;
-use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::PoolConfig;
-use wasiverse_manifest::CatalogManifest;
+use wasiverse::{Cache, WasiverseOptions};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -31,16 +27,12 @@ fn fixture(name: &str) -> Vec<u8> {
 
 fn front_door() -> Wasiverse {
     let store = tempfile::TempDir::new().unwrap();
-    let store = ArtifactStore::new(
-        store.path().to_path_buf(),
-        CatalogManifest::embedded().unwrap(),
-    );
-    let cache = CacheConfig {
-        dir: None,
-        ..CacheConfig::default()
-    };
-    let engine = SandboxEngine::new(PoolConfig::on_demand(), cache).unwrap();
-    Wasiverse::from_parts(store, engine)
+    Wasiverse::with_options(WasiverseOptions {
+        store_dir: Some(store.path().to_path_buf()),
+        cache: Cache::Off,
+        ..WasiverseOptions::default()
+    })
+    .unwrap()
 }
 
 fn pong() -> RawHost {
@@ -551,4 +543,100 @@ fn a_run_records_its_file_calls_under_a_mount_the_caller_serves() {
         ("/work", "open", Errno::Acces)
     );
     assert_eq!(refused.paths, ["/work/out.txt"]);
+}
+
+#[test]
+fn a_writable_grant_may_not_reach_a_folder_the_caller_protects_or_the_store() {
+    let store = tempfile::TempDir::new().unwrap();
+    let kept = tempfile::TempDir::new().unwrap();
+    let wv = Wasiverse::with_options(wasiverse::WasiverseOptions {
+        store_dir: Some(store.path().to_path_buf()),
+        cache: wasiverse::Cache::Off,
+        protected: vec![kept.path().to_path_buf()],
+        ..wasiverse::WasiverseOptions::default()
+    })
+    .unwrap();
+    let program = fixture("exit_code.wat");
+    for (host, named) in [
+        (kept.path(), "a folder the caller protects"),
+        (store.path(), "the program store"),
+    ] {
+        let opts = RunOptions {
+            grants: vec![Grant {
+                host_path: host.to_path_buf(),
+                sandbox_path: "/data".into(),
+                writable: true,
+            }],
+            ..RunOptions::default()
+        };
+        let refused = wv.run_wasm(&program, &["echo"], opts).unwrap_err();
+        assert!(
+            matches!(refused, wasiverse::Error::InvalidGrant { .. }),
+            "{refused:?}"
+        );
+        let _ = named;
+    }
+}
+
+/// Exits 1 from `_start`, 2 from `_initialize` and `run` as a reactor, 3 from `third`.
+const ENTRIES: &str = r#"(module
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (memory (export "memory") 1)
+  (global $init (mut i32) (i32.const 0))
+  (func (export "_start") (call $exit (i32.const 1)))
+  (func (export "_initialize") (global.set $init (i32.const 1)))
+  (func (export "run") (result i32) (i32.add (i32.const 1) (global.get $init)))
+  (func (export "third") (call $exit (i32.const 3))))"#;
+
+#[test]
+fn a_module_of_the_callers_own_starts_at_the_entry_point_it_names() {
+    use wasiverse::Entrypoint;
+    let wv = front_door();
+    let wasm = wat::parse_str(ENTRIES).unwrap();
+    let exit = |entrypoint: Entrypoint| {
+        let opts = RunOptions {
+            entrypoint,
+            ..RunOptions::default()
+        };
+        wv.run_wasm(&wasm, &["entries"], opts).map(|c| c.exit_code)
+    };
+    assert_eq!(exit(Entrypoint::Command).unwrap(), Some(1));
+    assert_eq!(exit(Entrypoint::Reactor).unwrap(), Some(2));
+    assert_eq!(exit(Entrypoint::Export("third".into())).unwrap(), Some(3));
+
+    let missing = exit(Entrypoint::Export("no_such_export".into())).unwrap_err();
+    assert!(
+        matches!(missing, wasiverse::Error::Engine(_)),
+        "{missing:?}"
+    );
+    assert!(missing.to_string().contains("no_such_export"), "{missing}");
+    let empty = wv
+        .run_wasm(
+            b"not a module",
+            &["entries"],
+            RunOptions {
+                entrypoint: Entrypoint::Export(String::new()),
+                ..RunOptions::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(
+        empty.to_string(),
+        "entrypoint must not be empty",
+        "an empty entry point is refused before the module is read"
+    );
+}
+
+#[test]
+fn a_catalogue_program_takes_its_entry_point_from_the_catalogue() {
+    let wv = front_door();
+    let opts = RunOptions {
+        entrypoint: wasiverse::Entrypoint::Reactor,
+        ..RunOptions::default()
+    };
+    let refused = wv.run("python", &[], opts).unwrap_err();
+    assert!(
+        matches!(refused, wasiverse::Error::Invalid { .. }),
+        "{refused:?}"
+    );
 }

@@ -11,11 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use wasiverse::tools::{Gate, Tool, ToolRecord, Value as ToolValue};
 use wasiverse::{
-    CancelHandle, DeterminismConfig, Error, Grant, Mount, MountProvider, MountSource, OnOutput,
-    OutputKeep, RawHost, RunOptions, SandboxEngine, Wasiverse,
+    Cache, CancelHandle, DeterminismConfig, Error, Grant, Mount, MountProvider, MountSource,
+    OnOutput, OutputKeep, RawHost, RunOptions, Wasiverse, WasiverseOptions,
 };
-use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::PoolConfig;
 use wasiverse_wasi_p1::{Errno, FileStat, FileType, FsError, FsReply, FsRequest, WriteTarget};
 
 #[derive(Deserialize)]
@@ -692,18 +690,12 @@ fn main() {
     if let Some(cp) = cases_path {
         let suite: Suite = serde_json::from_str(&fs::read_to_string(&cp).expect("read cases.json"))
             .expect("parse cases.json");
-        let engine = SandboxEngine::new(
-            PoolConfig::on_demand(),
-            CacheConfig {
-                dir: None,
-                ..CacheConfig::default()
-            },
-        )
-        .expect("create engine");
-        let store_dir = out_dir.join("store");
-        let manifest = wasiverse_manifest::CatalogManifest::embedded().expect("catalogue");
-        let store = wasiverse_catalog::ArtifactStore::new(store_dir, manifest);
-        let wv = Wasiverse::from_parts(store, engine);
+        let wv = Wasiverse::with_options(WasiverseOptions {
+            store_dir: Some(out_dir.join("store")),
+            cache: Cache::Off,
+            ..WasiverseOptions::default()
+        })
+        .expect("a front door");
         let results: Vec<Value> = suite
             .cases
             .iter()

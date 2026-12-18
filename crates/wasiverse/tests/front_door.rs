@@ -7,22 +7,17 @@
 
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
-use wasiverse::{Error, RunOptions, Wasiverse};
-use wasiverse_catalog::ArtifactStore;
+use wasiverse::{Cache, Error, RunOptions, Wasiverse, WasiverseOptions};
 use wasiverse_catalog::download::DownloadSource;
-use wasiverse_core::SandboxEngine;
-use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::PoolConfig;
 use wasiverse_manifest::CatalogManifest;
 
 fn front_door(store: &Path) -> Wasiverse {
-    let store = ArtifactStore::new(store.to_path_buf(), CatalogManifest::embedded().unwrap());
-    let cache = CacheConfig {
-        dir: Some(repo_root().join("build").join("wasiverse-test-cache")),
-        ..CacheConfig::default()
-    };
-    let engine = SandboxEngine::new(PoolConfig::on_demand(), cache).unwrap();
-    Wasiverse::from_parts(store, engine)
+    Wasiverse::with_options(WasiverseOptions {
+        store_dir: Some(store.to_path_buf()),
+        cache: Cache::Folder(repo_root().join("build").join("wasiverse-test-cache")),
+        ..WasiverseOptions::default()
+    })
+    .unwrap()
 }
 
 fn repo_root() -> PathBuf {
