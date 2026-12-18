@@ -197,6 +197,8 @@ open files -> OSError: [Errno 33] No file descriptors available: '/notes/10.txt'
 file calls -> out of file calls
 ```
 
+[Running in Production](production.md) gives a starting set of limits, with the reason for each.
+
 ## What a Program Sees
 
 | Limit | In the program | In the result |
@@ -229,7 +231,7 @@ A stopped program has no exit code. Python returns `None`, Node and Bun return `
 | `"wasm trap: "` and a description | Any other WebAssembly trap, in Wasmtime's words |
 | Other text | The engine stopped the run for another reason, such as a module that breaks WASI's rules. The text is the error's first line |
 
-A cancel is a set `cancel` event in Python's `run`, an `AbortSignal` in Node and Bun, and a `CancelHandle` in Rust. A cancelled `run_async` task in Python raises `asyncio.CancelledError` instead of returning.
+A cancel is a set `cancel` event in Python's `run`, an `AbortSignal` in Node and Bun, and a `CancelHandle` in Rust. A cancelled `run_async` task in Python raises `asyncio.CancelledError` instead of returning. [When a Run Fails](when-a-run-fails.md) says what to do about each one.
 
 ## The Same Names in Every Library
 
