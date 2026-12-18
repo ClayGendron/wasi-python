@@ -2,10 +2,8 @@
 
 const { invalid, toBuffer, mapJsErrno, fsErr } = require("./errors.cjs");
 
-const DEFAULT_MAX_STAGED_BYTES = 64 * 1024 * 1024;
-
 // A folder the program sees at `sandboxPath`, served by `source`: files held in memory
-// (`{ files, dirs, maxBytes }`), handlers by path (`stat`, `list`, `read`, and for a writable
+// (`{ files, dirs }`), handlers by path (`stat`, `list`, `read`, and for a writable
 // mount `write`, `mkdir`, `remove`, `rmdir`, `rename`), or one handler by open handle (`handle`),
 // which answers each file request as the engine writes it.
 class Mount {
@@ -116,12 +114,10 @@ class StagingBudget {
 }
 
 class PathMountAdapter {
-  constructor(handlers, writable, sharedBudget) {
+  constructor(handlers, writable, budget) {
     this.h = handlers;
     this.writable = Boolean(writable);
-    const cap = Number(handlers && handlers.maxStagedBytes);
-    this.mountCap = Number.isFinite(cap) && cap > 0 ? cap : DEFAULT_MAX_STAGED_BYTES;
-    this.budget = sharedBudget || new StagingBudget(this.mountCap);
+    this.budget = budget;
     this.nextHandle = 1;
     this.handles = new Map();
   }
@@ -133,7 +129,6 @@ class PathMountAdapter {
   }
 
   _reserveHandleBytes(oldHeld, newHeld) {
-    if (newHeld > this.mountCap) throw fsErr("staged size exceeds mount limit", "EFBIG");
     if (!this.budget.tryAdjust(oldHeld, newHeld)) {
       throw fsErr("staged size exceeds run-wide limit", "EFBIG");
     }
@@ -403,16 +398,13 @@ class PathMountAdapter {
 
 // The mounts as the native options carry them, and the adapters that serve the caller's own,
 // keyed by the sandbox path a file event names. The files the path handlers' open handles hold
-// share one budget: the run's memory limit, and at most 64 MiB.
-function prepareMounts(mounts, memoryBytes) {
-  const limit =
-    typeof memoryBytes === "number" && Number.isFinite(memoryBytes)
-      ? Math.min(memoryBytes, DEFAULT_MAX_STAGED_BYTES)
-      : DEFAULT_MAX_STAGED_BYTES;
-  const budget = new StagingBudget(limit);
+// share the run's bound on its writable mounts, which the library resolves and the caller sets
+// on the budget before the run starts.
+function prepareMounts(mounts) {
+  const budget = new StagingBudget(0);
   const served = new Map();
   const native = [];
-  if (mounts === undefined || mounts === null) return { native, served };
+  if (mounts === undefined || mounts === null) return { native, served, budget };
   if (!Array.isArray(mounts)) throw invalid("mounts must be an array of Mount");
   for (const m of mounts) {
     if (!(m instanceof Mount)) throw invalid("each mount must be a Mount");
@@ -426,7 +418,6 @@ function prepareMounts(mounts, memoryBytes) {
         sandboxPath: m.sandboxPath,
         writable: m.writable,
         dirs: m.source.dirs || [],
-        maxBytes: m.source.maxBytes,
         files,
       });
       continue;
@@ -438,7 +429,7 @@ function prepareMounts(mounts, memoryBytes) {
     served.set(m.sandboxPath, adapter);
     native.push({ kind: "served", sandboxPath: m.sandboxPath, writable: m.writable });
   }
-  return { native, served };
+  return { native, served, budget };
 }
 
 module.exports = {

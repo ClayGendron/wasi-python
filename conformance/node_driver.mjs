@@ -107,7 +107,7 @@ function refusedRow(id) {
 const suite = JSON.parse(fs.readFileSync(casesPath, "utf8"));
 const tag = typeof Bun !== "undefined" ? "bun" : "node";
 const storeDir = path.join(wasmDir, `${tag}-store`);
-const wv = new Wasiverse({ storeDir, disableCache: true });
+const wv = new Wasiverse({ store: storeDir, disableCache: true });
 
 const results = [];
 for (const c of suite.cases) {

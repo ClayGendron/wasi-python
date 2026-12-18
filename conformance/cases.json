@@ -372,6 +372,14 @@
       "expected": { "exit_code": 0, "trapped": null, "stderr_b64": "" }
     },
     {
+      "id": "tools_data_shaped_like_a_tag",
+      "fixture": "tool_frames.wat",
+      "args": ["tools_data_shaped_like_a_tag"],
+      "tools": true,
+      "stdin_b64": "eyJ2IjoxLCJpZCI6MSwib3AiOiJjYWxsIiwidG9vbCI6ImFyZ3MiLCJhcmdzIjp7Im4iOnsiJGJpZ2ludCI6IjUifX19CnsidiI6MSwiaWQiOjIsIm9wIjoiY2FsbCIsInRvb2wiOiJhcmdzIiwiYXJncyI6eyJuIjp7IiRiaWdpbnQiOiJ4In0sIm8iOnsiJG9iamVjdCI6MX19fQp7InYiOjEsImlkIjozLCJvcCI6ImNhbGwiLCJ0b29sIjoiYXJncyIsImFyZ3MiOnsiJGJpZ2ludCI6IjcifX0KeyJ2IjoxLCJpZCI6NCwib3AiOiJjYWxsIiwidG9vbCI6ImFyZ3MiLCJhcmdzIjp7ImIiOnsiJGJ5dGVzIjoiQUFFPSJ9LCJiaWciOjEyMzQ1Njc4OTAxMjM0NTY3ODkwMX19Cg==",
+      "expected": { "exit_code": 0, "trapped": null, "stderr_b64": "" }
+    },
+    {
       "id": "tools_unknown_tool_and_protocol_errors",
       "fixture": "tool_frames.wat",
       "args": ["tools_unknown_tool_and_protocol_errors"],

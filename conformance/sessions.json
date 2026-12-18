@@ -261,7 +261,7 @@
           "expect": {
             "status": 0,
             "stderr": "",
-            "stdout": "echo({ text: string })\n    Say the text back.\n\nadd({ a: number, b: number })\n    Add two numbers.\n\nblob({ data: Uint8Array })\n    Reverse the bytes.\n\nfail()\n    Fail with a message.\n\ncrash()\n    Fail inside.\n\nrefuse()\n    Refuse.\n"
+            "stdout": "echo({ text: string })\n    Say the text back.\n\nadd({ a: number, b: number })\n    Add two numbers.\n\nblob({ data: Uint8Array })\n    Reverse the bytes.\n\nfail()\n    Fail with a message.\n\ncrash()\n    Fail inside.\n\nrefuse()\n    Refuse.\n\nargs()\n    Give the arguments back.\n"
           }
         },
         {
@@ -317,7 +317,7 @@
           "expect": {
             "status": 0,
             "stderr": "",
-            "stdout": "true unknown_tool no tool named help; this session offers: echo, add, blob, fail, crash, refuse\n"
+            "stdout": "true unknown_tool no tool named help; this session offers: echo, add, blob, fail, crash, refuse, args\n"
           }
         },
         {
@@ -451,7 +451,7 @@
           "expect": {
             "status": 0,
             "stderr": "",
-            "stdout": "echo(text => string)\n    Say the text back.\n\nadd(a => integer, b => number)\n    Add two numbers.\n\nblob(data => bytes)\n    Reverse the bytes.\n\nfail()\n    Fail with a message.\n\ncrash()\n    Fail inside.\n\nrefuse()\n    Refuse.\n"
+            "stdout": "echo(text => string)\n    Say the text back.\n\nadd(a => integer, b => number)\n    Add two numbers.\n\nblob(data => bytes)\n    Reverse the bytes.\n\nfail()\n    Fail with a message.\n\ncrash()\n    Fail inside.\n\nrefuse()\n    Refuse.\n\nargs()\n    Give the arguments back.\n"
           }
         },
         {
@@ -499,7 +499,7 @@
           "expect": {
             "status": 0,
             "stderr": "",
-            "stdout": "Host::Tools::Error unknown_tool no tool named help; this session offers: echo, add, blob, fail, crash, refuse\n"
+            "stdout": "Host::Tools::Error unknown_tool no tool named help; this session offers: echo, add, blob, fail, crash, refuse, args\n"
           }
         },
         {

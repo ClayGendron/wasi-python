@@ -601,7 +601,7 @@ fn main() {
         let suite: Suite = serde_json::from_str(&fs::read_to_string(&cp).expect("read cases.json"))
             .expect("parse cases.json");
         let wv = Wasiverse::with_options(WasiverseOptions {
-            store_dir: Some(out_dir.join("store")),
+            store: Some(out_dir.join("store")),
             cache: Cache::Off,
             ..WasiverseOptions::default()
         })

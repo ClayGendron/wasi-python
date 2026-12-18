@@ -64,7 +64,7 @@ function loadWasm(name) {
 // A front door over a store of its own, so a check never reads the user's store.
 function freshFront(options = {}) {
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-front-"));
-  return new Wasiverse({ storeDir, disableCache: true, ...options });
+  return new Wasiverse({ store: storeDir, disableCache: true, ...options });
 }
 
 const tests = [];
@@ -176,7 +176,7 @@ testCase("clean_child_process_exit_with_zero_lingering_handles", async () => {
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-child-"));
   const script = `
     import { Wasiverse } from ${JSON.stringify(path.resolve(__dirname, "../index.mjs"))};
-    const wv = new Wasiverse({ storeDir: ${JSON.stringify(storeDir)}, disableCache: true });
+    const wv = new Wasiverse({ store: ${JSON.stringify(storeDir)}, disableCache: true });
     const r = await wv.runWasmAsync(${JSON.stringify(fuelWasmPath)}, ["fuel"]);
     if (r.exitCode !== 0) process.exit(9);
   `;
@@ -265,10 +265,9 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
 
   // Writable mount: sequential WriteTarget::At writes must concatenate ("AAABBB").
   const rwStore = new Map([["/out.txt", Buffer.from("ORIGINAL")]]);
-  const makeRwMount = (maxStagedBytes) =>
+  const makeRwMount = () =>
     new Mount(
       {
-        maxStagedBytes,
         stat: async (p) => {
           if (p === "/") return { fileType: "directory", size: 0 };
           const buf = rwStore.get(p);
@@ -290,17 +289,17 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
     );
 
   // Trap before close (argc=2) MUST NOT commit dirty writes (commit=false rollback).
-  const trappedWrite = await runWasmAsync(writeWasm, ["prog", "trap"], { mounts: [makeRwMount(1024)] });
+  const trappedWrite = await runWasmAsync(writeWasm, ["prog", "trap"], { mounts: [makeRwMount()], maxStagedBytes: 1024 });
   assert.equal(trappedWrite.exitCode, null);
   assert.equal(rwStore.get("/out.txt").toString("utf8"), "ORIGINAL");
 
   // Normal close (argc=1) commits sequential "AAA" + "BBB" -> "AAABBB".
-  const cleanWrite = await runWasmAsync(writeWasm, ["prog"], { mounts: [makeRwMount(1024)] });
+  const cleanWrite = await runWasmAsync(writeWasm, ["prog"], { mounts: [makeRwMount()], maxStagedBytes: 1024 });
   assert.equal(cleanWrite.exitCode, 0);
   assert.equal(rwStore.get("/out.txt").toString("utf8"), "AAABBB");
 
   // Seeking beyond maxStagedBytes (argc=3 -> offset 4096 > 1024) returns WASI EFBIG (22).
-  const bigWrite = await runWasmAsync(writeWasm, ["prog", "a", "big"], { mounts: [makeRwMount(1024)] });
+  const bigWrite = await runWasmAsync(writeWasm, ["prog", "a", "big"], { mounts: [makeRwMount()], maxStagedBytes: 1024 });
   assert.equal(bigWrite.exitCode, 0);
   assert.equal(bigWrite.stdout.readInt32LE(0), 22, "expected WASI Errno::Fbig (22)");
 
@@ -483,7 +482,7 @@ testCase("typed_error_codes_and_a_protected_cache", async () => {
 
   const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-cache-"));
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-store-"));
-  const wv = new Wasiverse({ storeDir, cacheDir });
+  const wv = new Wasiverse({ store: storeDir, cacheDir });
   const fuelWasm = loadWasm("fuel_loop");
   for (const hostPath of [cacheDir, storeDir]) {
     assert.throws(
@@ -579,7 +578,7 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
     () => runWasm(fuelWasm, ["fuel"], { grants: [{ hostPath: tmpWasmDir, sandboxPath: 1n }] }),
     () => runWasm(fuelWasm, ["fuel"], { outputKeep: 1n }),
     () => runWasm(fuelWasm, ["fuel"], { entrypoint: 1n }),
-    () => new Wasiverse({ storeDir: 1n }),
+    () => new Wasiverse({ store: 1n }),
   ];
   for (const fn of badCalls) {
     assert.throws(fn, (err) => err instanceof TypeError && err.code === ERROR_CODES.INVALID);
@@ -596,7 +595,7 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
   assert.equal(hungOutRes.exitCode, null);
   assert.equal(hungOutRes.trapped, "cancelled");
 
-  // 3. Run-wide JS Mount staging cap: opening multiple handles under a small memoryBytes cap
+  // 3. Run-wide JS Mount staging cap: opening multiple handles under a small maxStagedBytes
   //    shares one budget and refuses aggregate growth past the cap with WASI EFBIG (22).
   const stageWasm = loadWasm("stage_overflow");
   const smallFiles = new Map();
@@ -617,10 +616,18 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
     "/",
     { writable: true }
   );
+  // The default bound is the library's: the smaller of the memory limit and 64 MiB, and `null`
+  // means that default, never no bound.
   const capRes = await runWasmAsync(stageWasm, ["stage"], {
     memoryBytes: 64 * 1024,
     mounts: [cappedMount],
   });
+  const nullRes = await runWasmAsync(stageWasm, ["stage"], {
+    memoryBytes: 64 * 1024,
+    maxStagedBytes: null,
+    mounts: [cappedMount],
+  });
+  assert.deepEqual(nullRes.stdout, capRes.stdout);
   assert.equal(capRes.exitCode, 0);
   assert.equal(capRes.stdout.length, 8);
   assert.equal(capRes.stdout.readUInt32LE(0), 0, "first 40 KiB handle must fit in 64 KiB budget");
@@ -924,6 +931,151 @@ testCase("tool_specs_are_checked_where_they_are_made", () => {
   assert.equal(ERROR_CODES.TOOL_DENIED, "ERR_WASIVERSE_TOOL_DENIED");
 });
 
+testCase("a_promise_a_sync_run_cannot_await_is_answered_and_its_rejection_never_ends_the_process", async () => {
+  const wasm = loadWasm("tool_frames");
+  let unhandled = 0;
+  const onUnhandled = () => {
+    unhandled += 1;
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const rejects = async () => {
+      await new Promise((r) => setTimeout(r, 1));
+      throw new Error("chosen by the program");
+    };
+    const done = runWasm(wasm, ["calls"], {
+      stdin: frames({ v: 1, id: 1, op: "call", tool: "add", args: { a: 1, b: 2 } }),
+      tools: [tool({ name: "add", description: "Add.", inputSchema: ADD, fn: rejects })],
+    });
+    assert.equal(answers(done)[0].error.message, "add failed (internal error)");
+    const gated = runWasm(wasm, ["calls"], {
+      stdin: frames({ v: 1, id: 1, op: "call", tool: "echo", args: { text: "a" } }),
+      tools: toolSet(),
+      gate: rejects,
+    });
+    assert.equal(answers(gated)[0].error.kind, "denied");
+    const host = runWasm(loadWasm("host_door"), ["door"], { host: rejects });
+    assert.equal(typeof host.exitCode, "number");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(unhandled, 0, "every promise dropped had its rejection caught");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+const ARGS_TOOL = tool({
+  name: "args",
+  description: "Give the arguments back.",
+  inputSchema: { type: "object" },
+  fn: (a) => a,
+});
+
+testCase("data_shaped_like_a_tag_stays_data_both_ways", async () => {
+  const wasm = loadWasm("tool_frames");
+  const seen = [];
+  const spy = tool({
+    name: "spy",
+    description: "Keep the arguments.",
+    inputSchema: { type: "object" },
+    fn: (a) => {
+      seen.push(a);
+      return a;
+    },
+  });
+  const stdin = frames(
+    { v: 1, id: 1, op: "call", tool: "spy", args: { n: { $bigint: "5" } } },
+    { v: 1, id: 2, op: "call", tool: "spy", args: { n: { $bigint: "x" }, o: { $object: 1 } } },
+    { v: 1, id: 3, op: "call", tool: "spy", args: { $bigint: "7" } }
+  );
+  for (const done of [
+    runWasm(wasm, ["tags"], { stdin, tools: [spy] }),
+    await runWasmAsync(wasm, ["tags"], { stdin, tools: [spy] }),
+  ]) {
+    assert.deepEqual(answers(done), [
+      { v: 1, id: 1, ok: true, value: { n: { $bigint: "5" } } },
+      { v: 1, id: 2, ok: true, value: { n: { $bigint: "x" }, o: { $object: 1 } } },
+      { v: 1, id: 3, ok: true, value: { $bigint: "7" } },
+    ]);
+  }
+  assert.deepEqual(seen[0], { n: { $bigint: "5" } });
+  assert.deepEqual(seen[2], { $bigint: "7" });
+
+  const returns = (value) =>
+    tool({ name: "give", description: "Give.", inputSchema: EMPTY, fn: () => value });
+  const call = frames({ v: 1, id: 1, op: "call", tool: "give", args: {} });
+  const asBytes = runWasm(wasm, ["tags"], { stdin: call, tools: [returns({ $bytes: "AA==" })] });
+  assert.equal(answers(asBytes)[0].error.message, "give failed (internal error)");
+  assert.match(asBytes.tools.outcomes[0].fault, /would read as bytes/);
+  const asBig = runWasm(wasm, ["tags"], { stdin: call, tools: [returns({ $bigint: "1,\"x\":1" })] });
+  assert.deepEqual(answers(asBig)[0].value, { $bigint: "1,\"x\":1" });
+  const big = runWasm(wasm, ["tags"], { stdin: call, tools: [returns({ n: 2n ** 70n })] });
+  assert.deepEqual(answers(big)[0].value, { n: 1180591620717411303424 });
+});
+
+testCase("an_async_run_leaves_at_most_four_calls_running_and_counts_them_down", async () => {
+  const wasm = loadWasm("tool_frames");
+  const releases = [];
+  const slow = tool({
+    name: "slow",
+    description: "Wait for release.",
+    inputSchema: EMPTY,
+    timeoutMs: 5,
+    fn: () => new Promise((r) => releases.push(r)),
+  });
+  const stdin = frames(...[1, 2, 3, 4, 5, 6].map((id) => ({ v: 1, id, op: "call", tool: "slow", args: {} })));
+  const done = await runWasmAsync(wasm, ["cap"], { stdin, tools: [slow] });
+  assert.equal(releases.length, 4, "no call past the fourth left running was started");
+  const said = answers(done).map((a) => a.error.message);
+  assert.deepEqual(said.slice(4), [
+    "slow timed out: 4 earlier tool calls are still running",
+    "slow timed out: 4 earlier tool calls are still running",
+  ]);
+  for (const r of releases) r();
+
+  const session = freshFront()._native;
+  assert.ok(session, "the binding counts the calls in the front door");
+});
+
+testCase("a_gate_out_of_time_is_answered_timeout_as_a_tool_is", async () => {
+  const wasm = loadWasm("tool_frames");
+  const done = await runWasmAsync(wasm, ["gate"], {
+    stdin: frames({ v: 1, id: 1, op: "call", tool: "echo", args: { text: "a" } }),
+    tools: toolSet(),
+    gate: () => new Promise(() => {}),
+    deadlineMs: 300,
+  });
+  assert.deepEqual(answers(done)[0].error, {
+    kind: "timeout",
+    message: "echo timed out at the run's deadline",
+  });
+});
+
+testCase("a_run_with_no_deadline_named_waits_the_libraries_sixty_seconds", async () => {
+  const wv = freshFront();
+  const stdin = frames({ v: 1, id: 1, op: "call", tool: "echo", args: { text: "a" } });
+  for (const [options, low, high] of [
+    [{}, 59_000, 60_000],
+    [{ deadlineMs: 5_000 }, 4_000, 5_000],
+  ]) {
+    const { stepper } = wv._startWasm(loadWasm("tool_frames"), ["d"], { stdin, tools: toolSet(), ...options });
+    let ev = stepper.stepSync();
+    while (ev.kind === "output") ev = stepper.stepSync();
+    assert.equal(ev.kind, "tool");
+    assert.ok(stepper.waitMs > low && stepper.waitMs < high, `${stepper.waitMs}`);
+    stepper.close();
+  }
+});
+
+testCase("a_tag_is_decided_after_the_keys_json_drops", async () => {
+  const wasm = loadWasm("tool_frames");
+  const call = frames({ v: 1, id: 1, op: "call", tool: "give", args: {} });
+  const give = (value) => [tool({ name: "give", description: "Give.", inputSchema: EMPTY, fn: () => value })];
+  const big = runWasm(wasm, ["tags"], { stdin: call, tools: give({ $bigint: "12345678901234567890123", note: undefined }) });
+  assert.deepEqual(answers(big)[0].value, { $bigint: "12345678901234567890123" });
+  const bytes = runWasm(wasm, ["tags"], { stdin: call, tools: give({ $bytes: "aGk=", f() {} }) });
+  assert.match(bytes.tools.outcomes[0].fault, /would read as bytes/);
+});
+
 // ---------------------------------------------------------------------------------------------
 // Sessions by name
 
@@ -989,7 +1141,7 @@ function doorStore() {
 }
 
 function storeFront({ dir, manifestPath }) {
-  return new Wasiverse({ storeDir: dir, disableCache: true, [TEST_CATALOG]: manifestPath });
+  return new Wasiverse({ store: dir, disableCache: true, [TEST_CATALOG]: manifestPath });
 }
 
 function throwsWith(fn, code, message) {
@@ -999,6 +1151,40 @@ function throwsWith(fn, code, message) {
     return true;
   });
 }
+
+testCase("a_refused_second_turn_keeps_the_first_turns_cancel", async () => {
+  const wv = storeFront(doorStore());
+  let entered;
+  const inDoor = new Promise((resolve) => (entered = resolve));
+  const sess = wv.openSession("door", {
+    deadlineMs: 30_000,
+    host: () => {
+      entered();
+      return new Promise(() => {});
+    },
+  });
+  const abort = new AbortController();
+  const first = sess.runAsync("d-held", { signal: abort.signal });
+  await inDoor;
+  throwsWith(() => sess.run("i"), ERROR_CODES.INVALID, "a turn is already running in this session");
+  abort.abort();
+  const done = await first;
+  assert.equal(done.trapped, "cancelled");
+  sess.close();
+});
+
+testCase("a_close_during_a_step_closes_after_it_and_nothing_waits_on_the_step", async () => {
+  const wv = storeFront(sessionStore());
+  const sess = wv.openSession("toy");
+  const pending = sess.runAsync("s;", { stdin: Buffer.alloc(8 * 1024 * 1024, 120), outputBytes: 16 });
+  assert.equal(sess.endedReason, null);
+  assert.equal(sess.shutdownOutcome, null);
+  throwsWith(() => sess.snapshot(), ERROR_CODES.INVALID, "a step is in flight; wait for it");
+  sess.close();
+  await pending.catch(() => {});
+  assert.notEqual(sess.endedReason, null, "the close took effect once the step returned");
+  assert.throws(() => sess.run("i"), (err) => err.code === ERROR_CODES.SESSION_ENDED);
+});
 
 testCase("session_stateful_turns_streaming_door_and_error_end", async () => {
   const store = doorStore();
@@ -1313,7 +1499,7 @@ cpu_profile = "portable"
 `;
     const manifestPath = path.join(dir, "catalog.toml");
     fs.writeFileSync(manifestPath, manifest);
-    const wv = new Wasiverse({ storeDir: dir, cacheDir: cache, [TEST_CATALOG]: manifestPath });
+    const wv = new Wasiverse({ store: dir, cacheDir: cache, [TEST_CATALOG]: manifestPath });
     const files = await wv.download(["plain"]);
     assert.deepEqual(files.map((f) => f.role), ["plain"]);
     assert.deepEqual(asked, ["plain.wasm"]);
@@ -1338,7 +1524,7 @@ testCase("the_package_listing_is_pythons_and_refuses_another_name", () => {
   );
   assert.throws(() => packages(3), (err) => err.code === ERROR_CODES.INVALID);
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-empty-"));
-  const wv = new Wasiverse({ storeDir: empty });
+  const wv = new Wasiverse({ store: empty });
   try {
     assert.throws(() => wv.packages("python3"), (err) => err.code === ERROR_CODES.NOT_INSTALLED);
   } finally {
@@ -1360,7 +1546,7 @@ testCase("a_cache_folder_others_can_open_is_named_once_in_a_warning", async () =
   };
   process.on("warning", listen);
   try {
-    const wv = new Wasiverse({ storeDir: store.dir, cacheDir, [TEST_CATALOG]: store.manifestPath });
+    const wv = new Wasiverse({ store: store.dir, cacheDir, [TEST_CATALOG]: store.manifestPath });
     for (let i = 0; i < 2; i += 1) assert.equal(wv.run("plain").trapped, null);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(seen.length, 1, seen.map((w) => w.message).join("\n"));
