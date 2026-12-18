@@ -806,3 +806,108 @@ def test_every_image_is_pinned_by_digest_and_a_line_without_one_is_refused() -> 
         pins.image("node-v22.24.0-linux-x64.tar.xz", text)
     with pytest.raises(pins.PinError, match="is not fetched over https"):
         pins.fetch("x", f"{'0' * 64}  x  http://example.invalid/x\n", Path("unused"))
+
+
+# The committed pins of a lane without Stage 1.
+
+COMMITTED = REPO_ROOT / "manifests" / "artifacts.toml"
+
+
+def published_release(tmp: Path, manifest: str) -> Path:
+    """A release folder as the lane downloads it: the release's artifacts.toml and a SHA256SUMS
+    listing it and every program file by asset name, at the digest the manifest pins."""
+    import tomllib
+
+    folder = tmp / "release"
+    folder.mkdir()
+    (folder / "artifacts.toml").write_text(manifest, encoding="utf-8")
+    lines = {"artifacts.toml": sha256(manifest.encode("utf-8"))}
+    for program in tomllib.loads(manifest)["programs"]:
+        for f in program["files"]:
+            lines[f["asset_name"]] = f.get("compressed_sha256", f["sha256"])
+    sums = "".join(f"{digest}  {name}\n" for name, digest in sorted(lines.items()))
+    (folder / "SHA256SUMS").write_text(sums, encoding="utf-8")
+    return folder
+
+
+def committed_copy(tmp: Path, text: str) -> Path:
+    path = tmp / "committed.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def check_pins(manifest: Path, release: Path, tag: str = "wasiverse-v0.1.0") -> Any:
+    args = ["check", "--manifest", str(manifest), "--release", f"{tag}={release}"]
+    return run_script("committed_pins", *args)
+
+
+def test_the_committed_pins_name_each_release_once() -> None:
+    done = run_script("committed_pins", "tags", "--manifest", str(COMMITTED))
+    assert (done.returncode, done.stdout) == (0, "wasiverse-v0.1.0\n"), done.stderr
+
+
+def test_a_manifest_its_release_published_passes(tmp_path: Path) -> None:
+    text = COMMITTED.read_text(encoding="utf-8")
+    done = check_pins(COMMITTED, published_release(tmp_path, text))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith("committed pins: ")
+
+
+def test_one_changed_pin_fails_and_names_its_file(tmp_path: Path) -> None:
+    text = COMMITTED.read_text(encoding="utf-8")
+    release = published_release(tmp_path, text)
+    old = 'local_path = "js/js-reactor.wasm"\nasset_name = "js-reactor.wasm.zst"\nsha256 = "'
+    assert old in text
+    start = text.index(old) + len(old)
+    changed = text[:start] + "0" * 64 + text[start + 64 :]
+    done = check_pins(committed_copy(tmp_path, changed), release)
+    assert done.returncode == 1
+    assert "js js/js-reactor.wasm: sha256" in done.stderr
+    assert done.stderr.count("\n") == 1, done.stderr
+
+
+def test_a_compiled_file_is_not_compared(tmp_path: Path) -> None:
+    text = COMMITTED.read_text(encoding="utf-8")
+    release = published_release(tmp_path, text)
+    anchor = 'local_path = "js/js-notices.zip"\n'
+    end = text.index("\n\n", text.index(anchor)) + 1
+    compiled = (
+        '\n[[programs.files]]\nrole = "cwasm"\nlocal_path = "js/js-linux-x86_64.cwasm"\n'
+        f'asset_name = "js-linux-x86_64.cwasm.zst"\nsha256 = "{"0" * 64}"\nsize_bytes = 1\n'
+        f'compressed_sha256 = "{"1" * 64}"\ncompressed_size_bytes = 1\n'
+        'platform = "linux-x86_64"\n'
+    )
+    done = check_pins(committed_copy(tmp_path, text[:end] + compiled + text[end:]), release)
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_published_manifest_its_sums_do_not_list_fails(tmp_path: Path) -> None:
+    text = COMMITTED.read_text(encoding="utf-8")
+    release = published_release(tmp_path, text)
+    (release / "artifacts.toml").write_text(text + "\n", encoding="utf-8")
+    done = check_pins(COMMITTED, release)
+    assert done.returncode == 1
+    assert "artifacts.toml is not the one its SHA256SUMS lists" in done.stderr
+
+
+def test_a_file_the_release_sums_do_not_carry_fails(tmp_path: Path) -> None:
+    text = COMMITTED.read_text(encoding="utf-8")
+    release = published_release(tmp_path, text)
+    sums = (release / "SHA256SUMS").read_text(encoding="utf-8")
+    kept = "".join(line for line in sums.splitlines(True) if "  js-notices.zip" not in line)
+    (release / "SHA256SUMS").write_text(kept, encoding="utf-8")
+    done = check_pins(COMMITTED, release)
+    assert done.returncode == 1
+    assert "js js/js-notices.zip: js-notices.zip is not in" in done.stderr
+
+
+def test_a_release_not_given_and_a_strange_tag_are_refused(tmp_path: Path) -> None:
+    text = COMMITTED.read_text(encoding="utf-8")
+    release = published_release(tmp_path, text)
+    done = check_pins(COMMITTED, release, tag="wasiverse-v9.9.9")
+    assert done.returncode == 1
+    assert "no release folder for wasiverse-v0.1.0" in done.stderr
+    strange = committed_copy(tmp_path, text.replace('"wasiverse-v0.1.0"', '"../v0"'))
+    done = run_script("committed_pins", "tags", "--manifest", str(strange))
+    assert done.returncode == 1
+    assert "not a release tag" in done.stderr

@@ -625,6 +625,52 @@ def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
     )
 
 
+def test_stage_1_runs_the_session_checks_on_the_programs_it_built(wf: dict[str, Any]) -> None:
+    built = scripts(job(wf, "build-guests-linux"))
+    # The branch that builds every guest, after the one that builds a single guest.
+    every_guest = built.split("guests/verify_all.py --require-upstream\n", 1)[1]
+    every_guest = every_guest.split("while IFS= read -r art", 1)[0]
+    assert in_order(
+        built,
+        "uv pip install --force-reinstall --no-deps build/wheels/wasiverse-*.whl",
+        "guests/verify_all.py --require-upstream\n",
+    )
+    assert in_order(
+        every_guest,
+        "WASIVERSE_REQUIRE_BUILT_GUESTS=1",
+        "tests_wasiverse/test_program_sessions.py",
+    )
+    assert (
+        "WASIVERSE_REQUIRE_BUILT_GUESTS=1 cargo test --locked -p wasiverse --test real_programs"
+        in (every_guest)
+    )
+
+
+def test_a_lane_without_stage_1_refuses_pins_its_named_releases_did_not_publish(
+    wf: dict[str, Any],
+) -> None:
+    runners = job(wf, "build-runners")
+    i = step_index(runners, "release/committed_pins.py check")
+    assert i >= 0
+    step = runners["steps"][i]
+    assert "needs.stage1-manifest-and-attest.result != 'success'" in step["if"]
+    assert step_index(runners, "Build the command") > i
+    script = step["run"]
+    assert in_order(
+        script,
+        'gh release download "$tag"',
+        "gh attestation verify",
+        '--source-ref "refs/tags/${tag}"',
+        "done < <(py release/committed_pins.py tags",
+        "release/committed_pins.py check",
+    )
+    for flag in ("--signer-workflow", "--deny-self-hosted-runners", "--repo"):
+        assert flag in script
+    for manifest in ("manifests/artifacts.toml", "crates/wasiverse-manifest/artifacts.toml"):
+        assert f"--manifest {manifest}" in script
+    assert runners["permissions"] == {"contents": "read", "attestations": "read"}
+
+
 def test_a_guest_lane_builds_signs_and_packs_no_host_file(wf: dict[str, Any]) -> None:
     plan = scripts(job(wf, "plan-lane"))
     lanes = plan.split('case "$LANE" in\n', 1)[1].split("\n          esac", 1)[0]

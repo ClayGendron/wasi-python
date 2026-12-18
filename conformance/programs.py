@@ -12,15 +12,26 @@ Two variables turn a gap into a failure, and they say different things. Where
 Python set that is not staged, or a surface that is absent, fails the run. Where
 `WASIVERSE_REQUIRE_BUILT_GUESTS` is `1`, as in the release, every guest was just built here, so
 a program whose files are missing fails at once instead of being skipped.
+
+A machine whose own build of a program differs from the build the catalogue pins (another
+system, another toolchain) cannot install that build under the built-in catalogue's pins. Where
+`WASIVERSE_BUILT_PROGRAMS` is `1` and a built file differs from its pin, each surface is given
+the catalogue pinned to the files under `build/guests`, through its own option for a catalogue of
+the caller's, and the summary says so. A run that requires every surface never takes it: there a
+difference fails. Where the bytes equal the pins, the built-in catalogue is used, as without the
+switch, and a run without the switch, the release's among them, is unchanged by it.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -28,9 +39,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tests_wasiverse._fixtures import REQUIRE_BUILT_GUESTS  # noqa: E402
+from tests_wasiverse._fixtures import GUESTS_DIR, REQUIRE_BUILT_GUESTS  # noqa: E402
 from tests_wasiverse._install import built_command, built_example  # noqa: E402
 from tests_wasiverse.first_examples import (  # noqa: E402
+    MANIFEST,
     command_argv,
     command_env,
     expected,
@@ -42,6 +54,7 @@ from tests_wasiverse.first_examples import (  # noqa: E402
 from tests_wasiverse.manual_examples import FIXTURES_DIR, GUEST_FOLDER, Example  # noqa: E402
 
 REQUIRE = "WASIVERSE_REQUIRE_PROGRAM_CASES"
+BUILT = "WASIVERSE_BUILT_PROGRAMS"
 SURFACES = ("python", "node", "bun", "command", "rust")
 DRIVER = REPO_ROOT / "conformance" / "program_driver.mjs"
 GRANT = f"{FIXTURES_DIR}:{GUEST_FOLDER}"
@@ -56,6 +69,21 @@ sys.stderr.buffer.write(done.stderr)
 sys.stdout.flush()
 raise SystemExit(125 if done.exit_code is None else done.exit_code)
 """
+
+# Run before Python's case where the catalogue is pinned to the built programs: the library's
+# catalogue takes the digests of the files under build/guests, as its own tests' does.
+PYTHON_PINNED = """
+import sys
+sys.path.insert(0, {repo!r})
+from wasiverse import _artifacts
+from tests_wasiverse._fixtures import GUESTS_DIR, _catalogue_of
+_pinned = _catalogue_of(GUESTS_DIR, _artifacts._catalog())
+_artifacts._catalog = lambda: _pinned
+"""
+
+# A program file's table in the catalogue, or a program's, each starting a part of the text.
+TABLE = re.compile(r"(?m)^(?=\[\[programs(?:\.files)?\]\]$)")
+PINS = ("sha256", "size_bytes", "compressed_sha256", "compressed_size_bytes")
 
 Outcome = tuple[int, bytes, bytes]
 Surface = Callable[[Example], list[str]]
@@ -87,9 +115,120 @@ def _surfaces(command: Path, store: Path) -> dict[str, Surface]:
     return surfaces
 
 
-def summary(ran: list[str], skipped: list[str], surfaces: list[str]) -> str:
-    """The last line: never a pass over nothing."""
+def _digest(path: Path) -> tuple[str, int] | None:
+    if not path.is_file():
+        return None
+    data = path.read_bytes()
+    return hashlib.sha256(data).hexdigest(), len(data)
+
+
+def _file_pins(table: str, guests: Path) -> dict[str, str | int]:
+    """The pins of one program file's table that the bytes under `guests` give: the unpacked
+    file by its name in the store, and the release asset by its asset name. A precompiled module,
+    and a file not built, give none."""
+    item = tomllib.loads(table.split("\n", 1)[1])
+    if item.get("role") == "cwasm":
+        return {}
+    name = str(item["local_path"]).rsplit("/", 1)[-1]
+    found: dict[str, str | int] = {}
+    if (raw := _digest(guests / name)) is not None:
+        found["sha256"], found["size_bytes"] = raw
+    asset = str(item.get("asset_name", name))
+    if asset != name and (packed := _digest(guests / asset)) is not None:
+        found["compressed_sha256"], found["compressed_size_bytes"] = packed
+    return {k: v for k, v in found.items() if item.get(k) != v}
+
+
+def repinned(text: str, guests: Path) -> tuple[str, list[str]]:
+    """The catalogue `text` with each program file found under `guests` pinned to the bytes
+    there, and the files whose pins that changed. Every other line is kept as it is."""
+    parts = TABLE.split(text)
+    changed: list[str] = []
+    for i, part in enumerate(parts):
+        if not part.startswith("[[programs.files]]"):
+            continue
+        for key, value in _file_pins(part, guests).items():
+            literal = f'"{value}"' if isinstance(value, str) else str(value)
+            part, n = re.subn(rf"(?m)^{key} = .*$", f"{key} = {literal}", part)
+            if n != 1:
+                raise AssertionError(f"a program file's table has {n} {key} lines:\n{part}")
+            local = str(tomllib.loads(part.split("\n", 1)[1])["local_path"])
+            if local not in changed:
+                changed.append(local)
+        parts[i] = part
+    return "".join(parts), changed
+
+
+def catalogue_for_built(work: Path) -> Path | None:
+    """The catalogue pinned to the programs under build/guests, written in `work`, where the
+    switch asks for it and a built file differs from its pin; `None` keeps the built-in one."""
+    if os.environ.get(BUILT) != "1":
+        return None
+    text, changed = repinned(MANIFEST.read_text(encoding="utf-8"), GUESTS_DIR)
+    if not changed:
+        return None
+    if os.environ.get(REQUIRE) == "1":
+        raise AssertionError(
+            f"{REQUIRE}=1 and the built programs differ from the catalogue's pins: "
+            f"{', '.join(changed)}"
+        )
+    print(f"catalogue pinned to build/guests: {', '.join(changed)} differ from the built-in pins")
+    path = work / "catalogue.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def pinned_surfaces(surfaces: dict[str, Surface], catalogue: Path) -> dict[str, Surface]:
+    """Each surface with the catalogue given through its own option for one of the caller's: the
+    command's `--manifest`, the Rust example's `--manifest` (the front door made from its parts),
+    and the Python library's catalogue, which it passes to its native module. A surface with no
+    such option is skipped, by name."""
+    given: dict[str, Surface] = {}
+    pinned = PYTHON_PINNED.format(repo=str(REPO_ROOT))
+    for name, argv in surfaces.items():
+        if name == "command":
+            given[name] = lambda ex, f=argv: [*f(ex)[:2], "--manifest", str(catalogue), *f(ex)[2:]]
+        elif name == "rust":
+            given[name] = lambda ex, f=argv: [f(ex)[0], "--manifest", str(catalogue), *f(ex)[1:]]
+        elif name == "python":
+            given[name] = lambda ex, f=argv: [*f(ex)[:2], pinned + f(ex)[2], *f(ex)[3:]]
+        else:
+            print(f"skip {name}: its driver takes no catalogue of the caller's")
+    return given
+
+
+def stage_argv(command: Path, store: Path, program: str, catalogue: Path) -> list[str]:
+    """The command line that installs `program` from build/guests under `catalogue`."""
+    return [
+        str(command),
+        "download",
+        "--manifest",
+        str(catalogue),
+        "--dir",
+        str(store),
+        "--from",
+        str(GUESTS_DIR),
+        program,
+    ]
+
+
+def _stage(command: Path, store: Path, program: str, catalogue: Path | None) -> None:
+    """Put `program` in `store`: as the built-in catalogue pins it, or as `catalogue` does. The
+    Python set is not under build/guests, so its pins are the same in both."""
+    if catalogue is None or program == "python":
+        stage(command, store, program)
+        return
+    argv = stage_argv(command, store, program, catalogue)
+    done = subprocess.run(argv, env=command_env(), capture_output=True, stdin=subprocess.DEVNULL)
+    assert done.returncode == 0, done.stderr.decode()
+
+
+def summary(ran: list[str], skipped: list[str], surfaces: list[str], pinned: bool = False) -> str:
+    """The last line: never a pass over nothing, and never a pass of the built-in catalogue's
+    pins when the run was given the built programs' own."""
     through = ", ".join(surfaces)
+    if pinned:
+        through += ", against the catalogue pinned to build/guests"
     if not ran:
         return f"PROGRAMS SKIPPED: no program ran; this tree has not built {', '.join(skipped)}."
     line = f"PROGRAMS PASS: {len(ran)} programs ({', '.join(ran)}), each through {through}"
@@ -127,6 +266,9 @@ def run_program_cases() -> int:
         env = command_env()
         env["WASIVERSE_ARTIFACTS"] = str(store)
         surfaces = _surfaces(command, store)
+        catalogue = catalogue_for_built(work)
+        if catalogue is not None:
+            surfaces = pinned_surfaces(surfaces, catalogue)
         for prog in programs():
             name = str(prog["name"])
             missing = missing_files(name)
@@ -137,7 +279,7 @@ def run_program_cases() -> int:
                 print(f"skip {name}: this tree has not built {', '.join(missing)}")
                 skipped.append(name)
                 continue
-            stage(command, store, name)
+            _stage(command, store, name, catalogue)
             ex = first_example(name)
             want = recorded[name]
             want_outcome = (
@@ -152,7 +294,7 @@ def run_program_cases() -> int:
                         f"program {name} through {surface}: {got!r} != recorded {want_outcome!r}"
                     )
             ran.append(name)
-        print(summary(ran, skipped, list(surfaces)))
+        print(summary(ran, skipped, list(surfaces), pinned=catalogue is not None))
         refusal = required_missing(skipped, list(surfaces))
         if refusal is not None:
             raise AssertionError(refusal)
