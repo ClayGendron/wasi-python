@@ -129,8 +129,7 @@ function prepareOptions(options, kind) {
   const handlers = {
     host: checkFunction(o.host, "host"),
     gate: checkFunction(o.gate, "gate"),
-    onStdout: checkFunction(o.onStdout, "onStdout"),
-    onStderr: checkFunction(o.onStderr, "onStderr"),
+    onOutput: checkOutput(o),
     tools: tools.byName,
     served: mounts.served,
   };
@@ -166,7 +165,7 @@ function prepareOptions(options, kind) {
   } else {
     native.stdinB64 = o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined;
     native.outputKeep = o.outputKeep;
-    native.streamOutput = Boolean(handlers.onStdout || handlers.onStderr);
+    native.streamOutput = handlers.onOutput !== null;
     native.entrypoint = o.entrypoint;
     native.allowHostDoor = o.allowHostDoor;
   }
@@ -175,21 +174,28 @@ function prepareOptions(options, kind) {
   return { native, handlers };
 }
 
+// The output callback, which receives each piece of output as `{ stream, data, cut }`.
+function checkOutput(o) {
+  if (o.onStdout !== undefined || o.onStderr !== undefined) {
+    throw invalid("output comes to onOutput(chunk), whose chunk.stream says which stream");
+  }
+  return checkFunction(o.onOutput, "onOutput");
+}
+
 function prepareTurn(options, session) {
   const o = options || {};
   if (typeof o !== "object") throw invalid("options must be an object");
-  const onStdout = checkFunction(o.onStdout, "onStdout");
-  const onStderr = checkFunction(o.onStderr, "onStderr");
+  const onOutput = checkOutput(o);
   const native = {
     stdinB64: o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined,
     deadlineMs: o.deadlineMs,
     fuelLimit: normalizeU64Opt(o.fuelLimit, "fuelLimit"),
     outputBytes: normalizeU64Opt(o.outputBytes, "outputBytes"),
     outputKeep: o.outputKeep,
-    streamOutput: Boolean(onStdout || onStderr),
+    streamOutput: onOutput !== null,
   };
   assertNoBigInt(native, "options");
-  const handlers = { ...session, onStdout, onStderr };
+  const handlers = { ...session, onOutput };
   return { native, handlers };
 }
 
@@ -307,8 +313,14 @@ function toolAnswer(value) {
 // Deliver one output chunk; a callback that fails stops the deliveries that follow.
 function outputCallback(ev, handlers) {
   if (handlers.outputFailed) return null;
-  const cb = ev.stream === "stdout" ? handlers.onStdout : handlers.onStderr;
-  return cb ? () => cb(Buffer.from(ev.bytesB64, "base64")) : null;
+  const cb = handlers.onOutput;
+  if (!cb) return null;
+  const chunk = Object.freeze({
+    stream: ev.stream,
+    data: Buffer.from(ev.bytesB64, "base64"),
+    cut: Boolean(ev.cut),
+  });
+  return () => cb(chunk);
 }
 
 // The answer to an event on the JavaScript thread, or null for one that needs none.

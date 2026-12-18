@@ -612,11 +612,11 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
     assert.throws(fn, (err) => err instanceof TypeError && err.code === ERROR_CODES.INVALID);
   }
 
-  // 2. Hung async onStdout callback must terminate cleanly on AbortSignal (never hang).
+  // 2. Hung async onOutput callback must terminate cleanly on AbortSignal (never hang).
   const acOut = new AbortController();
   const hungOutPromise = runWasmAsync(fuelWasm, ["fuel"], {
     signal: acOut.signal,
-    onStdout: () => new Promise(() => {}),
+    onOutput: () => new Promise(() => {}),
   });
   setTimeout(() => acOut.abort(), 30);
   const hungOutRes = await hungOutPromise;
@@ -1293,7 +1293,14 @@ testCase("session_stateful_turns_streaming_door_and_error_end", async () => {
     assert.equal(sess.endedReason, null);
 
     const streamed = [];
-    const t1 = sess.run("i", { onStdout: (chunk) => streamed.push(chunk.toString("utf8")) });
+    const t1 = sess.run("i", {
+      onOutput: (chunk) => {
+        assert.equal(chunk.stream, "stdout");
+        assert.equal(chunk.cut, false);
+        streamed.push(chunk.data.toString("utf8"));
+      },
+    });
+    assert.throws(() => sess.run("i", { onStdout: () => {} }), (err) => err.code === ERROR_CODES.INVALID);
     assert.ok(t1 instanceof Completed);
     assert.equal(t1.exitCode, 0);
     assert.equal(t1.stdout.toString("utf8"), "n=1\n");
@@ -1302,8 +1309,8 @@ testCase("session_stateful_turns_streaming_door_and_error_end", async () => {
 
     const asyncStreamed = [];
     const t2 = await sess.runAsync("i", {
-      onStdout: async (chunk) => {
-        asyncStreamed.push(chunk.toString("utf8"));
+      onOutput: async (chunk) => {
+        asyncStreamed.push(chunk.data.toString("utf8"));
       },
     });
     assert.equal(t2.stdout.toString("utf8"), "n=2\n");
