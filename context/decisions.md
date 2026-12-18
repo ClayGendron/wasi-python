@@ -988,7 +988,7 @@ Defaults the agent took, for the owner to confirm or reverse:
 Four more rulings the same day, for the idle timer's specification, 244:
 
 - **A turn or a snapshot asked for while a turn runs.** The owner: "Whatever is best, no legacy check needs to be maintained, we are pre-release." The agent took an error of the front door's own, `SessionBusy` with the code `SESSION_BUSY`, since the refusal is about the session's state and not an argument. Python raises a class of that name, a subclass of `RuntimeError`, and Node throws `ERR_WASIVERSE_SESSION_BUSY`.
-- **A snapshot before a session's first turn has returned** is refused by the front door in plain words, the same in every library. A session started from a snapshot may be snapshotted at once.
+- **A snapshot before a session's first turn has returned** is refused by the front door in plain words, the same in every library. A session started from a snapshot may be snapshotted at once. The agent gave it the front door's snapshot-failed error, which Rust and Node callers get for this case today with unclear words, and not `SessionBusy`, so that `SessionBusy` means one thing.
 - **A session ended by its idle time or its lifetime does not run its program's shutdown**, in any library. Python's timer ran it; the CHANGELOG says it no longer does. `close()` still runs it.
 - **Reading `ended` applies the bounds**, in every library. Rust's `check()` goes.
 
