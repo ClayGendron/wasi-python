@@ -541,3 +541,19 @@ fn a_program_is_installed_and_runs_with_only_the_files_a_run_reads() {
         Err(Error::NotInstalled { .. })
     ));
 }
+
+#[test]
+fn a_snapshot_of_packages_is_pythons_alone() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    for from in [
+        wasiverse::SnapshotFrom::AllPackages,
+        wasiverse::SnapshotFrom::Packages(vec!["numpy".into()]),
+    ] {
+        let refused = wv.make_snapshot("toy", from, SessionOptions::default());
+        assert!(
+            matches!(refused, Err(Error::NotSupported { .. })),
+            "{refused:?}"
+        );
+    }
+}

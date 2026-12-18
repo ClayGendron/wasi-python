@@ -28,7 +28,7 @@ pub mod tools;
 
 pub use drive::{Answer, Event, Next, Run};
 pub use error::{EngineError, Error, Feature, KnownNames, PrepareStep, SnapshotUse};
-pub use front_door::{Completed, Program, Stats, Wasiverse};
+pub use front_door::{Completed, Program, SnapshotFrom, Stats, Wasiverse};
 pub use listing::Package;
 pub use options::{
     CancelHandle, DEFAULT_TOOL_CALLS, DEFAULT_TOOL_REQUEST_BYTES, DeterminismConfig, Grant, Mount,

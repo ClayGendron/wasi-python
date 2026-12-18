@@ -88,6 +88,29 @@ pub struct Program {
     pub packages: bool,
 }
 
+/// What [`Wasiverse::make_snapshot`] makes a snapshot from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnapshotFrom {
+    /// Code the program runs once.
+    Code(String),
+    /// Python's packages, by distribution name, imported once.
+    Packages(Vec<String>),
+    /// Every package Python's listing names, imported once.
+    AllPackages,
+}
+
+impl From<&str> for SnapshotFrom {
+    fn from(code: &str) -> Self {
+        Self::Code(code.to_string())
+    }
+}
+
+impl From<String> for SnapshotFrom {
+    fn from(code: String) -> Self {
+        Self::Code(code)
+    }
+}
+
 /// The process's counters: modules compiled, loaded from the cache and written to it, snapshots
 /// made and started from, and sessions open now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,30 +288,32 @@ impl Wasiverse {
         Session::open(self, program, opts)
     }
 
-    /// Run `code` in a new session of `program` and keep its memory as a snapshot, for a session
-    /// or a run to start from. Code that fails is refused with [`Error::SnapshotFailed`].
+    /// Run code in a new session of `program` and keep its memory as a snapshot, for a session
+    /// or a run to start from. `from` is the code, or the packages to import: a `&str` is code.
+    /// Code that fails is refused with [`Error::SnapshotFailed`]. Packages are Python's alone,
+    /// named by distribution; a name its listing lacks that is a Python identifier is imported
+    /// as itself.
     pub fn make_snapshot(
         &self,
         program: &str,
-        code: &str,
+        from: impl Into<SnapshotFrom>,
         opts: SessionOptions,
     ) -> Result<Snapshot, Error> {
-        crate::session::make_snapshot(self, program, code, opts)
+        let code = match from.into() {
+            SnapshotFrom::Code(code) => code,
+            SnapshotFrom::Packages(names) => {
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                self.package_code(program, Some(&names))?
+            }
+            SnapshotFrom::AllPackages => self.package_code(program, None)?,
+        };
+        crate::session::make_snapshot(self, program, &code, opts)
     }
 
-    /// A snapshot of Python with `packages` imported, by distribution name, or every package
-    /// its listing names for `None`. A name the listing lacks that is a Python identifier is
-    /// imported as itself. Only Python has a listing; another program is refused.
-    pub fn make_package_snapshot(
-        &self,
-        program: &str,
-        packages: Option<&[&str]>,
-        opts: SessionOptions,
-    ) -> Result<Snapshot, Error> {
+    fn package_code(&self, program: &str, packages: Option<&[&str]>) -> Result<String, Error> {
         listing::check_listed(self.store.manifest(), program)?;
         listing::check_packages(packages)?;
-        let code = listing::package_imports(&self.packages(program)?, packages)?;
-        self.make_snapshot(program, &code, opts)
+        listing::package_imports(&self.packages(program)?, packages)
     }
 
     /// Check that `image` can start a session or a run here: the program it names is in the store
