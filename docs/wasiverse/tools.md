@@ -100,7 +100,7 @@ The program sees all three. A model can read them with `help(tools)` inside the 
 
 ```python
 # what to tell the model it can call
-print(stubs(offered))
+print(stubs(offered), end="")
 ```
 
 ```text
@@ -156,8 +156,8 @@ try:
 except ToolError as error:
     print(type(error).__name__, "-", error)
 """
-done = wasiverse.run("python", ["-c", code], tools=[send_reminder])
-print(done.stdout.decode(), end="")
+refused = wasiverse.run("python", ["-c", code], tools=[send_reminder])
+print(refused.stdout.decode(), end="")
 ```
 
 ```text
