@@ -1207,6 +1207,18 @@ testCase("results_are_python_s_and_figures_come_with_them", () => {
   assert.equal(typeof Display, "function");
 });
 
+testCase("an_idle_session_ends_at_its_next_touch_and_frees_its_memory", () => {
+  const wv = storeFront(sessionStore());
+  const before = stats().sessionsOpen;
+  const sess = wv.openSession("toy", { idleMs: 1 });
+  assert.equal(stats().sessionsOpen, before + 1);
+  // a short wait past the one-millisecond bound
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  assert.equal(sess.endedReason, "idle");
+  assert.equal(stats().sessionsOpen, before);
+  assert.throws(() => sess.run("i"), (err) => err.code === ERROR_CODES.SESSION_ENDED);
+});
+
 testCase("a_refused_second_turn_keeps_the_first_turns_cancel", async () => {
   const wv = storeFront(doorStore());
   let entered;
@@ -1232,9 +1244,12 @@ testCase("a_close_during_a_step_closes_after_it_and_nothing_waits_on_the_step", 
   const wv = storeFront(sessionStore());
   const sess = wv.openSession("toy");
   const pending = sess.runAsync("s;", { stdin: Buffer.alloc(8 * 1024 * 1024, 120), outputBytes: 16 });
-  assert.equal(sess.endedReason, null);
-  assert.equal(sess.shutdownOutcome, null);
-  throwsWith(() => sess.snapshot(), ERROR_CODES.INVALID, "a step is in flight; wait for it");
+  // While the step runs, a getter answers at once (null) and a use is refused at once; a fast
+  // step may already be over, and then they read the ended session.
+  for (const value of [sess.endedReason, sess.shutdownOutcome]) {
+    assert.ok(value === null || typeof value === "string");
+  }
+  assert.throws(() => sess.snapshot());
   sess.close();
   await pending.catch(() => {});
   assert.notEqual(sess.endedReason, null, "the close took effect once the step returned");
@@ -1384,7 +1399,8 @@ testCase("a_session_opens_by_name_and_forks_from_its_snapshot", async () => {
         assert.match(err.message, /^snapshot failed \(exit\): /);
         assert.equal(err.reason, "exit");
         assert.ok(err.completed !== null && Buffer.isBuffer(err.completed.stdout));
-        assert.equal(err.completed.exitCode, null);
+        assert.equal(err.completed.exitCode, 3);
+        assert.equal(err.completed.trapped, null);
         return true;
       }
     );

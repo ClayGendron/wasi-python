@@ -287,6 +287,8 @@ trait Stepper: Send + 'static {
     /// End it, as a close asked for during a step does once the step returns. `true` when the
     /// value is spent and is dropped.
     fn close_now(&mut self) -> bool;
+    /// Apply its time bounds now, as every use from JavaScript does first.
+    fn touch(&mut self) {}
 }
 
 impl Stepper for Run {
@@ -315,6 +317,10 @@ impl Stepper for Session {
     fn close_now(&mut self) -> bool {
         self.close();
         false
+    }
+
+    fn touch(&mut self) {
+        let _ = self.check();
     }
 }
 
@@ -381,6 +387,9 @@ impl<T: Stepper> Stepped<T> {
         }
         let mut guard = self.inner.lock().map_err(|_| poisoned())?;
         close_if_asked(&mut guard, &self.close_requested);
+        if let Some(v) = guard.as_mut() {
+            v.touch();
+        }
         match guard.as_mut() {
             Some(v) => f(v),
             None => Err(ran_out()),

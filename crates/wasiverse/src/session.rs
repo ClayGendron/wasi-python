@@ -221,8 +221,19 @@ impl Session {
     }
 
     /// Why the session ended (`closed`, `idle`, `lifetime`, `quit`, `exit`, a trap), or `None`
-    /// while it is open.
+    /// while it is open. A session past its idle or lifetime bound reads as open here until
+    /// [`Session::check`], its next turn, or its close.
     pub fn ended(&self) -> Option<&str> {
+        self.machine.ended()
+    }
+
+    /// Apply the idle and lifetime bounds now, between turns: a session past one ends here, with
+    /// `idle` or `lifetime` as its reason, and its memory goes back at once. Every turn and
+    /// snapshot does this first. Returns why the session ended, if it has.
+    pub fn check(&mut self) -> Option<&str> {
+        if self.turn.is_none() && self.machine.ended().is_none() {
+            let _ = self.machine.check_bounds();
+        }
         self.machine.ended()
     }
 

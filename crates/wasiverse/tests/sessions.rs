@@ -604,3 +604,20 @@ fn an_answer_to_an_ended_session_says_it_ended() {
         "{err:?}"
     );
 }
+
+/// A session idle past its bound reads as ended at its next touch, and its memory goes back then.
+#[test]
+fn an_idle_session_ends_at_its_next_touch_and_frees_its_memory() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let opts = SessionOptions {
+        idle: Some(std::time::Duration::ZERO),
+        ..SessionOptions::default()
+    };
+    let mut s = wv.open_session("toy", opts).unwrap();
+    assert_eq!(s.ended(), None, "a read alone changes nothing");
+    assert_eq!(s.check(), Some("idle"));
+    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    let err = s.run("x", TurnOptions::default()).unwrap_err();
+    assert!(matches!(err, wasiverse::Error::SessionEnded { ref reason } if reason == "idle"));
+}

@@ -38,9 +38,16 @@ impl RunningCalls {
 
     /// Say that one call left running has ended.
     pub fn ended(&self) {
-        let _ = self
-            .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+        let mut n = self.0.load(Ordering::Acquire);
+        while n > 0 {
+            match self
+                .0
+                .compare_exchange_weak(n, n - 1, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return,
+                Err(now) => n = now,
+            }
+        }
     }
 
     pub(crate) fn left(&self) {

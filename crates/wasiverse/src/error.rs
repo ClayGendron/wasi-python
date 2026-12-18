@@ -190,7 +190,7 @@ pub enum SnapshotUse {
 pub enum PrepareStep {
     /// The program's files are in the store, and one does not match its pin.
     Verify,
-    /// The catalogue names no guest binary for the program.
+    /// The catalogue names no program file for the program.
     Guest,
     /// The guest binary at this path could not be loaded or compiled.
     Load(PathBuf),
@@ -293,7 +293,7 @@ fn prepare_failed(
             "{program} is in the store but does not match its pins ({reason}); \
              run 'wasiverse download {program}' to fetch it again"
         ),
-        PrepareStep::Guest => write!(f, "program '{program}' has no guest binary"),
+        PrepareStep::Guest => write!(f, "program '{program}' has no program file"),
         PrepareStep::Load(path) => write!(f, "loading '{}' failed: {reason}", path.display()),
         PrepareStep::Module => write!(f, "preparing module failed: {reason}"),
         PrepareStep::Library | PrepareStep::Reserved => {

@@ -22,8 +22,8 @@ export interface WasiverseError extends Error {
   reason?: string;
   /** With `ERR_WASIVERSE_SNAPSHOT_FAILED`: the output of the code that ran, or `null` if none ran. */
   completed?: Readonly<{
-    exitCode: null;
-    trapped: null;
+    exitCode: number | null;
+    trapped: string | null;
     stdout: Buffer;
     stderr: Buffer;
     fuelUsed: null;

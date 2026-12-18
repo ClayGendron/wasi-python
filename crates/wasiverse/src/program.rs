@@ -353,7 +353,7 @@ fn verified_guest(
         entry.primary_guest_file()
     };
     let wanted = wanted.ok_or_else(|| match for_session {
-        false => failed(PrepareStep::Guest, "no guest binary"),
+        false => failed(PrepareStep::Guest, "no program file"),
         true => failed(PrepareStep::Guest, "no session file"),
     })?;
     let verify = |file| {

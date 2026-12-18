@@ -28,6 +28,8 @@ pub fn lib_err(err: Error) -> napi::Error {
             "output": output.as_ref().map(|o| serde_json::json!({
                 "stdoutB64": b64_encode(&o.stdout),
                 "stderrB64": b64_encode(&o.stderr),
+                "exitCode": o.exit_code,
+                "trapped": o.trapped,
             })),
         });
         let detail = b64_encode(detail.to_string().as_bytes());

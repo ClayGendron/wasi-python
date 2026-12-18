@@ -45,7 +45,7 @@ impl PrecompiledCache for EngineCache<'_> {
             })?;
         let guest = program.primary_guest_file().ok_or_else(|| {
             format!(
-                "program '{}' has no guest wasm digest in manifest",
+                "program '{}' has no program file's digest in the catalogue",
                 program.name
             )
         })?;
