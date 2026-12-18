@@ -211,6 +211,12 @@ impl Session {
         self.machine.ended()
     }
 
+    /// The private folder on the host the session sees as `/`, with `root: Some(Root::Private)`;
+    /// it is removed when the session is dropped.
+    pub fn private_root(&self) -> Option<&std::path::Path> {
+        self._scratch.as_ref().map(Scratch::path)
+    }
+
     /// How the program's own shutdown went once the session ended: `finished` when it returned,
     /// `stopped` when it trapped or ran past its bound, `skipped` when it was not run. `None`
     /// while the session is open.

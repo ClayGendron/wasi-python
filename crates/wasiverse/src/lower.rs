@@ -110,6 +110,11 @@ pub(crate) struct Scratch {
 }
 
 impl Scratch {
+    /// The folder on the host.
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     fn new() -> Result<Self, Error> {
         let mut attempt = 0u32;
         let path = loop {

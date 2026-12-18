@@ -556,3 +556,25 @@ fn a_closed_session_says_its_program_shut_down() {
         (Some("closed"), Some("finished"))
     );
 }
+
+#[test]
+fn a_private_root_lasts_as_long_as_its_session() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let opts = SessionOptions {
+        root: Some(wasiverse::Root::Private),
+        ..SessionOptions::default()
+    };
+    let mut s = wv.open_session("toy", opts).unwrap();
+    let root = s.private_root().unwrap().to_path_buf();
+    assert!(root.is_dir());
+    s.close();
+    assert!(
+        root.is_dir(),
+        "a closed session keeps its folder until it is dropped"
+    );
+    drop(s);
+    assert!(!root.exists());
+    let plain = wv.open_session("toy", SessionOptions::default()).unwrap();
+    assert!(plain.private_root().is_none());
+}
