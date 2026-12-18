@@ -371,11 +371,77 @@ function buildTurnPayload(opts) {
   return payload;
 }
 
+// A starting image and where it came from: what a checkpoint of a session opened by name returns,
+// for a session or a run of the same program to start from.
+class Snapshot {
+  constructor(nativeSnapshot) {
+    if (!nativeSnapshot || typeof nativeSnapshot.save !== "function") {
+      throw new TypeError("a Snapshot comes from a session's checkpoint() or Snapshot.load()");
+    }
+    this._native = nativeSnapshot;
+  }
+
+  static load(path) {
+    try {
+      return new Snapshot(loadNative().NativeSnapshot.load(String(path)));
+    } catch (err) {
+      throw normalizeError(err);
+    }
+  }
+
+  get origin() {
+    return this._native.origin;
+  }
+
+  get image() {
+    return this._native.image;
+  }
+
+  save(path) {
+    try {
+      this._native.save(String(path));
+    } catch (err) {
+      throw normalizeError(err);
+    }
+  }
+
+  // Check that the program this image names is downloaded with the files that made it.
+  check() {
+    getDefaultEngine().checkSnapshot(this);
+  }
+}
+
+// The native image a start takes from `options.snapshot`, and the options without it.
+function startImage(options) {
+  const { snapshot, ...rest } = options || {};
+  if (snapshot === undefined || snapshot === null) return { image: null, rest };
+  if (!(snapshot instanceof Snapshot)) {
+    const err = new TypeError("snapshot must be a Snapshot, from a checkpoint() or Snapshot.load()");
+    err.code = ERROR_CODES.SNAPSHOT_MISMATCH;
+    throw err;
+  }
+  return { image: snapshot._native, rest };
+}
+
+// A session's native options: a run's, and the session's own bounds as the caller gave them.
+function sessionPayload(opts) {
+  const { nativeOpts, mountTable } = prepareRunPayload(opts, __dirname);
+  for (const key of ["idleMs", "lifetimeMs", "shutdownMs"]) {
+    if (opts[key] !== undefined) nativeOpts[key] = opts[key];
+  }
+  return { nativeOpts, mountTable };
+}
+
 class Session {
   constructor(nativeSession, opts, mountTable) {
     this._native = nativeSession;
     this._opts = opts || {};
     this._mountTable = mountTable;
+  }
+
+  // The program's name as the session was opened with it; null for a session opened from bytes.
+  get program() {
+    return this._native.program ?? null;
   }
 
   get phase() {
@@ -412,9 +478,11 @@ class Session {
     return driveAsyncMachine(turnMachine, opts, this._mountTable);
   }
 
+  // A Snapshot for a session opened by name; the raw image, a Buffer, for one opened from bytes.
   checkpoint() {
     try {
-      return this._native.checkpoint();
+      if (this.program === null) return this._native.checkpoint();
+      return new Snapshot(this._native.checkpointSnapshot());
     } catch (err) {
       throw normalizeError(err);
     }
@@ -475,12 +543,13 @@ class Engine {
   }
 
   startProgram(name, args, options) {
+    const { image, rest } = startImage(options);
     const { nativeOpts, mountTable } = prepareRunPayload(
-      { ...(options || {}), args: programArgs(name, args) },
+      { ...rest, args: programArgs(name, args) },
       __dirname
     );
     try {
-      const raw = this._native.startProgram(name, nativeOpts);
+      const raw = this._native.startProgram(name, nativeOpts, image);
       return { machine: new StepMachine(raw), mountTable };
     } catch (err) {
       throw normalizeError(err);
@@ -505,12 +574,50 @@ class Engine {
     return driveAsyncMachine(machine, opts, mountTable);
   }
 
-  openSession(wasmBytes, options) {
+  // A session of a catalogue program by name, or of a reactor module's bytes.
+  openSession(program, options) {
     const opts = options || {};
-    const { nativeOpts, mountTable } = prepareRunPayload(opts, __dirname);
+    if (typeof program !== "string") {
+      const { nativeOpts, mountTable } = sessionPayload(opts);
+      try {
+        const sess = this._getSessionEngine().openSession(toBuffer(program), nativeOpts);
+        return new Session(sess, opts, mountTable);
+      } catch (err) {
+        throw normalizeError(err);
+      }
+    }
+    const { image, rest } = startImage(opts);
+    const { nativeOpts, mountTable } = sessionPayload(rest);
     try {
-      const sess = this._getSessionEngine().openSession(toBuffer(wasmBytes), nativeOpts);
-      return new Session(sess, opts, mountTable);
+      const sess = this._getSessionEngine().openProgramSession(program, nativeOpts, image);
+      return new Session(sess, rest, mountTable);
+    } catch (err) {
+      throw normalizeError(err);
+    }
+  }
+
+  checkSnapshot(snapshot) {
+    const { image } = startImage({ snapshot });
+    if (image === null) {
+      throw new TypeError("checkSnapshot takes a Snapshot");
+    }
+    try {
+      this._native.checkSnapshot(image);
+    } catch (err) {
+      throw normalizeError(err);
+    }
+  }
+
+  packages(program) {
+    if (typeof program !== "string") {
+      const err = new TypeError(
+        `packages() takes a program name, as in packages("python"); got ${program === null ? "null" : typeof program}`
+      );
+      err.code = ERROR_CODES.UNKNOWN_PROGRAM;
+      throw err;
+    }
+    try {
+      return this._native.packages(program);
     } catch (err) {
       throw normalizeError(err);
     }
@@ -569,8 +676,13 @@ function runWasmAsync(wasmBytes, options) {
   return getDefaultEngine().runWasmAsync(wasmBytes, options);
 }
 
-function openSession(wasmBytes, options) {
-  return getDefaultEngine().openSession(wasmBytes, options);
+function openSession(program, options) {
+  return getDefaultEngine().openSession(program, options);
+}
+
+// The packages a program carries, read without starting it. Only Python has a listing.
+function packages(program) {
+  return getDefaultEngine().packages(program);
 }
 
 // Run a downloaded catalogue program by name; it never downloads.
@@ -638,6 +750,7 @@ module.exports = {
   Engine,
   StepMachine,
   Session,
+  Snapshot,
   Mount,
   HandleMount,
   ERROR_CODES,
@@ -649,6 +762,7 @@ module.exports = {
   runAsync,
   catalog,
   manual,
+  packages,
   stats,
   setWarningHandler,
   resetStatsForTest,

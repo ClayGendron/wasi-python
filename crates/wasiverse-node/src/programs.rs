@@ -18,7 +18,13 @@ pub fn lib_err_to_napi(err: LibError) -> napi::Error {
     match err {
         LibError::Core(e) => core_err_to_napi(e),
         LibError::NotInstalled { .. } => coded_error("ERR_WASIVERSE_NOT_INSTALLED", err),
-        LibError::UnknownProgram { .. } => coded_error("ERR_WASIVERSE_UNKNOWN_PROGRAM", err),
+        LibError::UnknownProgram { .. } | LibError::UnknownName { .. } => {
+            coded_error("ERR_WASIVERSE_UNKNOWN_PROGRAM", err)
+        }
+        LibError::NoSessions { .. } | LibError::NoSnapshots { .. } | LibError::NoListing { .. } => {
+            coded_error("ERR_WASIVERSE_NOT_OFFERED", err)
+        }
+        LibError::SessionEnded { .. } => coded_error("ERR_WASIVERSE_SESSION_ENDED", err),
         LibError::Prepare {
             step: PrepareStep::Reserved,
             ..

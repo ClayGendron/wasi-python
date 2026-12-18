@@ -204,6 +204,12 @@ impl Wasiverse {
         Session::open(self, program, opts)
     }
 
+    /// Check that `image` can start a session or a run here: the program it names is in the store
+    /// with the same files that made it. A changed file is refused, as a start from it would be.
+    pub fn check_snapshot(&self, image: &Snapshot) -> Result<(), Error> {
+        program::check_snapshot(&self.store, image, None)
+    }
+
     /// The packages the program `program` carries, by name, read without starting a guest. Only
     /// Python has a listing; another program and an unknown name are refused.
     pub fn packages(&self, program: &str) -> Result<Vec<Package>, Error> {

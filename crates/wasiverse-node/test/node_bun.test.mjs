@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,12 +11,14 @@ import apiDefault, {
   Engine,
   StepMachine,
   Session,
+  Snapshot,
   Mount,
   HandleMount,
   ERROR_CODES,
   runWasm,
   runWasmAsync,
   openSession,
+  packages,
   stats,
   setWarningHandler,
   resetStatsForTest,
@@ -720,6 +723,192 @@ testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async 
   const after = await runWasmAsync(fuelWasm, {});
   assert.equal(after.exitCode, 0);
   assert.equal(after.stdout.readUInt32LE(0), 19900);
+});
+
+// A store of four programs, all the shared session program but `plain`: `toy` (alias `toy-alias`)
+// and `twin` have sessions and snapshots, `quiet` has sessions alone, `plain` has neither.
+function sessionStore() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-store-"));
+  const reactor = loadWasm("session_program");
+  const plain = loadWasm("exit_code");
+  const entry = (name, aliases, sessions, snapshots, role, bytes) => {
+    fs.mkdirSync(path.join(dir, "v0.1.0", name), { recursive: true });
+    fs.writeFileSync(path.join(dir, "v0.1.0", name, `${name}.wasm`), bytes);
+    const sha = crypto.createHash("sha256").update(bytes).digest("hex");
+    return `
+[[programs]]
+name = "${name}"
+aliases = [${aliases}]
+version = "1.0"
+tier = 3
+exec_model = "command"
+description = "a program written for these checks"
+licence = "MIT"
+upstream = "${name} 1.0"
+supports_sessions = ${sessions}
+supports_snapshots = ${snapshots}
+
+[[programs.files]]
+role = "${role}"
+asset_name = "${name}.wasm"
+local_path = "${name}/${name}.wasm"
+size_bytes = ${bytes.length}
+sha256 = "${sha}"
+`;
+  };
+  const manifest =
+    'schema_version = 1\nrelease_tag = "v0.1.0"\nwasmtime_version = "51.0"\n' +
+    'base_url = "https://example.invalid"\n' +
+    entry("toy", '"toy-alias"', true, true, "reactor", reactor) +
+    entry("twin", "", true, true, "reactor", reactor) +
+    entry("quiet", "", true, false, "reactor", reactor) +
+    entry("plain", "", false, false, "plain", plain);
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(manifestPath, manifest);
+  return { dir, manifestPath };
+}
+
+function throwsWith(fn, code, message) {
+  assert.throws(fn, (err) => {
+    assert.equal(err.code, code);
+    assert.equal(err.message, message);
+    return true;
+  });
+}
+
+testCase("a_session_opens_by_name_and_forks_from_its_checkpoint", async () => {
+  const { dir, manifestPath } = sessionStore();
+  const engine = new Engine({ storeDir: dir, manifestPath });
+  try {
+    const base = engine.openSession("toy", { env: { K: "v" } });
+    assert.ok(base instanceof Session);
+    assert.equal(base.program, "toy");
+    assert.equal(base.run("one;").stdout.toString(), "one;");
+    assert.equal(base.run("two;", { stdin: "<in>" }).stdout.toString(), "<in>one;two;");
+    assert.equal(base.run("a").stdout.toString(), "toy\0");
+    assert.equal((await base.runAsync("e")).stdout.toString(), "K=v\0");
+    const image = base.checkpoint();
+    assert.ok(image instanceof Snapshot);
+    assert.equal(image.origin.program, "toy");
+    assert.equal(image.origin.kind, "checkpoint");
+    assert.equal(image.origin.imageSha256, crypto.createHash("sha256").update(image.image).digest("hex"));
+    assert.match(image.origin.madeAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+    assert.equal(base.run("base;").stdout.toString(), "one;two;base;");
+
+    const a = engine.openSession("toy", { snapshot: image });
+    const b = engine.openSession("toy-alias", { snapshot: image });
+    assert.equal(a.run("three;").stdout.toString(), "one;two;three;");
+    assert.equal(b.run("four;").stdout.toString(), "one;two;four;");
+    assert.equal(b.run("a").stdout.toString(), "toy-alias\0");
+
+    const file = path.join(dir, "saved", "toy.wpsnap");
+    fs.mkdirSync(path.dirname(file), { mode: 0o700 });
+    image.save(file);
+    const loaded = Snapshot.load(file);
+    assert.deepEqual(loaded.origin, image.origin);
+    engine.checkSnapshot(loaded);
+    const c = engine.openSession("toy", { snapshot: loaded });
+    assert.equal(c.run("five;").stdout.toString(), "one;two;five;");
+    const ran = engine.run("toy", [], { snapshot: loaded });
+    assert.equal(ran.exitCode, 0);
+    assert.equal(ran.stdout.toString(), "one;two;");
+    assert.equal((await engine.runAsync("toy", [], { snapshot: loaded })).stdout.toString(), "one;two;");
+
+    const quit = base.run("q");
+    assert.equal(quit.exitCode, 7);
+    assert.equal(base.endedReason, "quit");
+    assert.throws(() => base.run("x"), (err) => err.code === ERROR_CODES.SESSION_ENDED);
+    for (const s of [a, b, c]) s.close();
+  } finally {
+    engine.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+testCase("a_program_without_sessions_or_snapshots_is_refused_by_name", () => {
+  const { dir, manifestPath } = sessionStore();
+  const engine = new Engine({ storeDir: dir, manifestPath });
+  const NOT_OFFERED = ERROR_CODES.NOT_OFFERED;
+  assert.equal(NOT_OFFERED, "ERR_WASIVERSE_NOT_OFFERED");
+  try {
+    throwsWith(
+      () => engine.openSession("plain"),
+      NOT_OFFERED,
+      "'plain' has no sessions; programs with sessions: quiet, toy, twin"
+    );
+    assert.throws(() => engine.openSession("nope"), (err) => err.code === ERROR_CODES.UNKNOWN_PROGRAM);
+    const quiet = engine.openSession("quiet");
+    quiet.run("one;");
+    throwsWith(
+      () => quiet.checkpoint(),
+      NOT_OFFERED,
+      "'quiet' has no snapshots, so its session cannot be checkpointed; programs with snapshots: toy, twin"
+    );
+    assert.equal(quiet.run("two;").stdout.toString(), "one;two;");
+    quiet.close();
+    const toy = engine.openSession("toy");
+    toy.run("one;");
+    const image = toy.checkpoint();
+    toy.close();
+    throwsWith(
+      () => engine.openSession("quiet", { snapshot: image }),
+      NOT_OFFERED,
+      "'quiet' has no snapshots, so a session of it cannot start from one; programs with snapshots: toy, twin"
+    );
+    throwsWith(
+      () => engine.run("quiet", [], { snapshot: image }),
+      NOT_OFFERED,
+      "'quiet' has no snapshots, so a run of it cannot start from one; programs with snapshots: toy, twin"
+    );
+    const mismatch = "snapshot mismatch: this snapshot was made by 'toy', so 'twin' cannot start from it";
+    throwsWith(() => engine.openSession("twin", { snapshot: image }), ERROR_CODES.SNAPSHOT_MISMATCH, mismatch);
+    throwsWith(() => engine.run("twin", [], { snapshot: image }), ERROR_CODES.SNAPSHOT_MISMATCH, mismatch);
+    assert.throws(() => engine.openSession("toy", { snapshot: image.image }), TypeError);
+  } finally {
+    engine.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+testCase("a_sessions_bounds_are_checked_and_default_to_idle_alone", () => {
+  const { dir, manifestPath } = sessionStore();
+  const engine = new Engine({ storeDir: dir, manifestPath });
+  try {
+    for (const [opts, message] of [
+      [{ idleMs: 0 }, "idleMs must be finite and positive, or null for no bound"],
+      [{ lifetimeMs: -1 }, "lifetimeMs must be finite and positive, or null for no bound"],
+      [{ shutdownMs: null }, "shutdownMs must be finite and not negative"],
+    ]) {
+      throwsWith(() => engine.openSession("toy", opts), ERROR_CODES.RUNTIME, message);
+    }
+    const s = engine.openSession("toy", { idleMs: null, lifetimeMs: null, shutdownMs: 0 });
+    assert.equal(s.run("one;").stdout.toString(), "one;");
+    s.close();
+    assert.equal(s.endedReason, "closed");
+  } finally {
+    engine.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+testCase("the_package_listing_is_pythons_and_refuses_another_name", () => {
+  throwsWith(
+    () => packages("jq"),
+    ERROR_CODES.NOT_OFFERED,
+    "'jq' has no package listing; only 'python' has one today"
+  );
+  assert.throws(
+    () => packages("nope"),
+    (err) => err.code === ERROR_CODES.UNKNOWN_PROGRAM && err.message.startsWith("unknown name 'nope'; known names: ")
+  );
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-empty-"));
+  const engine = new Engine({ storeDir: empty });
+  try {
+    assert.throws(() => engine.packages("python3"), (err) => err.code === ERROR_CODES.NOT_INSTALLED);
+  } finally {
+    engine.close();
+    fs.rmSync(empty, { recursive: true, force: true });
+  }
 });
 
 async function main() {

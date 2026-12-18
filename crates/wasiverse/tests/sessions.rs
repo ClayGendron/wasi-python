@@ -226,6 +226,7 @@ fn a_checkpoint_forks_sessions_and_runs_that_start_where_it_was_taken() {
     image.save(&path).unwrap();
     let loaded = Snapshot::load(&path).unwrap();
     assert_eq!(loaded.origin(), image.origin());
+    wv.check_snapshot(&loaded).unwrap();
     let mut c = wv.open_session("toy", fork_of(&loaded)).unwrap();
     assert_eq!(c.run("four;").unwrap().stdout, b"one;four;");
     let from_image = RunOptions {
