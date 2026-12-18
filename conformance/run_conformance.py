@@ -258,12 +258,9 @@ def _run_python_tools_case(case: dict[str, Any], wasm_bytes: bytes) -> dict[str,
     bound.apply_defaults()
     params = dict(bound.arguments)
     call = _wasm_run._check_wasm_call(params, asynchronous=False)
-    limits = dataclasses.replace(
-        call.limits,
-        tool_calls=case.get("max_tool_calls", call.limits.tool_calls),
-        tool_request_bytes=case.get("max_tool_request_bytes", call.limits.tool_request_bytes),
-    )
-    call = dataclasses.replace(call, limits=limits)
+    # A limit the case names is sent as the caller's own; one it leaves out is the front door's.
+    named = {k: case[k] for k in ("max_tool_calls", "max_tool_request_bytes") if k in case}
+    call = dataclasses.replace(call, limits={**call.limits, **named})
     door_call = _wasm_run.wasm_call(
         call, params, tools=tuple(_python_tools()), gate=_python_gate(case.get("gate"))
     )

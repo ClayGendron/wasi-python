@@ -50,7 +50,7 @@ Each is a later specification. None is made worse here.
 
 ## Scope
 
-In: `python/wasiverse/_validate.py`, `_types.py`, `_run.py`, `_session.py`, `_wasm_run.py`, `_snapshot.py`, `_native.pyi`; `crates/wasiverse-py/src/front.rs`, `front_session.rs`, `lib.rs`; one test module in `crates/wasiverse/src/options.rs`; Decision 6's cut in `crates/wasiverse/src/session.rs` and its one accessor in `crates/wasiverse-core/src/session.rs`; the checks named below. Out: everything under "What stays in Python"; Node, the command and the Rust crate's public surface.
+In: `python/wasiverse/_validate.py`, `_types.py`, `_run.py`, `_session.py`, `_wasm_run.py`, `_snapshot.py`, `_native.pyi`; `crates/wasiverse-py/src/front.rs`, `front_session.rs`, `lib.rs`; one test module in `crates/wasiverse/src/options.rs`; Decision 6's cut in `crates/wasiverse/src/session.rs` and its one accessor in `crates/wasiverse-core/src/session.rs`; `conformance/run_conformance.py`, whose tool cases read the deleted `_CheckedLimits` and now add their named limits to the dict; the checks named below. Out: everything under "What stays in Python"; Node, the command and the Rust crate's public surface.
 
 ## Acceptance criteria
 
