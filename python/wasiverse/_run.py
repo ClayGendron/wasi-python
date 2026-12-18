@@ -1,0 +1,320 @@
+"""A run of a catalogue program through the front door.
+
+Python checks the caller's arguments and turns them into the front door's options; the front door
+finds the program in the store, prepares it, and runs it. The loop in `_drive` answers the events
+that need the caller's code. What a run returns becomes a `Completed`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
+
+from wasiverse import _artifacts, _drive, _mounts, _results
+from wasiverse._process import process, translate_native_error
+from wasiverse._types import (
+    MAX_MEMORY_BYTES,
+    Completed,
+    DeterminismConfig,
+    Grant,
+    HandleMount,
+    Mount,
+    OutputChunk,
+    OutputFeed,
+)
+from wasiverse._validate import (
+    _check_argv,
+    _check_cwd,
+    _check_env,
+    _check_grants,
+    _check_import_path,
+    _check_limits,
+    _check_local_imports,
+    _check_mounts,
+    _check_on_output,
+    _check_output_keep,
+    _check_program,
+    _check_root,
+    _check_stdin,
+    _check_sync_host,
+    _check_sync_providers,
+    _check_tools,
+    _CheckedLimits,
+    _claim_output_feed,
+)
+
+if TYPE_CHECKING:
+    from wasiverse.tools import Tool, ToolCall
+
+
+@dataclass(frozen=True)
+class Layout:
+    """Where a run's files come from: its root, the host's folders, and the caller's mounts."""
+
+    root: str | bool | None
+    grants: tuple[Grant, ...]
+    mounts: tuple[Mount | HandleMount, ...]
+
+
+def options(
+    *,
+    layout: Layout,
+    env: dict[str, str],
+    cwd: str | None,
+    stdin: bytes,
+    host: bool,
+    on_output: Callable[[OutputChunk], object] | None,
+    output_keep: str,
+    limits: _CheckedLimits,
+    determinism: DeterminismConfig | None,
+    import_path: tuple[str, ...] = (),
+    local_imports: bool = False,
+    snapshot: Any = None,
+) -> dict[str, Any]:
+    """The front door's options for a run, from the caller's checked arguments."""
+    det = determinism
+    return {
+        "env": env,
+        "stdin": stdin,
+        "grants": [(str(g.host), g.guest, g.writable) for g in layout.grants],
+        "mounts": [(m.guest, m.writable) for m in layout.mounts],
+        "root": layout.root if isinstance(layout.root, str) else None,
+        "root_private": layout.root is None,
+        "cwd": cwd,
+        "import_path": list(import_path),
+        "local_imports": local_imports,
+        "memory_bytes": limits.memory_bytes,
+        "deadline_s": limits.deadline_s,
+        "fuel": limits.fuel,
+        "output_bytes": limits.output_bytes,
+        "output_keep": output_keep,
+        "max_file_calls": limits.file_calls,
+        "max_open_files": limits.open_files,
+        "max_host_request_bytes": limits.host_request_bytes,
+        "host": host,
+        "stream": on_output is not None,
+        "determinism": None
+        if det is None
+        else {
+            "seed": det.seed,
+            "realtime_start_ns": det.realtime_start_ns,
+            "monotonic_start_ns": det.monotonic_start_ns,
+            "tick_per_call_ns": det.tick_per_call_ns,
+            "advance_on_poll_sleep": det.advance_on_poll_sleep,
+            "sort_readdir": det.sort_readdir,
+            "normalize_filestat": det.normalize_filestat,
+        },
+        "snapshot": snapshot,
+    }
+
+
+def front_door(
+    cache_dir: Any, determinism: DeterminismConfig | None, memory_bytes: int | None
+) -> Any:
+    """The process's front door for this call's cache folder, NaN rule and memory limit."""
+    cache_path, disable_cache = _artifacts.resolve_cache_dir(cache_dir)
+    return process().front_door(
+        cache_dir=cache_path,
+        disable_cache=disable_cache,
+        canonicalize_nans=bool(determinism and determinism.canonicalize_nans),
+        memory_bytes=memory_bytes,
+        catalogue=_artifacts.catalogue_override(),
+    )
+
+
+def dispatcher(mounts: tuple[Mount | HandleMount, ...], limits: _CheckedLimits) -> Any:
+    """The caller's mounts, ready to answer their file operations."""
+    memory = limits.memory_bytes
+    staging = MAX_MEMORY_BYTES if memory is None else min(memory, MAX_MEMORY_BYTES)
+    return _mounts._MountDispatcher(mounts, staging_limit=staging)
+
+
+def completed(out: Mapping[str, Any], dispatch: Any) -> Completed:
+    """The caller's `Completed` from what the front door returned."""
+    files = (
+        dispatch.recorder.snapshot(native_record=out.get("file_record"))
+        if dispatch.active
+        else None
+    )
+    return Completed(
+        exit_code=out["exit_code"],
+        stdout=bytes(out["stdout"]),
+        stderr=bytes(out["stderr"]),
+        trapped=out["trapped"],
+        fuel_used=out["fuel_used"],
+        truncated=tuple(out["truncated"]),
+        files=files,
+        image_sha256=out["image_sha256"],
+    )
+
+
+@dataclass
+class Call:
+    """One call, checked: how to start its run, and the caller's code that answers it."""
+
+    start: Callable[[], Any]
+    answers: _drive.Answers
+    feed: OutputFeed | None
+
+
+def start(call: Call) -> Any:
+    """Start the run on this thread; a failure ends the call's feed."""
+    try:
+        return call.start()
+    except BaseException as exc:
+        if call.feed is not None:
+            call.feed._end()
+        raise translate_native_error(exc) from None
+
+
+def run_sync(call: Call, cancel: Any) -> Completed:
+    run = start(call)
+    try:
+        out = _drive.drive_sync(run, call.answers, cancel=cancel)
+        return completed(out, call.answers.dispatcher)
+    finally:
+        run.close()
+
+
+async def run_async(call: Call, executor: concurrent.futures.Executor | None) -> Completed:
+    """Start the run on the executor, so a compile leaves the loop free, then drive it."""
+    loop = asyncio.get_running_loop()
+    pool = executor if executor is not None else process().get_executor()
+    run: Any = None
+    try:
+        starting = loop.run_in_executor(pool, start, call)
+        try:
+            run = await asyncio.shield(starting)
+        except asyncio.CancelledError:
+            await _drive.drain(starting, None)
+            if starting.done() and not starting.cancelled() and starting.exception() is None:
+                starting.result().close()
+            raise
+        out = await _drive.drive_async(run, call.answers, executor=executor)
+        return completed(out, call.answers.dispatcher)
+    finally:
+        if run is not None:
+            run.close()
+        if call.feed is not None:
+            call.feed._end()
+
+
+@dataclass(frozen=True)
+class CheckedRun:
+    """The arguments of one `run` or `run_async` call, checked on the calling thread."""
+
+    program: str
+    argv: tuple[str, ...]
+    local_imports: bool
+    layout: Layout
+    import_path: tuple[str, ...]
+    env: dict[str, str]
+    cwd: str | None
+    stdin: bytes
+    host: Callable[[bytes], bytes | bytearray | memoryview] | None
+    tools: tuple[Tool, ...] | None
+    gate: Callable[[ToolCall], Any] | None
+    results_mode: str | None
+    on_output: Callable[[OutputChunk], object] | None
+    output_keep: Literal["head", "tail"]
+    limits: _CheckedLimits
+    determinism: DeterminismConfig | None
+
+
+def check_run(p: Mapping[str, Any], *, asynchronous: bool) -> CheckedRun:
+    program = _check_program(p["program"], entry="run_async" if asynchronous else "run")
+    checked_argv = _check_argv(p["argv"])
+    is_python = program in ("python", "python3")
+    local = _check_local_imports(p["local_imports"], python=is_python, argv=checked_argv)
+    checked_root = _check_root(p["root"])
+    checked_grants = _check_grants(p["grants"], reserve_stdlib=is_python)
+    checked_mounts = _check_mounts(
+        p["mounts"], checked_grants, checked_root, reserve_stdlib=is_python
+    )
+    if not asynchronous:
+        _check_sync_providers(checked_mounts, async_entry="run_async")
+    checked_import_path = _check_import_path(
+        p["import_path"], checked_grants, checked_mounts, root=checked_root
+    )
+    checked_env = _check_env(p["env"])
+    served_by = (checked_grants, checked_mounts, checked_root)
+    checked_cwd = _check_cwd(p["cwd"], checked_env, *served_by, reserve_stdlib=is_python)
+    checked_stdin = _check_stdin(p["stdin"])
+    host = _check_sync_host(p["host"])
+    checked_tools, checked_gate = _check_tools(p["tools"], p["gate"], host)
+    results_mode = _results._check_results(p["results"], p["figures"], host, checked_argv)
+    return CheckedRun(
+        program=program,
+        argv=checked_argv,
+        local_imports=local,
+        layout=Layout(checked_root, checked_grants, checked_mounts),
+        import_path=checked_import_path,
+        env=checked_env,
+        cwd=checked_cwd,
+        stdin=checked_stdin,
+        host=host,
+        tools=checked_tools,
+        gate=checked_gate,
+        results_mode=results_mode,
+        on_output=_check_on_output(p["on_output"], asynchronous=asynchronous),
+        output_keep=_check_output_keep(p["output_keep"]),
+        limits=_check_limits(p),
+        determinism=p["determinism"],
+    )
+
+
+def through_front_door(c: CheckedRun, p: Mapping[str, Any]) -> bool:
+    """Whether the front door runs the call. Tools and results, a Python set given by its files,
+    and Python's plain file still take the engine directly."""
+    return (
+        c.tools is None
+        and c.results_mode is None
+        and p["artifacts"] is None
+        and p["snapshot"] is not False
+    )
+
+
+def front_call(c: CheckedRun, p: Mapping[str, Any]) -> Call:
+    """The call as the front door runs it. The name and the options only Python has are refused
+    first, with the same words as before any work."""
+    from wasiverse import _runner
+    from wasiverse._snapshot import Snapshot
+
+    snapshot = p["snapshot"]
+    feed = _claim_output_feed(c.on_output)
+    with _runner._ending_feed_on_failure(feed):
+        if not isinstance(snapshot, (bool, Snapshot)):
+            raise TypeError(f"snapshot must be bool or Snapshot, not {type(snapshot).__name__}")
+        if _artifacts.canonical_program_name(c.program) != "python":
+            _runner._refuse_what_python_alone_has(
+                c.program,
+                entry="run",
+                import_path=c.import_path,
+                results_mode=None,
+                artifacts=None,
+                snapshot=snapshot,
+            )
+        door = front_door(p["cache_dir"], c.determinism, c.limits.memory_bytes)
+    opts = options(
+        layout=c.layout,
+        env=c.env,
+        cwd=c.cwd,
+        stdin=c.stdin,
+        host=c.host is not None,
+        on_output=c.on_output,
+        output_keep=c.output_keep,
+        limits=c.limits,
+        determinism=c.determinism,
+        import_path=c.import_path,
+        local_imports=c.local_imports,
+        snapshot=snapshot._native if isinstance(snapshot, Snapshot) else None,
+    )
+    answers = _drive.Answers(
+        dispatcher=dispatcher(c.layout.mounts, c.limits),
+        host=c.host,
+        on_output=c.on_output,
+    )
+    return Call(start=lambda: door.start(c.program, list(c.argv), opts), answers=answers, feed=feed)

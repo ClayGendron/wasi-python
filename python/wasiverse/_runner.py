@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from wasiverse import _artifacts, _mounts, _results
+from wasiverse import _artifacts, _mounts, _results, _run
 from wasiverse._process import process, translate_native_error
 from wasiverse._types import (
     _UNSET,
@@ -1038,46 +1038,24 @@ def _ending_feed_on_failure(feed: OutputFeed | None) -> Iterator[None]:
 
 
 def _validate_and_prepare_run(
+    c: _run.CheckedRun,
     p: Mapping[str, Any],
     *,
-    asynchronous: bool,
     loop: asyncio.AbstractEventLoop | None,
 ) -> dict[str, Any]:
-    program = _check_program(p["program"], entry="run_async" if asynchronous else "run")
-    checked_argv = _check_argv(p["argv"])
-    is_python = program in ("python", "python3")
-    local = _check_local_imports(p["local_imports"], python=is_python, argv=checked_argv)
-    checked_root = _check_root(p["root"])
-    checked_grants = _check_grants(p["grants"], reserve_stdlib=is_python)
-    checked_mounts = _check_mounts(
-        p["mounts"], checked_grants, checked_root, reserve_stdlib=is_python
-    )
-    if not asynchronous:
-        _check_sync_providers(checked_mounts, async_entry="run_async")
-    checked_import_path = _check_import_path(
-        p["import_path"], checked_grants, checked_mounts, root=checked_root
-    )
-    checked_env = _check_env(p["env"])
-    served_by = (checked_grants, checked_mounts, checked_root)
-    checked_cwd = _check_cwd(p["cwd"], checked_env, *served_by, reserve_stdlib=is_python)
-    checked_stdin = _check_stdin(p["stdin"])
-    host = _check_sync_host(p["host"])
-    checked_tools, checked_gate = _check_tools(p["tools"], p["gate"], host)
-    results_mode = _results._check_results(p["results"], p["figures"], host, checked_argv)
-    checked_on_output = _check_on_output(p["on_output"], asynchronous=asynchronous)
-    checked_keep = _check_output_keep(p["output_keep"])
-    cl = _check_limits(p)
-    det: DeterminismConfig | None = p["determinism"]
-    with _ending_feed_on_failure(_claim_output_feed(checked_on_output)):
+    checked_root, checked_grants, checked_mounts = c.layout.root, c.layout.grants, c.layout.mounts
+    cl = c.limits
+    det = c.determinism
+    with _ending_feed_on_failure(_claim_output_feed(c.on_output)):
         target = _resolve_run_target(
-            program=program,
-            argv=checked_argv,
+            program=c.program,
+            argv=c.argv,
             snapshot=p["snapshot"],
             artifacts=p["artifacts"],
-            tools=checked_tools,
-            results_mode=results_mode,
-            import_path=checked_import_path,
-            local_imports=local,
+            tools=c.tools,
+            results_mode=c.results_mode,
+            import_path=c.import_path,
+            local_imports=c.local_imports,
             memory_bytes=cl.memory_bytes,
             cache_dir=p["cache_dir"],
             determinism=det,
@@ -1098,20 +1076,20 @@ def _validate_and_prepare_run(
         return _start_prepared_run(
             target=target,
             fs_layout=fs_layout,
-            checked_env=checked_env,
-            checked_cwd=checked_cwd,
-            checked_stdin=checked_stdin,
-            checked_on_output=checked_on_output,
-            checked_keep=checked_keep,
-            host=host,
-            tools=checked_tools,
-            gate=checked_gate,
-            results_mode=results_mode,
+            checked_env=c.env,
+            checked_cwd=c.cwd,
+            checked_stdin=c.stdin,
+            checked_on_output=c.on_output,
+            checked_keep=c.output_keep,
+            host=c.host,
+            tools=c.tools,
+            gate=c.gate,
+            results_mode=c.results_mode,
             limits=cl,
             determinism=det,
             cancel=p.get("cancel"),
             loop=loop,
-            extra_protected_dirs=_import_path_protected_dirs(checked_import_path, checked_grants),
+            extra_protected_dirs=_import_path_protected_dirs(c.import_path, checked_grants),
         )
 
 
@@ -1266,7 +1244,10 @@ def _start_prepared_run(
 
 
 def _run_sync_impl(params: Mapping[str, Any]) -> Completed:
-    ctx = _validate_and_prepare_run(params, asynchronous=False, loop=None)
+    checked = _run.check_run(params, asynchronous=False)
+    if _run.through_front_door(checked, params):
+        return _run.run_sync(_run.front_call(checked, params), params["cancel"])
+    ctx = _validate_and_prepare_run(checked, params, loop=None)
     machine = ctx["machine"]
     try:
         done = _drive_step_machine_sync(
@@ -1323,7 +1304,10 @@ async def _run_async_impl(
     params: Mapping[str, Any], executor: concurrent.futures.Executor | None
 ) -> Completed:
     loop = asyncio.get_running_loop()
-    ctx = _validate_and_prepare_run(params, asynchronous=True, loop=loop)
+    checked = _run.check_run(params, asynchronous=True)
+    if _run.through_front_door(checked, params):
+        return await _run.run_async(_run.front_call(checked, params), executor)
+    ctx = _validate_and_prepare_run(checked, params, loop=loop)
     return await _drive_async_and_clean_up(ctx, executor)
 
 
