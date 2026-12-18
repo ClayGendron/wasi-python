@@ -536,6 +536,56 @@ def _resolve_non_python_program(program: str) -> _ProgramSpec:
     )
 
 
+def programs_with(flag: str) -> list[str]:
+    """The canonical names of the catalogue programs whose manifest entry sets `flag` true."""
+    return sorted(str(p["name"]) for p in _catalog().programs if p.get(flag) is True)
+
+
+def session_program(program: str) -> dict[str, object]:
+    """The catalogue entry of a program a session may open, by name or alias. An unknown name, and
+    a program whose manifest entry says it has no sessions, are refused by name."""
+    entry = _catalog().by_name.get(program)
+    if entry is None:
+        raise _unknown_program(program)
+    if entry.get("supports_sessions") is not True:
+        with_sessions = ", ".join(programs_with("supports_sessions"))
+        raise ValueError(f"{program!r} has no sessions; programs with sessions: {with_sessions}")
+    return entry
+
+
+def _resolve_session_file(program: str) -> _ProgramSpec:
+    """The file a session of a program other than Python opens, verified against its pin: the
+    entry's `reactor` file, whose `turn` export runs each turn, and its library, if it has one.
+    A run of the same program may take another file; a session never does."""
+    cat = _catalog()
+    entry = cat.by_name[program]
+    canonical = str(entry["name"])
+    reactor = _role_file(entry, "reactor")
+    if reactor is None:
+        raise ArtifactsMissing(f"{canonical!r} names no reactor file, which its sessions need")
+    release_tag = str(entry.get("release_tag") or cat.default_tag)
+    wanted = [reactor, *[f for f in (_role_file(entry, "stdlib"),) if f is not None]]
+    found: dict[str, Path] = {}
+    missing: list[str] = []
+    for item in wanted:
+        path = _locate_catalog_file(str(item["local_path"]), release_tag)
+        if path is None:
+            missing.append(Path(str(item["local_path"])).name)
+        else:
+            found[str(item["role"])] = _verified(path, str(item["sha256"]).lower())
+    if missing:
+        raise ArtifactsMissing(_missing_message(RunFiles(canonical, {}, tuple(missing), None)))
+    return _ProgramSpec(
+        name=canonical,
+        wasm_path=found["reactor"],
+        expected_sha256=str(reactor["sha256"]).lower(),
+        entrypoint="reactor",
+        allow_host_door=bool(entry.get("has_host_door", False)),
+        guest_argv0=program,
+        stdlib_path=found.get("stdlib"),
+    )
+
+
 def catalog() -> tuple[Program, ...]:
     """Return every catalogue program, by tier and then name, as the command line lists them.
 

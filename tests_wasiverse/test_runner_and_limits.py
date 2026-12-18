@@ -134,7 +134,7 @@ def test_a_call_that_omits_a_limit_gets_the_built_in_one() -> None:
     # A session's own bounds, which no other entry has.
     assert (DEFAULT_SESSION_IDLE_S, DEFAULT_SESSION_LIFETIME_S, DEFAULT_SESSION_SHUTDOWN_S) == (
         900.0,
-        3600.0,
+        None,
         5.0,
     )
 

@@ -298,12 +298,12 @@ reason = "Monkeypatches legacy internal _process.process().observers.clock seam;
 [[mappings]]
 node = "tests/checks/test_v1_4_sessions.py::test_the_lifetime_by_an_injected_clock"
 category = "legacy_runner_internal"
-reason = "Monkeypatches legacy internal _process.process().observers.clock seam; injectable-clock lifetime expiry is verified in tests_wasiverse/test_sessions_snapshots_wasm_cli.py and test_audit_regressions.py."
+reason = "Monkeypatches legacy internal _process.process().observers.clock seam; injectable-clock lifetime expiry is verified in tests_wasiverse/test_sessions_snapshots_wasm_cli.py, test_audit_regressions.py and test_session_programs.py. It also opens its session with no lifetime_s and expects one hour; a wasiverse session has no lifetime unless the call gives one, so that hour cannot apply."
 
 [[mappings]]
 node = "tests/checks/test_v1_4_sessions.py::test_expiry_runs_python_shutdown"
 category = "legacy_runner_internal"
-reason = "Monkeypatches legacy internal _process.process().observers.clock seam; shutdown on expiry is verified in tests_wasiverse/test_sessions_snapshots_wasm_cli.py."
+reason = "Monkeypatches legacy internal _process.process().observers.clock seam; shutdown on expiry is verified in tests_wasiverse/test_sessions_snapshots_wasm_cli.py. Its lifetime case opens with no lifetime_s and expects one hour; a wasiverse session has no lifetime unless the call gives one, so that hour cannot apply."
 
 [[mappings]]
 node = "tests/checks/test_v1_4_sessions.py::test_no_guest_code_after_a_stopped_ending"

@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import dataclasses
 import datetime
 import enum
 import os
 import threading
 import weakref
 from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from wasiverse import _artifacts, _mounts, _results, _runner
@@ -120,11 +122,102 @@ class _TurnCancel(threading.Event):
         return super().wait(timeout) or self._user.is_set()
 
 
+@dataclasses.dataclass(frozen=True)
+class _SessionTarget:
+    """The file a session opens and what its program needs beside it.
+
+    Python's carry its standard library, its version tag and, from a `Snapshot`, the image to
+    start from. Another program's carry its reactor file and the library it mounts, if any."""
+
+    wasm_file: Path
+    wasm_sha256: str | None
+    allow_host_door: bool
+    artifact_dirs: list[str]
+    use_snap_bin: bool = False
+    stdlib_zip: Path | None = None
+    stdlib_sha256: str = ""
+    ver_tag: str | None = None
+    perl_stdlib_zip: Path | None = None
+    native_snap: Any = None
+    parent_sha: str | None = None
+
+
+def _load_session_module(
+    target: _SessionTarget,
+    cache_dir: str | os.PathLike[str] | None | bool,
+    determinism: DeterminismConfig | None,
+) -> tuple[Any, Any]:
+    """The session engine and the session's module, compiled or read from the cache and
+    checked against its digest."""
+    cache_path, disable_cache = _artifacts.resolve_cache_dir(cache_dir)
+    canon_nans = determinism.canonicalize_nans if determinism is not None else False
+    engine = process().session_engine(
+        cache_dir=cache_path, disable_cache=disable_cache, canonicalize_nans=canon_nans
+    )
+    pre = process().load_pre_module(
+        engine,
+        str(target.wasm_file),
+        expected_sha256=target.wasm_sha256,
+        allow_host_door=target.allow_host_door,
+    )
+    return engine, pre
+
+
+def _session_bounds(p: Mapping[str, Any]) -> tuple[float | None, float | None, float]:
+    """The session's idle, lifetime and shutdown bounds: each one given, checked, or its
+    built-in value."""
+    eff_idle = (
+        DEFAULT_SESSION_IDLE_S
+        if p["idle_s"] is _UNSET
+        else _check_positive_float("idle_s", p["idle_s"])
+    )
+    eff_life = (
+        DEFAULT_SESSION_LIFETIME_S
+        if p["lifetime_s"] is _UNSET
+        else _check_positive_float("lifetime_s", p["lifetime_s"])
+    )
+    eff_shut = (
+        DEFAULT_SESSION_SHUTDOWN_S
+        if p["shutdown_s"] is _UNSET
+        else _check_positive_float("shutdown_s", p["shutdown_s"], allow_none=False, allow_zero=True)
+    )
+    assert eff_shut is not None
+    return eff_idle, eff_life, eff_shut
+
+
+def _refuse_what_python_alone_has(
+    program: str,
+    *,
+    import_path: tuple[str, ...],
+    results_mode: str | None,
+    artifacts: Artifacts | None,
+    snapshot: object,
+) -> None:
+    """Refuse, before any work, an option only the Python program can honour, for another
+    program: the import path, results and figures, a Python set, and a starting image."""
+    from wasiverse._snapshot import Snapshot
+
+    if import_path:
+        raise ValueError(f"import_path= is for the Python program alone, not {program!r}")
+    if results_mode is not None:
+        raise ValueError(f"results= is for the Python program alone, not {program!r}")
+    if artifacts is not None:
+        raise ValueError(f"artifacts= names a Python set: it is for 'python', not {program!r}")
+    if isinstance(snapshot, Snapshot):
+        raise ValueError(
+            f"{program!r} has no snapshots, so a session of it cannot start from one; "
+            f"programs with snapshots: {', '.join(_artifacts.programs_with('supports_snapshots'))}"
+        )
+
+
 class Session:
-    """Persistent sandboxed Python session keeping state across turns with no idle stacks."""
+    """A sandboxed program kept alive across turns, with no stack held between them.
+
+    `program` names a catalogue program whose manifest entry says it has sessions."""
 
     def __init__(
         self,
+        program: str,
         *,
         root: str | os.PathLike[str] | bool | None = False,
         grants: Iterable[Grant] = (),
@@ -180,39 +273,43 @@ class Session:
         self._turn_thread_id: int | None = None
         self._active_turn_cancel: _TurnCancel | None = None
 
-        self._local_imports = _runner._check_local_imports(p["local_imports"], python=True, argv=())
+        self._argv0 = _runner._check_program(p["program"], entry="Session")
+        entry = _artifacts.session_program(self._argv0)
+        self._program = str(entry["name"])
+        python = self._program == "python"
+        self._local_imports = _runner._check_local_imports(
+            p["local_imports"], python=python, argv=()
+        )
         checked_root = _runner._check_root(p["root"])
-        checked_grants = _runner._check_grants(p["grants"])
-        checked_mounts = _runner._check_mounts(p["mounts"], checked_grants, checked_root)
+        checked_grants = _runner._check_grants(p["grants"], reserve_stdlib=python)
+        checked_mounts = _runner._check_mounts(
+            p["mounts"], checked_grants, checked_root, reserve_stdlib=python
+        )
         checked_import_path = _runner._check_import_path(
             p["import_path"], checked_grants, checked_mounts, root=checked_root
         )
         checked_env = _runner._check_env(p["env"])
         self._cwd = _runner._check_cwd(
-            p["cwd"], checked_env, checked_grants, checked_mounts, checked_root, reserve_stdlib=True
+            p["cwd"],
+            checked_env,
+            checked_grants,
+            checked_mounts,
+            checked_root,
+            reserve_stdlib=python,
         )
         host = _runner._check_sync_host(p["host"])
         checked_tools, checked_gate = _runner._check_tools(p["tools"], p["gate"], host)
         results_mode = _results._check_results(p["results"], p["figures"], host, ())
-        cl = _runner._check_limits(p)
-        eff_idle = (
-            DEFAULT_SESSION_IDLE_S
-            if p["idle_s"] is _UNSET
-            else _check_positive_float("idle_s", p["idle_s"])
-        )
-        eff_life = (
-            DEFAULT_SESSION_LIFETIME_S
-            if p["lifetime_s"] is _UNSET
-            else _check_positive_float("lifetime_s", p["lifetime_s"])
-        )
-        eff_shut = (
-            DEFAULT_SESSION_SHUTDOWN_S
-            if p["shutdown_s"] is _UNSET
-            else _check_positive_float(
-                "shutdown_s", p["shutdown_s"], allow_none=False, allow_zero=True
+        if not python:
+            _refuse_what_python_alone_has(
+                self._argv0,
+                import_path=checked_import_path,
+                results_mode=results_mode,
+                artifacts=p["artifacts"],
+                snapshot=p["snapshot"],
             )
-        )
-        assert eff_shut is not None
+        cl = _runner._check_limits(p)
+        eff_idle, eff_life, eff_shut = _session_bounds(p)
         self._init_session_state(
             checked_root=checked_root,
             checked_grants=checked_grants,
@@ -233,17 +330,41 @@ class Session:
             determinism=p["determinism"],
         )
 
-    def _resolve_session_artifacts(
+    def _session_target(
         self,
         snapshot: bool | Snapshot,
         artifacts: Artifacts | None,
         memory_bytes: int | None,
         tools: tuple[Tool, ...] | None,
-    ) -> tuple[Artifacts, str | None, str | None, bool, Any, str | None]:
+    ) -> _SessionTarget:
+        """Find and verify the file this session opens, before any engine is made."""
         from wasiverse._snapshot import Snapshot
 
         if not isinstance(snapshot, (bool, Snapshot)):
             raise TypeError(f"snapshot must be bool or Snapshot, not {type(snapshot).__name__}")
+        if self._program == "python":
+            return self._python_target(snapshot, artifacts, memory_bytes, tools)
+        spec = _artifacts._resolve_session_file(self._argv0)
+        dirs = [str(spec.wasm_path.parent)]
+        if spec.stdlib_path is not None:
+            dirs.append(str(spec.stdlib_path.parent))
+        return _SessionTarget(
+            wasm_file=spec.wasm_path,
+            wasm_sha256=spec.expected_sha256,
+            allow_host_door=spec.allow_host_door,
+            artifact_dirs=list(dict.fromkeys([*dirs, *_artifacts.best_effort_artifact_dirs()])),
+            perl_stdlib_zip=spec.stdlib_path if spec.name == "perl" else None,
+        )
+
+    def _python_target(
+        self,
+        snapshot: bool | Snapshot,
+        artifacts: Artifacts | None,
+        memory_bytes: int | None,
+        tools: tuple[Tool, ...] | None,
+    ) -> _SessionTarget:
+        from wasiverse._snapshot import Snapshot
+
         use_snap_bin = True if isinstance(snapshot, Snapshot) else bool(snapshot)
         if artifacts is not None:
             if not isinstance(artifacts, Artifacts):
@@ -271,7 +392,34 @@ class Session:
             )
         if self._local_imports:
             _artifacts._require_local_imports(found.manifest)
-        return found, checked_bin, checked_zip, use_snap_bin, native_snap, parent_sha
+        return _SessionTarget(
+            wasm_file=found.snapshot if use_snap_bin else found.plain,
+            wasm_sha256=checked_bin,
+            allow_host_door=True,
+            artifact_dirs=[str(found.manifest.parent)],
+            use_snap_bin=use_snap_bin,
+            stdlib_zip=found.stdlib_zip,
+            stdlib_sha256=checked_zip or _artifacts._digest(found.stdlib_zip),
+            ver_tag=_artifacts._version_tag(found.manifest),
+            native_snap=native_snap,
+            parent_sha=parent_sha,
+        )
+
+    def _guest_start(
+        self, checked_env: dict[str, str], checked_import_path: tuple[str, ...], home: str
+    ) -> tuple[list[str], dict[str, str]]:
+        """The session's argv and environment. Python's carry the host's flags, the import path and
+        the runtime's variables; another program's are its name as the caller gave it and the
+        caller's environment alone, as a run of it has."""
+        if self._program != "python":
+            return [self._argv0], dict(checked_env)
+        args = [
+            _runner.ARGV0,
+            *_results._flag(self._results_mode),
+            *_runner._local_flag(self._local_imports),
+            *(str.__str__(e) for e in checked_import_path),
+        ]
+        return args, {**_runner.BASE_ENV, "HOME": home, **checked_env}
 
     def _init_session_state(
         self,
@@ -296,40 +444,31 @@ class Session:
     ) -> None:
         from wasiverse._snapshot import Snapshot
 
-        found, checked_bin, checked_zip, use_snap_bin, native_snap, parent_sha = (
-            self._resolve_session_artifacts(snapshot, artifacts, cl.memory_bytes, checked_tools)
-        )
-        cache_path, disable_cache = _artifacts.resolve_cache_dir(cache_dir)
-        canon_nans = determinism.canonicalize_nans if determinism is not None else False
-        engine = process().session_engine(
-            cache_dir=cache_path, disable_cache=disable_cache, canonicalize_nans=canon_nans
-        )
-        wasm_file = found.snapshot if use_snap_bin else found.plain
-        pre = process().load_pre_module(
-            engine, str(wasm_file), expected_sha256=checked_bin, allow_host_door=True
-        )
+        target = self._session_target(snapshot, artifacts, cl.memory_bytes, checked_tools)
+        engine, pre = _load_session_module(target, cache_dir, determinism)
         native_grants, inline_mounts, dispatcher, guest_home, private_root = (
             _runner._prepare_filesystem_layout(
                 root=checked_root,
                 grants=checked_grants,
                 mounts=checked_mounts,
-                python_stdlib_zip=found.stdlib_zip,
-                python_version_tag=_artifacts._version_tag(found.manifest),
+                python_stdlib_zip=target.stdlib_zip,
+                python_version_tag=target.ver_tag,
                 memory_bytes=cl.memory_bytes,
                 fixed_home=snapshot.origin.home if isinstance(snapshot, Snapshot) else None,
+                perl_stdlib_zip=target.perl_stdlib_zip,
             )
         )
         self._store_session_fields(
-            use_snap_bin=use_snap_bin,
+            use_snap_bin=target.use_snap_bin,
             private_root=private_root,
             dispatcher=dispatcher,
             guest_home=guest_home,
             checked_grants=checked_grants,
             checked_mounts=checked_mounts,
             checked_env=checked_env,
-            snapshot_sha=checked_bin or _artifacts._digest(wasm_file),
-            stdlib_sha=checked_zip or _artifacts._digest(found.stdlib_zip),
-            parent_sha=parent_sha,
+            snapshot_sha=target.wasm_sha256 or _artifacts._digest(target.wasm_file),
+            stdlib_sha=target.stdlib_sha256,
+            parent_sha=target.parent_sha,
             results_mode=results_mode,
             host=host,
             checked_tools=checked_tools,
@@ -338,19 +477,21 @@ class Session:
             eff_idle=eff_idle,
             eff_life=eff_life,
         )
+        args, env = self._guest_start(checked_env, checked_import_path, guest_home)
         self._open_native_session(
             engine=engine,
             pre=pre,
             inline_mounts=inline_mounts,
             native_grants=native_grants,
-            native_snap=native_snap,
+            native_snap=target.native_snap,
             checked_grants=checked_grants,
-            checked_env=checked_env,
+            args=args,
+            env=env,
             checked_import_path=checked_import_path,
             cl=cl,
             eff_shut=eff_shut,
             determinism=determinism,
-            manifest_dir=str(found.manifest.parent),
+            artifact_dirs=target.artifact_dirs,
         )
 
     def _store_session_fields(
@@ -423,12 +564,13 @@ class Session:
         native_grants: list[tuple[str, str, bool]],
         native_snap: Any,
         checked_grants: tuple[Grant, ...],
-        checked_env: dict[str, str],
+        args: list[str],
+        env: dict[str, str],
         checked_import_path: tuple[str, ...],
         cl: _runner._CheckedLimits,
         eff_shut: float,
         determinism: DeterminismConfig | None,
-        manifest_dir: str,
+        artifact_dirs: list[str],
     ) -> None:
         door_enabled = (
             self._raw_host is not None or self._tools is not None or self._results_mode is not None
@@ -443,13 +585,8 @@ class Session:
         elif self._tools is not None:
             init_door_cap = 1 << 20
         session_cfg: dict[str, Any] = {
-            "args": [
-                _runner.ARGV0,
-                *_results._flag(self._results_mode),
-                *_runner._local_flag(self._local_imports),
-                *(str.__str__(e) for e in checked_import_path),
-            ],
-            "env": {**_runner.BASE_ENV, "HOME": self._guest_home, **checked_env},
+            "args": args,
+            "env": env,
             "cwd": self._cwd,
             "mounts": inline_mounts,
             "memory_bytes": cl.memory_bytes,
@@ -467,7 +604,7 @@ class Session:
             "shutdown_s": eff_shut,
         }
         judge_ctx: dict[str, Any] = {
-            "artifacts_dirs": [manifest_dir],
+            "artifacts_dirs": artifact_dirs,
             "extra_protected_dirs": _runner._import_path_protected_dirs(
                 checked_import_path, checked_grants
             ),
@@ -652,6 +789,12 @@ class Session:
         """Capture a `Snapshot` of this live session's memory."""
         from wasiverse._snapshot import Snapshot
 
+        if self._program != "python":
+            raise ValueError(
+                f"{self._argv0!r} has no snapshots, so its session cannot be checkpointed; "
+                "programs with snapshots: "
+                f"{', '.join(_artifacts.programs_with('supports_snapshots'))}"
+            )
         if not self._use_snap_bin:
             raise ValueError("checkpoint() requires the snapshot binary")
         native = self._claim_turn_slot(require_completed_turn=True)

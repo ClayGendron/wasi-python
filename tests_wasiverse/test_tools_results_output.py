@@ -66,7 +66,7 @@ def test_each_entry_limits_raw_host_requests_given_on_the_call(artifacts_ready: 
     awaited = asyncio.run(
         wasiverse.run_async("python", ["-c", code], host=echo, max_host_request_bytes=3)
     )
-    with wasiverse.Session(host=echo, max_host_request_bytes=Index()) as session:  # type: ignore[arg-type]
+    with wasiverse.Session("python", host=echo, max_host_request_bytes=Index()) as session:  # type: ignore[arg-type]
         turn = session.run(code)
         next_turn = asyncio.run(session.run_async(code))
     for done in (once, awaited, turn, next_turn):

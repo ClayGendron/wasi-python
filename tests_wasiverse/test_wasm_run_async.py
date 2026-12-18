@@ -454,7 +454,7 @@ def test_a_session_over_an_async_provider_runs_async_as_before(artifacts_ready: 
     provider = AsyncProvider(DATA)
 
     async def _turn() -> wasiverse.Completed:
-        with wasiverse.Session(mounts=[Mount(provider, "/data")]) as sess:
+        with wasiverse.Session("python", mounts=[Mount(provider, "/data")]) as sess:
             return await sess.run_async("print(open('/data/data.txt').read(), end='')\n")
 
     done = asyncio.run(_turn())
