@@ -144,7 +144,7 @@ Both runs print the same answer. The one from the snapshot skipped the setup, an
 
 A snapshot belongs to the program files that made it. After you download a new release, `check()` raises `SnapshotMismatch` for a snapshot the old files made, and a run or a session from it is refused the same way. Make the snapshot in the same build step as the download, and the two always match.
 
-`save` writes the file readable by its owner alone. A snapshot is a program's memory, and the program runs from it as it is. Treat the file as you treat your service's code, and let only your build write it. Each session or run started from a Python snapshot draws its own random numbers.
+`save` writes the file readable by its owner alone. A snapshot is a program's memory, and the program runs from it as it is. Treat the file as you treat your service's code, and let only your build write it. Each session or run started from a Python snapshot reseeds the `random` module and NumPy's global generator. A generator object the snapshot already holds, such as one made by `random.Random()`, repeats its numbers in every copy.
 
 ## Start the Service
 
