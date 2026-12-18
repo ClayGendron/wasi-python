@@ -311,7 +311,7 @@ Every limit has a default. A call that leaves a limit out gets this value.
 
 Fuel has no default, and the numbers show why. No one limit fits every program. Measured the same way as below, `print(6 * 7)` in Python uses about 36 million instructions. A small pandas job uses about 4,800 million, most of it to import pandas. A jq run can use under 5 million. A fuel limit that suits one of these is far too low or far too high for another. The deadline is the limit every run gets, and fuel is the one you set once you know your work.
 
-To set fuel, measure it. Run a task like the ones your application will see, with no fuel limit, and read `fuel_used`. Fuel counts instructions, not time. The same work uses nearly the same fuel on any machine, and Python varies only slightly from one run to the next, because each run draws a new hash seed.
+To set fuel, measure it. Run a task like the ones your application will see, with no fuel limit, and read `fuel_used`. Fuel counts instructions, not time. The same work uses nearly the same fuel on any machine. Python varies only slightly from one run to the next, when a package it loads draws random bytes. A `determinism` seed removes even that.
 
 ```python
 import wasiverse
