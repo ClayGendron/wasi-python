@@ -132,8 +132,10 @@ fn a_session_opens_by_name_and_keeps_its_state_across_turns() {
     assert_eq!(s.run("two;", with_stdin).unwrap().stdout, b"<in>one;two;");
     let exited = s.run("x", TurnOptions::default()).unwrap();
     assert_eq!((exited.exit_code, s.ended()), (Some(3), None));
+    assert_eq!(s.shutdown_outcome(), None);
     let quit = s.run("q", TurnOptions::default()).unwrap();
     assert_eq!((quit.exit_code, s.ended()), (Some(7), Some("quit")));
+    assert!(s.shutdown_outcome().is_some());
     let Err(Error::SessionEnded { reason }) = s.run("three;", TurnOptions::default()) else {
         panic!("a turn after the session quit must be refused");
     };
@@ -471,4 +473,17 @@ fn a_program_is_installed_and_runs_with_only_the_files_a_run_reads() {
         wv.run("plain", &[], RunOptions::default()),
         Err(Error::NotInstalled { .. })
     ));
+}
+
+#[test]
+fn a_closed_session_says_its_program_shut_down() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
+    s.run("one;", TurnOptions::default()).unwrap();
+    s.close();
+    assert_eq!(
+        (s.ended(), s.shutdown_outcome()),
+        (Some("closed"), Some("finished"))
+    );
 }
