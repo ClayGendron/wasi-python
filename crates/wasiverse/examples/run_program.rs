@@ -8,10 +8,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use wasiverse::{ArtifactStore, Error, Grant, RunOptions, SandboxEngine, Wasiverse};
-use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::PoolConfig;
-use wasiverse_manifest::CatalogManifest;
+use wasiverse::{Catalogue, Error, Grant, RunOptions, Wasiverse, WasiverseOptions};
 
 const USAGE: &str =
     "usage: run_program [--manifest FILE] [--grant HOST:GUEST]... <program> [args...]";
@@ -22,12 +19,12 @@ fn front_door(manifest: Option<&str>) -> Result<Wasiverse, String> {
         return Wasiverse::new().map_err(|e| e.to_string());
     };
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    let catalogue = CatalogManifest::from_toml_str(&text).map_err(|e| format!("{path}: {e}"))?;
-    let root = wasiverse::store::default_store().map_err(|e| e.to_string())?;
-    let store = ArtifactStore::new(root.root().to_path_buf(), catalogue);
-    let engine = SandboxEngine::new(PoolConfig::on_demand(), CacheConfig::default())
-        .map_err(|e| e.to_string())?;
-    Ok(Wasiverse::from_parts(store, engine))
+    let catalogue = Catalogue::from_toml_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    Wasiverse::with_options(WasiverseOptions {
+        catalogue: Some(catalogue),
+        ..WasiverseOptions::default()
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn main() -> ExitCode {
