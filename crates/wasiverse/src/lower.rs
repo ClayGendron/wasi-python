@@ -315,7 +315,7 @@ fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<
     if named {
         return Ok(());
     }
-    Err(Error::Store(CatalogError::Artifact(
+    Err(Error::from(CatalogError::Artifact(
         "the Python set's MANIFEST does not name local-imports on its x-host-features line; \
          local_imports needs a Python set built with it"
             .to_string(),

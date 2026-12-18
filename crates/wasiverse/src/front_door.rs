@@ -27,7 +27,7 @@ use wasiverse_core::snapshot::Snapshot;
 use wasiverse_manifest::CatalogManifest;
 use wasiverse_wasi_p1::FileRecord;
 
-pub use wasiverse_manifest::CatalogManifest as Catalogue;
+use crate::Catalogue;
 
 /// The instances a pooled front door keeps ready.
 const POOLED_INSTANCES: u32 = 16;
@@ -195,7 +195,9 @@ impl Wasiverse {
             None => crate::store::default_store()?,
         };
         let store = match opts.catalogue {
-            Some(catalogue) => ArtifactStore::new(store.root().to_path_buf(), catalogue),
+            Some(catalogue) => {
+                ArtifactStore::new(store.root().to_path_buf(), catalogue.into_manifest())
+            }
             None => store,
         };
         let protected = opts.protected;
@@ -688,7 +690,7 @@ mod tests {
         let store = tempfile::TempDir::new().unwrap();
         Wasiverse::with_options(WasiverseOptions {
             store: Some(store.path().to_path_buf()),
-            catalogue: Some(manifest),
+            catalogue: Some(Catalogue::from_manifest(manifest)),
             cache: cache_dir.map_or(Cache::Off, |d| Cache::Folder(d.to_path_buf())),
             ..WasiverseOptions::default()
         })

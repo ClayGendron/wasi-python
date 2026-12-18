@@ -11,7 +11,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use wasiverse::{Cache, WasiverseOptions};
 use wasiverse::{Error, RunOptions, SessionOptions, Snapshot, TurnOptions, Wasiverse};
-use wasiverse_manifest::{CatalogManifest, sha256_hex};
+use wasiverse_manifest::sha256_hex;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -103,7 +103,7 @@ fn front_door(store: &Path) -> Wasiverse {
     }
     Wasiverse::with_options(WasiverseOptions {
         store: Some(store.to_path_buf()),
-        catalogue: Some(CatalogManifest::from_toml_str(&toml).unwrap()),
+        catalogue: Some(wasiverse::Catalogue::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -124,7 +124,7 @@ fn door_front_door(store: &Path) -> Wasiverse {
     std::fs::write(dir.join("doorman.wasm"), &doorman).unwrap();
     Wasiverse::with_options(WasiverseOptions {
         store: Some(store.to_path_buf()),
-        catalogue: Some(CatalogManifest::from_toml_str(&toml).unwrap()),
+        catalogue: Some(wasiverse::Catalogue::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -635,7 +635,7 @@ fn listing_store(store: &Path, stdlib_on_disk: &[u8], kept: &[&str]) -> Wasivers
     }
     Wasiverse::with_options(WasiverseOptions {
         store: Some(store.to_path_buf()),
-        catalogue: Some(CatalogManifest::from_toml_str(&toml).unwrap()),
+        catalogue: Some(wasiverse::Catalogue::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })

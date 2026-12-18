@@ -51,7 +51,7 @@ pub enum Error {
     /// A grant the engine judged unsafe, or a working folder no grant or mount serves.
     InvalidGrant { message: String },
     /// The store could not find, fetch or check a program's files.
-    Store(wasiverse_catalog::CatalogError),
+    Store(StoreError),
     /// The engine failed: a module it could not start, a limit it could not set, a file it could
     /// not read.
     Engine(EngineError),
@@ -339,7 +339,7 @@ impl From<CoreError> for Error {
             e @ (CoreError::InvalidGrant(_) | CoreError::InvalidCwd(_)) => Self::InvalidGrant {
                 message: e.to_string(),
             },
-            CoreError::Artifact(m) => Self::Store(wasiverse_catalog::CatalogError::Artifact(m)),
+            CoreError::Artifact(m) => wasiverse_catalog::CatalogError::Artifact(m).into(),
             other => Self::Engine(EngineError(other)),
         }
     }
@@ -353,7 +353,24 @@ impl From<std::io::Error> for Error {
 
 impl From<wasiverse_catalog::CatalogError> for Error {
     fn from(e: wasiverse_catalog::CatalogError) -> Self {
-        Self::Store(e)
+        Self::Store(StoreError(e))
+    }
+}
+
+/// What went wrong in the store: a program's file missing, changed, or not fetched, a compiled
+/// module refused, a catalogue that could not be read, or the store's folder.
+#[derive(Debug)]
+pub struct StoreError(pub(crate) wasiverse_catalog::CatalogError);
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
     }
 }
 

@@ -493,6 +493,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 
 | Type | What it holds |
 |---|---|
+| `Catalogue` | A catalogue of your own for `WasiverseOptions`, read with `Catalogue::from_toml_str` or `Catalogue::from_file` |
 | `Completed` | `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `image_sha256`, `files`, `tools`, `value`, and `displays` |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `sandbox_path`, `writable`, and `source`, a `MountSource` |

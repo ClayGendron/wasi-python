@@ -12,6 +12,16 @@ pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
 
+/// A catalogue the bindings parsed themselves, from the form they were given.
+pub fn catalogue(manifest: wasiverse_manifest::CatalogManifest) -> crate::Catalogue {
+    crate::Catalogue::from_manifest(manifest)
+}
+
+/// What a store error is, for the bindings that name each kind with an error of their own.
+pub fn store_error(e: &crate::StoreError) -> &wasiverse_catalog::CatalogError {
+    &e.0
+}
+
 /// The package listing over a store, for the command, which reads a store without a front door.
 pub mod listing {
     pub use crate::listing::{check_listed, packages};

@@ -82,7 +82,14 @@ pub fn error_to_py(err: Error) -> PyErr {
         }
         | Error::Invalid { .. }
         | Error::InvalidGrant { .. } => PyValueError::new_err(message),
-        Error::Store(CatalogError::Artifact(_)) => NativeArtifactsMissing::new_err(message),
+        Error::Store(e)
+            if matches!(
+                wasiverse::internal::store_error(&e),
+                CatalogError::Artifact(_)
+            ) =>
+        {
+            NativeArtifactsMissing::new_err(message)
+        }
         Error::Engine(e) => core_err_to_py(e.into_core()),
         Error::Io(_) => pyo3::exceptions::PyOSError::new_err(message),
         _ => PyRuntimeError::new_err(message),
@@ -125,6 +132,7 @@ impl NativeWasiverse {
             (false, None) => Cache::Default,
         };
         let catalogue = catalogue.map(|json| parse_catalogue(&json)).transpose()?;
+        let catalogue = catalogue.map(wasiverse::internal::catalogue);
         let door = Wasiverse::with_options(WasiverseOptions {
             store: store.map(PathBuf::from),
             catalogue,

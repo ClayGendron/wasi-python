@@ -15,6 +15,7 @@
 //! wasiverse = { version = "0.1", default-features = false, features = ["cranelift", "download"] }
 //! ```
 
+mod catalogue;
 mod drive;
 mod error;
 mod front_door;
@@ -29,14 +30,15 @@ mod session;
 mod store;
 pub mod tools;
 
+pub use catalogue::Catalogue;
 pub use drive::{Answer, Event, Next, Run};
-pub use error::{EngineError, EngineErrorKind, Error, Feature, SnapshotOutput, SnapshotUse};
+pub use error::{
+    EngineError, EngineErrorKind, Error, Feature, SnapshotOutput, SnapshotUse, StoreError,
+};
 // The fields of two errors, which the command and the bindings read; not a promise.
 #[doc(hidden)]
 pub use error::{KnownNames, PrepareStep};
-pub use front_door::{
-    Cache, Catalogue, Completed, Program, SnapshotFrom, Stats, Wasiverse, WasiverseOptions,
-};
+pub use front_door::{Cache, Completed, Program, SnapshotFrom, Stats, Wasiverse, WasiverseOptions};
 pub use listing::Package;
 pub use options::{
     CancelHandle, DeterminismConfig, Entrypoint, Grant, Mount, MountProvider, MountSource,
