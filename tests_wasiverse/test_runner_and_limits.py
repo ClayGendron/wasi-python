@@ -185,6 +185,17 @@ def one() -> int:
     return 1
 
 
+OPEN_PAST_THE_LIMIT = (
+    "held = []\n"
+    "try:\n"
+    "    for _ in range(20):\n"
+    "        held.append(open('/work/f.txt'))\n"
+    "except OSError:\n"
+    "    print('refused')\n"
+    "print(len(held))\n"
+    "for f in held:\n"
+    "    f.close()\n"
+)
 CALL_PAST_THE_LIMIT = (
     "from host import tools\n"
     "made = 0\n"
@@ -204,8 +215,13 @@ def test_omitted_file_and_tool_limits_hold_in_a_run_and_in_a_session(
 ) -> None:
     (tmp_path / "f.txt").write_text("x")
     given = {"grants": [wasiverse.Grant(tmp_path, "/work")], "tools": [one]}
-    # Open files are left to the check of what the binding hands over: how many a program
-    # reaches also depends on how many the host lets one process hold.
+    # The default number of open files is left to the check of what the binding hands over: how
+    # many a program reaches also depends on how many the host lets one process hold. A small
+    # limit of the caller's own is within any host's.
+    few = wasiverse.run("python", ["-c", OPEN_PAST_THE_LIMIT], **given, max_open_files=8)
+    assert few.stdout == b"refused\n8\n", few.stderr
+    with wasiverse.open_session("python", **given, max_open_files=8) as session:
+        assert session.run(OPEN_PAST_THE_LIMIT).stdout == b"refused\n8\n"
     called = wasiverse.run("python", ["-c", CALL_PAST_THE_LIMIT], **given)
     assert called.stdout == b"ToolBudgetExceeded\n999\n", called.stderr
     assert wasiverse.run("python", ["-c", STAT_PAST_THE_LIMIT], **given).trapped == (

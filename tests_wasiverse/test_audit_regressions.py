@@ -301,15 +301,17 @@ def test_session_turn_none_overrides_and_lifetime_cap() -> None:
 
 
 def test_a_sessions_lifetime_ends_a_turns_wait_on_a_tool() -> None:
-    """A tool still running when the session's lifetime runs out is answered timed out, as one
+    """A tool still running when the session's lifetime runs out is given up on there, as one
     running past the turn's deadline is, though the turn and the session name no deadline."""
     _skip_without_python()
     release = threading.Event()
+    returned = threading.Event()
 
     @tool
     def held() -> int:
         """Wait until the test lets go."""
         release.wait(20)
+        returned.set()
         return 1
 
     code = (
@@ -324,9 +326,19 @@ def test_a_sessions_lifetime_ends_a_turns_wait_on_a_tool() -> None:
             "python", tools=[held], lifetime_s=1.0, deadline_s=None
         ) as sess:
             done = sess.run(code)
+            # The turn came back while the tool still waited, so the lifetime ended the wait and
+            # the tool's own return did not.
+            waited_for_the_tool = returned.is_set()
     finally:
         release.set()
-    assert done.stdout == b"ToolTimeout\n", (done.trapped, done.stderr)
+    assert not waited_for_the_tool, (done.trapped, done.stdout)
+    # The program is told the call timed out a moment before the lifetime stops it. Whether it
+    # prints that before it is stopped is the host's timing, so either ending is right.
+    assert done.stdout == b"ToolTimeout\n" or done.trapped == "deadline", (
+        done.trapped,
+        done.stdout,
+        done.stderr,
+    )
 
 
 def test_abandoned_session_runs_guest_shutdown_on_gc(tmp_path: Path) -> None:
