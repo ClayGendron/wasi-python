@@ -477,6 +477,9 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `max_tool_calls` | Tool-call limit | 1,000 |
 | `max_tool_request_bytes` | Limit on the bytes of all tool requests in a run | 16 MiB |
 | `results` | `Results::Values` or `Results::Figures`, for the `python` program | `Results::Off` |
+| `host` | A `RawHost`, your function that takes each request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
+| `max_host_request_bytes` | Size limit of one request to `host` | 1 MiB |
+| `max_staged_bytes` | Limit on the bytes the writable mounts hold together | 1 GiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `cancel` | A `CancelHandle` that stops the run | none |
 | `snapshot` | A `Snapshot` to start from | none |
@@ -499,5 +502,6 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `Package` | `name`, `version`, and `imports`. Its `Display` is the package as one line |
 | `Stats` | The process's counters, such as `compiled`, `loaded`, and `sessions_open` |
 | `Tool`, `Gate`, `ToolCall`, `ToolRecord`, `ToolOutcome` | A tool, the gate, what the gate sees, and the record of a run's calls |
+| `OutputChunk` | `stream`, `data`, and `cut`, one piece of output that `on_output` receives |
 | `tools::Value` | A value a tool takes or returns |
 | `results::Display`, `results::DisplayData` | A value or a figure a Python program returned, by MIME type |
