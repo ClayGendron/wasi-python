@@ -259,6 +259,29 @@ fn one_programs_image_is_refused_by_name_for_another() {
 }
 
 #[test]
+fn an_image_is_refused_once_its_programs_file_changes() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let mut toy = wv.open_session("toy", SessionOptions::default()).unwrap();
+    toy.run("one;").unwrap();
+    let image = toy.checkpoint().unwrap();
+    wv.check_snapshot(&image).unwrap();
+    std::fs::write(
+        store.path().join("v0.1.0/toy/toy.wasm"),
+        wat::parse_str(r#"(module (memory (export "memory") 1))"#).unwrap(),
+    )
+    .unwrap();
+    let Err(Error::Prepare { program, step, .. }) = wv.check_snapshot(&image) else {
+        panic!("a changed file must be refused");
+    };
+    assert_eq!(
+        (program.as_str(), step),
+        ("toy", wasiverse::PrepareStep::Verify)
+    );
+    assert!(wv.open_session("toy", fork_of(&image)).is_err());
+}
+
+#[test]
 fn the_package_listing_is_pythons_and_refuses_another_name() {
     let store = TempDir::new().unwrap();
     let manifest = CatalogManifest::embedded().unwrap();
