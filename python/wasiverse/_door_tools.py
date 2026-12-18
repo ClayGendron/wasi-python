@@ -111,6 +111,10 @@ class DoorTools:
         """Stop the call's tools waiting and end its tool loop. Never raises."""
         self._router.close()
 
+    def cancel(self) -> None:
+        """Answer the call's tool, and any after it, as cancelled. Never raises."""
+        self._router.cancel_tools()
+
     def _work(self, event: Mapping[str, Any]) -> tuple[Any, Any]:
         """The call's work, or how it ends before its tool is found to run: a keyword that a
         bound function fixes is refused as an unknown argument."""

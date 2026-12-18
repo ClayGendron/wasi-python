@@ -1481,6 +1481,34 @@ testCase("the_package_listing_is_pythons_and_refuses_another_name", () => {
   assert.equal(typeof stats().compiled, "number");
 });
 
+// A compiled module is loaded as code, so a cache folder that others may open is not used. The
+// first such refusal in the process is one warning with a code a listener can match.
+testCase("a_cache_folder_others_can_open_is_named_once_in_a_warning", async () => {
+  if (process.platform === "win32") return;
+  const store = sessionStore();
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-shared-cache-"));
+  fs.chmodSync(cacheDir, 0o755);
+  const seen = [];
+  const listen = (w) => {
+    if (w.code === "WASIVERSE_CACHE_NOT_USED") seen.push(w);
+  };
+  process.on("warning", listen);
+  try {
+    const wv = new Wasiverse({ store: store.dir, cacheDir, [TEST_CATALOG]: store.manifestPath });
+    for (let i = 0; i < 2; i += 1) assert.equal(wv.run("plain").trapped, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(seen.length, 1, seen.map((w) => w.message).join("\n"));
+    assert.equal(seen[0].name, "WasiverseWarning");
+    assert.ok(seen[0].message.includes(fs.realpathSync(cacheDir)), seen[0].message);
+    assert.ok(seen[0].message.includes("0700"), seen[0].message);
+    assert.deepEqual(fs.readdirSync(cacheDir), []);
+  } finally {
+    process.off("warning", listen);
+    fs.rmSync(store.dir, { recursive: true, force: true });
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
 async function main() {
   compileFixtures();
   let passed = 0;

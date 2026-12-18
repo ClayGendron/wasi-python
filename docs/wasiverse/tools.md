@@ -129,6 +129,8 @@ def send_reminder(email: str, amount: int) -> str:
     """
 ```
 
+`list_invoices` has no return type in its stub. A return type appears only when wasiverse can write it as JSON Schema. A bare `dict` names no types for its keys and values. `list[dict]` holds one and is left out. Write `list[dict[str, int]]`, and the stub shows it.
+
 `@tool` also takes four labels, `read_only`, `destructive`, `idempotent`, and `open_world`, which describe the tool to the program. They are labels only, and they grant nothing.
 
 A tool can be an `async def` function. wasiverse awaits it.
@@ -187,7 +189,7 @@ Each kind of failure reaches the program as its own exception. In Python, each c
 | `ToolArgumentError` | No tool has that name, or the arguments do not match its schema |
 | `ToolDenied` | The gate refused the call, or the tool raised `ToolDenied` |
 | `ToolError` | The tool raised `ToolError`. Its message crosses, and any other exception crosses only as "internal error" |
-| `ToolTimeout` | The call ran out of time |
+| `ToolTimeout` | The call ran past the tool's own timeout, or the run's deadline was near |
 | `ToolBudgetExceeded` | The run used up its tool calls |
 
 An exception in your tool never shows the program your stack trace. The program sees only a message you chose to raise.
@@ -213,18 +215,21 @@ for call in done.tools.outcomes:
 
 The first request is the program asking which tools exist, which `from host import tools` does once. Each later line is one call.
 
+[Build an Agent Loop](agent-loop.md#when-the-gate-refuses-a-call) shows how to tell the model about a call the gate refused.
+
 ## Limits on Tools
 
 Tool calls have limits of their own, beside the run's other limits.
 
 | Limit | Python | Default |
 |---|---|---|
+| Time of one call | `@tool(timeout_s=...)` | none beyond the run's deadline |
 | Requests in one run | `max_tool_calls` | 1,000 |
 | Bytes in one request | | 1 MiB |
 | Bytes of all requests in one run | `max_tool_request_bytes` | 16 MiB |
 | Bytes in one answer | | 16 MiB |
 
-A program past a limit gets an exception, not a stop. It can carry on without the tool.
+A program past a limit gets an exception, not a stop. It can carry on without the tool. A timeout answers the program and leaves your function running. [Security Model](security.md#what-the-sandbox-does-not-guard) says what bounds it. In Node a tool's timeout is `timeoutMs`, and in Rust it is `Tool::builder(...).timeout(d)`.
 
 ## Tools in Every Language
 
@@ -238,7 +243,10 @@ Code in the Python, JavaScript, and Perl programs can call tools. Each calls the
 
 In JavaScript, a call is synchronous and returns the tool's value. A failure throws a `ToolError` with a `.kind`, and a call the gate refuses throws `ToolDenied`. Both come from `wasiverse:host`. In Perl, a call returns the value, such as a hash reference, and a failure dies with a `Host::Tools::Error` object that has `->kind` and `->message`.
 
-The tools object answers a few names itself. `tools.help()` and `Host::Tools->help` list the tools, even when one of them is named `help`. In JavaScript the object keeps `help`, `call`, `then`, `toJSON`, and the names every object has. In Perl the package keeps `help`, `call`, and its other subs, which `manual("perl")` lists. To call a tool by one of these names, use `tools.call("help", { topic: "x" })` in JavaScript or `Host::Tools->call("help", topic => "x")` in Perl. `call` takes any tool name.
+The tools object has a few names of its own, such as `help` and `call`. A tool may share one of them. `tools.help()` and `Host::Tools->help` still list the tools. `call` reaches any tool by its name, as `tools.call("help", { topic: "x" })` in JavaScript or `Host::Tools->call("help", topic => "x")` in Perl.
+
+- In JavaScript the object keeps `help`, `call`, `then`, `toJSON`, and the names every object has.
+- In Perl the package keeps `help`, `call`, and its other subs, which `manual("perl")` lists.
 
 Python, Node, Bun, and Rust can each offer tools, in their own style. The [Python](python.md), [Node and Bun](node.md), and [Rust](rust.md) pages show how.
 

@@ -24,6 +24,7 @@ pub mod listing;
 mod lower;
 mod options;
 mod program;
+pub mod results;
 mod session;
 mod store;
 pub mod tools;
@@ -43,6 +44,7 @@ pub use options::{
     RawHost, Root, RunOptions, SessionOptions, TurnOptions,
 };
 pub use session::Session;
+pub use tools::{Gate, Tool, ToolCall, ToolOutcome, ToolRecord};
 pub use wasiverse_catalog::VerifiedFile;
 pub use wasiverse_core::snapshot::{Snapshot, SnapshotOrigin};
 pub use wasiverse_wasi_p1::{Errno, FileRecord, FsError, FsReply, FsRequest};

@@ -49,7 +49,8 @@ The Python program is upstream CPython, and most code runs unchanged. A few thin
 - **One thread.** Starting a thread raises `RuntimeError`. A library that would use several threads for speed uses one.
 - **No processes or sockets.** Starting a process or opening a socket raises `OSError`, and a `urllib` request raises `URLError`.
 - **32-bit integers by default.** WebAssembly here is a 32-bit platform, and NumPy's default integer is 32-bit. Pass `dtype="int64"` where a sum may grow large.
-- **Only the files you grant.** A file outside the grants does not exist for the program. Matplotlib, which keeps a cache folder, needs a writable folder to write it in.
+- **Only the files you grant.** A file outside the grants does not exist for the program.
+- **A writable folder for Matplotlib.** Matplotlib keeps its settings and a cache of its fonts in a folder it can write. Without a writable one, `import matplotlib` raises `OSError`. Pass `root=True`, which gives the program a private writable `/` with an empty `/tmp`. Or grant a writable folder and name it in `MPLCONFIGDIR`, as `env={"MPLCONFIGDIR": "/mpl"}` with a grant at `/mpl`.
 
 ## Code of Your Own
 
@@ -79,7 +80,7 @@ A program can also import the files beside its own script. Pass `local_imports=T
 
 ## Values and Figures
 
-A model often wants to see a result, not only printed text. Pass `results=True`, and the run returns the value of the program's last expression as `done.value`, with each display the program shows in `done.displays`. Each holds the value's text and, where it has one, its HTML or image. With `figures=True`, each Matplotlib figure the program shows arrives as a PNG image in `done.displays`.
+A model often wants to see a result, not only printed text. Pass `results=True`, and the run returns the value of the program's last expression as `done.value`, with each display the program shows in `done.displays`. Each holds the value's text and, where it has one, its HTML or image. Add `figures=True`, and each Matplotlib figure the program shows arrives as a PNG image in `done.displays`. `figures=True` needs `results=True`, and Matplotlib needs its writable folder.
 
 ```python
 # the last expression's value, as the interactive interpreter would show it
@@ -92,6 +93,18 @@ print(done.value.data["text/plain"])
 west     80
 east    165
 dtype: int64
+```
+
+```python
+# root=True gives Matplotlib a writable /tmp, and the chart comes back as a PNG
+code = "import matplotlib.pyplot as plt\nplt.bar(['east', 'west'], [165, 80])\nplt.show()"
+done = wasiverse.run("python", ["-c", code], results=True, figures=True, root=True)
+png = done.displays[0].data["image/png"]
+print(len(done.displays), "figure,", png[:4])
+```
+
+```text
+1 figure, b'\x89PNG'
 ```
 
 ## In One Line

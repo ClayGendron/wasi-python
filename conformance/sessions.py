@@ -11,8 +11,10 @@ times, and random values are never in a row.
 The catalogue is chosen as the program part chooses it (`programs.py`): the built-in one where
 the built programs equal its pins, the catalogue pinned to them where `WASIVERSE_BUILT_PROGRAMS` is
 `1`, and otherwise each case of a program that differs is skipped, by name. A surface that has
-no session driver yet is skipped by name. Where `WASIVERSE_REQUIRE_PROGRAM_CASES` is `1`, every
-skip fails the run instead.
+no session driver yet is skipped by name. Where `WASIVERSE_REQUIRE_PROGRAM_CASES` is `1`, as in
+CI, a skip fails the run instead, save one: a program other than Python that this tree has not
+built, since CI builds Python alone. Where `WASIVERSE_REQUIRE_BUILT_GUESTS` is `1` too, as in the
+release, every program was just built there, and that skip fails as well.
 
 A case may name a surface as pending, with the reason: its result is printed, the run goes on,
 and the run fails once the surface gives the expected result, so the mark cannot outlive it.
@@ -40,6 +42,7 @@ from tests_wasiverse.first_examples import MANIFEST, missing_files  # noqa: E402
 
 SUITE = HERE / "sessions.json"
 REQUIRE = programs.REQUIRE
+REQUIRE_BUILT = programs.REQUIRE_BUILT_GUESTS
 SURFACES = ("rust", "python", "node", "bun")
 NODE_DRIVER = HERE / "session_driver.mjs"
 ADDON = REPO_ROOT / "crates" / "wasiverse-node" / "wasiverse.node"
@@ -77,9 +80,14 @@ def why_not_run(program: str, differ: set[str], pinned: bool) -> str | None:
     return None
 
 
-def skip(what: str, reason: str) -> str:
-    """Say a skip; where every case is required, fail instead."""
-    if os.environ.get(REQUIRE) == "1":
+def skip(what: str, reason: str, *, unbuilt: str | None = None) -> str:
+    """Say a skip; where every case is required, fail instead.
+
+    `unbuilt` names the program when the reason is that this tree has not built it. Where only
+    Python is built, that is no failure for another program.
+    """
+    spared = unbuilt not in (None, "python") and os.environ.get(REQUIRE_BUILT) != "1"
+    if os.environ.get(REQUIRE) == "1" and not spared:
         raise AssertionError(f"{REQUIRE}=1 and {what} cannot run: {reason}")
     print(f"skip {what}: {reason}")
     return what
@@ -328,7 +336,9 @@ def run_session_cases() -> int:
         for program in dict.fromkeys(c["program"] for c in cases):
             reason = why_not_run(program, differ, catalogue is not None)
             if reason is not None:
-                skipped += [skip(c["id"], reason) for c in cases if c["program"] == program]
+                unbuilt = program if missing_files(program) else None
+                ids = [c["id"] for c in cases if c["program"] == program]
+                skipped += [skip(i, reason, unbuilt=unbuilt) for i in ids]
                 continue
             programs._stage(command, store, program, catalogue)
             runnable.append(program)

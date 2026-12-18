@@ -56,6 +56,7 @@ pub(crate) fn session_options(
         cwd: run.cwd,
         import_path: run.import_path,
         local_imports: run.local_imports,
+        results: run.results,
         memory_bytes: run.memory_bytes,
         deadline: run.deadline,
         fuel_limit: run.fuel_limit,

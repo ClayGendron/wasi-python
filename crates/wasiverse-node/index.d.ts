@@ -393,6 +393,8 @@ export interface Package {
   name: string;
   version: string;
   imports: string[];
+  /** One line: the name, the version, and the names it imports as, when it has any. */
+  toString(): string;
 }
 
 /** What a snapshot is made from: code, or the packages to import (`null` for all of them). */

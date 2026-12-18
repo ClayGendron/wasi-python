@@ -115,10 +115,10 @@ def _finalize_door_session(owner_pid: int, native: Any) -> None:
         pass
 
 
-def _at_front_door(p: Mapping[str, Any], results_mode: str | None) -> bool:
-    """Whether the front door runs the session. Results, a Python set given by its files, and
-    Python's plain file still take the engine directly."""
-    return results_mode is None and p["artifacts"] is None and p["snapshot"] is not False
+def _at_front_door(p: Mapping[str, Any]) -> bool:
+    """Whether the front door runs the session. A Python set given by its files, and Python's
+    plain file, still take the engine directly."""
+    return p["artifacts"] is None and p["snapshot"] is not False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -284,9 +284,10 @@ class Session:
             )
         cl = _runner._check_limits(p)
         eff_idle, eff_life, eff_shut = _session_bounds(p)
-        self._door = _at_front_door(p, results_mode)
+        self._door = _at_front_door(p)
         if self._door:
             self._tools, self._gate = checked_tools, checked_gate
+            self._results_mode = results_mode
             return self._open_at_front_door(
                 _run.Layout(checked_root, checked_grants, checked_mounts),
                 (eff_idle, eff_life, eff_shut),
@@ -351,6 +352,7 @@ class Session:
             local_imports=self._local_imports,
             snapshot=snapshot._native if isinstance(snapshot, Snapshot) else None,
             tools=self._tools,
+            results_mode=self._results_mode,
         )
         opts.update(idle_s=idle, lifetime_s=life, shutdown_s=shut)
         if self._tools is not None:
@@ -1125,12 +1127,14 @@ class Session:
         turn: tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None],
         drive: Callable[[], dict[str, Any]],
     ) -> Completed:
-        """Drive the turn to its end and give the session back for the next turn."""
+        """Drive the turn to its end and give the session back for the next turn. A session the
+        front door ended keeps the front door's reason, such as the line of a program that could
+        not enter its working folder before the first turn ran."""
         native, answers, _, feed = turn
         try:
             out = drive()
-        except BaseException:
-            self._door_abort(turn, "error")
+        except BaseException as exc:
+            self._door_abort(turn, exc.reason if isinstance(exc, SessionEnded) else "error")
             raise
         answers.close()
         if feed is not None:
@@ -1140,8 +1144,6 @@ class Session:
             self._had_completed_turn = True
         self._release_turn_slot(native, ended_now, native.shutdown_outcome())
         self._turn_done.set()
-        if ended_now is not None and ended_now.startswith(_CANNOT_ENTER):
-            raise SessionEnded(ended_now)
         return _run.completed(out, answers.dispatcher)
 
     def run(

@@ -76,7 +76,22 @@ fn dispatch(raw: &[String]) -> u8 {
     }
 }
 
+/// Say the first warning about the compiled-module cache on standard error, once per call. A
+/// cache folder that others may open is not used, and each module is compiled again in memory
+/// on every call; without this line nothing would say why.
+fn say_the_first_cache_warning() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let said = Arc::new(AtomicBool::new(false));
+    wasiverse_core::process::set_warning_sink(Some(Arc::new(move |warning| {
+        if warning.category == "cache" && !said.swap(true, Ordering::Relaxed) {
+            errln!("wasiverse: warning: {}", warning.message);
+        }
+    })));
+}
+
 fn main() -> ExitCode {
+    say_the_first_cache_warning();
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let code = dispatch(&raw);
     ExitCode::from(output::finish(code))

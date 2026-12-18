@@ -4,7 +4,7 @@ A run starts a program, runs it to the end, and throws its memory away. That sui
 
 A session keeps one interpreter alive across calls. Each call is a turn, one piece of code run in the session. A turn sees every variable, import, and function that earlier turns left in memory.
 
-Sessions work with `python`, `js`, and `perl`. The other programs start fresh on every run.
+Sessions work with `python`, `js`, and `perl`. The other programs start fresh on every run. [A Run or a Session](run-or-session.md) does one task as runs, as a session, and as copies from a snapshot, and compares what each costs in fuel.
 
 ## Turns
 
@@ -34,7 +34,7 @@ with wasiverse.open_session("python") as session:
 
 A turn returns the same result as a run, with its output, its exit code, and the fuel it used. In Python, a turn that ends in a bare expression prints its value, as the interactive interpreter does. A turn whose code raises an error exits with code 1, and the session carries on with its memory intact.
 
-A turn can take its own time and output limits. A limit you leave out takes the session's value.
+A turn can take its own deadline, fuel, and output limits, its own standard input, and a cancel. A limit you leave out takes the session's. A turn stopped at a limit ends the session, as [When a Session Ends](#when-a-session-ends) explains.
 
 
 ## JavaScript and Perl
@@ -54,7 +54,19 @@ with wasiverse.open_session("js") as session:
 12
 ```
 
-A static `import` is refused, with a message that says to write `const m = await import("node:fs")` instead. A turn exits with status 1 for an uncaught error or an unhandled rejection, and with `process.exitCode` when the turn sets it. A timer that throws prints its error and gives the turn status 1, and the turn's other timers still run. `process.exit(n)` ends the session. A top-level `await` that never settles ends it too, with status 13. A turn reads its own standard input with `require("fs").readFileSync(0, "utf8")` or `process.stdin.readAllSync()`. Open the session as `bun` to run TypeScript turns, where `const n: number = 6; n * 7` prints `42`.
+A static `import` is refused, with a message that says to write `const m = await import("node:fs")` instead.
+
+A turn's exit status follows Node's rules.
+
+- An uncaught error or an unhandled rejection gives the turn status 1, and the session goes on.
+- `process.exitCode` set in a turn is that turn's status.
+- A timer that throws prints its error and gives the turn status 1. The turn's other timers still run.
+- `process.exit(n)` ends the session.
+- A top-level `await` that never settles ends the session too, with status 13.
+
+A turn reads its own standard input with `require("fs").readFileSync(0, "utf8")` or `process.stdin.readAllSync()`.
+
+Open the session as `bun` to run TypeScript turns, where `const n: number = 6; n * 7` prints `42`.
 
 A Perl turn is code in package `main`, as with `perl -e`. Subs, `our` variables, package variables, loaded modules, and open handles carry to later turns. A top-level `my` lasts one turn, and so does a `package` statement. Use `our` or a package variable to keep a value. Nothing is echoed. Print what you want to see.
 
@@ -114,7 +126,7 @@ fork     4.0 million instructions 210
 
 A session started from a snapshot is a fork. Each fork has its own copy of the memory. The second fork prints 210 because it never sees the first fork's change.
 
-A fork of a JavaScript or Perl session works the same way. Each fork also gets a new random seed and a fresh clock, and the arguments, environment, grants, and working folder it was opened with.
+A fork of a JavaScript or Perl session works the same way. Each fork also gets a new random seed and a fresh clock, and the arguments, environment, grants, and working directory it was opened with.
 
 A Perl session cannot be snapshotted while a file it opened is still open. The snapshot is refused with `SnapshotFailed`. Close the file, and the next snapshot is taken.
 
@@ -137,6 +149,8 @@ later = wasiverse.Snapshot.load("sales.snapshot")
 snapshot = wasiverse.make_snapshot("python", setup)
 snapshot.save("sales.snapshot")
 ```
+
+[Running in Production](production.md) covers where to keep snapshots and the store when you deploy.
 
 ## One Session per Conversation
 
@@ -190,6 +204,8 @@ False
 
 Alice's second turn uses `by_region` from her first. Bob's session never sees it. Both started from the same loaded data, which was loaded once.
 
+[Build an Agent Loop](agent-loop.md) adds the model's side. It shows the message sent back after each turn, and what to do when a turn fails.
+
 ## When a Session Ends
 
 A session holds its interpreter's memory until it ends. It ends for one of these reasons.
@@ -197,7 +213,7 @@ A session holds its interpreter's memory until it ends. It ends for one of these
 - **You close it.** Call `close()`, or leave a `with` block.
 - **It sits idle.** A session with no turn for 15 minutes ends. This keeps a forgotten session from holding memory. Set the idle limit when you open the session, or turn it off.
 - **It reaches its lifetime.** A session has no lifetime limit unless you set one.
-- **A turn is stopped.** A turn that hits its time, fuel, or file-call limit is stopped where it stands, and the session ends with it. A turn whose code only raises an error does not end the session.
+- **A turn is stopped.** A turn that hits its time, fuel, or file-call limit is stopped where it stands, and the session ends with it. A turn whose code only raises an error, `MemoryError` included, does not end the session.
 
 The session records why it ended. A turn on an ended session raises `SessionEnded`, which gives the reason.
 
@@ -220,7 +236,7 @@ except wasiverse.SessionEnded as error:
 the session has ended: idle
 ```
 
-An ended session is gone, with its memory. A snapshot is not. Keep the snapshot, and you can always start again from it.
+An ended session is gone, with its memory. A snapshot is not. Keep the snapshot, and you can always start again from it. [When a Run Fails](when-a-run-fails.md) lists every reason a session ends.
 
 ## In Every Library
 

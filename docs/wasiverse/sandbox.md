@@ -19,7 +19,7 @@ from wasiverse import Grant, run
 
 # make one folder to read from and one to write to
 Path("data").mkdir(exist_ok=True)
-Path("data/sales.csv").write_text("region,amount\neast,120\n")
+Path("data/sales.csv").write_text("region,amount\neast,165\nwest,80\n")
 Path("out").mkdir(exist_ok=True)
 
 code = """
@@ -53,9 +53,11 @@ read /etc/passwd -> FileNotFoundError
 open a URL -> URLError
 ```
 
-After the run, `out/report.txt` is on your machine and `data/sales.csv` is unchanged.
+After the run, `out/report.txt` is on your machine and `data/sales.csv` is unchanged. A program's `chmod` returns without an error and changes nothing, because a program has no call that sets permissions.
 
-A grant's first path is the folder on your machine, its `host_path`. The second is where the program sees it, its `sandbox_path`, which must be absolute. Two grants may not share a `sandbox_path`. A read-only grant may not be the folder of a writable grant, or a folder inside it, because the program could change it through the writable one.
+A grant's first path is the folder on your machine, its `host_path`. The second is where the program sees it, its `sandbox_path`, which must be absolute.
+
+A read-only grant is a promise that the program cannot change those files. Two grants can break that promise when they name the same files. Say you grant `data` read-only at `/data`, and the folder that holds `data` writable at `/work`. The program cannot write `/data/sales.csv`. It can write `/work/data/sales.csv`, which is the same file. wasiverse refuses such a pair before the run starts. A read-only grant may not be the folder of a writable grant, or a folder inside it. Two grants may not share a `sandbox_path` either.
 
 A symbolic link inside a granted folder cannot lead out of it. A symbolic link that points outside the folder, or to an absolute path, is refused, and so is a path whose `..` would climb above the grant. The program sees `PermissionError`. A hard link is the file it names, wherever else that file is linked. A grant serves it as it serves any other file in the folder.
 
@@ -71,9 +73,18 @@ done = run("python", ["-c", "print(open('sales.csv').read())"],
 
 A folder that does not exist ends the run with exit status 125 and one line on standard error that names the folder.
 
+## A Folder as `/`
+
+A program's `/` holds only the folders you grant or mount. A program that writes a scratch file to `/tmp` then fails, because there is no `/tmp`. `root` gives the program a writable folder as its `/`.
+
+- `True` makes a new private folder, readable only by your user, with an empty `tmp`. It is removed when the run or the session ends.
+- A path uses that folder of yours, writable.
+
+Grants and mounts sit on top of the root at their own paths. The root is checked as a writable grant is. A read-only grant of a folder inside it is refused, because the program could change that folder through `/`. In Python and Node the option is `root`, `True` or a path. In Rust it is `root: Some(Root::Private)` or `Some(Root::Folder(path))`.
+
 ## Mounts
 
-A mount is a folder whose files come from your code instead of your disk. You write a provider, an object that answers the program's file calls, and the program sees its answers as files. A mount can serve records from a database as files, or keep what a program writes in memory for you to read after the run. The [Python](python.md) page lists the calls a provider answers.
+A mount is a folder whose files come from your code instead of your disk. You write a provider, an object of yours that answers the program's file calls. The program sees its answers as files. A mount can serve records from a database as files, or keep what a program writes in memory for you to read after the run. The [Python](python.md) page lists the calls a provider answers.
 
 ## The Network
 
@@ -119,8 +130,10 @@ Every run takes six limits. A limit you leave out takes its default.
 | Compute | WebAssembly instructions, counted as fuel | none |
 | Memory | The program's memory | 1 GiB |
 | Output | Bytes kept of standard output and of standard error | 16 MiB |
-| File calls | Calls that touch a file or a folder | 10,000 |
+| File calls | Calls to open, read, write, list, or look up a file or a folder | 10,000 |
 | Open files | Files open at the same time | 1,024 |
+
+A file call is one request from the program to wasiverse's file layer. Each read, each write, and each look-up counts. One write moves at most 64 KiB, and a larger one takes several calls. Python's own modules and its built-in packages are not files in your grants, and importing them costs no file call. `import pandas` runs under a file-call limit of 0.
 
 A limit stops a program in one of two ways. Time, compute, and file calls stop it where it stands, and the result's `trapped` says which one. Memory and open files make a single request fail, and the program sees an error it can handle. Output never stops a program. Writes past the limit are dropped, and the result's `truncated` names the stream that was cut.
 
@@ -184,6 +197,8 @@ open files -> OSError: [Errno 33] No file descriptors available: '/notes/10.txt'
 file calls -> out of file calls
 ```
 
+[Running in Production](production.md) gives a starting set of limits, with the reason for each.
+
 ## What a Program Sees
 
 | Limit | In the program | In the result |
@@ -197,18 +212,44 @@ file calls -> out of file calls
 
 A stopped program has no exit code. Python returns `None`, Node and Bun return `null`, and Rust returns `None`.
 
+### Every Value of `trapped`
+
+`trapped` is set only when the program was stopped. A program that exits, with any status, leaves it empty.
+
+| `trapped` | Why the program stopped |
+|---|---|
+| `"deadline"` | The time limit passed |
+| `"out of fuel"` | The compute limit was reached |
+| `"out of file calls"` | The file-call limit was reached |
+| `"cancelled"` | You cancelled the run |
+| `"memory limit exceeded"` | The program could not go on after the memory limit refused it more |
+| `"stack overflow"` | The program used up its stack, as in runaway recursion |
+| `"out of bounds memory access"` | The program read or wrote outside its own memory |
+| `"integer divide by zero"` | The program divided an integer by zero |
+| ``"wasm `unreachable` instruction executed"`` | The program reached code its compiler marked as never reached, as `abort()` does |
+| `"uncaught exception"` | A WebAssembly exception that nothing caught |
+| `"wasm trap: "` and a description | Any other WebAssembly trap, in Wasmtime's words |
+| Other text | The engine stopped the run for another reason, such as a module that breaks WASI's rules. The text is the error's first line |
+
+A cancel is a set `cancel` event in Python's `run`, an `AbortSignal` in Node and Bun, and a `CancelHandle` in Rust. A cancelled `run_async` task in Python raises `asyncio.CancelledError` instead of returning. [When a Run Fails](when-a-run-fails.md) says what to do about each one.
+
 ## The Same Names in Every Library
 
-| | Python | Node and Bun | Rust | The command |
-|---|---|---|---|---|
-| Time | `deadline_s` | `deadlineMs` | `deadline` | `--deadline-s` |
-| Compute | `fuel` | `fuelLimit` | `fuel_limit` | `--fuel` |
-| Memory | `memory_bytes` | `memoryBytes` | `memory_bytes` | `--memory-mib` |
-| Output | `output_bytes` | `outputBytes` | `output_bytes` | `--output-bytes` |
-| File calls | `max_file_calls` | `maxFileCalls` | `max_file_calls` | `--max-file-calls` |
-| Open files | `max_open_files` | `maxOpenFiles` | `max_open_files` | `--max-open-files` |
-| A folder | `Grant` | `grants` | `Grant` | `--grant`, `--grant-rw` |
-| The working directory | `cwd` | `cwd` | `cwd` | `--cwd` |
+The names differ, and so do some units. A time limit of ten seconds is `deadline_s=10` in Python, `deadlineMs: 10_000` in Node, and `Duration::from_secs(10)` in Rust.
+
+| | Python | Node and Bun | Rust | The command | Default |
+|---|---|---|---|---|---|
+| Time | `deadline_s`, seconds | `deadlineMs`, milliseconds | `deadline`, a `Duration` | `--deadline-s`, seconds | 60 seconds |
+| Compute | `fuel`, instructions | `fuelLimit`, instructions | `fuel_limit`, instructions | `--fuel`, instructions | none |
+| Memory | `memory_bytes`, bytes | `memoryBytes`, bytes | `memory_bytes`, bytes | `--memory-mib`, MiB | 1 GiB |
+| Output | `output_bytes`, bytes | `outputBytes`, bytes | `output_bytes`, bytes | `--output-bytes`, bytes | 16 MiB |
+| File calls | `max_file_calls` | `maxFileCalls` | `max_file_calls` | `--max-file-calls` | 10,000 |
+| Open files | `max_open_files` | `maxOpenFiles` | `max_open_files` | `--max-open-files` | 1,024 |
+| A folder | `Grant` | `grants` | `Grant` | `--grant`, `--grant-rw` | none |
+| The working directory | `cwd` | `cwd` | `cwd` | `--cwd` | `/` |
+| A folder as `/` | `root` | `root` | `root` | | none |
+
+In Rust, each limit is an `Option`, and `None` means no limit.
 
 ## In One Line
 

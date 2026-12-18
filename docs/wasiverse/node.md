@@ -1,6 +1,6 @@
 # Node and Bun
 
-The `wasiverse` package runs the catalogue's programs from Node and Bun. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the JavaScript for them.
+The `wasiverse` package runs the catalogue's programs from Node and Bun. The catalogue is the list of programs built into the package. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the JavaScript for them.
 
 ## Install
 
@@ -52,7 +52,7 @@ WEST
 
 ## Grants and Limits
 
-`grants` gives a program folders from your machine. Each grant names the folder on your machine, `hostPath`, and where the program sees it, `sandboxPath`. It is read-only unless `writable` is `true`. Every limit is an option of the call.
+`grants` gives a program folders from your machine. Each grant names the folder on your machine, `hostPath`, and where the program sees it, `sandboxPath`. It is read-only unless `writable` is `true`. Every limit is an option of the call. In this example, `data/sales.csv` holds a header line and two rows, `east,165` and `west,80`.
 
 ```js
 import { runAsync } from "wasiverse";
@@ -126,7 +126,7 @@ call list_invoices ok
 
 wasiverse checks every call's arguments against the schema before your function runs. The function may return a value or a promise. A sync run such as `run` cannot wait for a promise, and the program reads the call as failed. The result's `tools` records every call the program made, including the listing of the tools.
 
-An argument arrives as JSON does, with two additions. An integer too large for a JavaScript number arrives as a `BigInt`, and bytes arrive as a `Buffer`. Return a `BigInt` or a `Buffer` to send them back. A whole-number float such as `2.0` arrives as the number `2`, since JavaScript has one number type.
+An argument arrives as JSON does, with two additions. An integer too large for a JavaScript number arrives as a `BigInt`, and bytes arrive as a `Buffer`. Return a `BigInt` or a `Buffer` to send them back. A whole-number float such as `2.0` arrives as the number `2`. JavaScript has one number type, and it keeps no mark of a float.
 
 Throw `ToolError` to give the program a message as the tool's error, and `ToolDenied` to refuse the call. `timeoutMs` in a tool's spec bounds one call in an async run. A call past it is answered as timed out. [Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools.
 
@@ -140,7 +140,7 @@ Code in each of the three programs with tools calls them in its own language.
 
 ## Sessions and Snapshots
 
-`openSession` opens a session, one interpreter kept alive across turns. `session.run(code)` runs a turn, and `await session.runAsync(code)` runs one without blocking. `session.snapshot()` saves the session's memory, and `openSession(program, { snapshot })` starts a new session from it. Call `session.close()` when you are done. `session[Symbol.dispose]()` closes it too.
+`openSession` opens a session, one interpreter kept alive across turns. A turn is one piece of code run in the session. `session.run(code)` runs a turn, and `await session.runAsync(code)` runs one without blocking. `session.snapshot()` saves the session's memory, and `openSession(program, { snapshot })` starts a new session from it. Call `session.close()` when you are done. `session[Symbol.dispose]()` closes it too.
 
 ```js
 import { openSession } from "wasiverse";
@@ -164,7 +164,9 @@ closed
 
 In a JavaScript session, a turn is a global script that may use top-level `await`. `let`, `const`, `class`, and `function` declarations carry to later turns, and the last expression's value prints as `console.log` prints it. A static `import` is refused. Write `const fs = await import("node:fs")` instead.
 
-`makeSnapshot` makes a snapshot without a session of your own. It runs `{ code }` in a new session, or for `python` imports `{ packages }`, a list of names, or every package when the list is `null`. `snapshot.check()` checks that the program that made a snapshot is still in the store with the same files. It checks the store of the front door that made it, and the default store for a snapshot loaded from a file.
+`makeSnapshot` makes a snapshot without a session of your own. It runs `{ code }` in a new session. For `python` it can instead import `{ packages }`, a list of names, or every package when the list is `null`.
+
+`snapshot.check()` checks that the program that made a snapshot is still in the store with the same files. It checks the store of the `Wasiverse` that made it, and the default store for a snapshot loaded from a file.
 
 ```js
 import { makeSnapshot, openSession } from "wasiverse";
@@ -186,7 +188,7 @@ HELLO
 
 `snapshot.save(path)` writes a snapshot to a file, and `Snapshot.load(path)` reads it back.
 
-A session ends when you close it, after `idleMs` with no turn (15 minutes by default), or after `lifetimeMs` (no limit by default). `null` turns off either limit. A turn on an ended session throws an error whose code is `ERR_WASIVERSE_SESSION_ENDED`, and `session.endedReason` says why it ended. A session whose working folder cannot be entered runs no code. Its first turn ends it, with the program's message as the reason.
+A session ends when you close it, after `idleMs` with no turn (15 minutes by default), or after `lifetimeMs` (no limit by default). `null` turns off either limit. A turn on an ended session throws an error whose code is `ERR_WASIVERSE_SESSION_ENDED`, and `session.endedReason` says why it ended. A session whose working directory cannot be entered runs no code. Its first turn ends it, with the program's message as the reason.
 
 ```js
 import { openSession } from "wasiverse";
@@ -246,7 +248,7 @@ process.stdout.write(done.stdout);
 7
 ```
 
-`new Wasiverse()` takes `store`, `cacheDir`, `disableCache`, and `pooling`. A pooled front door keeps instances ready for many runs at once.
+`new Wasiverse()` takes `store`, `cacheDir`, `disableCache`, and `pooling`. A pooled front door keeps instances ready for many runs at once. A cache folder that others can open is not used, and the first such refusal emits one `WasiverseWarning` with the code `WASIVERSE_CACHE_NOT_USED`.
 
 ## Errors
 
@@ -276,18 +278,18 @@ true
 | `ERR_WASIVERSE_SESSION_ENDED` | A turn on a session that has ended |
 | `ERR_WASIVERSE_SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |
 | `ERR_WASIVERSE_SNAPSHOT_FAILED` | A snapshot the program could not take |
-| `ERR_WASIVERSE_TOOL_ERROR` | A `ToolError` your tool threw |
-| `ERR_WASIVERSE_TOOL_DENIED` | A `ToolDenied` your tool or gate threw |
 | `ERR_WASIVERSE_INVALID` | A wrong argument or option |
-| `ERR_WASIVERSE_INVALID_GRANT` | A grant, a mount, or a working folder that is refused |
+| `ERR_WASIVERSE_INVALID_GRANT` | A grant, a mount, or a working directory that is refused |
 | `ERR_WASIVERSE_DISALLOWED_IMPORT` | A module that imports what the sandbox does not offer |
-| `ERR_WASIVERSE_POOL_EXHAUSTED` | A pooled front door with every instance in use |
+| `ERR_WASIVERSE_POOL_EXHAUSTED` | A pooled `Wasiverse` with every slot in use |
 | `ERR_WASIVERSE_PROTOCOL` | A program that broke the protocol with its host |
 | `ERR_WASIVERSE_RUNTIME` | Any other failure |
 | `ERR_WASIVERSE_UNSUPPORTED_PLATFORM` | A platform with no native package |
 | `ERR_WASIVERSE_NATIVE_PACKAGE_MISSING` | A platform package that is not installed |
 
-An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of the code that ran for the snapshot, or `null` when no code ran. A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`.
+`ToolError` and `ToolDenied` carry the codes `ERR_WASIVERSE_TOOL_ERROR` and `ERR_WASIVERSE_TOOL_DENIED`. Your tool or gate throws them. The program receives them, and the call does not fail.
+
+An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of the code that ran for the snapshot, or `null` when no code ran. A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-trapped) lists every value of `trapped`.
 
 ## Reference
 
@@ -328,7 +330,9 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `tools` | Tools the program may call | none |
 | `gate` | Your function that sees each tool call first | none |
 | `maxToolCalls` | Tool-call limit | 1,000 |
-| `maxToolRequestBytes` | Size limit of one tool call | 16 MiB |
+| `maxToolRequestBytes` | Limit on the bytes of all tool requests in a run | 16 MiB |
+| `host` | A raw callback, your function that takes each request the program sends through its import as a `Buffer` and returns the answer, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes | none |
+| `maxHostRequestBytes` | Size limit of one request to `host` | 1 MiB |
 | `onStdout`, `onStderr` | Receive each piece of output as it is written | none |
 | `signal` | An `AbortSignal` that stops the run | none |
 | `snapshot` | A `Snapshot` to start from | none |
@@ -358,5 +362,5 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `Tool` | What `tool` made, with its name, description, schemas, and `timeoutMs` |
 | `ToolError`, `ToolDenied` | The errors a tool throws to fail a call or to refuse it |
 | `Program` | `name`, `aliases`, `version`, `licence`, `description`, `installed`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
-| `Package` | `name`, `version`, and `imports` |
+| `Package` | `name`, `version`, `imports`, and `toString()`, the package as one line |
 | `Wasiverse` | A store and a cache, with every function above as a method |

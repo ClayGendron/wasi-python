@@ -2,6 +2,8 @@
 
 wasiverse ships command-line programs such as Python, JavaScript, Perl, jq, and awk compiled to WebAssembly, and runs them in a sandbox for AI agents inside your application's process. A program has no network or file access beyond what you grant, and it stops at the memory, compute, and time limits you set.
 
+WebAssembly is an instruction format built to run code that no one has checked, such as a web page's. A sandbox is the closed space where such code runs, with nothing in it that you did not put there. [How It Works](how-it-works.md) explains how the two keep a program in.
+
 An agent that can write code can answer more than one that can only call a fixed list of functions. It can load a spreadsheet, join it to a CSV, fit a model, and chart the result, in one program. Running that code on your own machine gives it everything your user account can reach. wasiverse runs it where it can reach only what you hand it.
 
 ## Install
@@ -93,8 +95,8 @@ Each prints the same table.
 
 - **Run a program.** Python, JavaScript, Perl, jq, awk, sed, SQLite, ripgrep, and sixteen POSIX utilities, each the tool you know. [Programs](programs.md) describes each one.
 - **Grant folders and set limits.** A program reads only the folders you grant and stops at the time, compute, and memory limits you set. [The Sandbox](sandbox.md) shows each one.
-- **Offer tools.** A program can call functions of your application by name, through a gate you control. [Tools](tools.md) explains how a model writes one program that calls several.
-- **Keep a session.** An interpreter stays alive across turns, and a snapshot of it starts each new conversation already loaded. [Sessions and Snapshots](sessions.md) shows the pattern.
+- **Offer tools.** A program can call functions of your application by name. A gate, a function of yours, sees each call first and can refuse it. [Tools](tools.md) explains how a model writes one program that calls several.
+- **Keep a session.** An interpreter stays alive across turns, each turn one piece of code. A snapshot, the interpreter's memory saved, starts each new conversation already loaded. [Sessions and Snapshots](sessions.md) shows the pattern.
 
 ## Where to Go Next
 
@@ -102,6 +104,7 @@ Each prints the same table.
 - [Python](python.md), [Node and Bun](node.md), and [Rust](rust.md) are guides to each library, from install to tools and sessions, with a reference of each one's names.
 - [The Command](cli.md) describes `wasiverse` at the shell.
 - [Security Model](security.md) says what the sandbox guards and how.
+- [Build an Agent Loop](agent-loop.md) puts a model, a session, and tools together.
 - [Tool Protocol](tool-protocol.md) describes the bytes a program and your application exchange when a program calls a tool.
 
 ## In One Line

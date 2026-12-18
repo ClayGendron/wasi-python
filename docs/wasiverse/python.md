@@ -1,6 +1,6 @@
 # Python
 
-The `wasiverse` package runs the catalogue's programs from Python. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the Python for them.
+The `wasiverse` package runs the catalogue's programs from Python. The catalogue is the list of programs built into the package. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the Python for them.
 
 ## Install
 
@@ -8,7 +8,7 @@ The `wasiverse` package runs the catalogue's programs from Python. This page goe
 pip install wasiverse
 ```
 
-The wheel needs Python 3.11 or later and is built for Linux, macOS, and Windows. It also puts the `wasiverse` command on your path. Importing `wasiverse` starts no engine. The engine starts on the first call that needs it.
+The wheel needs Python 3.11 or later and is built for Linux, macOS, and Windows. It also puts the `wasiverse` command on your path. Importing `wasiverse` starts no engine, the part that compiles and runs programs. The engine starts on the first call that needs it.
 
 ## Download, Then Run
 
@@ -71,14 +71,21 @@ got b'step 2\n'
 exit 0
 ```
 
-To stop a running call, cancel its task. The blocking `run` takes `cancel=`, a `threading.Event` that stops the program when set.
+To stop a running call, cancel its task, and the `await` raises `asyncio.CancelledError`. The blocking `run` takes `cancel=`, a `threading.Event` that stops the program when set. That run returns with `trapped` set to `"cancelled"`.
 
 ## Grants and Limits
 
 `Grant` gives a program a folder from your machine. Its first argument is the folder on your machine, `host_path`. Its second is where the program sees it, `sandbox_path`. It is read-only unless you pass `writable=True`.
 
 ```python
+from pathlib import Path
+
 from wasiverse import Grant, run
+
+# a file to read, and a folder to write in
+Path("data").mkdir(exist_ok=True)
+Path("data/sales.csv").write_text("region,amount\neast,165\nwest,80\n")
+Path("out").mkdir(exist_ok=True)
 
 # data is read-only, out is writable
 grants = [Grant("data", "/data"), Grant("out", "/out", writable=True)]
@@ -142,7 +149,7 @@ q1.txt revenue 3632
 q2.txt revenue 3606
 ```
 
-A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. Its changes are kept only when the program exits cleanly. A provider's methods may be `async def` in `run_async`. The result's `files` counts the calls each method answered.
+A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. Writes to a file the program still has open reach the provider when the program exits, with any status, and a stop at a limit throws them away. A provider's methods may be `async def` in `run_async`. The result's `files` counts the calls each method answered.
 
 ## Tools
 
@@ -208,7 +215,7 @@ with wasiverse.open_session("python", snapshot=snapshot) as session:
 np.int64(245)
 ```
 
-A session ends when you close it, after `idle_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended` holds the reason. A session whose working folder cannot be entered opens, and its first turn raises `SessionEnded`. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended` holds the reason. A session whose working directory cannot be entered opens, and its first turn raises `SessionEnded`. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
 
 ## A Store of Your Own
 
@@ -221,6 +228,8 @@ wv.download("python")
 done = wv.run("python", ["-c", "print('hello')"])
 ```
 
+[Running in Production](production.md) covers where to put the store and the cache when you deploy.
+
 ## Errors
 
 | Error | When |
@@ -228,14 +237,16 @@ done = wv.run("python", ["-c", "print('hello')"])
 | `UnknownProgram` | No program in the catalogue has the name |
 | `NotInstalled` | The program is in the catalogue and not in the store |
 | `NotSupported` | The program has no sessions, snapshots, tools, or package listing |
-| `SessionEnded` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program |
+| `SessionEnded` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |
 | `SnapshotFailed` | A snapshot could not be made, because a file was left open or the code failed |
 | `TypeError`, `ValueError` | An argument of the wrong type or value |
 
-`ToolError` and `ToolDenied` are in `wasiverse` and in `wasiverse.tools`. A tool raises them to fail a call with a message the program reads.
+[When a Run Fails](when-a-run-fails.md) shows each failure and what to do about it.
 
-A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`.
+`ToolError` and `ToolDenied` are in `wasiverse` and in `wasiverse.tools`. A tool raises them to fail a call with a message the program reads. The program receives them, and `run` does not raise. `@tool(timeout_s=5)` bounds one call of a tool, and a call past it reaches the program as `ToolTimeout`.
+
+A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-trapped) lists every value of `trapped`.
 
 ## Reference
 
@@ -245,7 +256,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 |---|---|
 | `download(programs="python", *, from_dir=None)` | Downloads programs, a name or a list of names, and checks each file. `from_dir` reads the release's files from a folder |
 | `run(program, argv=(), **options)` | Runs a program and returns a `Completed` |
-| `run_async(program, argv=(), **options)` | The same, without blocking |
+| `run_async(program, argv=(), *, executor=None, **options)` | The same, without blocking. `executor` is the `concurrent.futures.Executor` that starts the run |
 | `run_wasm(wasm, argv=(), **options)` | Runs a WebAssembly module of your own, from its bytes or a path |
 | `run_wasm_async(wasm, argv=(), **options)` | The same, without blocking |
 | `open_session(program, **options)` | Opens a session |
@@ -264,6 +275,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `grants` | Folders of your machine, as `Grant` | none |
 | `mounts` | Folders served by your code, as `Mount` | none |
 | `cwd` | The folder the program starts in | `/` |
+| `root` | A writable folder the program sees as `/`, `True` for a private one, as [The Sandbox](sandbox.md#a-folder-as) explains | `False` |
 | `deadline_s` | Time limit, in seconds | 60 |
 | `fuel` | Compute limit, in instructions | none |
 | `memory_bytes` | Memory limit | 1 GiB |
@@ -275,6 +287,8 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `gate` | Your function that sees each tool call first | none |
 | `max_tool_calls` | Limit on tool requests | 1,000 |
 | `max_tool_request_bytes` | Limit on the bytes of all tool requests | 16 MiB |
+| `host` | A raw callback, your function that takes each request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
+| `max_host_request_bytes` | Size limit of one request to `host` | 1 MiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `snapshot` | A `Snapshot` to start from | none |
 | `import_path` | Folders the Python program imports from | none |
@@ -284,7 +298,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `determinism` | A `DeterminismConfig` that seeds random bytes and fixes clocks | none |
 | `cancel` | A `threading.Event` that stops the run when set, in `run` | none |
 
-`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_s`, `lifetime_s`, and `shutdown_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. A turn, `session.run(code, ...)`, takes `stdin`, `deadline_s`, `fuel`, `output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's.
+`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_s`, `lifetime_s`, and `shutdown_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. A turn, `session.run(code, ...)`, takes `stdin`, `deadline_s`, `fuel`, `output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn can set `fuel` only in a session opened with `fuel=`. In any other session it raises `ValueError`.
 
 ### Types
 

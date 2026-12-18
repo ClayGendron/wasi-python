@@ -29,7 +29,7 @@
 
 mod bound;
 mod host;
-mod json;
+pub(crate) mod json;
 mod schema;
 
 pub use bound::RunningCalls;

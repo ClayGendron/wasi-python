@@ -13,6 +13,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import re
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -255,14 +256,15 @@ def test_a_program_without_its_session_file_is_refused(toy: Path) -> None:
     before = _open_count()
     with pytest.raises(wasiverse.NotInstalled) as error:
         wasiverse.open_session("toy")
-    assert "missing file 'toy-reactor.wasm'" in str(error.value)
+    assert re.search(r"missing file '[^']*[/\\]toy-reactor\.wasm': ", str(error.value))
     assert str(error.value).endswith("run 'wasiverse download toy' to fetch it again")
     assert _open_count() == before
 
 
 def test_a_session_file_that_does_not_match_its_pin_is_refused(toy: Path) -> None:
     (toy / "toy-reactor.wasm").write_bytes(bytes(wasmtime.wat2wasm(TOY_COMMAND_WAT)))
-    with pytest.raises(wasiverse.NotInstalled, match="SHA-256 mismatch for 'toy-reactor.wasm'"):
+    named = r"SHA-256 mismatch for '[^']*[/\\]toy-reactor\.wasm': expected "
+    with pytest.raises(wasiverse.NotInstalled, match=named):
         wasiverse.open_session("toy")
 
 

@@ -28,7 +28,8 @@ A frame is one compact UTF-8 JSON object, sent as one call of the import, in eac
 
 ```text
 request    {"v": 1, "id": 7, "op": "list"}
-           {"v": 1, "id": 8, "op": "call", "tool": "lookup_region", "args": {"code": "EMEA"}}
+           {"v": 1, "id": 8, "op": "call", "tool": "lookup_region",
+            "args": {"code": "EMEA"}}
 answer     {"v": 1, "id": 7, "ok": true, "tools": [descriptor, ...]}
            {"v": 1, "id": 8, "ok": true, "value": <JSON>}
            {"v": 1, "id": 8, "ok": false, "error": {"kind": "denied", "message": "..."}}
@@ -49,10 +50,12 @@ A Python run that asks for results (`results=True`) has a third operation, `disp
 
 ```text
 request    {"v": 1, "id": 9, "op": "display", "value": false,
-            "data": {"text/plain": "...", "image/png": {"$bytes": "..."}}, "truncated": []}
+            "data": {"text/plain": "...", "image/png": {"$bytes": "..."}},
+            "truncated": []}
 answer     {"v": 1, "id": 9, "ok": true, "kept": true}
            {"v": 1, "id": 9, "ok": true, "kept": false}
-           {"v": 1, "id": 9, "ok": false, "error": {"kind": "too_large", "message": "..."}, "room": 120}
+           {"v": 1, "id": 9, "ok": false,
+            "error": {"kind": "too_large", "message": "..."}, "room": 120}
 ```
 
 - `value` is `true` for the last expression of the code and `false` for `display()`. Of several value frames, the last is kept.
@@ -82,7 +85,7 @@ Each failure has a kind. In the program, each kind is raised as a subclass of `h
 
 ## The Rules for a Request
 
-A request is checked in this order, before any schema is read. Each failure is a `protocol` answer.
+A request is checked in this order, before any schema is read. A request that fails the first check is answered `too_large`. A request that fails any of the other five is answered `protocol`.
 
 1. At most 1 MiB, judged from its length before the bytes are read.
 2. Strict UTF-8.
@@ -128,7 +131,7 @@ Three more rules hold.
 
 A tool's name is a letter, then up to 63 letters, digits, or underscores.
 
-The Python program calls a tool with its properties as keyword arguments. A property that is not a Python identifier, or that is a keyword (`from`, `class`, `max-results`), is therefore refused when the tool is made. Rename the property, and map it back in the function.
+The Python program calls a tool with its properties as keyword arguments. A keyword argument must be a Python identifier, and it cannot be one of Python's keywords. A tool with a property such as `from`, `class`, or `max-results` is refused when it is made. Rename the property, and map it back in the function.
 
 ```python
 from wasiverse.tools import tool
