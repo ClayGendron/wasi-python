@@ -11,7 +11,7 @@
   <img alt="Python 3.11 or later" src="https://img.shields.io/badge/python-3.11%2B-3776AB">
 </p>
 
-wasiverse runs WebAssembly programs such as Python, jq and ripgrep in a sandbox, from Python, Node, Bun and Rust or with the `wasiverse` command.
+wasiverse ships command-line programs such as Python, JavaScript, Perl, jq, and awk compiled to WebAssembly, and runs them in a sandbox for AI agents inside your application's process. A program has no network or file access beyond what you grant, and it stops at the memory, compute, and time limits you set.
 
 ## Install
 
@@ -21,32 +21,33 @@ npm install wasiverse
 cargo install wasiverse
 ```
 
-The npm package needs Node 22 or later. `cargo install` needs Rust 1.97 or later.
-
-On Linux, macOS and Android, one line installs the command alone:
+Or install the command alone on Linux, macOS, and Android.
 
 ```sh
 curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.sh | sh
 ```
 
-[Install](https://claygendron.github.io/wasiverse/install/) has every route, Windows's among them.
+## The First Program
 
-## The first program
-
-The same program in each world: jq is downloaded once, checked against its pinned SHA-256, and run. A library call never downloads by itself. The command downloads a program the first time it runs it.
+Each example downloads Python, checks it against its pinned SHA-256, and runs the same program. It sums a year of daily sales by quarter with NumPy and pandas. `run` never downloads, so `download` comes first.
 
 ### Python
 
 ```python
 import wasiverse
 
-wasiverse.download("jq")
-done = wasiverse.run(["-n", "[1,2]|add"], program="jq")
-print(done.stdout.decode(), end="")
-```
+code = """
+import numpy as np
+import pandas as pd
 
-```text
-3
+days = pd.date_range("2026-01-01", periods=365)
+sales = pd.Series(np.random.default_rng(7).poisson(40, 365), index=days)
+print(sales.resample("QE").sum().to_frame("total"))
+"""
+
+wasiverse.download("python")
+done = wasiverse.run("python", ["-c", code])
+print(done.stdout.decode(), end="")
 ```
 
 ### Node and Bun
@@ -54,13 +55,18 @@ print(done.stdout.decode(), end="")
 ```js
 import { download, runAsync } from "wasiverse";
 
-await download(["jq"]);
-const done = await runAsync("jq", ["-n", "[1,2]|add"]);
-process.stdout.write(done.stdout);
-```
+const code = `
+import numpy as np
+import pandas as pd
 
-```text
-3
+days = pd.date_range("2026-01-01", periods=365)
+sales = pd.Series(np.random.default_rng(7).poisson(40, 365), index=days)
+print(sales.resample("QE").sum().to_frame("total"))
+`;
+
+await download(["python"]);
+const done = await runAsync("python", ["-c", code]);
+process.stdout.write(done.stdout);
 ```
 
 ### Rust
@@ -68,51 +74,260 @@ process.stdout.write(done.stdout);
 ```rust
 use wasiverse::{RunOptions, Wasiverse};
 
+const CODE: &str = r#"
+import numpy as np
+import pandas as pd
+
+days = pd.date_range("2026-01-01", periods=365)
+sales = pd.Series(np.random.default_rng(7).poisson(40, 365), index=days)
+print(sales.resample("QE").sum().to_frame("total"))
+"#;
+
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
-    wv.download(&["jq"])?;
-    let done = wv.run("jq", &["-n", "[1,2]|add"], RunOptions::default())?;
+    wv.download(&["python"])?;
+    let done = wv.run("python", &["-c", CODE], RunOptions::default())?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())
 }
 ```
 
-```text
-3
-```
-
-### The command
-
-```sh
-cargo install wasiverse
-wasiverse run jq -n '[1,2]|add'
-```
+Each prints the same table. Remaining examples on this page will be written in Python.
 
 ```text
-3
+            total
+2026-03-31   3632
+2026-06-30   3606
+2026-09-30   3764
+2026-12-31   3651
 ```
 
-## Programs
+## The Programs
 
-| Program | What it is | Version |
-|---|---|---|
-| `python` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels and Matplotlib | 3.15.2 |
-| `js` | JavaScript and TypeScript on QuickJS-ng, with SQLite | 0.1.0 |
-| `perl` | Perl with its core modules and a CSV and JSON bundle | 5.42.3 |
-| `jq` | jaq, for JSON, YAML, TOML, XML, CSV and more | 3.2.0 |
-| `awk` | POSIX AWK with CSV, from onetrueawk | 20261106 |
-| `utils` | 16 POSIX text and file utilities in one binary | 0.1.0 |
-| `sqlite3` | The SQLite shell | 3.54.1 |
-| `rg` | ripgrep, a fast text search | 16.0.0 |
-| `sed` | FreeBSD's sed | 14.2.0 |
+| Program | What it is | Version | Download |
+|---|---|---|---|
+| `python` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and more | 3.15.2 | 294.2 MiB |
+| `js` | JavaScript and TypeScript on QuickJS-ng, with SQLite | 0.1.0 | 2.4 MiB |
+| `perl` | Perl with its core modules and a CSV and JSON bundle | 5.42.3 | 26.7 MiB |
+| `jq` | jaq, for JSON, YAML, TOML, XML, CSV, and more | 3.2.0 | 1.4 MiB |
+| `awk` | POSIX AWK with CSV, from onetrueawk | 20261106 | 165.5 KiB |
+| `utils` | 16 POSIX text and file utilities in one binary | 0.1.0 | 363.5 KiB |
+| `sqlite3` | The SQLite shell | 3.54.1 | 645.9 KiB |
+| `rg` | ripgrep, a fast text search | 16.0.0 | 1.2 MiB |
+| `sed` | FreeBSD's sed | 14.2.0 | 133.6 KiB |
 
-## The sandbox
+## Python, With the Scientific Stack
 
-A program sees no host file and no network. It sees only the folders you grant, read-only unless you say otherwise, and it stops at its fuel, memory, time and output limits. [Security model](https://claygendron.github.io/wasiverse/security/) says what is guarded and how.
+Python is the largest program in wasiverse. It is CPython 3.15 with 90 packages built in. NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the binary. The rest include seaborn, plotly, SymPy, NetworkX, pydantic, and readers and writers for Excel, Word, PowerPoint, and PDF.
+
+This program fits a curve with SciPy and finds three clusters with scikit-learn.
+
+```python
+import wasiverse
+
+code = """
+import numpy as np
+from scipy import optimize
+from sklearn.cluster import KMeans
+
+rng = np.random.default_rng(7)
+t = np.linspace(0, 5, 200)
+decay = 3 * np.exp(-0.7 * t) + rng.normal(0, 0.1, t.size)
+(a, k), _ = optimize.curve_fit(lambda t, a, k: a * np.exp(-k * t), t, decay)
+print(f"curve fit: a={a:.2f} k={k:.2f}")
+
+centers = np.array([[1, 1], [5, 5], [1, 5]])
+points = np.vstack([c + rng.normal(0, 0.5, (100, 2)) for c in centers])
+model = KMeans(n_clusters=3, n_init=10, random_state=0).fit(points)
+print("cluster centers:", sorted(model.cluster_centers_.round(1).tolist()))
+"""
+
+done = wasiverse.run("python", ["-c", code])
+print(done.stdout.decode(), end="")
+```
+
+```text
+curve fit: a=2.96 k=0.70
+cluster centers: [[1.0, 1.0], [1.0, 5.0], [5.0, 4.8]]
+```
+
+`wasiverse.packages("python")` lists every Python package with its version and the names it imports as. Put the list in a prompt to tell an agent what it can import.
+
+```python
+packages = wasiverse.packages("python")
+prompt = "Python packages you can import:\n" + "\n".join(map(str, packages))
+```
+
+## The Sandbox
+
+A program starts with no files and no network. You grant the folders it may use, and you set the limits it stops at.
+
+### Files and Network
+
+A `Grant` gives a program one folder from your machine, at a path you choose. The folder is read-only unless you pass `writable=True`. No option turns the network on.
+
+```python
+from pathlib import Path
+
+from wasiverse import Grant, run
+
+Path("data").mkdir(exist_ok=True)
+Path("data/sales.csv").write_text("region,amount\neast,120\n")
+Path("out").mkdir(exist_ok=True)
+
+code = """
+import urllib.request
+
+def attempt(label, action):
+    try:
+        action()
+        print(label, "-> allowed")
+    except OSError as error:
+        print(label, "->", type(error).__name__)
+
+attempt("read /data", lambda: open("/data/sales.csv").read())
+attempt("write /data", lambda: open("/data/sales.csv", "w"))
+attempt("write /out", lambda: open("/out/report.txt", "w").write("done"))
+attempt("read /etc/passwd", lambda: open("/etc/passwd").read())
+attempt("open a URL", lambda: urllib.request.urlopen("https://example.com"))
+"""
+
+grants = [Grant("data", "/data"), Grant("out", "/out", writable=True)]
+done = run("python", ["-c", code], grants=grants)
+print(done.stdout.decode(), end="")
+```
+
+```text
+read /data -> allowed
+write /data -> PermissionError
+write /out -> allowed
+read /etc/passwd -> FileNotFoundError
+open a URL -> URLError
+```
+
+The program has its own file tree, so your `/etc/passwd` is not in it. After the run, `out/report.txt` is on your machine and `data/sales.csv` is unchanged.
+
+### Compute, Memory, and Time
+
+Every call takes limits. A program that reaches one is stopped, and the result says which one.
+
+```python
+import wasiverse
+
+MIB = 1024 * 1024
+
+code_spin = "while True: pass"
+done = wasiverse.run("python", ["-c", code_spin], deadline_s=1)
+print("time    ->", done.trapped)
+
+code_heavy = "print(sum(n * n for n in range(10**9)))"
+done = wasiverse.run("python", ["-c", code_heavy], fuel=1_000_000_000)
+print("compute ->", done.trapped)
+
+code_big = "data = bytearray(512 * 1024 * 1024)"
+done = wasiverse.run("python", ["-c", code_big], memory_bytes=128 * MIB)
+print("memory  ->", done.stderr.decode().strip().splitlines()[-1])
+
+code_loud = "print('x' * 10_000_000)"
+done = wasiverse.run("python", ["-c", code_loud], output_bytes=1_000_000)
+print("output  ->", len(done.stdout), "bytes kept of 10,000,001")
+```
+
+```text
+time    -> deadline
+compute -> out of fuel
+memory  -> MemoryError
+output  -> 1000000 bytes kept of 10,000,001
+```
+
+Every host has the same grants and limits, with the same defaults.
+
+| | Python | Node and Bun | Rust | The command | Default |
+|---|---|---|---|---|---|
+| Time | `deadline_s` | `deadlineMs` | `deadline` | `--deadline-s` | 60 seconds |
+| Compute | `fuel` | `fuelLimit` | `fuel_limit` | `--fuel` | none |
+| Memory | `memory_bytes` | `memoryBytes` | `memory_bytes` | `--memory-mib` | 1 GiB |
+| Output | `output_bytes` | `outputBytes` | `output_bytes` | `--output-bytes` | 16 MiB |
+| File calls | `max_file_calls` | `maxFileCalls` | `max_file_calls` | `--max-file-calls` | 10,000 |
+| Open files | `max_open_files` | `maxOpenFiles` | `max_open_files` | `--max-open-files` | 1,024 |
+| A folder | `Grant` | `grants` | `HostGrant` | `--grant`, `--grant-rw` | none |
+
+## Your Own Tools
+
+A tool is a function from your application that a program can call. Decorate the function, pass it in `tools=`, and the program imports it from `host`. The program sees the function's name, signature, and docstring, so a model can read `help(tools)` to learn what it can call.
+
+```python
+import wasiverse
+from wasiverse.tools import tool
+
+INVOICES = [
+    {"region": "EMEA", "amount": 1200, "overdue": True},
+    {"region": "EMEA", "amount": 800, "overdue": False},
+    {"region": "APAC", "amount": 450, "overdue": True},
+    {"region": "EMEA", "amount": 300, "overdue": True},
+]
+
+
+@tool(read_only=True)
+def list_invoices(region: str) -> list[dict]:
+    """List the invoices of a region.
+
+    Args:
+        region: The region's name, such as "EMEA".
+    """
+    return [row for row in INVOICES if row["region"] == region]
+
+
+code = """
+from host import tools
+
+overdue = [row for row in tools.list_invoices("EMEA") if row["overdue"]]
+print(len(overdue), "overdue,", sum(row["amount"] for row in overdue), "owed")
+"""
+
+done = wasiverse.run("python", ["-c", code], tools=[list_invoices])
+print(done.stdout.decode(), end="")
+```
+
+```text
+2 overdue, 1500 owed
+```
+
+Each argument is checked against the function's signature before the function runs. A `gate=` function sees every call first and can refuse it, and `done.tools` records each call.
+
+## Sessions
+
+A `Session` keeps one Python interpreter across calls. Imports and variables carry over, and a final expression is echoed.
+
+```python
+import wasiverse
+
+turns = [
+    "import pandas as pd",
+    "sales = pd.Series({'east': 165, 'west': 80, 'north': 45})",
+    "sales.idxmax()",
+]
+
+with wasiverse.Session() as session:
+    for code in turns:
+        done = session.run(code)
+        used = f"{done.fuel_used / 1e6:>7,.1f} million instructions"
+        print(used, done.stdout.decode().strip())
+```
+
+```text
+4,491.6 million instructions
+    2.3 million instructions
+    0.6 million instructions 'east'
+```
+
+The first turn pays for `import pandas`. The later turns use it and cost a small fraction of that.
+
+A session ends when you close it, after 15 minutes with no call, or after one hour. Each turn has its own limits.
 
 ## Platforms
 
-The command and the npm package are published for each platform below. The Python wheel is published for each but Android. On Android, install with the install script, a release archive, `npm install wasiverse` or `cargo install wasiverse`.
+The command and the npm package are published for each platform below. The Python wheel is published for each but Android. On Android, install with the install script, a release archive, `npm install wasiverse`, or `cargo install wasiverse`.
 
 - Linux x86-64 and aarch64, with glibc 2.28 or later or musl 1.2 or later
 - macOS x86-64 and aarch64

@@ -183,10 +183,27 @@ def table_rows(lines: list[str]) -> list[list[str]]:
     return cells[2:]
 
 
-def catalogue(root: Path) -> list[tuple[str, str]]:
-    """(name, version) of every catalogue program, in the manifest's order."""
+def size_label(count: int) -> str:
+    """A byte count as the command prints it when it fetches a program."""
+    if count >= 1024 * 1024:
+        return f"{count / (1024 * 1024):.1f} MiB"
+    if count >= 1024:
+        return f"{count / 1024:.1f} KiB"
+    return f"{count} B"
+
+
+def catalogue(root: Path) -> list[tuple[str, str, str]]:
+    """(name, version, download size) of every catalogue program, in the manifest's order. The
+    size is of the program's own files as they travel, compressed where the manifest says so."""
     doc = tomllib.loads((root / "manifests" / "artifacts.toml").read_text(encoding="utf-8"))
-    return [(str(p["name"]), str(p["version"])) for p in doc["programs"]]
+    return [
+        (
+            str(p["name"]),
+            str(p["version"]),
+            size_label(sum(f.get("compressed_size_bytes", f["size_bytes"]) for f in p["files"])),
+        )
+        for p in doc["programs"]
+    ]
 
 
 def crate_version(root: Path) -> str:
@@ -284,8 +301,8 @@ def test_the_readmes_examples_are_the_package_readmes() -> None:
 def test_the_readmes_programs_are_the_catalogues() -> None:
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     rows = table_rows(section(text, "Programs"))
-    assert [(r[0].strip("`"), r[-1]) for r in rows] == catalogue(ROOT)
-    assert all(len(r) == 3 and r[1] for r in rows), rows
+    assert all(len(r) == 4 and r[1] for r in rows), rows
+    assert [(r[0].strip("`"), r[2], r[3]) for r in rows] == catalogue(ROOT)
 
 
 def test_the_readmes_install_line_is_the_crates_version() -> None:
