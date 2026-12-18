@@ -213,7 +213,7 @@ A session ends when you close it, after `idle` with no turn (15 minutes by defau
 | `Error::UnknownProgram` | No program in the catalogue has the name |
 | `Error::NotInstalled` | The program is in the catalogue and not in the store |
 | `Error::NotSupported` | The program has no sessions, snapshots, tools, or package listing |
-| `Error::SessionEnded` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program |
+| `Error::SessionEnded` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
 | `Error::SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |
 | `Error::SnapshotFailed` | A snapshot could not be made, because a file was left open or the code failed |
 | `Error::Invalid` | An option out of range, or one the program cannot take |
