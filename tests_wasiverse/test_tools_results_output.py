@@ -423,3 +423,38 @@ def test_a_tool_frame_is_the_tool_hosts_while_results_are_on(
     # The program lists the tools first, then sends the call.
     assert [o.outcome for o in done.tools.outcomes] == ["ok", kind]
     assert done.tools.frames == 2
+
+
+def test_a_display_past_the_copy_cap_with_tools_on_arrives_cut_and_says_so(
+    artifacts_ready: Path,
+) -> None:
+    """With tools and results on, a display of two megabytes is past every cap the engine
+    copies to. The answer names the room left, the program sends it again cut to fit, and the
+    run says its displays were cut."""
+    done = wasiverse.run(
+        "python",
+        ["-c", "display('a' * 2_000_000)\nprint('after')\n"],
+        tools=[measure],
+        results=True,
+        output_bytes=4096,
+    )
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    assert b"after" in done.stdout
+    assert len(done.displays) == 1, done
+    shown = done.displays[0].data["text/plain"]
+    assert 0 < len(shown) <= 4096
+    assert "displays" in done.truncated
+
+
+def test_a_turn_with_no_output_limit_keeps_no_copy_cap_from_the_turn_before(
+    artifacts_ready: Path,
+) -> None:
+    """Each turn sets the engine's copy cap afresh: a turn with no output limit after one with
+    a small limit still receives a display of five thousand bytes whole."""
+    with wasiverse.open_session("python", results=True) as sess:
+        sess.run("1", output_bytes=10)
+        done = sess.run("display('a' * 5000)", output_bytes=None)
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    assert len(done.displays) == 1, done
+    assert done.displays[0].data["text/plain"] == repr("a" * 5000)
+    assert "displays" not in done.truncated

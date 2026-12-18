@@ -56,6 +56,8 @@ struct TurnDefaults {
     tools: Vec<crate::tools::Tool>,
     max_tool_calls: Option<u64>,
     max_tool_request_bytes: Option<usize>,
+    /// The session's own bound on a request the engine copies, before results or tools.
+    max_host_request_bytes: Option<usize>,
     /// The results Python sends in each turn.
     results: crate::results::Results,
     /// Tool calls left running, counted across the session's turns.
@@ -113,6 +115,7 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
         tools: opts.tools,
         max_tool_calls: opts.max_tool_calls,
         max_tool_request_bytes: opts.max_tool_request_bytes,
+        max_host_request_bytes: opts.max_host_request_bytes,
         results: opts.results,
         running: Default::default(),
     };
@@ -305,10 +308,13 @@ impl Session {
         let results = defaults.result_host(opts.output_bytes.unwrap_or(defaults.output_bytes));
         let running = defaults.running.clone();
         let machine = self.machine.start_turn_step(turn)?;
-        // A turn without results or tools keeps the session's own limit.
-        if let Some(cap) = crate::lower::pre_copy_cap(results.as_ref(), tools.as_ref(), None) {
-            machine.set_max_host_request_bytes(Some(cap));
-        }
+        // Every turn sets its own cap, so none is left from the turn before; a turn without
+        // results or tools has the session's own limit.
+        machine.set_max_host_request_bytes(crate::lower::pre_copy_cap(
+            results.as_ref(),
+            tools.as_ref(),
+            defaults.max_host_request_bytes,
+        ));
         let setup = HostSetup {
             deadline_at,
             providers: self.callbacks.providers.clone(),

@@ -468,7 +468,13 @@ impl HostSide {
                 // protocol or past its budget, or a display too large for any room; the tool
                 // host counts it and answers with the protocol's own kind.
                 let response = match self.tools.as_mut() {
-                    Some(tools) => Some(tools.admit_uncopied(len)),
+                    Some(tools) => {
+                        let mut answer = tools.admit_uncopied(len);
+                        if let Some(results) = self.results.as_mut() {
+                            results.note_uncopied(&mut answer);
+                        }
+                        Some(answer)
+                    }
                     None => self.results.as_mut().and_then(|r| r.admit(len)),
                 };
                 self.results_cap();

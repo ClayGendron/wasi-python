@@ -632,3 +632,32 @@ fn a_turns_fuel_limit_stops_it_in_a_session_opened_with_none() {
     let done = s.run("for (;;) {}", limited).unwrap();
     assert_eq!(done.trapped.as_deref(), Some("out of fuel"), "{done:?}");
 }
+
+#[test]
+fn a_turn_with_no_output_limit_keeps_no_copy_cap_from_the_turn_before() {
+    let Some((_store, wv)) = front_door(&["python"]) else {
+        return;
+    };
+    let mut s = wv
+        .open_session(
+            "python",
+            SessionOptions {
+                results: wasiverse::results::Results::Values,
+                ..SessionOptions::default()
+            },
+        )
+        .unwrap();
+    let small = TurnOptions {
+        output_bytes: Some(Some(10)),
+        ..TurnOptions::default()
+    };
+    s.run("1", small).unwrap();
+    let unbounded = TurnOptions {
+        output_bytes: Some(None),
+        ..TurnOptions::default()
+    };
+    let done = s.run("display('a' * 5000)", unbounded).unwrap();
+    assert_eq!(done.exit_code, Some(0), "{}", text(&done.stderr));
+    assert_eq!(done.displays.len(), 1, "{}", text(&done.stdout));
+    assert!(!done.displays_truncated);
+}

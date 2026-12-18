@@ -217,6 +217,25 @@ impl ResultHost {
         Some(self.too_large(None, &said, true))
     }
 
+    /// The tool host's answer to a frame too large to copy, in a run with tools: the frame may be
+    /// a display, so the run's displays count as cut, and the answer names the room left, by
+    /// which the program sends the display once more cut to fit. A tool client reads no room.
+    pub(crate) fn note_uncopied(&mut self, answer: &mut Vec<u8>) {
+        if !answer
+            .windows(br#""kind":"too_large""#.len())
+            .any(|w| w == br#""kind":"too_large""#)
+        {
+            return;
+        }
+        self.kept.cut = true;
+        if let Some(room) = self.room
+            && answer.last() == Some(&b'}')
+        {
+            answer.pop();
+            answer.extend_from_slice(format!(",\"room\":{room}}}").as_bytes());
+        }
+    }
+
     /// A frame the engine copied: a display's answer, a refusal, or the tools' to answer.
     pub(crate) fn frame(&mut self, frame: &[u8]) -> Routed {
         let (depth, values, text) = shape(frame, VALUES);
