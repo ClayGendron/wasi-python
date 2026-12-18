@@ -56,8 +56,22 @@ function pathIno(pathKey) {
   return Number(h | 1n);
 }
 
+// Whether a stat or a listing's entry is a folder. `kind` is "file" or "dir", and a file when
+// left out; any other value is the mount's mistake, and the call it answered fails as a fault.
+function isDirKind(info) {
+  const kind = info ? info.kind : undefined;
+  if (kind === undefined || kind === "file") {
+    if (info && info.fileType !== undefined) {
+      throw new TypeError("a stat names its kind as kind, \"file\" or \"dir\", not fileType");
+    }
+    return false;
+  }
+  if (kind === "dir") return true;
+  throw new TypeError(`a stat's kind is "file" or "dir", not ${JSON.stringify(kind)}`);
+}
+
 function makeStat(info, pathKey) {
-  const isDir = info && info.kind === "dir";
+  const isDir = isDirKind(info);
   return {
     dev: 1,
     ino: Number((info && info.inode) || (pathKey ? pathIno(pathKey) : 1)),
@@ -75,7 +89,7 @@ function buildDirPage(dirPath, items, cursor, maxEntries) {
     const childPath = dirPath === "/" ? `/${entry.name}` : `${dirPath}/${entry.name}`;
     return {
       name: entry.name,
-      file_type: entry.kind === "dir" ? "Directory" : "RegularFile",
+      file_type: isDirKind(entry) ? "Directory" : "RegularFile",
       ino: pathIno(childPath),
     };
   });
@@ -135,7 +149,7 @@ class PathMountAdapter {
   }
 
   _registerOpened(pathKey, st, buf, openFlags, fdFlags, created, wantWrite) {
-    const isDir = Boolean(st && st.kind === "dir");
+    const isDir = isDirKind(st);
     if (openFlags && openFlags.directory && !isDir) {
       throw fsErr("not a directory", "ENOTDIR");
     }
@@ -245,7 +259,7 @@ class PathMountAdapter {
         st = { kind: "file", size: 0 };
         created = true;
       }
-      const isDir = Boolean(st && st.kind === "dir");
+      const isDir = isDirKind(st);
       if (wantDir && !isDir) throw fsErr("not a directory", "ENOTDIR");
       const buf =
         !isDir && !created && !flags.truncate ? toBuffer(this.h.read(pathKey)) : Buffer.alloc(0);
@@ -333,7 +347,7 @@ class PathMountAdapter {
         st = { kind: "file", size: 0 };
         created = true;
       }
-      const isDir = Boolean(st && st.kind === "dir");
+      const isDir = isDirKind(st);
       if (wantDir && !isDir) throw fsErr("not a directory", "ENOTDIR");
       const buf =
         !isDir && !created && !flags.truncate

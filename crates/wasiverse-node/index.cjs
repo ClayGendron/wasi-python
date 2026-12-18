@@ -92,7 +92,11 @@ function checkGrants(grants) {
 
 // The determinism fields as JSON carries them: the seed's bytes as hex, a BigInt as text.
 function determinismToNative(determinism) {
-  if (!determinism || typeof determinism !== "object") return undefined;
+  if (determinism === undefined || determinism === null) return undefined;
+  if (typeof determinism !== "object" || Array.isArray(determinism)) {
+    throw invalid("determinism must be an object");
+  }
+  checkKeys(determinism, "determinism", "determinism.");
   const out = { ...determinism };
   if (out.seed !== undefined && out.seed !== null) {
     if (!(out.seed instanceof Uint8Array)) throw invalid("determinism.seed must be 32 bytes");
@@ -130,19 +134,28 @@ const COMMON_KEYS = [
   "maxHostRequestBytes", "maxStagedBytes", "maxToolCalls", "maxToolRequestBytes", "host",
   "tools", "gate", "determinism", "results", "figures",
 ];
+const RUN_KEYS = ["stdin", "outputKeep", "onOutput", "signal", "entrypoint", "allowHostDoor"];
 const KEYS = {
-  run: new Set([
-    ...COMMON_KEYS, "stdin", "outputKeep", "onOutput", "signal", "snapshot", "entrypoint",
-    "allowHostDoor",
+  run: new Set([...COMMON_KEYS, ...RUN_KEYS, "snapshot"]),
+  // A module of the caller's own starts from no snapshot and has no Python import path.
+  wasm: new Set([
+    ...COMMON_KEYS.filter((k) => k !== "importPath" && k !== "localImports"),
+    ...RUN_KEYS,
   ]),
   session: new Set([...COMMON_KEYS, "snapshot", "idleMs", "lifetimeMs", "shutdownMs"]),
   turn: new Set(["stdin", "deadlineMs", "fuelLimit", "outputBytes", "outputKeep", "onOutput", "signal"]),
+  wasiverse: new Set(["store", "cacheDir", "disableCache", "pooling"]),
+  download: new Set(["fromDir"]),
+  determinism: new Set([
+    "seed", "realtimeStartNs", "monotonicStartNs", "tickPerCallNs", "advanceOnPollSleep",
+    "sortReaddir", "normalizeFilestat", "canonicalizeNans",
+  ]),
 };
 
-function checkKeys(o, kind) {
+function checkKeys(o, kind, prefix = "") {
   if (o.onStdout !== undefined || o.onStderr !== undefined) return;
   for (const key of Object.keys(o)) {
-    if (!KEYS[kind].has(key)) throw invalid(`unknown option '${key}'`);
+    if (!KEYS[kind].has(key)) throw invalid(`unknown option '${prefix}${key}'`);
   }
 }
 
@@ -638,6 +651,7 @@ if (typeof Symbol.dispose === "symbol") {
 function checkWasiverseOptions(options) {
   const o = options || {};
   if (typeof o !== "object") throw invalid("options must be an object");
+  checkKeys(o, "wasiverse");
   for (const key of ["store", "cacheDir"]) {
     if (o[key] !== undefined && typeof o[key] !== "string") throw invalid(`${key} must be a string`);
   }
@@ -681,8 +695,13 @@ class Wasiverse {
     if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) {
       throw invalid("download takes an array of program names");
     }
-    const fromDir = options?.fromDir ?? null;
-    if (fromDir !== null && typeof fromDir !== "string") throw invalid("fromDir must be a folder's path");
+    const o = options ?? {};
+    if (typeof o !== "object") throw invalid("options must be an object");
+    checkKeys(o, "download");
+    const fromDir = o.fromDir ?? null;
+    if (fromDir !== null && (typeof fromDir !== "string" || fromDir === "")) {
+      throw invalid("fromDir must be a folder's path");
+    }
     try {
       return await this._native.download(names, fromDir);
     } catch (err) {
@@ -700,7 +719,7 @@ class Wasiverse {
 
   _startWasm(wasm, args, options) {
     const bytes = readWasm(wasm);
-    const { native, handlers } = prepareOptions(options, "run");
+    const { native, handlers } = prepareOptions(options, "wasm");
     const stepper = rethrow(() => this._native.startWasm(bytes, checkArgs(args), native));
     return { stepper, handlers };
   }

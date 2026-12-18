@@ -547,6 +547,7 @@ export declare const PROTOCOL: 1;
  * `EIO`. `EOPNOTSUPP` is read as `ENOTSUP`. */
 export declare const Errno: Readonly<{
   EACCES: "EACCES";
+  EBADF: "EBADF";
   EBUSY: "EBUSY";
   ECANCELED: "ECANCELED";
   EDQUOT: "EDQUOT";
@@ -555,6 +556,7 @@ export declare const Errno: Readonly<{
   EINVAL: "EINVAL";
   EIO: "EIO";
   EISDIR: "EISDIR";
+  ELOOP: "ELOOP";
   ENAMETOOLONG: "ENAMETOOLONG";
   ENOENT: "ENOENT";
   ENOSPC: "ENOSPC";
