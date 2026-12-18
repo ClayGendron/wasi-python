@@ -90,13 +90,27 @@ fn native_manual_text(file: &str) -> Option<&'static str> {
 }
 
 /// Return the host-platform default persistent artifacts directory, if computable.
+/// A store failure as the engine's error, so Python sees the same exception and message as when
+/// the store was part of the engine.
+fn catalog_err_to_core(e: wasiverse_catalog::CatalogError) -> wasiverse_core::error::CoreError {
+    use wasiverse_catalog::CatalogError;
+    use wasiverse_core::error::CoreError;
+    match e {
+        CatalogError::Artifact(m) => CoreError::Artifact(m),
+        CatalogError::Precompiled(m) => CoreError::UnverifiedModule(m),
+        CatalogError::Manifest(m) => CoreError::Manifest(m),
+        CatalogError::Io(io) => CoreError::Io(io),
+        other => CoreError::Artifact(other.to_string()),
+    }
+}
+
 #[pyfunction]
 fn native_default_artifacts_dir() -> Option<String> {
     wasiverse_core::platform::default_artifacts_dir().map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Download and SHA-256 verify pinned catalog program assets (and matching platform `.cwasm`
-/// into the guarded module cache) using `wasiverse_core::artifacts::ArtifactStore`.
+/// into the guarded module cache) using `wasiverse_catalog::ArtifactStore`.
 #[pyfunction]
 #[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, allow_unattested_test_manifest=false, from_dir=None))]
 #[allow(clippy::too_many_arguments)]
@@ -113,11 +127,11 @@ fn native_download_programs(
     from_dir: Option<String>,
 ) -> PyResult<Vec<PyObject>> {
     use std::path::PathBuf;
+    use wasiverse_catalog::ArtifactStore;
+    use wasiverse_catalog::download::DownloadSource;
     use wasiverse_core::SandboxEngine;
-    use wasiverse_core::artifacts::ArtifactStore;
     use wasiverse_core::cache::CacheConfig;
     use wasiverse_core::config::PoolConfig;
-    use wasiverse_core::download::DownloadSource;
     use wasiverse_manifest::CatalogManifest;
 
     if cpu_profile != "portable" && cpu_profile != "native" {
@@ -188,7 +202,7 @@ fn native_download_programs(
 
     let profile = cpu_profile.to_string();
     let verified = py
-        .allow_threads(move || -> Result<Vec<wasiverse_core::artifacts::VerifiedFile>, wasiverse_core::error::CoreError> {
+        .allow_threads(move || -> Result<Vec<wasiverse_catalog::VerifiedFile>, wasiverse_core::error::CoreError> {
             let cache_cfg = CacheConfig {
                 dir: if disable_cache {
                     None
@@ -208,14 +222,20 @@ fn native_download_programs(
             };
             let store = ArtifactStore::new(resolved_store, manifest);
             let mut all_files = Vec::new();
+            let engine_cache = engine
+                .as_ref()
+                .map(|e| wasiverse::store::EngineCache(e.module_cache()));
             for prog in &selected {
-                let cache_ref = engine.as_ref().map(|e| e.module_cache());
+                let cache_ref = engine_cache
+                    .as_ref()
+                    .map(|c| c as &dyn wasiverse_catalog::PrecompiledCache);
                 let source = match from_dir.as_deref() {
                     Some(dir) => DownloadSource::Folder(std::path::Path::new(dir)),
                     None => DownloadSource::Url(base_url.as_deref()),
                 };
-                let files =
-                    store.download_program_from(prog, source, cache_ref, &profile, &mut |_, _| {})?;
+                let files = store
+                    .download_program_from(prog, source, cache_ref, &profile, &mut |_, _| {})
+                    .map_err(catalog_err_to_core)?;
                 all_files.extend(files);
             }
             Ok(all_files)

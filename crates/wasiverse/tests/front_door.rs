@@ -8,11 +8,11 @@
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use wasiverse::core::SandboxEngine;
-use wasiverse::core::artifacts::ArtifactStore;
 use wasiverse::core::cache::CacheConfig;
 use wasiverse::core::config::PoolConfig;
-use wasiverse::core::download::DownloadSource;
 use wasiverse::{Error, ExecModel, RunOptions, Wasiverse};
+use wasiverse_catalog::ArtifactStore;
+use wasiverse_catalog::download::DownloadSource;
 use wasiverse_manifest::CatalogManifest;
 
 fn front_door(store: &Path) -> Wasiverse {

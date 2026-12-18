@@ -12,11 +12,11 @@ use crate::output::{self, errln, outln};
 use serde_json::json;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use wasiverse_catalog::download::DownloadSource;
+use wasiverse_catalog::{ArtifactStore, VerifiedFile};
 use wasiverse_core::SandboxEngine;
-use wasiverse_core::artifacts::{ArtifactStore, VerifiedFile};
 use wasiverse_core::cache::ModuleCache;
 use wasiverse_core::config::PoolConfig;
-use wasiverse_core::download::DownloadSource;
 
 const USAGE: &str = "Usage: wasiverse download <program>... [--all] [--from <folder>] [--base-url <url>] [--dir <path>] [--cache-dir <path>] [--system-cache] [--compile] [--cpu-profile portable|native] [--manifest <path>] [--allow-unattested-test-manifest] [--json]
 
@@ -233,6 +233,10 @@ pub fn fetch_program(
         None => DownloadSource::Url(base_url),
     };
     let mut meter = Meter::new(name);
+    let cache = cache.map(wasiverse::store::EngineCache);
+    let cache = cache
+        .as_ref()
+        .map(|c| c as &dyn wasiverse_catalog::PrecompiledCache);
     let result =
         store.download_program_from(name, source, cache, cpu_profile, &mut |done, total| {
             meter.update(done, total)

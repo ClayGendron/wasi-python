@@ -8,10 +8,10 @@ use crate::program;
 use crate::session::{Session, SessionOptions};
 use std::collections::BTreeMap;
 use std::time::Duration;
-use wasiverse_core::SandboxEngine;
-use wasiverse_core::artifacts::ArtifactStore;
+use wasiverse_catalog::ArtifactStore;
 #[cfg(feature = "download")]
-use wasiverse_core::artifacts::VerifiedFile;
+use wasiverse_catalog::VerifiedFile;
+use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{
     Defaults, Entrypoint, HostGrant, OutputConfig, PoolConfig, RunConfig,
@@ -132,7 +132,7 @@ impl Wasiverse {
     /// catalogue, and an engine with the default compiled-module cache (`$WASIVERSE_CACHE`, else
     /// the platform's folder). A download reads `$WASIVERSE_BASE_URL` for a mirror.
     pub fn new() -> Result<Self, Error> {
-        let store = ArtifactStore::default_embedded()?;
+        let store = crate::store::default_store()?;
         let engine = SandboxEngine::new(PoolConfig::on_demand(), CacheConfig::default())?;
         Ok(Self::from_parts(store, engine))
     }
@@ -169,11 +169,14 @@ impl Wasiverse {
                 canonical.push(entry.name);
             }
         }
-        let cache = Some(self.engine.module_cache());
+        let cache = crate::store::EngineCache(self.engine.module_cache());
         let profile = self.engine.pool_config().cpu_profile.clone();
         let mut files = Vec::new();
         for name in &canonical {
-            files.extend(self.store.download_program(name, None, cache, &profile)?);
+            files.extend(
+                self.store
+                    .download_program(name, None, Some(&cache), &profile)?,
+            );
         }
         Ok(files)
     }

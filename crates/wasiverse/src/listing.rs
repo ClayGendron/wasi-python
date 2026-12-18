@@ -4,7 +4,7 @@
 
 use crate::error::Error;
 use std::io::Read;
-use wasiverse_core::artifacts::ArtifactStore;
+use wasiverse_catalog::ArtifactStore;
 use wasiverse_manifest::CatalogManifest;
 
 /// The one program whose files carry a package listing.

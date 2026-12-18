@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use wasiverse::program;
 use wasiverse::{Error, PrepareStep};
+use wasiverse_catalog::{ArtifactStore, VerifiedFile};
 use wasiverse_core::SandboxEngine;
-use wasiverse_core::artifacts::{ArtifactStore, VerifiedFile};
 use wasiverse_core::config::{
     Defaults, Entrypoint, HostGrant, OutputConfig, PoolConfig, RunConfig,
 };
@@ -538,11 +538,19 @@ fn first_run_download(
         || custom_manifest_allows_cwasm(opts.cache_dir.as_deref(), opts.system_cache, false)
             .unwrap_or(false);
     let cache = allow_cwasm.then(|| engine.module_cache());
+    let engine_cache = cache.map(wasiverse::store::EngineCache);
     let (count, bytes) = store
-        .files_to_fetch(name, cache, &opts.cpu_profile)
+        .files_to_fetch(
+            name,
+            engine_cache
+                .as_ref()
+                .map(|c| c as &dyn wasiverse_catalog::PrecompiledCache),
+            &opts.cpu_profile,
+        )
         .map_err(|e| e.to_string())?;
-    let (base, _) = wasiverse_core::download::effective_base_url(None, &store.manifest().base_url);
-    let host = wasiverse_core::download::url_host(&base);
+    let (base, _) =
+        wasiverse_catalog::download::effective_base_url(None, &store.manifest().base_url);
+    let host = wasiverse_catalog::download::url_host(&base);
     let files = if count == 1 { "file" } else { "files" };
     errln!(
         "wasiverse: {name} is not downloaded; fetching {count} {files}, {} from {host}",

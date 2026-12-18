@@ -18,6 +18,7 @@ doctest = false
 wasiverse = { version = "0.1.0", path = "../wasiverse", default-features = false, features = ["download", "cranelift", "pooling", "cache"] }
 wasiverse-core = { version = "0.1.0", path = "../wasiverse-core" }
 wasiverse-wasi-p1 = { version = "0.1.0", path = "../wasiverse-wasi-p1", features = ["os-fs"] }
+wasiverse-catalog = { version = "0.1.0", path = "../wasiverse-catalog", default-features = false }
 wasiverse-manifest = { version = "0.1.0", path = "../wasiverse-manifest" }
 serde = { workspace = true }
 serde_json = { workspace = true }

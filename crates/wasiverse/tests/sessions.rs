@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
 use wasiverse::core::SandboxEngine;
-use wasiverse::core::artifacts::ArtifactStore;
 use wasiverse::core::cache::CacheConfig;
 use wasiverse::core::config::PoolConfig;
 use wasiverse::{Error, RunOptions, SessionOptions, Snapshot, TurnOptions, Wasiverse};
+use wasiverse_catalog::ArtifactStore;
 use wasiverse_manifest::{CatalogManifest, sha256_hex};
 
 fn repo_root() -> PathBuf {

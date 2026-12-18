@@ -14,11 +14,10 @@ categories = ["wasm", "virtualization"]
 description = "Zero-Tokio fiber step-machine WebAssembly sandbox engine for wasiverse."
 
 [features]
-default = ["cranelift", "pooling", "cache", "download", "os-fs"]
+default = ["cranelift", "pooling", "cache", "os-fs"]
 cranelift = ["wasmtime/cranelift", "wasmtime/parallel-compilation"]
 pooling = ["wasmtime/pooling-allocator"]
 cache = []
-download = ["dep:ureq", "dep:zstd"]
 os-fs = ["wasiverse-wasi-p1/os-fs"]
 all-arch = ["wasmtime/all-arch"]
 
@@ -33,8 +32,6 @@ toml = { workspace = true }
 sha2 = { workspace = true }
 blake3 = { workspace = true }
 flate2 = { workspace = true }
-ureq = { workspace = true, optional = true }
-zstd = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

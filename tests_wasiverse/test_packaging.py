@@ -27,7 +27,13 @@ from tests_wasiverse._install import (
     serving,
 )
 
-PUBLISHED = ("wasiverse", "wasiverse-core", "wasiverse-manifest", "wasiverse-wasi-p1")
+PUBLISHED = (
+    "wasiverse",
+    "wasiverse-catalog",
+    "wasiverse-core",
+    "wasiverse-manifest",
+    "wasiverse-wasi-p1",
+)
 NOTICES = REPO_ROOT / "release" / "third_party_notices.py"
 TARGET = "x86_64-unknown-linux-gnu"
 JQ_FILES = ("jq.wasm.zst", "jq-notices.zip")

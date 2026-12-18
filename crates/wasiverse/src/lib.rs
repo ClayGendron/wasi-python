@@ -17,12 +17,13 @@ mod front_door;
 pub mod listing;
 pub mod program;
 mod session;
+pub mod store;
 
 pub use error::{Error, PrepareStep, SnapshotUse};
 pub use front_door::{Completed, Program, RunOptions, Wasiverse};
 pub use listing::Package;
 pub use session::{Session, SessionOptions, TurnOptions};
-pub use wasiverse_core::artifacts::VerifiedFile;
+pub use wasiverse_catalog::VerifiedFile;
 pub use wasiverse_core::config::HostGrant;
 pub use wasiverse_core::snapshot::{Snapshot, SnapshotOrigin};
 pub use wasiverse_manifest::ExecModel;

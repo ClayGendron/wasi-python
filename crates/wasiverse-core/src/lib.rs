@@ -9,13 +9,10 @@ pub use wasiverse_manifest as manifest;
 pub use wasiverse_wasi_p1 as wasi_p1;
 pub use wasmtime;
 
-pub mod artifacts;
 pub mod cache;
 pub mod config;
 pub mod cwd;
 pub mod door;
-#[cfg(feature = "download")]
-pub mod download;
 pub mod epoch;
 pub mod error;
 pub mod grants;

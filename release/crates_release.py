@@ -8,7 +8,7 @@
     python3 -I release/crates_release.py rehearse
 
 The set is the four crates the workspace publishes, in the order each needs the ones before it:
-`wasiverse-manifest`, `wasiverse-wasi-p1`, `wasiverse-core`, `wasiverse`. Their versions come
+`wasiverse-manifest`, `wasiverse-catalog`, `wasiverse-wasi-p1`, `wasiverse-core`, `wasiverse`. Their versions come
 from `cargo metadata` (read from `--metadata`, else run offline). A crate the workspace would
 publish that is not in the set, a crate of the set the workspace does not publish, or a crate
 that needs one published after it, stops the script before anything is published. `names` prints
@@ -49,7 +49,13 @@ if str(HERE) not in sys.path:
 import publish_common as common  # noqa: E402
 
 API = "https://crates.io"
-ORDER = ("wasiverse-manifest", "wasiverse-wasi-p1", "wasiverse-core", "wasiverse")
+ORDER = (
+    "wasiverse-manifest",
+    "wasiverse-catalog",
+    "wasiverse-wasi-p1",
+    "wasiverse-core",
+    "wasiverse",
+)
 
 
 class SetError(Exception):

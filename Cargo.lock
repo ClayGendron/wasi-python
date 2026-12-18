@@ -1603,11 +1603,24 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "wasiverse-catalog",
  "wasiverse-core",
  "wasiverse-manifest",
  "wasiverse-wasi-p1",
  "wat",
  "zip",
+ "zstd",
+]
+
+[[package]]
+name = "wasiverse-catalog"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "ureq",
+ "wasiverse-manifest",
  "zstd",
 ]
 
@@ -1624,14 +1637,12 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
- "ureq",
  "wasiverse-manifest",
  "wasiverse-wasi-p1",
  "wasmtime",
  "wat",
  "windows-sys 0.59.0",
  "zip",
- "zstd",
 ]
 
 [[package]]
@@ -1663,6 +1674,7 @@ dependencies = [
  "serde",
  "serde_json",
  "wasiverse",
+ "wasiverse-catalog",
  "wasiverse-core",
  "wasiverse-manifest",
  "wasiverse-wasi-p1",
@@ -1673,6 +1685,8 @@ name = "wasiverse-py"
 version = "0.1.0"
 dependencies = [
  "pyo3",
+ "wasiverse",
+ "wasiverse-catalog",
  "wasiverse-core",
  "wasiverse-manifest",
  "wasiverse-wasi-p1",

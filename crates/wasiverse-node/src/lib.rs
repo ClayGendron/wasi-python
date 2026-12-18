@@ -29,8 +29,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wasiverse::SnapshotUse;
+use wasiverse_catalog::ArtifactStore;
 use wasiverse_core::SandboxEngine;
-use wasiverse_core::artifacts::ArtifactStore;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::process::{process as core_process, stats as core_stats};
 use wasiverse_core::session::{

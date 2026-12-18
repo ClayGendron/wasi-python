@@ -44,6 +44,8 @@ pub enum Error {
     NoListing { program: String },
     /// The session has ended, for the reason given (`closed`, `idle`, `lifetime`, `quit`, ...).
     SessionEnded { reason: String },
+    /// The store could not find, fetch or check a program's files.
+    Store(wasiverse_catalog::CatalogError),
 }
 
 /// What a starting image was wanted for, in [`Error::NoSnapshots`].
@@ -154,6 +156,7 @@ impl fmt::Display for Error {
                 )
             }
             Self::SessionEnded { reason } => write!(f, "the session has ended: {reason}"),
+            Self::Store(e) => e.fmt(f),
         }
     }
 }
@@ -170,6 +173,7 @@ impl fmt::Debug for Error {
             Self::UnknownName { .. } => "UnknownName",
             Self::NoListing { .. } => "NoListing",
             Self::SessionEnded { .. } => "SessionEnded",
+            Self::Store(_) => "Store",
         };
         write!(f, "{self} [{variant}]")
     }
@@ -179,6 +183,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Core(e) => Some(e),
+            Self::Store(e) => Some(e),
             _ => None,
         }
     }
@@ -190,5 +195,11 @@ impl From<CoreError> for Error {
             CoreError::SessionEnded { reason } => Self::SessionEnded { reason },
             other => Self::Core(other),
         }
+    }
+}
+
+impl From<wasiverse_catalog::CatalogError> for Error {
+    fn from(e: wasiverse_catalog::CatalogError) -> Self {
+        Self::Store(e)
     }
 }
