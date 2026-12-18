@@ -306,14 +306,18 @@ def _check_stdin(stdin: Any) -> bytes:
 
 
 def _check_program(program: Any, *, entry: str) -> str:
-    """The program's name, the first argument of `run` and `run_async`. A list in its place is
-    an argv given without the name, so the message shows the order the call takes."""
+    """The program's name, the first argument of `run`, `run_async` and `Session`. A list in its
+    place is an argv given without the name, so the message shows the order the call takes."""
     if isinstance(program, str) and program:
         return program
+    got = "an empty str" if isinstance(program, str) else type(program).__name__
+    if entry == "Session":
+        raise TypeError(
+            f'Session() takes the program name first, as in Session("python"); got {got}'
+        )
     shown = 'run("python", ["-c", "pass"])'
     if entry == "run_async":
         shown = 'await run_async("python", ["-c", "pass"])'
-    got = "an empty str" if isinstance(program, str) else type(program).__name__
     raise TypeError(
         f"{entry}() takes the program name first and its arguments second, as in {shown}; got {got}"
     )

@@ -1,6 +1,33 @@
 #![forbid(unsafe_code)]
 //! Persistent reactor `SessionMachine` with an explicit lifecycle table, zero idle fiber stacks,
 //! per-turn fuel/output/stdin isolation, `0..=511` `quit` exit decoding, and guarded `checkpoint()`.
+//!
+//! # The contract a program keeps to have sessions
+//!
+//! Nothing in a session's opening, turns or close names a language: any reactor module that keeps
+//! this contract is driven the same way.
+//!
+//! - It exports `memory`, `host_alloc(len) -> ptr` and `turn(ptr, len) -> status`. A session
+//!   refuses to open without `turn`; a turn fails without `host_alloc`.
+//! - `_initialize`, if exported, runs once at the opening.
+//! - Each turn's code is copied into a buffer from `host_alloc`, which `turn` owns and frees. A
+//!   null pointer with a length above zero means the host had no memory for the bytes: the guest
+//!   reports it as its own out-of-memory error.
+//! - The turn's standard input is descriptor 0 for that turn alone, read from its start. A guest
+//!   whose own reader buffers across turns may export `turn_input(ptr, len) -> i32`, which takes
+//!   the same bytes the way `turn` takes its code, just before `turn`.
+//! - `turn` returns the turn's exit status, `0..=255`, and the session stays open; or 256 plus
+//!   the status (`QUIT_STATUSES`), and the session ends as `quit` and runs `shutdown`. Any other
+//!   value is read by its low byte, so a guest's refusal, `-1`, reads as 255. A trap, a limit, or
+//!   a `proc_exit` ends the session at once, without `shutdown`.
+//! - The first turn enters the working directory the call names. A guest that cannot enter it
+//!   quits with status 125 and one line on standard error, and the session ends with that line.
+//! - `shutdown() -> i32` (or `shutdown()`), if exported, runs once at a clean close or a quit,
+//!   bounded by the session's shutdown timeout.
+//! - `checkpoint(i32) -> i32`, and `prepare(ptr, len) -> i32` in [`prepare_snapshot`], make
+//!   starting images. The `SnapshotOrigin` they record binds an image to a Python set: the digest
+//!   of its standard library and the `wasi_python` version. Only a program with snapshots calls
+//!   them, and today that is Python alone.
 
 use crate::config::{OutputConfig, SessionConfig};
 use crate::door::DoorState;
@@ -24,6 +51,9 @@ use std::time::{Duration, Instant};
 use wasiverse_manifest::sha256_hex;
 use wasiverse_wasi_p1::{FileRecord, WasiConfig, WasiState};
 use wasmtime::{Engine, Instance, InstancePre, Store};
+
+/// The statuses of a turn that ends its session as `quit`: 256 plus the exit status, `0..=255`.
+pub const QUIT_STATUSES: std::ops::RangeInclusive<i32> = 256..=511;
 
 /// Explicit session lifecycle phases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -742,8 +772,8 @@ impl SessionMachine {
 
             let (term, fuel_opt, ended_reason) = match raw_res {
                 Ok(status) => {
-                    if (256..=511).contains(&status) {
-                        let code = (status - 256) as u8;
+                    if QUIT_STATUSES.contains(&status) {
+                        let code = (status - QUIT_STATUSES.start()) as u8;
                         (
                             Termination::Exited(code),
                             Some(used),

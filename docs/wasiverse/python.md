@@ -102,6 +102,6 @@ Stored code is read from its `.py` source alone and nothing is written; [the sec
 
 ## Sessions, snapshots, and tools
 
-- **`Session`** keeps one Python interpreter alive across turns (`session.run(code)` / `await session.run_async(code)`), enforces idle and lifetime bounds, and supports `session.checkpoint()` to capture live interpreter memory into a reusable `Snapshot`.
+- **`Session`** keeps one interpreter alive across turns. It takes the program's name first, as in `wasiverse.Session("python")`, and runs one turn with `session.run(code)` or `await session.run_async(code)`. It enforces idle and lifetime bounds, and `session.checkpoint()` captures the live interpreter's memory as a reusable `Snapshot`. A program whose catalogue entry has no sessions raises `ValueError`, which lists the programs that have them. `import_path`, `local_imports`, `results`, `figures`, `artifacts`, a `Snapshot` to start from, and `checkpoint()` are for Python alone, and another program raises `ValueError` for each.
 - **`make_snapshot()` and `make_package_snapshot()`** run a deterministic prelude once and save a verified `Snapshot` whose starting image is checked by SHA-256 on load.
 - **`wasiverse.tools`** exposes typed host functions to guest code through the Host Door protocol (`@tool`, `Tool`, `ToolCall`, `gate=`), and `results=True` / `figures=True` capture structured display records and Matplotlib PNG figures alongside stdout.

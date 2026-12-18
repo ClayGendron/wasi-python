@@ -78,9 +78,9 @@ FAST_LEGACY_NODES: tuple[str, ...] = (
 
 _RUN_IDS = itertools.count()
 
-# wasi_python's `run`, `run_async` and `packages` mean Python and take no program's name;
-# wasiverse's take the program's name first. The legacy checks call the first form, so the shim
-# turns it into the second.
+# wasi_python's `run`, `run_async`, `packages` and `Session` mean Python and take no program's
+# name; wasiverse's take the program's name first. The legacy checks call the first form, so the
+# shim turns it into the second.
 _LEGACY_RUN_SOURCE = """
 import wasiverse as _wasiverse
 
@@ -95,6 +95,11 @@ async def run_async(argv, **kwargs):
 
 def packages(artifacts=None):
     return _wasiverse.packages("python", artifacts)
+
+
+class Session(_wasiverse.Session):
+    def __init__(self, **kwargs):
+        super().__init__("python", **kwargs)
 """
 _SHA_CACHE: dict[tuple[str, int, int], str] = {}
 
