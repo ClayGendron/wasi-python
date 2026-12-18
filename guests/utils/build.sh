@@ -14,6 +14,8 @@ SDK="$REPO_ROOT/build/tools/wasi-sdk"
 COMMON="$REPO_ROOT/guests/common"
 OUT_DIR="$REPO_ROOT/build/guests"
 mkdir -p "$OUT_DIR"
+# The Rust these builds use, the release's, and a stop in one line when it is not installed.
+. "$REPO_ROOT/guests/common/rust.sh"
 
 cargo fmt --manifest-path "$SRC/Cargo.toml" -- --check
 cargo clippy --manifest-path "$SRC/Cargo.toml" --target wasm32-wasip1 --locked -- -D warnings
