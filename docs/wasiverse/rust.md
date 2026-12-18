@@ -1,6 +1,6 @@
 # Rust
 
-The `wasiverse` crate runs the catalogue's programs from Rust. This page goes from adding it to tools and sessions, then lists the names the crate offers. The general pages explain the ideas. This one shows the Rust for them.
+The `wasiverse` crate runs the catalogue's programs from Rust. The catalogue is the list of programs built into the crate. This page goes from adding it to tools and sessions, then lists the names the crate offers. The general pages explain the ideas. This one shows the Rust for them.
 
 ## Install
 
@@ -70,7 +70,7 @@ WEST
 
 A `Grant` gives a program a folder from your machine. `Grant::read_only(host_path, sandbox_path)` grants it read-only, and `Grant::writable` lets the program write in it. A relative host path is read from the folder your process runs in.
 
-Every limit is a field of `RunOptions`. A limit set to `None` has no bound. In this example, `data/sales.csv` holds two rows, east with 165 and west with 80.
+Every limit is a field of `RunOptions`. A limit set to `None` has no bound. In this example, `data/sales.csv` holds a header line and two rows, `east,165` and `west,80`.
 
 ```rust
 use std::time::Duration;
@@ -162,7 +162,9 @@ fn main() -> Result<(), wasiverse::Error> {
 2 overdue, 1500 owed
 ```
 
-wasiverse checks every call's arguments against the schema before the closure runs. A `Gate`, in `RunOptions::gate`, sees each call first and can refuse it. The result's `tools` records every call. [Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools.
+wasiverse checks every call's arguments against the schema before the closure runs. The closure fails a call with `Err(Error::ToolError { message })` and refuses it with `Err(Error::ToolDenied { message })`. The program reads the message. Any other error reaches the program as "internal error". `Tool::builder(name, about, schema, f).timeout(d).build()?` makes a tool whose calls stop waiting after `d`.
+
+A `Gate`, in `RunOptions::gate`, sees each call first. `Gate::new` makes one from a closure that takes the `ToolCall`. It returns `Ok(true)` to allow the call, `Ok(false)` to refuse it, or `Err(Error::ToolDenied { message })` to refuse it with a reason. The result's `tools` records every call. [Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools.
 
 ## Sessions and Snapshots
 
@@ -202,7 +204,7 @@ A Python turn prints the value of its last expression, as the Python prompt does
 
 `wv.make_snapshot(program, from, SessionOptions)` runs code in a new session and returns its snapshot in one call. `from` is the code as a `&str`, or a `SnapshotFrom` that names Python packages to import.
 
-A session ends when you close it, after `idle` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended()` gives the reason. A session whose working folder cannot be entered opens, and its first turn returns `Error::SessionEnded`. In `TurnOptions`, a limit left unset is the session's. `TurnOptions::default().deadline(d)` gives one turn its own time limit, and `.no_deadline()` lifts it for that turn. `fuel_limit` and `output_bytes` have the same pair. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended()` gives the reason. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`. In `TurnOptions`, a limit left unset is the session's. `TurnOptions::default().deadline(d)` gives one turn its own time limit, and `.no_deadline()` lifts it for that turn. `fuel_limit` and `output_bytes` have the same pair. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
 
 ## Errors
 
@@ -214,17 +216,18 @@ A session ends when you close it, after `idle` with no turn (15 minutes by defau
 | `Error::SessionEnded` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program |
 | `Error::SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |
 | `Error::SnapshotFailed` | A snapshot could not be made, because a file was left open or the code failed |
-| `Error::ToolError`, `Error::ToolDenied` | A tool failed, or the gate refused the call |
 | `Error::Invalid` | An option out of range, or one the program cannot take |
-| `Error::InvalidGrant` | A grant the engine judged unsafe, or a working folder no grant or mount serves |
+| `Error::InvalidGrant` | A grant the engine judged unsafe, or a working directory no grant or mount serves |
 | `Error::Prepare` | A program in the store could not be prepared to run |
 | `Error::Store` | The store could not find, fetch, or check a program's files |
 | `Error::Engine` | The engine could not start a module, set a limit, or read a file |
 | `Error::Io` | A file of your own code could not be read or written, through `?` on a `std::io::Error` |
 
+`Error::ToolError` and `Error::ToolDenied` are what a tool or a gate returns. The program receives them, and the call does not fail.
+
 `Error` is marked `#[non_exhaustive]`, and a `match` on it needs a last arm for the rest. Its message is a sentence. A `main` that returns it prints the message and the variant's name.
 
-A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`.
+A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-trapped) lists every value of `trapped`.
 
 ## Stepping a Run by Hand
 
@@ -258,7 +261,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `env` | The program's environment | empty |
 | `grants` | Folders of your machine, as `Grant` | none |
 | `mounts` | Folders served from memory, a zip, or your code, as `Mount` | none |
-| `root` | A folder the program sees as `/` | none |
+| `root` | A writable folder the program sees as `/`, as [The Sandbox](sandbox.md#a-folder-as) explains | none |
 | `cwd` | The folder the program starts in | `/` |
 | `deadline` | Time limit | 60 seconds |
 | `fuel_limit` | Compute limit, in instructions | none |
@@ -270,6 +273,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `tools` | Tools the program may call | none |
 | `gate` | Allows or refuses each tool call | none |
 | `max_tool_calls` | Tool-call limit | 1,000 |
+| `max_tool_request_bytes` | Limit on the bytes of all tool requests in a run | 16 MiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `cancel` | A `CancelHandle` that stops the run | none |
 | `snapshot` | A `Snapshot` to start from | none |
