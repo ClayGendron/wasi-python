@@ -44,11 +44,21 @@ PAGES: dict[str, list[tuple[str, str, str | None]]] = {
         ("f62183ef8eaf", AFTER, None),
         ("0f11f4315afd", AFTER, None),
     ],
+    "when-a-run-fails.md": [
+        ("ea4ef34426b2", NEW, None),
+        ("284f01319c23", NEW, None),
+        ("9d09dc89a215", NEW, None),
+        ("cbd95c56df32", NEW, None),
+        ("3f2076af650c", NEW, None),
+        ("43fc742c6e74", NEW, None),
+        ("19aaaa6ca295", NEW, None),
+    ],
 }
 
 # The programs each page's blocks run.
 PROGRAMS: dict[str, tuple[str, ...]] = {
     "run-or-session.md": ("python",),
+    "when-a-run-fails.md": ("python", "js", "perl"),
 }
 
 

@@ -60,6 +60,7 @@ nav:
       - Tools: tools.md
       - Sessions and Snapshots: sessions.md
       - A Run or a Session: run-or-session.md
+      - When a Run Fails: when-a-run-fails.md
   - Libraries:
       - Python: python.md
       - Node and Bun: node.md
