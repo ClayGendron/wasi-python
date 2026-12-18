@@ -6,11 +6,12 @@
 use crate::Error;
 use crate::front_door::Wasiverse;
 
-pub use crate::store::{EngineCache, default_store};
+pub use crate::store::{EngineCache, default_store, system_cache_folder};
 pub use wasiverse_catalog::ArtifactStore;
 pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
+pub use wasiverse_core::grants::check_unattested_cache_dir;
 
 /// A catalogue the bindings parsed themselves, from the form they were given.
 pub fn catalogue(manifest: wasiverse_manifest::CatalogManifest) -> crate::Catalogue {

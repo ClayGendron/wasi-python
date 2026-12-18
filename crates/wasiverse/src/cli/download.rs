@@ -11,12 +11,9 @@ use crate::catalog::print_catalog_table;
 use crate::output::{self, errln, outln};
 use serde_json::json;
 use std::io::IsTerminal;
-use std::path::{Path, PathBuf};
-use wasiverse::Wasiverse;
+use std::path::PathBuf;
 use wasiverse::internal::{self, ArtifactStore, PoolConfig};
-use wasiverse_catalog::VerifiedFile;
-use wasiverse_catalog::download::DownloadSource;
-use wasiverse_core::cache::ModuleCache;
+use wasiverse::{DownloadFrom, VerifiedFile, Wasiverse};
 
 const USAGE: &str = "Usage: wasiverse download <program>... [--all] [--from <folder>] [--base-url <url>] [--dir <path>] [--cache-dir <path>] [--system-cache] [--compile] [--cpu-profile portable|native] [--manifest <path>] [--allow-unattested-test-manifest] [--json]
 
@@ -227,47 +224,30 @@ impl Meter {
     }
 }
 
-/// Download one program from `from` (a folder) or `base_url` (else `$WASIVERSE_BASE_URL`, else the
-/// release), showing a meter on a terminal.
+/// Download one program through the front door from `from`, showing a meter on a terminal.
 pub fn fetch_program(
-    store: &ArtifactStore,
+    wv: &Wasiverse,
     name: &str,
-    from: Option<&Path>,
-    base_url: Option<&str>,
-    cache: Option<&ModuleCache>,
-    cpu_profile: &str,
+    from: DownloadFrom<'_>,
 ) -> Result<Vec<VerifiedFile>, String> {
-    let source = match from {
-        Some(dir) => DownloadSource::Folder(dir),
-        None => DownloadSource::Url(base_url),
-    };
     let mut meter = Meter::new(name);
-    let cache = cache.map(internal::EngineCache);
-    let cache = cache
-        .as_ref()
-        .map(|c| c as &dyn wasiverse_catalog::PrecompiledCache);
-    let result =
-        store.download_program_from(name, source, cache, cpu_profile, &mut |done, total| {
-            meter.update(done, total)
-        });
+    let result = wv.download_with(&[name], from, &mut |_, done, total| {
+        meter.update(done, total)
+    });
     meter.done();
     result.map_err(|e| e.to_string())
 }
 
 fn execute_downloads(opts: &DownloadOpts, selected: &[String], wv: &Wasiverse) -> u8 {
-    let store = internal::store(wv);
     let engine = internal::engine(wv);
-    let cache_opt = internal::precompiled_cache(wv);
+    let from = match (opts.from.as_deref(), opts.base_url.as_deref()) {
+        (Some(folder), _) => DownloadFrom::Folder(folder),
+        (None, Some(url)) => DownloadFrom::Mirror(url),
+        (None, None) => DownloadFrom::Release,
+    };
     let mut rows = Vec::new();
     for name in selected {
-        let verified = match fetch_program(
-            store,
-            name,
-            opts.from.as_deref(),
-            opts.base_url.as_deref(),
-            cache_opt,
-            &opts.cpu_profile,
-        ) {
+        let verified = match fetch_program(wv, name, from) {
             Ok(v) => v,
             Err(e) => {
                 errln!("error: download '{name}' failed: {e}");

@@ -387,3 +387,62 @@ fn a_catalogue_is_read_from_text_or_a_file_and_says_why_it_cannot_be() {
         Err(Error::Io(_))
     ));
 }
+
+/// A download names where it reads the release's files, and reports the bytes it has read by
+/// program, as the command's meter shows them.
+#[test]
+#[cfg(feature = "download")]
+fn a_download_from_any_source_reports_its_progress_by_program() {
+    let release = TempDir::new().unwrap();
+    let store = TempDir::new().unwrap();
+    let wv = Wasiverse::with_options(WasiverseOptions {
+        store: Some(store.path().to_path_buf()),
+        catalogue: Some(quiet_release(release.path())),
+        cache: Cache::Off,
+        ..WasiverseOptions::default()
+    })
+    .unwrap();
+    let mut seen = Vec::new();
+    let from = wasiverse::DownloadFrom::Folder(release.path());
+    let files = wv
+        .download_with(&["quiet"], from, &mut |name, done, total| {
+            seen.push((name.to_string(), done, total))
+        })
+        .unwrap();
+    assert_eq!(files.len(), 1);
+    let last = seen.last().expect("a download reports its progress");
+    assert_eq!((last.0.as_str(), last.1), ("quiet", last.2));
+    seen.clear();
+    wv.download_with(&["quiet"], from, &mut |name, done, total| {
+        seen.push((name.to_string(), done, total))
+    })
+    .unwrap();
+    assert!(
+        seen.is_empty(),
+        "a program in place is not read again: {seen:?}"
+    );
+    let refused = wv.download_with(
+        &["quiet"],
+        wasiverse::DownloadFrom::Mirror("http://example.invalid"),
+        &mut |_, _, _| {},
+    );
+    let Err(Error::Store(e)) = refused else {
+        panic!("a mirror that is neither https nor loopback must be refused");
+    };
+    assert!(e.to_string().contains("not HTTPS"), "{e}");
+}
+
+/// The default folders a front door uses are its own to say, for the command and the bindings:
+/// the store's follows `$WASIVERSE_ARTIFACTS`, as every front door's does.
+#[test]
+fn the_default_store_folder_is_the_front_doors_to_say() {
+    let named = std::env::var_os("WASIVERSE_ARTIFACTS");
+    let folder = Wasiverse::default_store_folder();
+    match named.filter(|v| !v.is_empty()) {
+        Some(v) => assert_eq!(folder.unwrap(), std::path::PathBuf::from(v)),
+        None => assert!(
+            folder.is_ok(),
+            "a machine with a home has a default store folder"
+        ),
+    }
+}

@@ -9,8 +9,7 @@ use serde_json::json;
 
 const COMPILE_USAGE: &str = "Usage: wasiverse compile (--program <name> | --wasm <path>) [--dir <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--target <triple>] [--out <path>] [--manifest <path>] [--json]";
 use std::path::{Path, PathBuf};
-use wasiverse_catalog::ArtifactStore;
-use wasiverse_core::config::PoolConfig;
+use wasiverse::internal::{ArtifactStore, PoolConfig};
 use wasiverse_core::platform::write_atomic_private_file;
 use wasiverse_core::{SandboxEngine, host_target_triple};
 use wasiverse_manifest::sha256_hex;

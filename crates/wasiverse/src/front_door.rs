@@ -27,6 +27,18 @@ use wasiverse_wasi_p1::FileRecord;
 
 use crate::{Catalogue, Program};
 
+/// Where a download reads the release's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DownloadFrom<'a> {
+    /// The catalogue's release, or the mirror `$WASIVERSE_BASE_URL` names.
+    Release,
+    /// A mirror at this base URL, which must be `https://` or a loopback address.
+    Mirror(&'a str),
+    /// A folder that holds the release's files by their asset names. No socket is opened.
+    Folder(&'a std::path::Path),
+}
+
 /// The instances a pooled front door keeps ready.
 const POOLED_INSTANCES: u32 = 16;
 /// The largest memory of a pooled instance: 1 GiB.
@@ -163,6 +175,31 @@ impl Wasiverse {
     /// the platform's folder). A download reads `$WASIVERSE_BASE_URL` for a mirror.
     pub fn new() -> Result<Self, Error> {
         Self::with_options(WasiverseOptions::default())
+    }
+
+    /// The store's folder a front door uses when none is named: `$WASIVERSE_ARTIFACTS`, else the
+    /// platform's folder.
+    pub fn default_store_folder() -> Result<PathBuf, Error> {
+        crate::store::default_store_folder()
+    }
+
+    /// The compiled-module cache's folder a front door uses when none is named:
+    /// `$WASIVERSE_CACHE`, else the platform's folder, or `None` where the platform has none.
+    pub fn default_cache_folder() -> Option<PathBuf> {
+        crate::store::default_cache_folder()
+    }
+
+    /// Call `f` with the message of each warning about the compiled-module cache, such as a cache
+    /// folder others may open, which is then not used. The process has one such function; a later
+    /// call replaces it.
+    pub fn on_cache_warning(f: impl Fn(&str) + Send + Sync + 'static) {
+        wasiverse_core::process::set_warning_sink(Some(std::sync::Arc::new(
+            move |warning: wasiverse_core::process::Warning| {
+                if warning.category == "cache" {
+                    f(&warning.message);
+                }
+            },
+        )));
     }
 
     /// A front door over the store, the catalogue and the cache `opts` name.
@@ -305,10 +342,7 @@ impl Wasiverse {
     /// An empty list is an error.
     #[cfg(feature = "download")]
     pub fn download(&self, names: &[&str]) -> Result<Vec<VerifiedFile>, Error> {
-        self.download_with(
-            names,
-            wasiverse_catalog::download::DownloadSource::Url(None),
-        )
+        self.download_with(names, DownloadFrom::Release, &mut |_, _, _| {})
     }
 
     /// Install each named program from `folder`, which holds the release's files by their asset
@@ -320,18 +354,25 @@ impl Wasiverse {
         names: &[&str],
         folder: &std::path::Path,
     ) -> Result<Vec<VerifiedFile>, Error> {
-        self.download_with(
-            names,
-            wasiverse_catalog::download::DownloadSource::Folder(folder),
-        )
+        self.download_with(names, DownloadFrom::Folder(folder), &mut |_, _, _| {})
     }
 
+    /// Install each named program as [`Wasiverse::download`] does, from the release, a mirror,
+    /// or a folder, as `from` says. `progress` is called as each file arrives, with the
+    /// program's name, the bytes fetched, and the bytes in all.
     #[cfg(feature = "download")]
-    fn download_with(
+    pub fn download_with(
         &self,
         names: &[&str],
-        source: wasiverse_catalog::download::DownloadSource<'_>,
+        from: DownloadFrom<'_>,
+        progress: &mut dyn FnMut(&str, u64, u64),
     ) -> Result<Vec<VerifiedFile>, Error> {
+        use wasiverse_catalog::download::DownloadSource;
+        let source = match from {
+            DownloadFrom::Release => DownloadSource::Url(None),
+            DownloadFrom::Mirror(url) => DownloadSource::Url(Some(url)),
+            DownloadFrom::Folder(folder) => DownloadSource::Folder(folder),
+        };
         let manifest = self.store.manifest();
         if names.is_empty() {
             return Err(Error::UnknownProgram {
@@ -357,7 +398,7 @@ impl Wasiverse {
                 source,
                 cache.map(|c| c as _),
                 &profile,
-                &mut |_, _| {},
+                &mut |done, total| progress(name, done, total),
             )?);
         }
         Ok(files)
