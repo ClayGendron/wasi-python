@@ -1,9 +1,10 @@
 """A session names its program first, and any catalogue program whose manifest entry says it has
 sessions is driven the same way: one live instance, its `turn` export called once a turn.
 
-Only Python has sessions in the shipped catalogue. The checks that drive another program put a
-small program, `toy`, into the catalogue: a reactor written here in the WebAssembly text format
-whose `turn` keeps the code of every turn and echoes it, so state across turns is visible.
+Python, JavaScript, and Perl have sessions in the shipped catalogue. The checks here drive any
+program through a small one, `toy`, put into the catalogue: a reactor written here in the
+WebAssembly text format whose `turn` keeps the code of every turn and echoes it, so state across
+turns is visible.
 """
 
 from __future__ import annotations
@@ -172,13 +173,15 @@ def test_a_program_without_sessions_is_refused_by_name_before_anything_starts() 
     before = _open_count()
     with pytest.raises(ValueError) as error:
         wasiverse.Session("jq")
-    assert str(error.value) == "'jq' has no sessions; programs with sessions: python"
+    assert str(error.value) == "'jq' has no sessions; programs with sessions: js, perl, python"
     with pytest.raises(ValueError) as alias_error:
         wasiverse.Session("jaq")
-    assert str(alias_error.value) == "'jaq' has no sessions; programs with sessions: python"
+    assert (
+        str(alias_error.value) == "'jaq' has no sessions; programs with sessions: js, perl, python"
+    )
     # The program is the first thing checked, so a bad option after it is not what is reported.
     with pytest.raises(ValueError, match="has no sessions"):
-        wasiverse.Session("perl", fuel="lots")  # type: ignore[arg-type]
+        wasiverse.Session("sqlite3", fuel="lots")  # type: ignore[arg-type]
     with pytest.raises(ValueError) as unknown:
         wasiverse.Session("nope")
     assert str(unknown.value).startswith("unknown program 'nope'; known programs: ")
@@ -188,7 +191,7 @@ def test_a_program_without_sessions_is_refused_by_name_before_anything_starts() 
 def test_the_programs_with_sessions_are_read_from_the_manifest(toy: Path) -> None:
     with pytest.raises(ValueError) as error:
         wasiverse.Session("jq")
-    assert str(error.value) == "'jq' has no sessions; programs with sessions: python, toy"
+    assert str(error.value) == "'jq' has no sessions; programs with sessions: js, perl, python, toy"
 
 
 def test_a_session_drives_another_program_through_its_turn(toy: Path) -> None:
@@ -294,7 +297,7 @@ def test_a_python_set_and_a_snapshot_are_refused_for_another_program(toy: Path) 
         wasiverse.Session("toy", snapshot=image)
     assert str(snap_error.value) == (
         "'toy' has no snapshots, so a session of it cannot start from one; "
-        "programs with snapshots: python"
+        "programs with snapshots: js, perl, python"
     )
     assert _open_count() == before
 
@@ -306,7 +309,7 @@ def test_a_run_of_another_program_refuses_a_snapshot_before_anything_starts(toy:
         wasiverse.run("toy", [], snapshot=image)
     assert str(error.value) == (
         "'toy' has no snapshots, so a run of it cannot start from one; "
-        "programs with snapshots: python"
+        "programs with snapshots: js, perl, python"
     )
     after = wasiverse.stats()
     assert (after["loaded"], after["snapshots_restored"]) == (
@@ -413,7 +416,7 @@ def test_a_checkpoint_is_refused_for_a_program_without_snapshots(toy: Path) -> N
             s.checkpoint()
         assert str(error.value) == (
             "'toy' has no snapshots, so its session cannot be checkpointed; "
-            "programs with snapshots: python"
+            "programs with snapshots: js, perl, python"
         )
         assert s.run("two;").stdout == b"one;two;"
 

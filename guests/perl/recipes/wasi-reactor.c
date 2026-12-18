@@ -16,6 +16,19 @@
  *   wasi_perl_open_files   how many descriptors the prelude left open, beyond stdio and the
  *                          preopened folders.
  *   wasi_perl_exit_status  (wasi-stubs.c) the status the guest gave exit.
+ *   turn(ptr, len) -> i32  one turn of a session: Perl code from host_alloc'd memory, evaluated
+ *                          in package main by the one interpreter the session keeps. Returns
+ *                          Perl's status for a die (0 when the code ran), 256 plus the status
+ *                          for exit, or -1 to refuse. A top-level `my` lasts the turn; subs, our
+ *                          and package variables, loaded modules, and open handles stay.
+ *   shutdown() -> i32      the session's end: END blocks and destruction, once.
+ *   checkpoint(i32) -> i32 called twice around the host's read of a session's memory between
+ *                          turns; an instance the copy starts resumes at its first turn.
+ *   _initialize            the C constructors, once: this file's, in place of wasi-libc's start
+ *                          file, whose _initialize traps when it runs again over the same
+ *                          memory, as it does in an instance started from a session's snapshot.
+ *
+ * run, prepare, and turn exclude each other in one instance.
  *
  * The second parse would start from an empty main stash, a new inheritance map and new core
  * XSUBs. The link wraps the functions that follow each of those steps so that the prelude's are
@@ -64,13 +77,21 @@ static uintptr_t stack_pointer(void)
  * monotonic 0), so no time the image holds lies in a later call's future. Entropy is not pinned:
  * the hash seed drawn now must be the embedder's own. */
 static int clocks_pinned;
+/* Added to every monotonic reading. Zero, except in a session started from a snapshot, whose
+ * clock goes on from the snapshot's last reading: each instance's monotonic clock starts near
+ * zero, and the interpreter's memory holds readings from the instance the snapshot was taken in. */
+static __wasi_timestamp_t monotonic_offset;
 __wasi_errno_t __real___wasi_clock_time_get(__wasi_clockid_t, __wasi_timestamp_t,
                                             __wasi_timestamp_t *);
 __wasi_errno_t __wrap___wasi_clock_time_get(__wasi_clockid_t id, __wasi_timestamp_t precision,
                                             __wasi_timestamp_t *time)
 {
-    if (!clocks_pinned)
-        return __real___wasi_clock_time_get(id, precision, time);
+    if (!clocks_pinned) {
+        __wasi_errno_t err = __real___wasi_clock_time_get(id, precision, time);
+        if (monotonic_offset != 0 && err == __WASI_ERRNO_SUCCESS && id == __WASI_CLOCKID_MONOTONIC)
+            *time += monotonic_offset;
+        return err;
+    }
     *time = id == __WASI_CLOCKID_REALTIME ? (__wasi_timestamp_t)1767225600 * 1000000000u : 0;
     return __WASI_ERRNO_SUCCESS;
 }
@@ -195,6 +216,7 @@ static void zero_strings(char **list)
 }
 
 static int prepare_called, prepared, run_called;
+static int turned; /* a session's turn has run in this instance */
 static int open_files = -1;
 /* C's errno as perl_construct left it. A croak while perl_parse reads the switches ends with
  * errno as its status, as Perl's die does; the second parse starts from it again, not from
@@ -210,7 +232,7 @@ __attribute__((export_name("wasi_perl_open_files"))) int32_t wasi_perl_open_file
 __attribute__((export_name("prepare"))) int32_t wasi_perl_prepare(void);
 __attribute__((export_name("prepare"))) int32_t wasi_perl_prepare(void)
 {
-    if (prepare_called || run_called)
+    if (prepare_called || run_called || turned)
         abort();
     prepare_called = 1;
     const uintptr_t sp_at_entry = stack_pointer();
@@ -382,7 +404,7 @@ static void fresh_environment_hash(void)
 __attribute__((export_name("run"))) void wasi_perl_run(void);
 __attribute__((export_name("run"))) void wasi_perl_run(void)
 {
-    if (run_called)
+    if (run_called || turned)
         abort();
     run_called = 1;
     __wasilibc_initialize_environ();
@@ -445,4 +467,294 @@ __attribute__((export_name("run"))) void wasi_perl_run(void)
     perl_free(my_perl);
     PERL_SYS_TERM();
     exit(status);
+}
+
+/* ---- Sessions ------------------------------------------------------------------------------ */
+
+void __wasm_call_ctors(void);
+static int ctors_ran; /* in memory, so a copy of it says the constructors ran */
+
+void _initialize(void);
+__attribute__((export_name("_initialize"))) void _initialize(void)
+{
+    if (ctors_ran)
+        return;
+    ctors_ran = 1;
+    __wasm_call_ctors();
+}
+
+int wasiverse_start_dir_status(void); /* guests/common/start_dir.c */
+
+#define QUIT 256
+
+static int entered_dir;   /* the working directory was entered in this instance */
+static int in_turn;
+static int shut;
+static int checkpointing; /* between checkpoint(1) and checkpoint(0), and in every copy */
+static int resuming;      /* a copy's first turn has yet to reset what the copy must not keep */
+static __wasi_timestamp_t monotonic_floor;
+
+/* The interpreter a session keeps: perl_parse and perl_run of an empty -e program, with END
+ * blocks kept for perl_destruct at the session's end. The instance's arguments after the first
+ * become @ARGV. Returns Perl's status, 0 when it started. */
+static int start_interpreter(void)
+{
+    int wargc;
+    char **wargv = wasi_argv(&wargc);
+    char **argv = (char **)calloc((size_t)wargc + 5, sizeof(char *));
+    if (argv == NULL)
+        abort();
+    int argc = 0;
+    argv[argc++] = wargc > 0 ? wargv[0] : (char *)"perl";
+    argv[argc++] = (char *)"-e";
+    argv[argc++] = (char *)"0";
+    argv[argc++] = (char *)"--";
+    for (int i = 1; i < wargc; i++)
+        argv[argc++] = wargv[i];
+    PERL_SYS_INIT3(&argc, &argv, &environ);
+    PERL_SYS_FPU_INIT;
+    my_perl = perl_alloc();
+    if (my_perl == NULL)
+        abort();
+    perl_construct(my_perl);
+    PL_perl_destruct_level = 0;
+    PL_exit_flags |= PERL_EXIT_DESTRUCT_END;
+    int status = perl_parse(my_perl, xs_init, argc, argv, NULL);
+    if (status == 0)
+        status = perl_run(my_perl);
+    PerlIO_flush(NULL);
+    return status;
+}
+
+/* A turn's standard input is its own: whatever the last turn's buffer still held is dropped, and
+ * end of file is cleared, so the next read takes this turn's bytes from their start. <> on
+ * standard input is reset the same way. */
+static void fresh_stdin(void)
+{
+    PerlIO *in = PerlIO_stdin();
+    if (in != NULL) {
+        if (PerlIO_fast_gets(in)) {
+            SSize_t left = PerlIO_get_cnt(in);
+            if (left > 0)
+                PerlIO_set_ptrcnt(in, PerlIO_get_ptr(in) + left, 0);
+        }
+        PerlIO_clearerr(in);
+    }
+    IO *io = PL_argvgv != NULL && isGV_with_GP(PL_argvgv) ? GvIOp(PL_argvgv) : NULL;
+    if (io != NULL && (IoIFP(io) == NULL || IoIFP(io) == in)) {
+        IoIFP(io) = IoOFP(io) = NULL;
+        IoLINES(io) = 0;
+        IoFLAGS(io) = IOf_ARGV | IOf_START;
+    }
+}
+
+/* The status Perl gives a die nothing caught: errno if set, else $? >> 8 if set, else 255. */
+static int die_status(int eno)
+{
+    if (eno & 255)
+        return eno & 255;
+    if ((PL_statusvalue >> 8) & 255)
+        return (PL_statusvalue >> 8) & 255;
+    return 255;
+}
+
+static int run_turn(const char *code, size_t len)
+{
+    /* #line names the code as perl -e does, so messages read "at -e line 1." */
+    SV *src = newSVpvs("#line 1 \"-e\"\n");
+    sv_catpvn(src, code, len);
+    fresh_stdin();
+    /* Each turn compiles in package main with Perl's defaults: no strict, no warnings. */
+    PL_curcop = &PL_compiling;
+    CopSTASH_set(&PL_compiling, PL_defstash);
+    if (PL_curstash != PL_defstash) {
+        SvREFCNT_dec(PL_curstash);
+        PL_curstash = (HV *)SvREFCNT_inc(PL_defstash);
+    }
+    errno = 0;
+    int status = 0;
+    int ret;
+    dJMPENV;
+    JMPENV_PUSH(ret);
+    switch (ret) {
+    case 0:
+        eval_sv(src, G_EVAL | G_DISCARD | G_VOID);
+        if (SvTRUE(ERRSV)) {
+            int eno = errno;
+            STRLEN n = 0;
+            const char *msg = SvPV(ERRSV, n);
+            PerlIO_write(PerlIO_stderr(), msg, n);
+            status = die_status(eno);
+        }
+        break;
+    case 2: /* exit: my_exit_jump has unwound every scope to here */
+        status = QUIT + (STATUS_EXIT & 255);
+        break;
+    default: /* a jump no eval took; not expected from eval_sv */
+        status = QUIT + 255;
+        break;
+    }
+    JMPENV_POP;
+    SvREFCNT_dec(src);
+    FREETMPS;
+    PerlIO_flush(NULL);
+    return status;
+}
+
+/* %ENV as this instance's environment gives it, with no change to the C environment: the hash's
+ * magic is taken off while it is filled, as perl_parse fills it, and put back. */
+static void environment_hash_from_environ(void)
+{
+    HV *hv = PL_envgv != NULL && isGV_with_GP(PL_envgv) ? GvHV(PL_envgv) : NULL;
+    if (hv == NULL)
+        return;
+    sv_unmagic(MUTABLE_SV(hv), PERL_MAGIC_env);
+    hv_clear(hv);
+    for (char **e = environ; e != NULL && *e != NULL; e++) {
+        const char *eq = strchr(*e, '=');
+        if (eq == NULL || eq == *e)
+            continue;
+        (void)hv_store(hv, *e, (I32)(eq - *e), newSVpv(eq + 1, 0), 0);
+    }
+    hv_magic(hv, NULL, PERL_MAGIC_env);
+}
+
+/* What an instance started from a snapshot must not keep from the one the snapshot was taken in,
+ * before its first turn reads anything: the clock lifted to the snapshot's last reading, the
+ * descriptor table and the preopened folders read from this instance, the environment read
+ * again, and the working directory entered again. */
+static void resume_if_restored(void)
+{
+    if (!checkpointing)
+        return;
+    checkpointing = 0;
+    __wasi_timestamp_t now = 0;
+    if (__real___wasi_clock_time_get(__WASI_CLOCKID_MONOTONIC, 1, &now) != __WASI_ERRNO_SUCCESS)
+        now = monotonic_floor;
+    monotonic_offset = monotonic_floor > now ? monotonic_floor - now : 0;
+    wasi_perl_fd_table_reset();
+    __wasilibc_reset_preopens();
+    __wasilibc_deinitialize_environ();
+    __wasilibc_initialize_environ();
+    forget_cwd();
+    entered_dir = 0;
+    resuming = 1;
+}
+
+/* The interpreter's own state from this instance, once its directory is entered: %ENV, @ARGV,
+ * the random seeds (srand's included), $^T, and the tool list, which this session's caller may
+ * serve otherwise. */
+static void resume_interpreter(void)
+{
+    environment_hash_from_environ();
+    reseed();
+    time(&PL_basetime);
+    int wargc;
+    char **wargv = wasi_argv(&wargc);
+    AV *args = GvAVn(PL_argvgv);
+    av_clear(args);
+    for (int i = 1; i < wargc; i++)
+        av_push(args, newSVpv(wargv[i], 0));
+    SV *cache = get_sv("Host::Tools::_cache", 0);
+    if (cache != NULL)
+        sv_set_undef(cache);
+}
+
+__attribute__((export_name("turn"))) int32_t wasi_perl_turn(int32_t ptr, int32_t len);
+__attribute__((export_name("turn"))) int32_t wasi_perl_turn(int32_t ptr, int32_t len)
+{
+    char *code = (char *)(uintptr_t)(uint32_t)ptr;
+    if (in_turn || shut || run_called || prepare_called || len < 0 || (code == NULL && len > 0)) {
+        free(code);
+        return -1;
+    }
+    resume_if_restored();
+    in_turn = 1;
+    int status;
+    if (!entered_dir) {
+        entered_dir = 1;
+        if (wasiverse_start_dir_status() != 0) {
+            status = QUIT + 125;
+            goto done;
+        }
+    }
+    if (my_perl == NULL) {
+        int started = start_interpreter();
+        if (started != 0) {
+            status = QUIT + (started & 255);
+            goto done;
+        }
+    }
+    if (resuming) {
+        resuming = 0;
+        resume_interpreter();
+    }
+    status = run_turn(code != NULL ? code : "", (size_t)len);
+done:
+    free(code);
+    turned = 1;
+    in_turn = 0;
+    (fflush)(NULL);
+    return status;
+}
+
+/* The session's end: END blocks, then the interpreter's destruction, as a run ends. Returns
+ * Perl's status; -1 refuses: before a turn, during one, in a snapshot's copy before its first
+ * turn, and a second time. */
+__attribute__((export_name("shutdown"))) int32_t wasi_perl_shutdown(void);
+__attribute__((export_name("shutdown"))) int32_t wasi_perl_shutdown(void)
+{
+    if (!turned || in_turn || shut || checkpointing)
+        return -1;
+    shut = 1;
+    if (my_perl == NULL)
+        return 0;
+    int status = perl_destruct(my_perl);
+    perl_free(my_perl);
+    my_perl = NULL;
+    PERL_SYS_TERM();
+    (fflush)(NULL);
+    return status & 255;
+}
+
+extern unsigned char __stack_low;
+
+/* Zero the stack below the current frame: dead bytes from earlier calls would otherwise land in
+ * the snapshot. */
+__attribute__((noinline)) static void clear_unused_stack(void)
+{
+    volatile unsigned char here = 0;
+    unsigned char *low = &__stack_low;
+    unsigned char *top = (unsigned char *)&here - 256;
+    if (top > low)
+        memset(low, 0, (size_t)(top - low));
+}
+
+/* checkpoint(1) records the clock's reading as the floor a copy's clock starts from, drops what
+ * standard input's buffer holds, zeroes the dead stack, and marks the instance, a mark its copies
+ * keep; checkpoint(0) clears the mark in the live instance, which goes on unchanged. Returns 0,
+ * or -1 for a refusal, which changes nothing: checkpoint(1) before a turn returned, during a turn,
+ * after the shutdown, while a file the program opened is open, and while marked; checkpoint(0)
+ * unless marked; any other argument. */
+__attribute__((export_name("checkpoint"))) int32_t wasi_perl_checkpoint(int32_t enter);
+__attribute__((export_name("checkpoint"))) int32_t wasi_perl_checkpoint(int32_t enter)
+{
+    if (enter == 1) {
+        if (!turned || in_turn || shut || checkpointing || resuming || my_perl == NULL ||
+            wasi_perl_fd_table_open_files() > 0)
+            return -1;
+        __wasi_timestamp_t now = 0;
+        if (__real___wasi_clock_time_get(__WASI_CLOCKID_MONOTONIC, 1, &now) != __WASI_ERRNO_SUCCESS)
+            return -1;
+        monotonic_floor = now + monotonic_offset;
+        fresh_stdin();
+        checkpointing = 1;
+        clear_unused_stack();
+        return 0;
+    }
+    if (enter == 0 && checkpointing) {
+        checkpointing = 0;
+        return 0;
+    }
+    return -1;
 }

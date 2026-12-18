@@ -365,6 +365,11 @@ def verify_rg(*, require_upstream: bool = False) -> dict[str, Any]:
             assert rb.exit_code != 0 and not rb.trapped and "sandbox" in rb.stderr.decode().lower()
 
         fuel = _assert_replay(wasm, ["rg", "-n", "--sort", "path", "needle", "/work"], grants=g)
+    # The version line names no commit: rg's bytes depend on its pinned source, not on the
+    # commit of the folder it was built in.
+    rv = wasiverse.run_wasm(wasm, argv=["rg", "--version"])
+    first = rv.stdout.decode().splitlines()[0] if rv.stdout else ""
+    assert rv.exit_code == 0 and first == "ripgrep 16.0.0", first
     slice_passed = oracles.verify_rg_differential_slice(wasm)
     return _artifact_record(
         "rg", "rg.wasm", "rg-notices.zip", False, fuel, extra={"slice_passed": slice_passed}

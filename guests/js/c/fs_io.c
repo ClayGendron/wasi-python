@@ -366,11 +366,16 @@ static JSValue js_wasi_now_ms(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewFloat64(ctx, (double)ts / 1e6);
 }
 
+/* Added to every monotonic reading. Zero in a run. A session started from a snapshot sets it so
+ * that its clock goes on from the snapshot's last reading: each instance's monotonic clock starts
+ * near zero, and the program's heap holds readings from the instance the snapshot was taken in. */
+__wasi_timestamp_t wasiverse_js_monotonic_offset = 0;
+
 static JSValue js_wasi_mono_ns(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val; (void)argc; (void)argv;
     __wasi_timestamp_t ts = 0;
     (void)__wasi_clock_time_get(__WASI_CLOCKID_MONOTONIC, 1000, &ts);
-    return JS_NewBigInt64(ctx, (int64_t)ts);
+    return JS_NewBigInt64(ctx, (int64_t)(ts + wasiverse_js_monotonic_offset));
 }
 
 /* Zero-Asyncify sleep using WASI poll_oneoff on the monotonic clock. */

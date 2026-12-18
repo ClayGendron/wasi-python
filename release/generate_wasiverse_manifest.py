@@ -42,6 +42,7 @@ _PROGRAM_LAYOUT: dict[str, list[tuple[str, str, str, str | None, bool]]] = {
     ],
     "js": [
         ("plain", "js/js.wasm", "js.wasm", "js.wasm.zst", True),
+        ("reactor", "js/js-reactor.wasm", "js-reactor.wasm", "js-reactor.wasm.zst", True),
         ("notices", "js/js-notices.zip", "js-notices.zip", None, True),
     ],
     "perl": [
