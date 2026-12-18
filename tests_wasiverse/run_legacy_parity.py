@@ -81,9 +81,34 @@ _RUN_IDS = itertools.count()
 # name; wasiverse's take the program's name first. The legacy checks call the first form, so the
 # shim turns it into the second.
 _LEGACY_RUN_SOURCE = """
+import os as _os
+from dataclasses import dataclass as _dataclass
+from pathlib import Path as _Path
+
 import wasiverse as _wasiverse
-from wasiverse._artifacts import artifact_dir, artifacts
-from wasiverse._types import Artifacts
+
+
+@_dataclass(frozen=True)
+class Artifacts:
+    snapshot: _Path
+    plain: _Path
+    stdlib_zip: _Path
+    manifest: _Path
+
+
+def artifact_dir():
+    # The staged Python set: the folder the artifacts variable names, as the checks stage it.
+    found = _os.environ.get("WASI_PYTHON_ARTIFACTS") or _os.environ.get("WASIVERSE_ARTIFACTS")
+    if not found or not (_Path(found) / "MANIFEST").is_file():
+        raise _wasiverse.NotInstalled(f"no staged Python set in {found!r}")
+    return _Path(found).resolve()
+
+
+def artifacts():
+    d = artifact_dir()
+    return Artifacts(
+        d / "python-snapshot.wasm", d / "python.wasm", d / "python-stdlib.zip", d / "MANIFEST"
+    )
 
 ArtifactsMissing = _wasiverse.NotInstalled
 HandleMount = _wasiverse.Mount
@@ -260,7 +285,7 @@ def install_guest_driver_shim() -> None:
     import dataclasses
 
     import wasiverse
-    from wasiverse import _artifacts, _drive, _run, _wasm_run
+    from wasiverse import _drive, _run, _wasm_run
     from wasiverse._wasiverse import _bound
 
     from harness import guest as legacy_guest
@@ -287,7 +312,7 @@ def install_guest_driver_shim() -> None:
             if guest_path == "/usr/local/lib" or guest_path.startswith("/usr/local/lib/"):
                 return False
         try:
-            found = _artifacts.artifacts()
+            found = sys.modules["wasi_python"].artifacts()
         except wasiverse.NotInstalled:
             return False
         return (
@@ -601,14 +626,7 @@ def run_pytest_on_wasiverse(pytest_args: list[str], *, fail_on_skip: bool = Fals
     from wasiverse._process import process
 
     os.environ.setdefault("WASIVERSE_ARTIFACTS", str(REPO_ROOT / "build" / "artifacts"))
-    if "WASI_PYTHON_ARTIFACTS" not in os.environ:
-        try:
-            from wasiverse import _artifacts
-
-            resolved_py_dir = _artifacts.artifact_dir()
-            os.environ["WASI_PYTHON_ARTIFACTS"] = str(resolved_py_dir)
-        except Exception:
-            os.environ["WASI_PYTHON_ARTIFACTS"] = str(REPO_ROOT / "build" / "artifacts")
+    os.environ.setdefault("WASI_PYTHON_ARTIFACTS", os.environ["WASIVERSE_ARTIFACTS"])
     if "WASIVERSE_CACHE" not in os.environ:
         default_cache = process().load_native().native_default_cache_dir()
         if default_cache:

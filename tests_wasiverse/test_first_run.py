@@ -10,7 +10,6 @@ from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse import _artifacts
 
 from tests_wasiverse._fixtures import require_built_guest
 from tests_wasiverse._install import (
@@ -116,10 +115,6 @@ def empty_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store))
     monkeypatch.delenv("WASI_PYTHON_ARTIFACTS", raising=False)
     monkeypatch.delenv("WASIVERSE_NO_DOWNLOAD", raising=False)
-    monkeypatch.setattr(_artifacts, "_default_store_dir", lambda: store.resolve())
-    monkeypatch.setattr(_artifacts, "_REPO_ROOT", None)
-    monkeypatch.setattr(_artifacts, "_CHECKOUT_ARTIFACT_DIR", None)
-    monkeypatch.setattr(_artifacts, "_PACKAGE_ARTIFACT_DIR", tmp_path / "pkg")
     return store
 
 

@@ -59,7 +59,7 @@ export declare const ERROR_CODES: Readonly<{
 /** Where a front door keeps programs and compiled modules, and how it makes instances. */
 export interface WasiverseOptions {
   /** The store's folder, in place of `$WASIVERSE_ARTIFACTS` or the platform's folder. */
-  storeDir?: string;
+  store?: string;
   /** Where compiled modules are kept, in place of the default cache. */
   cacheDir?: string;
   /** Keep no compiled modules. */
@@ -102,18 +102,15 @@ export interface PathListEntry {
   fileType?: "file" | "directory";
 }
 
-/** Files a mount holds in memory. A writable one holds at most `maxBytes`. */
+/** Files a mount holds in memory. A writable one counts against the run's `maxStagedBytes`. */
 export interface MemorySource {
   files: Record<string, Buffer | Uint8Array | string>;
   /** Empty folders, by path. */
   dirs?: string[];
-  maxBytes?: number;
 }
 
 /** A mount served by path: the handlers the program's file calls reach. */
 export interface PathSource {
-  /** The most bytes the files open at once may hold. Default 64 MiB. */
-  maxStagedBytes?: number;
   stat(path: string): PathStat | Promise<PathStat>;
   list(path: string): PathListEntry[] | Promise<PathListEntry[]>;
   read(path: string): Buffer | Uint8Array | string | Promise<Buffer | Uint8Array | string>;
@@ -223,6 +220,9 @@ export interface CommonOptions {
   maxFileCalls?: number | null;
   maxOpenFiles?: number | null;
   maxHostRequestBytes?: number | null;
+  /** The most bytes the writable mounts hold together, files open included. By default, and
+   * with `null`, the smaller of `memoryBytes` and 64 MiB. */
+  maxStagedBytes?: number | bigint | null;
   /** The raw host door: the function answers each frame, or `null` for none. */
   host?: (
     frame: Buffer

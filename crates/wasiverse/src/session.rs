@@ -59,7 +59,7 @@ struct TurnDefaults {
     /// The results Python sends in each turn.
     results: crate::results::Results,
     /// Tool calls left running, counted across the session's turns.
-    left_running: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    running: crate::tools::RunningCalls,
 }
 
 impl TurnDefaults {
@@ -106,6 +106,7 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
     let judge = wv.judge(python.judge(&opts.grants));
     crate::options::check_tools(&opts.tools, opts.gate.as_ref(), opts.host.as_ref())?;
     crate::results::check(opts.results, opts.host.is_some())?;
+    let staged_bytes = opts.staged_bytes_limit();
     let turn_defaults = TurnDefaults {
         deadline: opts.deadline,
         output_bytes: opts.output_bytes,
@@ -113,11 +114,11 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
         max_tool_calls: opts.max_tool_calls,
         max_tool_request_bytes: opts.max_tool_request_bytes,
         results: opts.results,
-        left_running: Default::default(),
+        running: Default::default(),
     };
     let serves_tools = !turn_defaults.tools.is_empty();
     let first_results = turn_defaults.result_host(opts.output_bytes);
-    let (mounts, providers) = lower::mounts(&opts.mounts, opts.max_staged_bytes)?;
+    let (mounts, providers) = lower::mounts(&opts.mounts, staged_bytes)?;
     let writable_home = lower::root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
     let (root_grant, scratch) = lower::root(opts.root.as_ref())?;
     let mut grants: Vec<_> = root_grant.into_iter().collect();
@@ -291,7 +292,7 @@ impl Session {
         };
         let tools = defaults.tool_host(self.callbacks.gate.is_some());
         let results = defaults.result_host(opts.output_bytes.unwrap_or(defaults.output_bytes));
-        let left_running = std::sync::Arc::clone(&defaults.left_running);
+        let running = defaults.running.clone();
         let machine = self.machine.start_turn_step(turn)?;
         match (&results, &tools) {
             (Some(r), _) => {
@@ -310,7 +311,7 @@ impl Session {
             cancel: opts.cancel,
             tools,
             results,
-            left_running,
+            running,
         };
         let host = HostSide::new(setup, Some(machine.cancel_handle()));
         self.turn = Some((machine, host));
@@ -387,8 +388,26 @@ impl Session {
     pub fn answer(&mut self, answer: Answer) -> Result<(), Error> {
         match self.turn.as_mut() {
             Some((_, host)) => host.answer(answer),
-            None => Err(invalid("no turn is running in this session")),
+            None => match self.ended() {
+                Some(reason) => Err(Error::SessionEnded {
+                    reason: reason.to_string(),
+                }),
+                None => Err(invalid("no turn is running in this session")),
+            },
         }
+    }
+
+    /// The tool calls this session's turns answered without waiting for and that have not
+    /// ended, counted across its turns. A caller that answers a call [`Answer::Timeout`] or
+    /// [`Answer::Cancelled`] says here when it ends.
+    pub fn running_calls(&self) -> crate::tools::RunningCalls {
+        self.turn_defaults.running.clone()
+    }
+
+    /// How long the caller may wait on the gate or the tool the last step handed out, as
+    /// [`crate::Run::wait_limit`] says.
+    pub fn wait_limit(&self) -> Option<std::time::Duration> {
+        self.turn.as_ref().and_then(|(_, host)| host.wait_limit())
     }
 
     /// Save the live session's memory between two turns as a snapshot, for a session or a run of
@@ -490,10 +509,12 @@ fn snapshot_after_a_turn(
     let failed = |reason: &str, message: String| Error::SnapshotFailed {
         reason: reason.to_string(),
         message,
-        output: Some(crate::error::SnapshotOutput {
+        output: Some(Box::new(crate::error::SnapshotOutput {
             stdout: done.stdout.clone(),
             stderr: done.stderr.clone(),
-        }),
+            exit_code: done.exit_code,
+            trapped: done.trapped.clone(),
+        })),
     };
     if let Some(trap) = &done.trapped {
         return Err(failed("trapped", format!("the code was stopped: {trap}")));

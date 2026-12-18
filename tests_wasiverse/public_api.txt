@@ -34,6 +34,7 @@ exports:
     __init__()
     def follow(task)
   dataclass Package (frozen): name, version, imports
+  exception PoolExhausted(RuntimeError)
   dataclass Program (frozen): name, aliases, version, licence, description, installed, sessions, snapshots, tools, packages
   dataclass RefusedWrite (frozen): mount, method, paths, errno, at, cause
   class Session

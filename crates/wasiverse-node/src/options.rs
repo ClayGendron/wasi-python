@@ -46,7 +46,8 @@ fn shared(o: &Value) -> napi::Result<Shared> {
         Some(v) => serde_json::from_value(v.clone())
             .map_err(|_| invalid("env must be an object of strings"))?,
     };
-    let (mounts, max_staged_bytes) = mounts(o)?;
+    let mounts = mounts(o)?;
+    let max_staged_bytes = limit_usize(o, "maxStagedBytes", None)?;
     let tools = tools(o)?;
     let gate = o
         .get("gate")
@@ -117,14 +118,12 @@ fn grants(o: &Value) -> napi::Result<Vec<Grant>> {
         .collect()
 }
 
-/// The mounts, and the cap on what the writable memory mounts hold: the least `maxBytes` any
-/// of them gives.
-fn mounts(o: &Value) -> napi::Result<(Vec<Mount>, Option<usize>)> {
+/// The mounts. What the writable ones hold is bounded by the run's `maxStagedBytes`.
+fn mounts(o: &Value) -> napi::Result<Vec<Mount>> {
     let Some(list) = o.get("mounts").and_then(Value::as_array) else {
-        return Ok((Vec::new(), None));
+        return Ok(Vec::new());
     };
     let mut out = Vec::with_capacity(list.len());
-    let mut cap: Option<usize> = None;
     for m in list {
         let sandbox_path = text(m, "sandboxPath").unwrap_or_default().to_string();
         let writable = m.get("writable").and_then(Value::as_bool).unwrap_or(false);
@@ -145,10 +144,6 @@ fn mounts(o: &Value) -> napi::Result<(Vec<Mount>, Option<usize>)> {
                         files.insert(rel.to_string(), b64_decode(b64)?);
                     }
                 }
-                if writable && let Some(v) = m.get("maxBytes").filter(|v| !v.is_null()) {
-                    let most = u64_of(v, "maxBytes")? as usize;
-                    cap = Some(cap.map_or(most, |c| c.min(most)));
-                }
                 MountSource::Memory(files)
             }
             Some("served") => MountSource::Provider(Arc::new(ServedByJavaScript)),
@@ -160,7 +155,7 @@ fn mounts(o: &Value) -> napi::Result<(Vec<Mount>, Option<usize>)> {
             source,
         });
     }
-    Ok((out, cap))
+    Ok(out)
 }
 
 /// A schema JavaScript wrote as JSON text, read with its keys in the order it wrote them.
@@ -271,6 +266,18 @@ fn streams(o: &Value) -> Option<OnOutput> {
         .and_then(Value::as_bool)
         .unwrap_or(false)
         .then(|| OnOutput::new(|_| {}))
+}
+
+/// The bytes the writable mounts of a run or a session with options `o` may hold together, the
+/// library's default resolved: the mounts JavaScript serves count against the same bound.
+pub fn staged_bytes_limit(o: &Value) -> napi::Result<usize> {
+    let d = RunOptions::default();
+    let opts = RunOptions {
+        max_staged_bytes: limit_usize(o, "maxStagedBytes", None)?,
+        memory_bytes: limit_usize(o, "memoryBytes", d.memory_bytes)?,
+        ..d
+    };
+    Ok(opts.staged_bytes_limit())
 }
 
 /// A run's options.

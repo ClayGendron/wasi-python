@@ -41,6 +41,9 @@ pub fn core_err_to_py(err: CoreError) -> PyErr {
         CoreError::Artifact(msg) => NativeArtifactsMissing::new_err(msg),
         CoreError::Io(e) => PyOSError::new_err(e.to_string()),
         CoreError::EngineConfig(msg) => PyValueError::new_err(msg),
+        CoreError::PoolExhausted => {
+            crate::NativePoolExhausted::new_err(CoreError::PoolExhausted.to_string())
+        }
         other => PyRuntimeError::new_err(other.to_string()),
     }
 }

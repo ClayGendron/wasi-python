@@ -91,7 +91,6 @@ def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tam
         shutil.copy2(src, dest)
 
     monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store_root))
-    monkeypatch.setattr(_artifacts, "_REPO_ROOT", None)
 
     assert _artifacts.canonical_program_name("python3") == "python"
     assert _artifacts.canonical_program_name("node") == "js"
@@ -136,7 +135,6 @@ def test_perl_program_mounts_stdlib_and_runs_from_catalog(
         shutil.copy2(src, dest)
 
     monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store_root))
-    monkeypatch.setattr(_artifacts, "_REPO_ROOT", None)
 
     r = wasiverse.run("perl", ["-e", "use Cpanel::JSON::XS; print encode_json([6*7]);"])
     assert r.exit_code == 0 and not r.trapped and r.stdout == b"[42]"

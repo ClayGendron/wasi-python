@@ -102,7 +102,7 @@ fn front_door(store: &Path) -> Wasiverse {
         std::fs::write(dir.join(format!("{name}.wasm")), bytes).unwrap();
     }
     Wasiverse::with_options(WasiverseOptions {
-        store_dir: Some(store.to_path_buf()),
+        store: Some(store.to_path_buf()),
         catalogue: Some(CatalogManifest::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
@@ -123,7 +123,7 @@ fn door_front_door(store: &Path) -> Wasiverse {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("doorman.wasm"), &doorman).unwrap();
     Wasiverse::with_options(WasiverseOptions {
-        store_dir: Some(store.to_path_buf()),
+        store: Some(store.to_path_buf()),
         catalogue: Some(CatalogManifest::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
@@ -331,7 +331,7 @@ fn an_image_is_refused_once_its_programs_file_changes() {
 fn the_package_listing_is_pythons_and_refuses_another_name() {
     let store = TempDir::new().unwrap();
     let wv = Wasiverse::with_options(WasiverseOptions {
-        store_dir: Some(store.path().to_path_buf()),
+        store: Some(store.path().to_path_buf()),
         ..WasiverseOptions::default()
     })
     .unwrap();
@@ -634,7 +634,7 @@ fn listing_store(store: &Path, stdlib_on_disk: &[u8], kept: &[&str]) -> Wasivers
         }
     }
     Wasiverse::with_options(WasiverseOptions {
-        store_dir: Some(store.to_path_buf()),
+        store: Some(store.to_path_buf()),
         catalogue: Some(CatalogManifest::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
@@ -685,4 +685,18 @@ fn the_package_listing_finds_the_python_set_as_a_run_does() {
         "{err}"
     );
     assert!(err.to_string().contains("does not match its pins"), "{err}");
+}
+
+/// An answer to a session that has ended says so, as a turn would.
+#[test]
+fn an_answer_to_an_ended_session_says_it_ended() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
+    s.close();
+    let err = s.answer(wasiverse::Answer::Raw(None)).unwrap_err();
+    assert!(
+        matches!(err, wasiverse::Error::SessionEnded { .. }),
+        "{err:?}"
+    );
 }

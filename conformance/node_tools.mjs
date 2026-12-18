@@ -68,6 +68,12 @@ export function namedTools() {
         throw new ToolDenied("not for this run");
       },
     }),
+    tool({
+      name: "args",
+      description: "Give the arguments back.",
+      inputSchema: { type: "object" },
+      fn: (a) => a,
+    }),
   ];
 }
 

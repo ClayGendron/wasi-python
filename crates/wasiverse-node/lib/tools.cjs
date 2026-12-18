@@ -69,20 +69,30 @@ function tool(spec) {
   return new Tool(spec);
 }
 
+// The keys a one-key object takes as a tag between the layers. Data of that shape travels
+// escaped, as `{"$object": [[key, value]]}`, so it never reads as a tag.
+const TAGS = ["$bigint", "$bytes", "$object"];
+
+function tagShaped(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const keys = Object.keys(value);
+  return keys.length === 1 && TAGS.includes(keys[0]) ? keys[0] : null;
+}
+
 // An argument value as JavaScript reads it: `{"$bytes": ...}` is a Buffer, `{"$bigint": ...}` a
-// BigInt.
+// BigInt, and `{"$object": ...}` the program's own object of that shape.
 function fromWire(text) {
   return JSON.parse(text, (_key, value) => {
-    if (value && typeof value === "object" && !Array.isArray(value)) {
-      const keys = Object.keys(value);
-      if (keys.length === 1 && keys[0] === "$bytes" && typeof value.$bytes === "string") {
+    switch (tagShaped(value)) {
+      case "$bytes":
         return Buffer.from(value.$bytes, "base64");
-      }
-      if (keys.length === 1 && keys[0] === "$bigint" && typeof value.$bigint === "string") {
+      case "$bigint":
         return BigInt(value.$bigint);
-      }
+      case "$object":
+        return Object.fromEntries(value.$object);
+      default:
+        return value;
     }
-    return value;
   });
 }
 
@@ -96,11 +106,12 @@ function toWire(value) {
     if (Array.isArray(v)) return v.map(walk);
     if (v && typeof v === "object") {
       if (typeof v.toJSON === "function") return walk(v.toJSON());
-      const out = {};
-      for (const [k, item] of Object.entries(v)) {
-        if (item !== undefined && typeof item !== "function") out[k] = walk(item);
+      // JSON drops `undefined` and functions; the tag shape is read from what remains.
+      const kept = Object.entries(v).filter(([, item]) => item !== undefined && typeof item !== "function");
+      if (kept.length === 1 && TAGS.includes(kept[0][0])) {
+        return { $object: [[kept[0][0], walk(kept[0][1])]] };
       }
-      return out;
+      return Object.fromEntries(kept.map(([k, item]) => [k, walk(item)]));
     }
     return v === undefined ? null : v;
   };

@@ -28,7 +28,7 @@ fn frames_program() -> Vec<u8> {
 fn front_door() -> Wasiverse {
     let store = tempfile::TempDir::new().unwrap();
     Wasiverse::with_options(WasiverseOptions {
-        store_dir: Some(store.path().to_path_buf()),
+        store: Some(store.path().to_path_buf()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -574,5 +574,202 @@ fn a_tools_listing_keeps_its_schemas_properties_in_written_order() {
         let account = rest.find("\"account\"").unwrap();
         let amount = rest.find("\"amount\"").unwrap();
         assert!(payee < account && account < amount, "{tool} in {listing}");
+    }
+}
+
+/// A tool that panics, with a time limit, so the call runs on a thread of its own.
+fn panicking() -> Tool {
+    Tool::builder("boom", "Panic.", object_schema("", ""), |_| {
+        panic!("a secret the program must not read")
+    })
+    .timeout(Duration::from_secs(30))
+    .build()
+    .unwrap()
+}
+
+#[test]
+fn a_tool_that_panics_is_answered_as_an_internal_error_at_once_and_holds_no_slot() {
+    let wv = front_door();
+    let lines: Vec<String> = (1..=6).map(|i| call(i, "boom", "{}")).collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let opts = RunOptions {
+        tools: vec![panicking()],
+        stdin: frames(&lines),
+        ..RunOptions::default()
+    };
+    let done = wv.run_wasm(&frames_program(), &["frames"], opts).unwrap();
+    let said = answers(&done.stdout);
+    assert_eq!(said.len(), 6);
+    for line in &said {
+        assert!(
+            line.ends_with(r#""kind":"tool_error","message":"boom failed (internal error)"}}"#),
+            "{line}"
+        );
+        assert!(
+            !line.contains("secret"),
+            "a panic's text never reaches the program: {line}"
+        );
+    }
+    let record = done.tools.unwrap();
+    assert_eq!(record.abandoned, 0, "a panicked call holds no slot");
+    assert!(record.outcomes.iter().all(|o| !o.abandoned));
+}
+
+#[test]
+fn a_gate_that_panics_refuses_the_call() {
+    let wv = front_door();
+    let opts = RunOptions {
+        tools: vec![echo()],
+        gate: Some(Gate::new(|_| panic!("gate bug"))),
+        stdin: frames(&[&call(1, "echo", r#"{"text":"a"}"#)]),
+        ..RunOptions::default()
+    };
+    let done = wv.run_wasm(&frames_program(), &["frames"], opts).unwrap();
+    assert_eq!(
+        answers(&done.stdout),
+        [r#"{"v":1,"id":1,"ok":false,"error":{"kind":"denied","message":"echo was refused"}}"#]
+    );
+}
+
+#[test]
+fn a_blocking_runs_gate_is_answered_at_the_runs_deadline() {
+    let wv = front_door();
+    let (release, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let opts = RunOptions {
+        tools: vec![echo()],
+        gate: Some(Gate::new(move |_| {
+            let _ = wait.lock().unwrap().recv();
+            Ok(true)
+        })),
+        deadline: Some(Duration::from_millis(300)),
+        stdin: frames(&[&call(1, "echo", r#"{"text":"a"}"#)]),
+        ..RunOptions::default()
+    };
+    let done = wv.run_wasm(&frames_program(), &["frames"], opts);
+    drop(release);
+    let record = done.unwrap().tools.unwrap();
+    assert_eq!(
+        outcomes(&record),
+        [(
+            1,
+            "timeout",
+            Some("echo timed out at the run's deadline"),
+            true
+        )]
+    );
+}
+
+/// A run stepped by hand that leaves four calls running is refused its next call at once, with
+/// no event, until the caller says one of them ended.
+#[test]
+fn a_stepped_run_with_four_calls_left_running_refuses_the_next_until_one_ends() {
+    let wv = front_door();
+    let lines: Vec<String> = (1..=6)
+        .map(|i| call(i, "echo", r#"{"text":"a"}"#))
+        .collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let opts = RunOptions {
+        tools: vec![echo()],
+        on_output: Some(OnOutput::new(|_| {})),
+        stdin: frames(&lines),
+        ..RunOptions::default()
+    };
+    let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
+    let running = run.running_calls();
+    let (mut tools_seen, mut lines_out) = (Vec::new(), 0);
+    let done = loop {
+        match run.step().unwrap() {
+            Next::Done(done) => break done,
+            Next::Event(Event::Tool { call }) => {
+                tools_seen.push(call.seq);
+                let answer = if call.seq <= 4 {
+                    Answer::Timeout
+                } else {
+                    Answer::Tool(Ok(Value::from("on")))
+                };
+                run.answer(answer).unwrap();
+            }
+            Next::Event(Event::Output(chunk)) => {
+                lines_out += chunk.data.iter().filter(|b| **b == b'\n').count();
+                if lines_out == 5 && chunk.data.contains(&b'\n') {
+                    assert_eq!(running.count(), 4);
+                    running.ended();
+                }
+            }
+            Next::Event(_) => {}
+        }
+    };
+    assert_eq!(tools_seen, [1, 2, 3, 4, 6]);
+    let said = answers(&done.stdout);
+    assert_eq!(
+        said[4],
+        r#"{"v":1,"id":5,"ok":false,"error":{"kind":"timeout","message":"echo timed out: 4 earlier tool calls are still running"}}"#
+    );
+    assert_eq!(said[5], r#"{"v":1,"id":6,"ok":true,"value":"on"}"#);
+    assert_eq!(running.count(), 3);
+}
+
+/// How long the caller may wait on the call it was handed: the tool's own limit, or the run's
+/// deadline less a margin, whichever is sooner; the gate has only the deadline.
+#[test]
+fn a_stepped_run_says_how_long_its_caller_may_wait_on_a_call() {
+    let wv = front_door();
+    let (slow, _release) = stuck(Some(Duration::from_secs(5)));
+    let opts = RunOptions {
+        tools: vec![slow],
+        gate: Some(Gate::new(|_| Ok(true))),
+        deadline: Some(Duration::from_secs(60)),
+        stdin: frames(&[&call(1, "stuck", "{}")]),
+        ..RunOptions::default()
+    };
+    let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
+    let mut limits = Vec::new();
+    loop {
+        match run.step().unwrap() {
+            Next::Done(_) => break,
+            Next::Event(Event::Gate { .. }) => {
+                limits.push(run.wait_limit());
+                run.answer(Answer::Gate(Ok(true))).unwrap();
+            }
+            Next::Event(Event::Tool { .. }) => {
+                limits.push(run.wait_limit());
+                run.answer(Answer::Tool(Ok(Value::Null))).unwrap();
+            }
+            Next::Event(_) => {}
+        }
+    }
+    let gate = limits[0].unwrap();
+    assert!(
+        gate > Duration::from_secs(50) && gate < Duration::from_secs(60),
+        "{gate:?}"
+    );
+    assert_eq!(limits[1], Some(Duration::from_secs(5)));
+}
+
+#[test]
+fn a_call_ended_by_hand_takes_only_the_protocols_kinds() {
+    let wv = front_door();
+    let opts = RunOptions {
+        tools: vec![echo()],
+        stdin: frames(&[&call(1, "echo", r#"{"text":"a"}"#)]),
+        ..RunOptions::default()
+    };
+    let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
+    loop {
+        match run.step().unwrap() {
+            Next::Done(_) => break,
+            Next::Event(Event::Tool { .. }) => {
+                let ended = |kind: &str| Answer::Ended {
+                    kind: kind.into(),
+                    message: "m".into(),
+                    fault: None,
+                    abandoned: false,
+                };
+                assert!(run.answer(ended("ok\",\"x")).is_err());
+                run.answer(ended("tool_error")).unwrap();
+            }
+            Next::Event(_) => {}
+        }
     }
 }

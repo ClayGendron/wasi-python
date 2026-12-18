@@ -128,7 +128,7 @@ wasiverse checks every call's arguments against the schema before your function 
 
 An argument arrives as JSON does, with two additions. An integer too large for a JavaScript number arrives as a `BigInt`, and bytes arrive as a `Buffer`. Return a `BigInt` or a `Buffer` to send them back. A whole-number float such as `2.0` arrives as the number `2`. JavaScript has one number type, and it keeps no mark of a float.
 
-Throw `ToolError` to give the program a message as the tool's error, and `ToolDenied` to refuse the call. `timeoutMs` in a tool's spec bounds one call in an async run. A call past it is answered as timed out. [Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools.
+Throw `ToolError` to give the program a message as the tool's error, and `ToolDenied` to refuse the call. `timeoutMs` in a tool's spec bounds one call in an async run. A call past it is answered as timed out. While four calls are left running past their limits, the run refuses further calls until one ends. [Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools.
 
 Code in each of the three programs with tools calls them in its own language.
 
@@ -238,7 +238,7 @@ The functions above use the default store, `$WASIVERSE_ARTIFACTS` or your platfo
 import { Wasiverse } from "wasiverse";
 
 // this application's programs and compiled code, in folders of its own
-const wv = new Wasiverse({ storeDir: "programs", cacheDir: "cache" });
+const wv = new Wasiverse({ store: "programs", cacheDir: "cache" });
 await wv.download(["jq"]);
 const done = await wv.runAsync("jq", ["-n", "[3,4]|add"]);
 process.stdout.write(done.stdout);
@@ -248,7 +248,7 @@ process.stdout.write(done.stdout);
 7
 ```
 
-`new Wasiverse()` takes `storeDir`, `cacheDir`, `disableCache`, and `pooling`. A pooled front door keeps instances ready for many runs at once. A cache folder that others can open is not used, and the first such refusal emits one `WasiverseWarning` with the code `WASIVERSE_CACHE_NOT_USED`.
+`new Wasiverse()` takes `store`, `cacheDir`, `disableCache`, and `pooling`. A pooled front door keeps instances ready for many runs at once. A cache folder that others can open is not used, and the first such refusal emits one `WasiverseWarning` with the code `WASIVERSE_CACHE_NOT_USED`.
 
 ## Errors
 
@@ -326,6 +326,7 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `outputKeep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
 | `maxFileCalls` | File-call limit | 10,000 |
 | `maxOpenFiles` | Limit on files open at once | 1,024 |
+| `maxStagedBytes` | Bytes the writable mounts hold together | 64 MiB, or `memoryBytes` if smaller |
 | `tools` | Tools the program may call | none |
 | `gate` | Your function that sees each tool call first | none |
 | `maxToolCalls` | Tool-call limit | 1,000 |
@@ -347,8 +348,8 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 
 | Source | What it serves |
 |---|---|
-| `{ files, dirs, maxBytes }` | Files from memory, by path, and empty folders. `maxBytes` bounds what a writable mount keeps |
-| `{ stat, list, read }` | Files your code serves by path, with `maxStagedBytes` |
+| `{ files, dirs }` | Files from memory, by path, and empty folders |
+| `{ stat, list, read }` | Files your code serves by path |
 | `{ handle(request) }` | Every file call, answered by your code |
 
 ### Types

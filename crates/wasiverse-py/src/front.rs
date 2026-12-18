@@ -59,8 +59,8 @@ pub fn error_to_py(err: Error) -> PyErr {
         } => Python::with_gil(|py| {
             let d = PyDict::new(py);
             let filled = (|| -> PyResult<()> {
-                d.set_item("exit_code", py.None())?;
-                d.set_item("trapped", py.None())?;
+                d.set_item("exit_code", out.exit_code)?;
+                d.set_item("trapped", out.trapped.as_deref())?;
                 d.set_item("fuel_used", py.None())?;
                 d.set_item("stdout", PyBytes::new(py, &out.stdout))?;
                 d.set_item("stderr", PyBytes::new(py, &out.stderr))
@@ -90,7 +90,7 @@ pub fn error_to_py(err: Error) -> PyErr {
 }
 
 /// A catalogue given as JSON, in the shape of the built-in one, checked as the built-in one is.
-fn parse_catalogue(json: &str) -> PyResult<CatalogManifest> {
+pub(crate) fn parse_catalogue(json: &str) -> PyResult<CatalogManifest> {
     let refused =
         |e: &dyn std::fmt::Display| PyValueError::new_err(format!("the catalogue given: {e}"));
     let parsed: CatalogManifest = serde_json::from_str(json).map_err(|e| refused(&e))?;
@@ -126,7 +126,7 @@ impl NativeWasiverse {
         };
         let catalogue = catalogue.map(|json| parse_catalogue(&json)).transpose()?;
         let door = Wasiverse::with_options(WasiverseOptions {
-            store_dir: store.map(PathBuf::from),
+            store: store.map(PathBuf::from),
             catalogue,
             cache,
             pooling,
