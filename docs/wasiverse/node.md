@@ -79,6 +79,54 @@ process.stdout.write(done.stdout);
 
 `deadlineMs` is a time limit in milliseconds, `fuelLimit` a compute limit in instructions, and `memoryBytes` a memory limit. `cwd` names the folder the program starts in. [The Sandbox](sandbox.md) shows what a program sees at each limit.
 
+## Mounts
+
+A mount is a folder whose files come from your code. `new Mount(source, sandboxPath)` serves one at the path where the program sees it. A path source is an object with three functions.
+
+- `stat(path)` returns `{ kind, size }`, where `kind` is `"file"` or `"dir"`.
+- `list(path)` returns the folder's entries, each `{ name, kind }`.
+- `read(path)` returns the file's bytes, as a `Buffer` or a string.
+
+Paths are relative to the mount and begin with `/`. A function that throws an error whose `code` is one of `Errno`'s names gives the program that error. `Errno.ENOENT` is a missing file, and any other error reaches it as `EIO`.
+
+```js
+import { Errno, Mount, run } from "wasiverse";
+
+const REPORTS = { "/q1.txt": "revenue 3632\n", "/q2.txt": "revenue 3606\n" };
+
+// a read-only folder served from an object
+const reports = {
+  stat(path) {
+    if (path === "/") return { kind: "dir" };
+    if (!(path in REPORTS)) throw Object.assign(new Error(path), { code: Errno.ENOENT });
+    return { kind: "file", size: Buffer.byteLength(REPORTS[path]) };
+  },
+  list(path) {
+    return Object.keys(REPORTS).map((key) => ({ name: key.slice(1), kind: "file" }));
+  },
+  read(path) {
+    return REPORTS[path];
+  },
+};
+
+const code = `
+import os
+for name in sorted(os.listdir("/reports")):
+    print(name, open("/reports/" + name).read().strip())
+`;
+const done = run("python", ["-c", code], { mounts: [new Mount(reports, "/reports")] });
+process.stdout.write(done.stdout);
+```
+
+```text
+q1.txt revenue 3632
+q2.txt revenue 3606
+```
+
+A writable mount, `new Mount(source, path, { writable: true })`, also takes `write`, `mkdir`, `remove`, `rmdir`, and `rename`. A file's writes are held in your process's memory, up to `maxStagedBytes`. They reach `write` when the program closes the file, and those to a file still open reach it when the program exits. A stop at a limit throws those away. The functions may return promises in `runAsync`. The result's `files` counts the calls each function answered.
+
+Two other sources need no functions of this shape. `{ files, dirs }` serves files from memory, by path, with empty folders. `{ handle(request) }` answers every file call by open handle, for code that keeps its own file table.
+
 ## Tools
 
 A tool is a function of your application that code in the program can call by name. `tool` makes one from its name, a description, the JSON Schema of its arguments, and the function. Pass tools in `tools`. A `gate` function sees each call first, and returning `false` refuses it.
@@ -208,7 +256,7 @@ HELLO
 
 `snapshot.save(path)` writes a snapshot to a file, and `Snapshot.load(path)` reads it back.
 
-A session ends when you close it, after `idleMs` with no turn (15 minutes by default), or after `lifetimeMs` (no limit by default). `null` turns off either limit. A turn on an ended session throws an error whose code is `ERR_WASIVERSE_SESSION_ENDED`, and `session.endedReason` says why it ended. A session whose working directory cannot be entered runs no code. Its first turn ends it, with the program's message as the reason.
+A session ends when you close it, after `idleMs` with no turn (15 minutes by default), or after `lifetimeMs` (no limit by default). `null` turns off either limit. A session idle past its limit ends the next time it is used or closed, and its memory goes back then. A turn on an ended session throws an error whose code is `ERR_WASIVERSE_SESSION_ENDED`, and `session.endedReason` says why it ended. A session whose working directory cannot be entered runs no code. Its first turn ends it, with the program's message as the reason.
 
 ```js
 import { openSession } from "wasiverse";
@@ -339,6 +387,7 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `grants` | Folders of your machine, each `{ hostPath, sandboxPath, writable }` | none |
 | `mounts` | Folders served from memory or by your code, each a `Mount` | none |
 | `cwd` | The folder the program starts in | `/` |
+| `root` | A writable folder the program sees as `/`, `true` for a private one, as [The Sandbox](sandbox.md#a-folder-as) explains | `false` |
 | `deadlineMs` | Time limit, in milliseconds, or `null` for none | 60,000 |
 | `fuelLimit` | Compute limit, in instructions | none |
 | `memoryBytes` | Memory limit | 1 GiB |
@@ -357,12 +406,16 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `signal` | An `AbortSignal` that stops the run | none |
 | `snapshot` | A `Snapshot` to start from | none |
 | `determinism` | Seeds random bytes and fixes clocks for repeatable runs | none |
+| `results` | Keep Python's last value and its displays in the `Completed` | `false` |
+| `figures` | With `results`, add a display for each figure shown | `false` |
+| `importPath` | Folders the Python program imports from | none |
+| `localImports` | Let a Python script import the files beside it | `false` |
 
 An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALID`.
 
 `null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A `maxStagedBytes` you name is not bounded by `memoryBytes`, since the staged files are held in your process's memory.
 
-`runWasm` also takes `entrypoint`, and `allowHostDoor`, which lets a module that imports the raw callback start with no `host` and no `tools`. `openSession` takes the same options, apart from `stdin` and `onOutput`, and three of its own, `idleMs`, `lifetimeMs`, and `shutdownMs`. The last is the time the program's own shutdown may take at a close, 5,000 by default. A turn, `session.run(code, options)`, takes `stdin`, `deadlineMs`, `fuelLimit`, `outputBytes`, `outputKeep`, `onOutput`, and `signal`. A turn's limit you leave out is the session's.
+`runWasm` also takes `entrypoint`, and `allowHostDoor`, which lets a module that imports the raw callback start with no `host` and no `tools`. `openSession` takes the same options, apart from `stdin`, `outputKeep`, `onOutput`, and `signal`, and three of its own, `idleMs`, `lifetimeMs`, and `shutdownMs`. The last is the time the program's own shutdown may take at a close, 5,000 by default. A turn, `session.run(code, options)`, takes `stdin`, `deadlineMs`, `fuelLimit`, `outputBytes`, `outputKeep`, `onOutput`, and `signal`. A turn's limit you leave out is the session's.
 
 `determinism` takes `seed`, `realtimeStartNs`, `monotonicStartNs`, `tickPerCallNs`, `advanceOnPollSleep`, `sortReaddir`, `normalizeFilestat`, and `canonicalizeNans`, the fields Python and Rust name. A field left out changes nothing. `deterministic(seed)` returns them all fixed, the same preset the other libraries give.
 
@@ -380,7 +433,8 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 
 | Type | What it holds |
 |---|---|
-| `Completed` | `exitCode`, `stdout`, `stderr`, `trapped`, `fuelUsed`, `truncated`, `imageSha256`, `files`, and `tools` |
+| `Completed` | `exitCode`, `stdout`, `stderr`, `trapped`, `fuelUsed`, `truncated`, `imageSha256`, `files`, `tools`, `value`, `displays`, and `displaysTruncated` |
+| `Display` | `data`, the content by MIME type, `truncated`, the types cut to fit, and `stdoutAt` and `stderrAt`, the bytes of each stream written before it |
 | `Session` | `run`, `runAsync`, `snapshot`, `close`, `program`, `endedReason`, and `shutdownOutcome` |
 | `Snapshot` | `check()`, `save(path)`, `Snapshot.load(path)`, `image`, and `origin`, which names the program that made it |
 | `Tool` | What `tool` made, with its name, description, schemas, and `timeoutMs` |
@@ -388,3 +442,5 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 | `Program` | `name`, `aliases`, `version`, `licence`, `description`, `installed`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, `imports`, and `toString()`, the package as one line |
 | `Wasiverse` | A store and a cache, with every function above as a method |
+
+`ERROR_CODES` holds the error codes by name. `Errno` holds the errors a mount's function may throw, by their names, such as `ENOENT`. `PROTOCOL` is the version of the tool protocol, 1. `deterministic(seed)` returns the fixed `determinism` preset.
