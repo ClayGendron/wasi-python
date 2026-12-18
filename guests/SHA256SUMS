@@ -1,6 +1,8 @@
 b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4  wasi-sdk-34.0-x86_64-linux.tar.gz  https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz
 f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971  wasi-sdk-34.0-arm64-linux.tar.gz  https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-linux.tar.gz
 9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9  wasi-sdk-34.0-arm64-macos.tar.gz  https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-macos.tar.gz
+9d813544eeebe38b7b8f2244ed591de46b6db812c6dd1a257ff9f0d2a905a2be  wasi-sysroot-34.0.tar.gz  https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sysroot-34.0.tar.gz
+eee3e634dcf71aa22b1333391623cf5c9965a637dc428a27b1a858c026c587f1  libclang_rt-34.0.tar.gz  https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/libclang_rt-34.0.tar.gz
 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  binaryen-version_133-x86_64-linux.tar.gz  https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
 89c07ea56faf38d0fbecf36ca8ec0721756716185f265b568e133d427f299bf8  binaryen-version_133-aarch64-linux.tar.gz  https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-aarch64-linux.tar.gz
 ad66da82ac13f163e424b1643f16c6dfcccc98b5966296b43e52d3cab04f84a8  binaryen-version_133-arm64-macos.tar.gz  https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-arm64-macos.tar.gz

@@ -43,6 +43,11 @@ case "$host" in
     ;;
 esac
 
+# The wasm runtime every host links, whichever SDK compiles: wasi-sdk's host-neutral sysroot and
+# builtins, the same files the Python build links.
+SYSROOT_TAR="wasi-sysroot-34.0.tar.gz"
+RUNTIME_TAR="libclang_rt-34.0.tar.gz"
+
 if [ "$filter" = "--host-tools" ]; then
   echo "$WASI_SDK_TAR"
   echo "$BINARYEN_TAR"
@@ -77,7 +82,11 @@ while read -r want name url; do
   case "$url" in docker://*) continue ;; esac
   case "$name" in node-v*|bun-v*|cpython-*|android-sysimg-*) continue ;; esac
   if [ -n "$filter" ]; then
-    [ "$name" = "$filter" ] || continue
+    # The host's SDK comes with the runtime that replaces its own.
+    case "$filter:$name" in
+      "$name:$name" | "$WASI_SDK_TAR:$SYSROOT_TAR" | "$WASI_SDK_TAR:$RUNTIME_TAR") ;;
+      *) continue ;;
+    esac
   else
     # Skip host-tool tarballs targeting a different CPU architecture and optional cross-compile SDKs.
     case "$name" in
@@ -103,6 +112,29 @@ done <"$PINS"
 if [ -z "$filter" ] || [ "$filter" = "$WASI_SDK_TAR" ]; then
   if [ ! -x "$TOOLS/$WASI_SDK_DIR/bin/clang" ]; then
     tar -C "$TOOLS" -xzf "$DOWNLOADS/$WASI_SDK_TAR"
+  fi
+  # The SDK keeps only its compiler. Each host's SDK carries a runtime built on that host's own
+  # machine, and the macOS one carries that machine's folder names into a program that links its
+  # builtins unstripped, so its sysroot and its wasm32-wasip1 builtins are replaced by the
+  # host-neutral ones. Those are the x86_64 Linux SDK's own, file for file. A stamp beside the SDK
+  # names the two pins it holds, so the replacement runs once.
+  sdk_root="$TOOLS/$WASI_SDK_DIR"
+  stamp="$sdk_root/.wasiverse-runtime"
+  runtime_id="$(awk -v a="$SYSROOT_TAR" -v b="$RUNTIME_TAR" '$2 == a || $2 == b { print $1 }' "$PINS" | tr '\n' ' ')"
+  if [ "$(cat "$stamp" 2>/dev/null)" != "$runtime_id" ]; then
+    clang_lib=("$sdk_root"/lib/clang/*)
+    if [ "${#clang_lib[@]}" -ne 1 ] || [ ! -d "${clang_lib[0]}/lib/wasm32-unknown-wasip1" ]; then
+      echo "guests/download.sh: $sdk_root has no single lib/clang/*/lib/wasm32-unknown-wasip1" >&2
+      exit 1
+    fi
+    builtins="${clang_lib[0]}/lib/wasm32-unknown-wasip1"
+    rm -rf "$sdk_root/share/wasi-sysroot" "$builtins" "$TOOLS/neutral-runtime"
+    mkdir -p "$sdk_root/share/wasi-sysroot" "$builtins" "$TOOLS/neutral-runtime"
+    tar -C "$sdk_root/share/wasi-sysroot" --strip-components=1 -xzf "$DOWNLOADS/$SYSROOT_TAR"
+    tar -C "$TOOLS/neutral-runtime" --strip-components=1 -xzf "$DOWNLOADS/$RUNTIME_TAR"
+    cp "$TOOLS/neutral-runtime/wasm32-unknown-wasip1/"* "$builtins/"
+    rm -rf "$TOOLS/neutral-runtime"
+    echo "$runtime_id" >"$stamp"
   fi
   ln -sfn "$WASI_SDK_DIR" "$TOOLS/wasi-sdk"
 fi

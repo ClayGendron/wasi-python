@@ -132,6 +132,26 @@ def test_download_picks_the_host_toolchain(tmp_path: Path, key: str) -> None:
         assert own in name, f"{key}: {name} is not built for {system}"
 
 
+def test_every_host_links_the_runtime_python_links() -> None:
+    """Each host's SDK carries a runtime built on that host's machine; the download replaces it
+    with wasi-sdk's host-neutral sysroot and builtins, pinned to the same bytes as Python's."""
+    python_pins = {}
+    for line in (REPO_ROOT / "downloads" / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            python_pins[parts[1]] = parts[0]
+    ours = {}
+    for line in PINS.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and not parts[0].startswith("#"):
+            ours[parts[1]] = parts[0]
+    script = (GUESTS / "download.sh").read_text(encoding="utf-8")
+    for name in ("wasi-sysroot-34.0.tar.gz", "libclang_rt-34.0.tar.gz"):
+        assert name in ours, f"{name} is not pinned in guests/SHA256SUMS"
+        assert ours[name] == python_pins.get(name), f"{name}: not the digest Python's build pins"
+        assert f'"{name}"' in script, f"guests/download.sh does not use {name}"
+
+
 def test_download_refuses_an_intel_mac_in_one_line(tmp_path: Path) -> None:
     result = run_download(tmp_path, "Darwin", "x86_64")
     assert result.returncode != 0
