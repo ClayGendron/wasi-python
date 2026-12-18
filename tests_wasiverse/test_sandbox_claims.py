@@ -116,7 +116,7 @@ def test_a_deadline_stops_a_program_while_it_sleeps(tmp_path: Path) -> None:
     # each sleeps for an hour, so only an interrupt ends it within the check
     script = r"""
 for program, args in [
-    ("python", ["-c", "import time; time.sleep(3600)"]),
+    ("python", ["-c", "from time import sleep as _guest_sleep; _guest_sleep(3600)"]),
     ("js", ["-e", "setTimeout(() => console.log('late'), 3600000)"]),
     ("perl", ["-e", "sleep 3600"]),
 ]:
