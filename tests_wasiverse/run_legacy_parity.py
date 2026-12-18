@@ -55,7 +55,6 @@ FAST_LEGACY_NODES: tuple[str, ...] = (
     "tests/checks/test_v1_4_embedding.py::test_a_writable_mount_serves_writes[snapshot]",
     "tests/checks/test_v1_4_embedding.py::test_a_mount_at_the_root[snapshot]",
     "tests/checks/test_v1_4_embedding.py::test_a_write_halfs_raised_oserror_is_a_refusal",
-    "tests/checks/test_v1_4_embedding.py::test_the_request_byte_budget_holds",
     "tests/checks/test_v1_4_embedding.py::test_cancelling_run_async_cancels_an_async_tool",
     "tests/checks/test_v1_4_embedding.py::test_cancelling_an_async_call_during_a_tool_call",
     "tests/checks/test_v1_4_results.py::test_a_c_programs_last_expression_is_its_value",

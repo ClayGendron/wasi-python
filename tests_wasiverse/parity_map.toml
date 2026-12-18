@@ -500,6 +500,11 @@ category = "legacy_runner_internal"
 reason = "Asserts legacy wasmtime-wasi exact instruction-count parity across file-fact calls; deterministic fuel replay is verified in crates/wasiverse-core/tests/crash_and_security.rs and tests_wasiverse/test_runner_and_limits.py."
 
 [[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_the_request_byte_budget_holds"
+category = "legacy_runner_internal"
+reason = "Counts the frames by spying on the legacy Python frame host's __call__; wasiverse reads, admits and budgets every tool frame in the Rust front door, whose byte budget is verified for Rust and Python alike by the conformance case tools_byte_budget_runs_out in conformance/cases.json."
+
+[[mappings]]
 node = "tests/checks/test_v1_4_embedding.py::test_runner_caches_the_compiled_module"
 category = "legacy_runner_internal"
 reason = "Inspects legacy wasi-python-*.cwasm cache filenames and triggers a full cold compile; BLAKE3-verified .cwasm caching is verified in crates/wasiverse-core/tests/crash_and_security.rs::module_cache_rejects_unverified_cwasm_and_loads_verified_roundtrip and tests_wasiverse/test_audit_regressions.py."
