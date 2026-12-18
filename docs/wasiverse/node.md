@@ -330,6 +330,8 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `gate` | Your function that sees each tool call first | none |
 | `maxToolCalls` | Tool-call limit | 1,000 |
 | `maxToolRequestBytes` | Limit on the bytes of all tool requests in a run | 16 MiB |
+| `host` | A raw callback, your function that takes each request the program sends through its import as a `Buffer` and returns the answer, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes | none |
+| `maxHostRequestBytes` | Size limit of one request to `host` | 1 MiB |
 | `onStdout`, `onStderr` | Receive each piece of output as it is written | none |
 | `signal` | An `AbortSignal` that stops the run | none |
 | `snapshot` | A `Snapshot` to start from | none |

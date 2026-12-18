@@ -287,6 +287,8 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `gate` | Your function that sees each tool call first | none |
 | `max_tool_calls` | Limit on tool requests | 1,000 |
 | `max_tool_request_bytes` | Limit on the bytes of all tool requests | 16 MiB |
+| `host` | A raw callback, your function that takes each request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
+| `max_host_request_bytes` | Size limit of one request to `host` | 1 MiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `snapshot` | A `Snapshot` to start from | none |
 | `import_path` | Folders the Python program imports from | none |
