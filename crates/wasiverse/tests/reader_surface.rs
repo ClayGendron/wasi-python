@@ -2,7 +2,7 @@
 //! The names a reader of the crate's documentation reaches for first: the tool types at the
 //! crate's root, a tool's arguments indexed as `serde_json` indexes, a tool value turned into a
 //! `serde_json::Value`, one turn's limits set in one call each, and `?` on a file read in a
-//! function that returns the crate's error.
+//! function that returns the crate's error, and a package as one line of text.
 
 use std::error::Error as _;
 use std::time::Duration;
@@ -106,4 +106,24 @@ fn a_file_read_in_a_function_that_returns_the_crates_error_takes_a_question_mark
     assert_eq!(err.to_string(), io.to_string());
     assert!(format!("{err:?}").ends_with("[Io]"));
     assert!(err.source().is_some());
+}
+
+/// A package prints as one line: its name and version, and the names it imports as when it has
+/// any. The Python library's `str(package)` gives the same line.
+#[test]
+fn a_package_prints_as_one_line_of_text() {
+    let package = |imports: &[&str]| wasiverse::Package {
+        name: "scikit-learn".to_string(),
+        version: "1.7.2".to_string(),
+        imports: imports.iter().map(|s| s.to_string()).collect(),
+    };
+    assert_eq!(package(&[]).to_string(), "scikit-learn 1.7.2");
+    assert_eq!(
+        package(&["sklearn"]).to_string(),
+        "scikit-learn 1.7.2 (import sklearn)"
+    );
+    assert_eq!(
+        format!("{}", package(&["a", "b"])),
+        "scikit-learn 1.7.2 (import a, b)"
+    );
 }

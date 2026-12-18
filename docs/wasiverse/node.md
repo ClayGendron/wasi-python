@@ -248,7 +248,7 @@ process.stdout.write(done.stdout);
 7
 ```
 
-`new Wasiverse()` takes `storeDir`, `cacheDir`, `disableCache`, and `pooling`. A pooled front door keeps instances ready for many runs at once.
+`new Wasiverse()` takes `storeDir`, `cacheDir`, `disableCache`, and `pooling`. A pooled front door keeps instances ready for many runs at once. A cache folder that others can open is not used, and the first such refusal emits one `WasiverseWarning` with the code `WASIVERSE_CACHE_NOT_USED`.
 
 ## Errors
 
@@ -361,5 +361,5 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `Tool` | What `tool` made, with its name, description, schemas, and `timeoutMs` |
 | `ToolError`, `ToolDenied` | The errors a tool throws to fail a call or to refuse it |
 | `Program` | `name`, `aliases`, `version`, `licence`, `description`, `installed`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
-| `Package` | `name`, `version`, and `imports` |
+| `Package` | `name`, `version`, `imports`, and `toString()`, the package as one line |
 | `Wasiverse` | A store and a cache, with every function above as a method |

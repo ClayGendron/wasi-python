@@ -293,7 +293,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `Session` | `run`, `snapshot`, `close`, `program`, and `ended` |
 | `Snapshot` | `save`, `Snapshot::load`, and `origin`, a `SnapshotOrigin` that names the program that made it |
 | `Program` | `name`, `aliases`, `version`, `licence`, `description`, `installed`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
-| `Package` | `name`, `version`, and `imports` |
+| `Package` | `name`, `version`, and `imports`. Its `Display` is the package as one line |
 | `Stats` | The process's counters, such as `compiled`, `loaded`, and `sessions_open` |
 | `Tool`, `Gate`, `ToolCall`, `ToolRecord`, `ToolOutcome` | A tool, the gate, what the gate sees, and the record of a run's calls |
 | `tools::Value` | A value a tool takes or returns |

@@ -30,6 +30,12 @@ use wasiverse::{
     WasiverseOptions,
 };
 
+/// The first warning about the compiled-module cache that JavaScript has not yet taken.
+#[napi]
+pub fn take_cache_warning() -> Option<String> {
+    crate::process::take_cache_warning()
+}
+
 /// A store, a catalogue and the engines that run its programs.
 #[napi]
 pub struct NativeWasiverse {
@@ -75,6 +81,7 @@ impl NativeWasiverse {
     #[napi(constructor)]
     pub fn new(options: Option<Value>) -> Result<Self> {
         let o = options.unwrap_or(Value::Null);
+        crate::process::listen_for_cache_warnings();
         let door = Wasiverse::with_options(front_door_options(&o)?).map_err(lib_err)?;
         Ok(Self {
             inner: Arc::new(door),
@@ -170,7 +177,10 @@ impl NativeWasiverse {
         let list = self.inner.packages(&program).map_err(lib_err)?;
         Ok(Value::Array(
             list.into_iter()
-                .map(|p| json!({ "name": p.name, "version": p.version, "imports": p.imports }))
+                .map(|p| {
+                    let text = p.to_string();
+                    json!({ "name": p.name, "version": p.version, "imports": p.imports, "text": text })
+                })
                 .collect(),
         ))
     }

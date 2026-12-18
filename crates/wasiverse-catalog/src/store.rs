@@ -112,11 +112,7 @@ impl ArtifactStore {
     ) -> Result<VerifiedFile, CatalogError> {
         let path = self.local_path_for(program, file);
         let f = File::open(&path).map_err(|e| {
-            CatalogError::Artifact(format!(
-                "missing file '{}' at '{}': {e}",
-                file.asset_name,
-                path.display()
-            ))
+            CatalogError::Artifact(format!("missing file '{}': {e}", path.display()))
         })?;
         let actual = sha256_reader(f, &file.asset_name)?;
         if actual != file.sha256 {

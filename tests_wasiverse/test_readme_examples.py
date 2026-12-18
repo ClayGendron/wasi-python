@@ -8,7 +8,9 @@ names only. Each runs here, and what it prints is the README's output block.
 The counts of instructions differ from run to run and each language pads and groups a number
 its own way, so a count with its padding is one word in the comparison. A line's trailing
 spaces are not shown on a page, so they are not compared. An example with no output block
-builds a prompt, and the check prints that prompt and holds it to the Python library's.
+builds a prompt, and the check prints that prompt and holds it to the Python library's. The
+check adds the line that prints it to the Python and Node versions, and the Rust file, whose
+prompt is local to its function, prints it itself.
 
 A library that lacks what the natural translation needs is marked pending here with the
 reason, and the mark fails once the library gives the README's output.
@@ -51,16 +53,10 @@ EXAMPLES = (
 )
 # The example whose block builds a prompt and prints nothing, by the name of that prompt.
 PROMPTS = {"packages": "prompt"}
-# Where a library lacks what the natural translation needs, by example and surface.
-NO_PACKAGE_TEXT = (
-    "a Package of the Node library has no text of its own, so String(package) is "
-    "'[object Object]' where Python's str gives the name, the version, and the imports"
-)
-PENDING = {("packages", "node"): NO_PACKAGE_TEXT, ("packages", "bun"): NO_PACKAGE_TEXT}
-# Rust files that do not compile yet, which the example runner leaves out.
-RUST_WAITING = {
-    "packages": "wasiverse::Package has no Display, so package.to_string() does not compile",
-}
+# Where a library lacks what the natural translation needs, by example and surface: none today.
+PENDING: dict[tuple[str, str], str] = {}
+# Rust files that do not compile yet, which the example runner leaves out: none today.
+RUST_WAITING: dict[str, str] = {}
 FILES_AFTER = {
     "files_and_network": {
         "out/report.txt": "done",
@@ -112,8 +108,10 @@ def test_every_readme_example_is_written_for_each_library() -> None:
         rust = (RUST_SOURCES / f"{name}.rs").read_text(encoding="utf-8")
         assert rust.count(AS_TESTED) == 1, f"{name}.rs opens its front door {AS_TESTED} once"
         assert AS_SHOWN not in rust, name
-    for name in PROMPTS:
+    for name, prompt in PROMPTS.items():
         assert expected_output(name) is None, f"{name} has no output block of its own"
+        rust = (RUST_SOURCES / f"{name}.rs").read_text(encoding="utf-8")
+        assert f'println!("{{{prompt}}}");' in rust, f"{name}.rs prints its {prompt}"
 
 
 def test_the_rust_runner_names_every_example_that_compiles() -> None:

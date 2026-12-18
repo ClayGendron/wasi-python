@@ -62,7 +62,16 @@ function rethrow(fn) {
     return fn();
   } catch (err) {
     throw normalizeError(err);
+  } finally {
+    sayCacheWarning();
   }
+}
+
+// A cache folder that others may open is not used, and each module is compiled in memory. The
+// first such warning in the process is emitted once, with a code a listener can match.
+function sayCacheWarning() {
+  const message = cachedNative?.takeCacheWarning?.();
+  if (message) process.emitWarning(message, "WasiverseWarning", "WASIVERSE_CACHE_NOT_USED");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -568,6 +577,12 @@ function readWasm(wasm) {
   throw invalid("wasm must be a Buffer, a Uint8Array, or a file's path");
 }
 
+// A package, whose text is the one line the front door gives it, as in
+// `scikit-learn 1.7.2 (import sklearn)`.
+function asPackage({ text, ...pkg }) {
+  return Object.defineProperty(pkg, "toString", { value: () => text });
+}
+
 // A store of catalogue programs, and the engines that run them and modules of the caller's own.
 class Wasiverse {
   constructor(options) {
@@ -685,7 +700,7 @@ class Wasiverse {
   // The packages a program carries, read without starting it. Only Python has a listing.
   packages(program) {
     checkName(program, "packages");
-    return rethrow(() => this._native.packages(program));
+    return rethrow(() => this._native.packages(program)).map(asPackage);
   }
 
   // Every catalogue program, by tier and then name.
