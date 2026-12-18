@@ -212,19 +212,14 @@ static CACHE_WARNING_SINK: std::sync::Once = std::sync::Once::new();
 /// Keep the engine's first cache warning for JavaScript to take; the first call installs it.
 pub fn listen_for_cache_warnings() {
     CACHE_WARNING_SINK.call_once(|| {
-        wasiverse_core::process::set_warning_sink(Some(Arc::new(
-            |warning: wasiverse_core::process::Warning| {
-                if warning.category != "cache" {
-                    return;
-                }
-                if let Ok(mut kept) = CACHE_WARNING.lock()
-                    && !kept.said
-                {
-                    kept.said = true;
-                    kept.pending = Some(warning.message);
-                }
-            },
-        )));
+        wasiverse::Wasiverse::on_cache_warning(|message| {
+            if let Ok(mut kept) = CACHE_WARNING.lock()
+                && !kept.said
+            {
+                kept.said = true;
+                kept.pending = Some(message.to_string());
+            }
+        });
     });
 }
 
