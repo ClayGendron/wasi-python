@@ -189,6 +189,19 @@ impl Wasiverse {
         crate::store::default_cache_folder()
     }
 
+    /// Call `f` with the message of each warning about the compiled-module cache, such as a cache
+    /// folder others may open, which is then not used. The process has one such function; a later
+    /// call replaces it.
+    pub fn on_cache_warning(f: impl Fn(&str) + Send + Sync + 'static) {
+        wasiverse_core::process::set_warning_sink(Some(std::sync::Arc::new(
+            move |warning: wasiverse_core::process::Warning| {
+                if warning.category == "cache" {
+                    f(&warning.message);
+                }
+            },
+        )));
+    }
+
     /// A front door over the store, the catalogue and the cache `opts` name.
     pub fn with_options(opts: WasiverseOptions) -> Result<Self, Error> {
         let store = match &opts.store {

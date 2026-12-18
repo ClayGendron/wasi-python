@@ -3,8 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use wasiverse::Wasiverse;
-use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::grants::check_unattested_cache_dir;
+use wasiverse::internal::{CacheConfig, check_unattested_cache_dir};
 use wasiverse_manifest::CatalogManifest;
 
 /// Pop the next argument value for flag `name`, returning an error message if missing.

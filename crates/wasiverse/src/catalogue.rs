@@ -22,6 +22,18 @@ impl Catalogue {
             .map_err(|e| Error::Store(StoreError(CatalogError::Manifest(e))))
     }
 
+    /// The catalogue built into the crate, which a front door reads when it is given none.
+    pub fn built_in() -> Result<Self, Error> {
+        CatalogManifest::embedded()
+            .map(Self)
+            .map_err(|e| Error::Store(StoreError(CatalogError::Manifest(e))))
+    }
+
+    /// The release the catalogue's programs come from, such as `wasiverse-v0.1.0`.
+    pub fn release_tag(&self) -> &str {
+        &self.0.release_tag
+    }
+
     /// The catalogue in the file at `path`.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, Error> {
         Self::from_toml_str(&std::fs::read_to_string(path)?)
