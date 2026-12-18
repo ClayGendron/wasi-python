@@ -7,14 +7,14 @@
         [--metadata <file>]
     python3 -I release/crates_release.py rehearse
 
-The set is the four crates the workspace publishes, in the order each needs the ones before it:
-`wasiverse-manifest`, `wasiverse-catalog`, `wasiverse-wasi-p1`, `wasiverse-core`, `wasiverse`. Their versions come
-from `cargo metadata` (read from `--metadata`, else run offline). A crate the workspace would
-publish that is not in the set, a crate of the set the workspace does not publish, or a crate
-that needs one published after it, stops the script before anything is published. `names` prints
-each crate's tarball name, `<crate>-<version>.crate`, one per line in that order; the release's
-build copies exactly those files, and every step after reads them by that name, never by a
-pattern: `wasiverse-*.crate` would also match `wasiverse-core-<version>.crate`.
+The set is the five crates the workspace publishes, in the order each needs the ones before it:
+`wasiverse-manifest`, `wasiverse-catalog`, `wasiverse-wasi-p1`, `wasiverse-core`, and `wasiverse`.
+Their versions come from `cargo metadata` (read from `--metadata`, else run offline). A crate the
+workspace would publish that is not in the set, a crate of the set the workspace does not publish,
+or a crate that needs one published after it, stops the script before anything is published.
+`names` prints each crate's tarball name, `<crate>-<version>.crate`, one per line in that order;
+the release's build copies exactly those files, and every step after reads them by that name, never
+by a pattern: `wasiverse-*.crate` would also match `wasiverse-core-<version>.crate`.
 
 `publish` first packs the workspace again (`cargo package`) and requires each tarball to be the
 attested file, byte for byte, since `cargo publish` uploads what it packs, not a file it is
