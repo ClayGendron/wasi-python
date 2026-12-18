@@ -361,3 +361,17 @@ def test_no_tools_means_no_tool_protocol(artifacts_ready: Path, given: list[Any]
     assert done.exit_code == 0, done
     assert done.stdout.startswith(b"ImportError"), done
     assert done.tools is None
+
+
+def test_a_tool_that_returns_bytes_hands_the_program_bytes(artifacts_ready: Path) -> None:
+    """Bytes a tool returns reach the program as bytes, inside a list and a dict as well."""
+
+    @tool
+    def flip(data: bytes) -> Any:
+        """Reverse the bytes."""
+        return {"flipped": data[::-1], "parts": [data[:1], b""]}
+
+    code = "from host import tools\nprint(tools.flip(b'\\x00\\xffab'))\n"
+    done = wasiverse.run("python", ["-c", code], tools=[flip])
+    assert done.exit_code == 0, done
+    assert done.stdout == b"{'flipped': b'ba\\xff\\x00', 'parts': [b'\\x00', b'']}\n", done

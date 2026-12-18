@@ -237,12 +237,12 @@ def _record_row(record: Any) -> dict[str, Any] | None:
 
 
 def _run_python_tools_case(case: dict[str, Any], wasm_bytes: bytes) -> dict[str, Any]:
-    """A tool case through the Python library's own frame host. Its `run_wasm` takes no tools,
-    so the case is started as `run_wasm` starts a module, with the tools and the gate added."""
+    """A tool case through the Python library's front door. Its `run_wasm` takes no tools, so
+    the case is started as `run_wasm` starts a module, with the tools and the gate added."""
     import dataclasses
     import inspect
 
-    from wasiverse import _runner, _wasm_run
+    from wasiverse import _run, _wasm_run
 
     bound = inspect.signature(_wasm_run.run_wasm).bind(
         wasm_bytes,
@@ -251,56 +251,18 @@ def _run_python_tools_case(case: dict[str, Any], wasm_bytes: bytes) -> dict[str,
         allow_host_door=True,
     )
     bound.apply_defaults()
-    call = _wasm_run._check_wasm_call(dict(bound.arguments), asynchronous=False)
+    params = dict(bound.arguments)
+    call = _wasm_run._check_wasm_call(params, asynchronous=False)
     limits = dataclasses.replace(
         call.limits,
         tool_calls=case.get("max_tool_calls", call.limits.tool_calls),
         tool_request_bytes=case.get("max_tool_request_bytes", call.limits.tool_request_bytes),
     )
     call = dataclasses.replace(call, limits=limits)
-    target = _wasm_run._prepare_wasm_target(call)
-    fs_layout = _runner._prepare_filesystem_layout(
-        root=call.root,
-        grants=call.grants,
-        mounts=call.mounts,
-        python_stdlib_zip=None,
-        python_version_tag=None,
-        memory_bytes=limits.memory_bytes,
-        inject_home=False,
+    door_call = _wasm_run.wasm_call(
+        call, params, tools=tuple(_python_tools()), gate=_python_gate(case.get("gate"))
     )
-    ctx = _runner._start_prepared_run(
-        target=target,
-        fs_layout=fs_layout,
-        checked_env=call.env,
-        checked_cwd=call.cwd,
-        checked_stdin=call.stdin,
-        checked_on_output=None,
-        checked_keep=call.output_keep,
-        host=None,
-        tools=tuple(_python_tools()),
-        gate=_python_gate(case.get("gate")),
-        results_mode=None,
-        limits=limits,
-        determinism=None,
-        cancel=None,
-        loop=None,
-    )
-    machine = ctx["machine"]
-    try:
-        done = _runner._drive_step_machine_sync(
-            machine,
-            dispatcher=ctx["dispatcher"],
-            router=ctx["router"],
-            relay=ctx["relay"],
-            cancel=ctx["cancel"],
-            deadline_s=ctx["deadline_s"],
-        )
-        completed = _runner._build_completed(
-            done["output"], dispatcher=ctx["dispatcher"], router=ctx["router"], image_sha256=None
-        )
-    finally:
-        machine.close()
-        ctx["router"].close()
+    completed = _run.run_sync(door_call, None)
     return {
         "id": case["id"],
         "exit_code": completed.exit_code,

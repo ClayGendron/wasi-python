@@ -234,3 +234,34 @@ fn python_from_the_staged_set_runs_by_name() {
             .any(|p| p.name == "python" && p.installed)
     );
 }
+
+#[test]
+fn a_module_that_imports_the_door_starts_with_no_host_only_when_allowed() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let wasm = wat::parse_file(repo_root().join("conformance/fixtures/host_door.wat")).unwrap();
+    let refused = wv
+        .run_wasm(&wasm, &["door"], RunOptions::default())
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("wasiverse_host::call"),
+        "{refused}"
+    );
+    let allowed = RunOptions {
+        allow_host_door: true,
+        ..RunOptions::default()
+    };
+    let done = wv.run_wasm(&wasm, &["door"], allowed).unwrap();
+    assert_eq!(done.stdout, b"NO_HOST");
+    let refused = wv
+        .run(
+            "jq",
+            &["."],
+            RunOptions {
+                allow_host_door: true,
+                ..RunOptions::default()
+            },
+        )
+        .unwrap_err();
+    assert!(refused.to_string().contains("allow_host_door"), "{refused}");
+}

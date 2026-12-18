@@ -363,6 +363,12 @@ impl Wasiverse {
                  its catalogue says",
             ));
         }
+        if opts.allow_host_door {
+            return Err(crate::options::invalid(
+                "allow_host_door is for a module of the caller's own; a catalogue program's entry \
+                 says whether it has the door",
+            ));
+        }
         let entry = program::resolve(self.store.manifest(), program)?;
         let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         let python = PythonOptions {
@@ -422,9 +428,11 @@ impl Wasiverse {
         };
         let argv = args.iter().map(|a| a.to_string()).collect();
         let engine = self.engine_for(&opts.determinism)?;
+        let links_door = opts.allow_host_door;
         let mut started = Started::new(opts, argv)?;
         started.cfg.entrypoint = entrypoint;
-        let pre = engine.prepare_arbitrary_wasm(wasm, started.cfg.host_door_enabled)?;
+        let links_door = links_door || started.cfg.host_door_enabled;
+        let pre = engine.prepare_arbitrary_wasm(wasm, links_door)?;
         let judge = self.judge(GrantJudgeContext::default());
         let (mounts, guard) = engine.prepare_host_grants(&started.grants, &judge)?;
         started.cfg.mounts.extend(mounts);

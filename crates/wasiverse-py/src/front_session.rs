@@ -179,7 +179,7 @@ impl NativeDoorSession {
         self.with(py, move |s| s.answer(Answer::File(result)))
     }
 
-    fn answer_tool(&self, py: Python<'_>, value: &str) -> PyResult<()> {
+    fn answer_tool(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let answer = crate::front_tools::value_answer(value)?;
         self.with(py, move |s| s.answer(answer))
     }

@@ -356,8 +356,8 @@ impl NativeRun {
         self.answer(Answer::File(parse_fs_reply(reply)?))
     }
 
-    /// Answer the call that waits with its tool's value, as JSON.
-    fn answer_tool(&self, value: &str) -> PyResult<()> {
+    /// Answer the call that waits with its tool's value.
+    fn answer_tool(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.answer(front_tools::value_answer(value)?)
     }
 
@@ -482,8 +482,14 @@ pub(crate) fn run_options(
         Some(v) if !v.is_none() => determinism(v.downcast::<PyDict>()?)?,
         _ => DeterminismConfig::default(),
     };
+    let entrypoint = match get::<String>(d, "entrypoint")?.as_deref() {
+        None | Some("command") => wasiverse::Entrypoint::Command,
+        Some("reactor") => wasiverse::Entrypoint::Reactor,
+        Some(name) => wasiverse::Entrypoint::Export(name.to_string()),
+    };
     Ok(RunOptions {
-        entrypoint: wasiverse::Entrypoint::Command,
+        entrypoint,
+        allow_host_door: get(d, "allow_host_door")?.unwrap_or(false),
         env: get::<BTreeMap<String, String>>(d, "env")?.unwrap_or_default(),
         stdin: get(d, "stdin")?.unwrap_or_default(),
         grants: grants

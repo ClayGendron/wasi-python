@@ -44,7 +44,7 @@ It differs from CPython on your machine in four ways.
 It is not Node.js, V8, or Bun. It provides a curated set of their interfaces.
 
 - **Provided.** `node:fs`, `node:path`, `node:buffer`, `node:crypto`, `node:zlib`, `node:url`, `node:util`, `node:assert`, `node:events`, `node:querystring`, `node:os`, `bun:sqlite`, `bun:test`, and the `Bun` utilities.
-- **Refused.** `node:child_process`, `node:net`, `Bun.spawn`, `Bun.serve`, and `fetch`. Each throws an error that names the sandbox, or is not defined.
+- **Refused.** `node:child_process`, `node:net`, `Bun.spawn`, `Bun.serve`, and `fetch`. Each throws an error that names the sandbox, or is not defined. `fetch` returns a promise that rejects with such an error.
 
 There is no npm and no lookup of a package by name in `node_modules`. A script imports other files by path.
 

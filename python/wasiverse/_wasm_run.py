@@ -1,8 +1,9 @@
-"""Arbitrary untrusted WebAssembly execution (`run_wasm`, `run_wasm_async`) via the in-memory cache.
+"""A module of the caller's own (`run_wasm`, `run_wasm_async`) through the front door.
 
-Both entries check every argument on the calling thread first. The synchronous entry then reads,
-checks and compiles the module on that thread; the async entry does the same work on the executor,
-so the event loop serves other callers meanwhile, and then drives the run on the loop.
+Both entries check every argument on the calling thread first. The synchronous entry then reads
+the module and starts it at the front door on that thread, which checks its imports and compiles
+it; the async entry does the same work on the executor, so the event loop serves other callers
+meanwhile, and then drives the run on the loop.
 """
 
 from __future__ import annotations
@@ -14,10 +15,9 @@ import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from wasiverse import _artifacts
-from wasiverse._process import process, translate_native_error
+from wasiverse import _door_tools, _drive, _run
 from wasiverse._types import (
     _UNSET,
     Completed,
@@ -45,6 +45,9 @@ from wasiverse._validate import (
     _CheckedLimits,
     _claim_output_feed,
 )
+
+if TYPE_CHECKING:
+    from wasiverse.tools import Tool, ToolCall
 
 
 @dataclass(frozen=True)
@@ -116,121 +119,69 @@ def _load_wasm_bytes(wasm: bytes | str) -> bytes:
     return Path(wasm).read_bytes()
 
 
-def _prepare_wasm_target(call: _WasmCall) -> Any:
-    """Read the module, check its imports and compile it: the work that grows with the module."""
-    from wasiverse import _runner
-
-    wasm_bytes = _load_wasm_bytes(call.wasm)
-    det = call.determinism
-    engine = process().run_engine(
-        cache_dir=None,
-        disable_cache=False,
-        canonicalize_nans=bool(det and det.canonicalize_nans),
-        memory_bytes=call.limits.memory_bytes,
-    )
-    try:
-        pre = engine.prepare_arbitrary_wasm(
-            wasm_bytes, call.allow_host_door or (call.host is not None)
-        )
-    except BaseException as exc:
-        raise translate_native_error(exc) from None
-    return _runner._RunTarget(
-        engine=engine,
-        pre=pre,
-        guest_args=list(call.argv) or ["guest.wasm"],
-        entrypoint=call.entrypoint,
-        stdlib_zip=None,
-        ver_tag=None,
-        native_snap=None,
-        image_sha=None,
-        artifact_dirs=_artifacts.best_effort_artifact_dirs(),
-        inject_python_env=False,
-    )
+def _start_wasm(door: Any, call: _WasmCall, opts: dict[str, Any]) -> Any:
+    """Read the module and start it at the front door, which checks its imports and compiles
+    it: the work that grows with the module."""
+    return door.start_wasm(_load_wasm_bytes(call.wasm), list(call.argv) or ["guest.wasm"], opts)
 
 
-def _start_wasm_run(
+def wasm_call(
     call: _WasmCall,
-    target: Any,
+    p: Mapping[str, Any],
     *,
-    cancel: threading.Event | None,
-    loop: asyncio.AbstractEventLoop | None,
-) -> dict[str, Any]:
-    from wasiverse import _runner
-
-    fs_layout = _runner._prepare_filesystem_layout(
-        root=call.root,
-        grants=call.grants,
-        mounts=call.mounts,
-        python_stdlib_zip=None,
-        python_version_tag=None,
-        memory_bytes=call.limits.memory_bytes,
-        inject_home=False,
-    )
-    return _runner._start_prepared_run(
-        target=target,
-        fs_layout=fs_layout,
-        checked_env=call.env,
-        checked_cwd=call.cwd,
-        checked_stdin=call.stdin,
-        checked_on_output=call.on_output,
-        checked_keep=call.output_keep,
-        host=call.host,
-        tools=None,
-        gate=None,
-        results_mode=None,
+    tools: tuple[Tool, ...] | None = None,
+    gate: Callable[[ToolCall], Any] | None = None,
+    asynchronous: bool = False,
+) -> _run.Call:
+    """The checked call as the front door runs it. Tools are for a harness that serves them to
+    a module of its own; the public entries take none."""
+    door = _run.front_door(p, call.determinism, call.limits.memory_bytes)
+    opts = _run.options(
+        layout=_run.Layout(call.root, call.grants, call.mounts),
+        env=call.env,
+        cwd=call.cwd,
+        stdin=call.stdin,
+        host=call.host is not None,
+        on_output=call.on_output,
+        output_keep=call.output_keep,
         limits=call.limits,
         determinism=call.determinism,
-        cancel=cancel,
-        loop=loop,
+        tools=tools,
     )
+    opts["entrypoint"] = call.entrypoint
+    opts["allow_host_door"] = call.allow_host_door
+    served = None
+    if tools is not None:
+        served = _door_tools.DoorTools(
+            tools,
+            gate,
+            cancel=p.get("cancel"),
+            deadline_s=call.limits.deadline_s,
+            loop=asyncio.get_running_loop() if asynchronous else None,
+        )
+    answers = _drive.Answers(
+        dispatcher=_run.dispatcher(call.mounts, call.limits),
+        host=call.host,
+        on_output=call.on_output,
+        tools=served,
+    )
+    feed = call.on_output if isinstance(call.on_output, OutputFeed) else None
+    return _run.Call(start=lambda: _start_wasm(door, call, opts), answers=answers, feed=feed)
 
 
 def _run_wasm_impl(p: Mapping[str, Any]) -> Completed:
-    from wasiverse import _runner
-
     call = _check_wasm_call(p, asynchronous=False)
-    target = _prepare_wasm_target(call)
-    ctx = _start_wasm_run(call, target, cancel=p["cancel"], loop=None)
-    machine = ctx["machine"]
-    try:
-        done = _runner._drive_step_machine_sync(
-            machine,
-            dispatcher=ctx["dispatcher"],
-            router=ctx["router"],
-            relay=ctx["relay"],
-            cancel=ctx["cancel"],
-            deadline_s=ctx["deadline_s"],
-        )
-        return _runner._build_completed(
-            done["output"], dispatcher=ctx["dispatcher"], router=ctx["router"], image_sha256=None
-        )
-    finally:
-        machine.close()
-        ctx["router"].close()
-        if ctx["private_root"] is not None:
-            ctx["private_root"].cleanup()
+    return _run.run_sync(wasm_call(call, p), p["cancel"])
 
 
 async def _run_wasm_async_impl(
     p: Mapping[str, Any], executor: concurrent.futures.Executor | None
 ) -> Completed:
-    from wasiverse import _runner
-
-    loop = asyncio.get_running_loop()
+    """Check on the loop, then read, compile and start the module on the executor, so the loop
+    serves other callers meanwhile. A cancel during that work waits for it, then closes the run
+    unstepped: no worker outlives the cancelled call."""
     call = _check_wasm_call(p, asynchronous=True)
-    pool = executor if executor is not None else process().get_executor()
-    feed = call.on_output if isinstance(call.on_output, OutputFeed) else None
-    with _runner._ending_feed_on_failure(feed):
-        # The compile cannot be stopped, so a cancel waits for it (shielded, as a run's own slices
-        # are), starts no machine and then raises: no worker outlives the cancelled call.
-        work = loop.run_in_executor(pool, _prepare_wasm_target, call)
-        try:
-            target = await asyncio.shield(work)
-        except asyncio.CancelledError:
-            await _runner._drain_in_flight(work, None)
-            raise
-        ctx = _start_wasm_run(call, target, cancel=None, loop=loop)
-    return await _runner._drive_async_and_clean_up(ctx, executor)
+    return await _run.run_async(wasm_call(call, p, asynchronous=True), executor)
 
 
 def run_wasm(

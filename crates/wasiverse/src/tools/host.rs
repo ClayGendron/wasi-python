@@ -539,3 +539,61 @@ impl ToolHost {
         format!("{} was cancelled", self.waiting_name())
     }
 }
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    fn outcome_of(host: &ToolHost) -> (String, usize) {
+        let last = host.record().outcomes.last().cloned().unwrap();
+        (last.outcome, last.request_bytes)
+    }
+
+    #[test]
+    fn a_frame_past_the_byte_budget_is_refused_from_its_length_before_its_body_is_copied() {
+        let mut host = ToolHost::new(Vec::new(), false, None, Some(1_000_000));
+        assert_eq!(host.pre_copy_cap(), 1_000_000);
+        assert!(host.admit(400_071).is_none());
+        assert!(host.admit(400_071).is_none());
+        // The engine copies no frame longer than this; it hands over the length alone.
+        assert_eq!(host.pre_copy_cap(), 1_000_000 - 800_142);
+        assert!(host.pre_copy_cap() < 400_071);
+        let refused = host.admit(400_071).expect("refused from its length");
+        assert!(
+            String::from_utf8(refused)
+                .unwrap()
+                .contains("budget_exceeded")
+        );
+        assert_eq!(outcome_of(&host), ("budget_exceeded".to_string(), 400_071));
+        // The refused frame used none of the budget: a small one after it fits.
+        assert!(host.admit(2).is_none());
+        assert_eq!(host.record().frames, 4);
+    }
+
+    #[test]
+    fn a_frame_past_the_frame_cap_is_refused_from_its_length_before_its_body_is_copied() {
+        let mut host = ToolHost::new(Vec::new(), false, None, None);
+        assert_eq!(host.pre_copy_cap(), REQUEST_BYTES);
+        let refused = host
+            .admit(REQUEST_BYTES + 1)
+            .expect("refused from its length");
+        assert!(String::from_utf8(refused).unwrap().contains("too_large"));
+        assert_eq!(
+            outcome_of(&host),
+            ("too_large".to_string(), REQUEST_BYTES + 1)
+        );
+    }
+
+    #[test]
+    fn once_the_frames_are_used_up_no_frame_is_copied() {
+        let mut host = ToolHost::new(Vec::new(), false, Some(1), None);
+        assert!(host.admit(10).is_none());
+        assert_eq!(host.pre_copy_cap(), 0);
+        let refused = host.admit(10).expect("refused from its length");
+        assert!(
+            String::from_utf8(refused)
+                .unwrap()
+                .contains("budget_exceeded")
+        );
+    }
+}

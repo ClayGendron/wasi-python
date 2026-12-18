@@ -9,6 +9,7 @@ call's bounds, and the answer goes back as the tool's value or as how the call e
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import threading
 import time
@@ -160,6 +161,18 @@ def _answer(run: Any, t: Tool, done: _Done | _Interrupted) -> None:
         message = _bounded(done.message or f"{t.name} {what}")
         run.answer_ended(done.kind, message, done.fault, done.abandoned)
     elif done.outcome == "ok":
-        run.answer_tool(json.dumps(json.loads(done.answer)["value"]))
+        run.answer_tool(_with_bytes(json.loads(done.answer)["value"]))
     else:
         run.answer_ended(done.outcome, done.message or "", done.fault, False)
+
+
+def _with_bytes(value: Any) -> Any:
+    """The tool's value as the answer's JSON holds it, each `{"$bytes": ...}` made bytes again:
+    Python's encoder refuses a dict of the caller's that would read so."""
+    if isinstance(value, list):
+        return [_with_bytes(v) for v in value]
+    if isinstance(value, dict):
+        if len(value) == 1 and isinstance(value.get("$bytes"), str):
+            return base64.b64decode(value["$bytes"])
+        return {k: _with_bytes(v) for k, v in value.items()}
+    return value
