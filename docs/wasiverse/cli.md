@@ -81,22 +81,22 @@ wasiverse run --json jq -n '[1,2]|add'
 
 ```text
 {
+  "program": "jq",
   "exit_code": 0,
+  "trapped": null,
+  "stdout": "3\n",
+  "stderr": "",
   "fuel_used": 4550500,
   "peak_memory_bytes": 1716736,
-  "program": "jq",
   "stats": {
     "compiled": 1,
     "loaded": 0,
-    "sessions_open": 0,
+    "written": 1,
     "snapshots_made": 0,
     "snapshots_restored": 0,
-    "tool_threads_running": 0,
-    "written": 1
-  },
-  "stderr": "",
-  "stdout": "3\n",
-  "trapped": null
+    "sessions_open": 0,
+    "tool_threads_running": 0
+  }
 }
 ```
 

@@ -823,22 +823,22 @@ def test_the_install_page_gives_a_reader_the_same_checks() -> None:
 # the program's path, which names the folder it ran from.
 REAL_COMPILED_RUN = (
     "{\n"
+    '  "program": "incoming/jq/jq.wasm",\n'
     '  "exit_code": 0,\n'
+    '  "trapped": null,\n'
+    '  "stdout": "1\\n",\n'
+    '  "stderr": "",\n'
     '  "fuel_used": 4499510,\n'
     '  "peak_memory_bytes": 1716736,\n'
-    '  "program": "incoming/jq/jq.wasm",\n'
     '  "stats": {\n'
     '    "compiled": 1,\n'
     '    "loaded": 0,\n'
-    '    "sessions_open": 0,\n'
+    '    "written": 0,\n'
     '    "snapshots_made": 0,\n'
     '    "snapshots_restored": 0,\n'
-    '    "tool_threads_running": 0,\n'
-    '    "written": 0\n'
-    "  },\n"
-    '  "stderr": "",\n'
-    '  "stdout": "1\\n",\n'
-    '  "trapped": null\n'
+    '    "sessions_open": 0,\n'
+    '    "tool_threads_running": 0\n'
+    "  }\n"
     "}\n"
 )
 # The same run loading jq precompiled: only the two counters differ.

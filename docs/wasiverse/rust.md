@@ -209,7 +209,7 @@ fn main() -> Result<(), wasiverse::Error> {
 
 wasiverse checks every call's arguments against the schema before the closure runs. The closure fails a call with `Err(Error::ToolError { message })` and refuses it with `Err(Error::ToolDenied { message })`. The program reads the message. Any other error reaches the program as "internal error". `Tool::builder(name, about, schema, f).timeout(d).build()?` makes a tool whose calls are answered `timeout` once they run past `d`.
 
-A program may pass a tool's arguments by position, in the order of the schema's properties. `serde_json::json!` sorts an object's keys by name unless serde_json's `preserve_order` feature is on. The examples here call tools by keyword, which does not depend on the order.
+Positional arguments bind in the order the schema lists its properties, the required ones first.
 
 A `Gate`, in `RunOptions::gate`, sees each call first. `Gate::new` makes one from a closure that takes the `ToolCall`, with the tool and its `arguments`. It returns `Ok(true)` to allow the call, `Ok(false)` to refuse it, or `Err(Error::ToolDenied { message })` to refuse it with a reason. The program catches a refusal as `ToolDenied`.
 
@@ -223,7 +223,7 @@ from host import ToolDenied, tools
 
 for amount in [300, 1200]:
     try:
-        print(tools.send_reminder(email="ap@acme.example", amount=amount))
+        print(tools.send_reminder("ap@acme.example", amount))
     except ToolDenied as error:
         print("held", amount, "-", error)
 "#;

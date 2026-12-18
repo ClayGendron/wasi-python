@@ -7,7 +7,7 @@ from host import ToolDenied, tools
 
 for amount in [300, 1200]:
     try:
-        print(tools.send_reminder(email="ap@acme.example", amount=amount))
+        print(tools.send_reminder("ap@acme.example", amount))
     except ToolDenied as error:
         print("held", amount, "-", error)
 "#;

@@ -533,3 +533,46 @@ fn no_tools_means_no_tool_protocol() {
         "{refused}"
     );
 }
+
+/// A program may pass a tool's arguments by position, and binds them in the order its listing
+/// gives the schema's properties. A schema written with `serde_json::json!` keeps the order it
+/// was written in, through `Tool::new` and `Tool::builder` alike, so `payee` then `account`
+/// stays in that order and is not sorted by name.
+#[test]
+fn a_tools_listing_keeps_its_schemas_properties_in_written_order() {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "payee": {"type": "string"},
+            "account": {"type": "string"},
+            "amount": {"type": "integer"},
+        },
+        "required": ["payee", "account", "amount"],
+    });
+    let made = Tool::new("pay", "Pay a bill.", schema.clone(), |_| Ok(Value::Null)).unwrap();
+    let built = Tool::builder("pay_later", "Pay a bill later.", schema, |_| {
+        Ok(Value::Null)
+    })
+    .timeout(Duration::from_secs(5))
+    .build()
+    .unwrap();
+    let opts = RunOptions {
+        tools: vec![made, built],
+        stdin: frames(&[r#"{"v":1,"id":1,"op":"list"}"#]),
+        ..RunOptions::default()
+    };
+    let done = front_door()
+        .run_wasm(&frames_program(), &["frames"], opts)
+        .unwrap();
+    let listing = answers(&done.stdout).concat();
+    for tool in ["\"pay\"", "\"pay_later\""] {
+        let at = listing
+            .find(tool)
+            .unwrap_or_else(|| panic!("{tool} in {listing}"));
+        let rest = &listing[at..];
+        let payee = rest.find("\"payee\"").unwrap();
+        let account = rest.find("\"account\"").unwrap();
+        let amount = rest.find("\"amount\"").unwrap();
+        assert!(payee < account && account < amount, "{tool} in {listing}");
+    }
+}
