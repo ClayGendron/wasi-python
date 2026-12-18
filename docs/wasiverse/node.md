@@ -341,7 +341,7 @@ true
 | Code | When |
 |---|---|
 | `ERR_WASIVERSE_UNKNOWN_PROGRAM` | No program in the catalogue has the name |
-| `ERR_WASIVERSE_NOT_INSTALLED` | The program is in the catalogue and not in the store |
+| `ERR_WASIVERSE_NOT_INSTALLED` | The program is in the catalogue and not in the store, or its files do not match their pins |
 | `ERR_WASIVERSE_NOT_SUPPORTED` | The program has no sessions, snapshots, tools, or package listing |
 | `ERR_WASIVERSE_SESSION_ENDED` | A turn on a session that has ended |
 | `ERR_WASIVERSE_SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |

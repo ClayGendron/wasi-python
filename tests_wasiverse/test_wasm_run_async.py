@@ -97,14 +97,14 @@ async def _async_host(request: bytes) -> bytes:
 @pytest.mark.parametrize(
     ("override", "exc"),
     [
-        ({"argv": 5}, TypeError),
+        ({"args": 5}, TypeError),
         ({"entrypoint": 5}, TypeError),
         ({"entrypoint": ""}, ValueError),
         ({"wasm": 5}, TypeError),
         ({"allow_host_door": 1}, TypeError),
         ({"host": _async_host}, TypeError),
     ],
-    ids=["argv", "entrypoint-type", "entrypoint-empty", "wasm", "allow_host_door", "async-host"],
+    ids=["args", "entrypoint-type", "entrypoint-empty", "wasm", "allow_host_door", "async-host"],
 )
 def test_a_bad_argument_raises_before_the_executor_gets_work(
     override: dict[str, Any], exc: type[BaseException]

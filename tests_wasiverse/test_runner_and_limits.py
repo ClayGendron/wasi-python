@@ -40,7 +40,7 @@ def test_lazy_import_does_not_load_native_extension() -> None:
 def test_run_takes_the_program_first(artifacts_ready: Path) -> None:
     done = wasiverse.run("python", ["-c", "print(1 + 2)"])
     assert (done.exit_code, done.stdout) == (0, b"3\n"), done.stderr
-    by_name = wasiverse.run(program="python", argv=["-c", "print(4)"])
+    by_name = wasiverse.run(program="python", args=["-c", "print(4)"])
     assert by_name.stdout == b"4\n", by_name.stderr
     awaited = asyncio.run(wasiverse.run_async("python", ["-c", "print(5)"]))
     assert awaited.stdout == b"5\n", awaited.stderr

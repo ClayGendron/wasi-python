@@ -68,11 +68,16 @@ impl Error {
     pub fn code(&self) -> &'static str {
         match self {
             Error::UnknownProgram { .. } => "UNKNOWN_PROGRAM",
+            // A file missing from the store, or there and not matching its pin, has the remedy
+            // of a program never downloaded; a verified file the engine cannot load does not.
             Error::NotInstalled { .. }
             | Error::Prepare {
-                step: PrepareStep::Verify,
+                step: PrepareStep::Verify | PrepareStep::Guest,
                 ..
             } => "NOT_INSTALLED",
+            Error::Store(StoreError(wasiverse_catalog::CatalogError::Artifact(_))) => {
+                "NOT_INSTALLED"
+            }
             Error::NotSupported { .. } => "NOT_SUPPORTED",
             Error::SessionEnded { .. } => "SESSION_ENDED",
             Error::SnapshotMismatch { .. } => "SNAPSHOT_MISMATCH",
@@ -428,5 +433,35 @@ mod snapshot_failed_tests {
             }
             other => panic!("not SnapshotFailed: {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::*;
+
+    fn prepare(step: PrepareStep) -> Error {
+        Error::Prepare {
+            program: "jq".to_string(),
+            step,
+            reason: "why".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_program_file_missing_or_off_its_pin_is_not_installed_and_one_that_will_not_load_is_not() {
+        assert_eq!(prepare(PrepareStep::Verify).code(), "NOT_INSTALLED");
+        assert_eq!(prepare(PrepareStep::Guest).code(), "NOT_INSTALLED");
+        assert_eq!(
+            prepare(PrepareStep::Load("jq.wasm".into())).code(),
+            "RUNTIME"
+        );
+        assert_eq!(prepare(PrepareStep::Reserved).code(), "INVALID_GRANT");
+    }
+
+    #[test]
+    fn a_store_whose_files_are_missing_or_wrong_is_not_installed() {
+        let artifact = wasiverse_catalog::CatalogError::Artifact("SHA-256 mismatch".to_string());
+        assert_eq!(Error::Store(StoreError(artifact)).code(), "NOT_INSTALLED");
     }
 }

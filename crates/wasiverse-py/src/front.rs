@@ -22,10 +22,8 @@ use wasiverse::results::{DisplayData, Results};
 use wasiverse::{
     Answer, Cache, CancelHandle, Completed, DeterminismConfig, Errno, Error, Event, FsError,
     FsReply, FsRequest, Grant, Mount, MountProvider, MountSource, Next, OnOutput, OutputKeep,
-    OutputStream, PrepareStep, RawHost, Root, Run, RunOptions, SnapshotFrom, Wasiverse,
-    WasiverseOptions,
+    OutputStream, RawHost, Root, Run, RunOptions, SnapshotFrom, Wasiverse, WasiverseOptions,
 };
-use wasiverse_catalog::CatalogError;
 use wasiverse_core::step::HostRequest;
 use wasiverse_manifest::CatalogManifest;
 
@@ -42,56 +40,36 @@ impl MountProvider for ServedByPython {
 /// The front door's error as the Python exception the library raises for it.
 pub fn error_to_py(err: Error) -> PyErr {
     let message = err.to_string();
-    match err {
-        Error::NotInstalled { .. } => NativeArtifactsMissing::new_err(message),
-        Error::SessionEnded { reason } => NativeSessionEnded::new_err(reason),
-        Error::SnapshotMismatch { .. } => NativeSnapshotMismatch::new_err(message),
-        // The caller reads the front door's own words, "snapshot failed (<reason>): ...".
-        Error::SnapshotFailed {
-            reason,
-            output: None,
-            ..
-        } => NativeSnapshotFailed::new_err((message, reason)),
-        Error::SnapshotFailed {
-            reason,
-            output: Some(out),
-            ..
-        } => Python::with_gil(|py| {
-            let d = PyDict::new(py);
-            let filled = (|| -> PyResult<()> {
-                d.set_item("exit_code", out.exit_code)?;
-                d.set_item("trapped", out.trapped.as_deref())?;
-                d.set_item("fuel_used", py.None())?;
-                d.set_item("stdout", PyBytes::new(py, &out.stdout))?;
-                d.set_item("stderr", PyBytes::new(py, &out.stderr))
-            })();
-            match filled {
-                Ok(()) => NativeSnapshotFailed::new_err((message, reason, d.unbind())),
-                Err(_) => NativeSnapshotFailed::new_err((message, reason)),
-            }
-        }),
-        Error::Prepare {
-            step: PrepareStep::Verify | PrepareStep::Guest | PrepareStep::Load(_),
-            ..
-        } => NativeArtifactsMissing::new_err(message),
-        Error::UnknownProgram { .. } => NativeUnknownProgram::new_err(message),
-        Error::NotSupported { .. } => NativeNotSupported::new_err(message),
-        Error::Prepare {
-            step: PrepareStep::Reserved,
-            ..
+    // One map, on the front door's stable code; the details are the variant's fields.
+    match (err.code(), err) {
+        ("SESSION_ENDED", Error::SessionEnded { reason }) => NativeSessionEnded::new_err(reason),
+        ("SNAPSHOT_FAILED", Error::SnapshotFailed { reason, output, .. }) => {
+            let Some(out) = output else {
+                return NativeSnapshotFailed::new_err((message, reason));
+            };
+            Python::with_gil(|py| {
+                let d = PyDict::new(py);
+                let filled = (|| -> PyResult<()> {
+                    d.set_item("exit_code", out.exit_code)?;
+                    d.set_item("trapped", out.trapped.as_deref())?;
+                    d.set_item("fuel_used", py.None())?;
+                    d.set_item("stdout", PyBytes::new(py, &out.stdout))?;
+                    d.set_item("stderr", PyBytes::new(py, &out.stderr))
+                })();
+                match filled {
+                    Ok(()) => NativeSnapshotFailed::new_err((message, reason, d.unbind())),
+                    Err(_) => NativeSnapshotFailed::new_err((message, reason)),
+                }
+            })
         }
-        | Error::Invalid { .. }
-        | Error::InvalidGrant { .. } => PyValueError::new_err(message),
-        Error::Store(e)
-            if matches!(
-                wasiverse::internal::store_error(&e),
-                CatalogError::Artifact(_)
-            ) =>
-        {
-            NativeArtifactsMissing::new_err(message)
-        }
-        Error::Engine(e) => core_err_to_py(e.into_core()),
-        Error::Io(_) => pyo3::exceptions::PyOSError::new_err(message),
+        // An error of the host's file system is the host's own, which Python names OSError.
+        (_, Error::Io(_)) => pyo3::exceptions::PyOSError::new_err(message),
+        (_, Error::Engine(e)) => core_err_to_py(e.into_core()),
+        ("NOT_INSTALLED", _) => NativeArtifactsMissing::new_err(message),
+        ("UNKNOWN_PROGRAM", _) => NativeUnknownProgram::new_err(message),
+        ("NOT_SUPPORTED", _) => NativeNotSupported::new_err(message),
+        ("SNAPSHOT_MISMATCH", _) => NativeSnapshotMismatch::new_err(message),
+        ("INVALID" | "INVALID_GRANT", _) => PyValueError::new_err(message),
         _ => PyRuntimeError::new_err(message),
     }
 }

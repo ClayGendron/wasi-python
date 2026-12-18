@@ -249,12 +249,7 @@ def translate_native_error(exc: BaseException) -> BaseException:
     if isinstance(exc, native.NativeSnapshotFailed):
         return _translate_snapshot_failed(exc, msg)
     if isinstance(exc, native.NativeSessionEnded):
-        reason = msg
-        for prefix in ("session has ended: ", "the session has ended: "):
-            if reason.startswith(prefix):
-                reason = reason[len(prefix) :]
-                break
-        return SessionEnded(reason)
+        return SessionEnded(msg)
     return exc
 
 

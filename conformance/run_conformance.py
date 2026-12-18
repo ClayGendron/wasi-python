@@ -369,7 +369,7 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
             case,
             results,
             wasm_bytes,
-            argv=case.get("args") or [case["id"]],
+            args=case.get("args") or [case["id"]],
             env=case.get("env") or {},
             stdin=base64.b64decode(case["stdin_b64"]) if case.get("stdin_b64") else b"",
             fuel=case.get("fuel_limit"),
