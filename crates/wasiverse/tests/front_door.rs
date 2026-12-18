@@ -429,7 +429,11 @@ fn a_download_from_any_source_reports_its_progress_by_program() {
     let Err(Error::Store(e)) = refused else {
         panic!("a mirror that is neither https nor loopback must be refused");
     };
-    assert!(e.to_string().contains("not HTTPS"), "{e}");
+    assert_eq!(
+        e.to_string(),
+        "program download or verification failed: \
+         refusing a download URL that is not HTTPS: 'http://example.invalid'"
+    );
 }
 
 /// The default folders a front door uses are its own to say, for the command and the bindings:

@@ -42,6 +42,7 @@ EXAMPLES = {
     "results": ("python",),
     "figures": ("python",),
     "own_store": ("jq",),
+    "error_codes": (),
 }
 
 # The files the grants example reads, under the folder it runs in.

@@ -1,7 +1,7 @@
 //! Guarded file-backed `.cwasm` module cache and process-private arbitrary `.wasm` memory LRU.
 //!
 //! All compiled-module deserialization in the crate passes through the single audited `unsafe`
-//! call to `wasmtime::Module::deserialize_open_file` in [`deserialize_verified_file`], after OS
+//! call to `wasmtime::Module::deserialize_open_file` in `deserialize_verified_file`, after OS
 //! ownership, permission, link-count, and pinned-digest checks have succeeded.
 
 use crate::error::CoreError;

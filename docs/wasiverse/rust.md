@@ -25,6 +25,8 @@ Every call is a method on a `Wasiverse`, which holds the store, the folder where
 
 A program is downloaded once and kept in the store. `download` fetches programs, checks every file against the SHA-256 its release pins, and makes no request for a file already checked. `run` never downloads.
 
+`download_from(&names, folder)` installs programs from a folder that holds a release's files, and opens no socket. `download_with(&names, from, progress)` takes a `DownloadFrom`, which is `Release`, `Mirror(url)`, or `Folder(path)`, and calls `progress` with the program's name, the bytes fetched, and the bytes in all.
+
 ```rust
 use wasiverse::{RunOptions, Wasiverse};
 
@@ -305,7 +307,7 @@ A Python turn prints the value of its last expression, as the Python prompt does
 
 `wv.make_snapshot(program, from, SessionOptions)` runs code in a new session and returns its snapshot in one call. `from` is the code as a `&str`, or a `SnapshotFrom` that names Python packages to import.
 
-A session ends when you close it, after `idle` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended()` gives the reason. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`. In `TurnOptions`, a limit left unset is the session's. `TurnOptions::default().deadline(d)` gives one turn its own time limit, and `.no_deadline()` lifts it for that turn. `fuel_limit` and `output_bytes` have the same pair. A turn may set its own fuel limit whether or not the session has one. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended()` gives the reason. A session past its idle time or its lifetime ends the next time you touch it, with a turn, a snapshot, or `session.check()`, which returns the reason. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`. In `TurnOptions`, a limit left unset is the session's. `TurnOptions::default().deadline(d)` gives one turn its own time limit, and `.no_deadline()` lifts it for that turn. `fuel_limit` and `output_bytes` have the same pair. A turn may set its own fuel limit whether or not the session has one. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
 
 ## Results
 
@@ -410,22 +412,42 @@ fn main() -> Result<(), wasiverse::Error> {
 
 ## Errors
 
-| Error | When |
-|---|---|
-| `Error::UnknownProgram` | No program in the catalogue has the name |
-| `Error::NotInstalled` | The program is in the catalogue and not in the store |
-| `Error::NotSupported` | The program has no sessions, snapshots, tools, or package listing |
-| `Error::SessionEnded` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
-| `Error::SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |
-| `Error::SnapshotFailed` | A snapshot could not be made, because a file was left open or the code failed |
-| `Error::Invalid` | An option out of range, or one the program cannot take |
-| `Error::InvalidGrant` | A grant the engine judged unsafe, or a working directory no grant or mount serves |
-| `Error::Prepare` | A program in the store could not be prepared to run |
-| `Error::Store` | The store could not find, fetch, or check a program's files |
-| `Error::Engine` | The engine could not start a module, set a limit, or read a file |
-| `Error::Io` | A file of your own code could not be read or written, through `?` on a `std::io::Error` |
+| Error | Code | When |
+|---|---|---|
+| `Error::UnknownProgram` | `UNKNOWN_PROGRAM` | No program in the catalogue has the name |
+| `Error::NotInstalled` | `NOT_INSTALLED` | The program is in the catalogue and not in the store |
+| `Error::NotSupported` | `NOT_SUPPORTED` | The program has no sessions, snapshots, tools, or package listing |
+| `Error::SessionEnded` | `SESSION_ENDED` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
+| `Error::SnapshotMismatch` | `SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |
+| `Error::SnapshotFailed` | `SNAPSHOT_FAILED` | A snapshot could not be made, because a file was left open or the code failed |
+| `Error::Invalid` | `INVALID` | An option out of range, or one the program cannot take |
+| `Error::InvalidGrant` | `INVALID_GRANT` | A grant the engine judged unsafe, or a working directory no grant or mount serves |
+| `Error::Prepare` | `NOT_INSTALLED`, `INVALID_GRANT`, or `RUNTIME` | A program in the store could not be prepared to run. A missing or changed file is `NOT_INSTALLED`, and a path reserved for Python's library is `INVALID_GRANT` |
+| `Error::Store` | `NOT_INSTALLED` or `RUNTIME` | The store could not fetch or check a program's files, or a catalogue could not be read. A file missing, changed, or not fetched is `NOT_INSTALLED`. It holds a `StoreError`, whose `source` is the reason behind it |
+| `Error::Engine` | `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`, `PROTOCOL`, or `RUNTIME` | The engine could not start a module, set a limit, or read a file |
+| `Error::Io` | `RUNTIME` | A file of your own code could not be read or written, through `?` on a `std::io::Error` |
 
-`Error::ToolError` and `Error::ToolDenied` are what a tool or a gate returns. The program receives them, and the call does not fail.
+`Error::ToolError` and `Error::ToolDenied` are what a tool or a gate returns, with the codes `TOOL_ERROR` and `TOOL_DENIED`. The program receives them, and the call does not fail.
+
+`e.code()` gives each error its code, the same in every library. A file that is missing from the store or does not match its pin is `NOT_INSTALLED`, whether `Error::NotInstalled`, `Error::Prepare`, or `Error::Store` carries it.
+
+```rust
+use wasiverse::{RunOptions, Wasiverse};
+
+fn main() -> Result<(), wasiverse::Error> {
+    let wv = Wasiverse::new()?;
+    // jq is in the catalogue, and this store does not hold it yet
+    match wv.run("jq", &["-n", "1"], RunOptions::default()) {
+        Ok(done) => print!("{}", String::from_utf8_lossy(&done.stdout)),
+        Err(e) => println!("{}", e.code()),
+    }
+    Ok(())
+}
+```
+
+```text
+NOT_INSTALLED
+```
 
 `Error` is marked `#[non_exhaustive]`, and a `match` on it needs a last arm for the rest. Its message is a sentence. A `main` that returns it prints the message and the variant's name.
 
@@ -443,10 +465,17 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 |---|---|
 | `Wasiverse::new()` | The default store, the built-in catalogue, and the default compiled-module cache |
 | `Wasiverse::with_options(WasiverseOptions)` | A store folder, a catalogue, or a cache of your own |
+| `Wasiverse::default_store_folder()` | The store's folder when none is named, `$WASIVERSE_ARTIFACTS` or your platform's folder |
+| `Wasiverse::default_cache_folder()` | The compiled-module cache's folder when none is named, or `None` where the platform has none |
+| `Wasiverse::on_cache_warning(f)` | Calls `f` with each warning about the compiled-module cache, such as a folder others can open, which is then not used |
+| `store_dir()` | The store's folder |
 | `download(&[..])` | Downloads programs and checks each file |
+| `download_from(&[..], folder)` | Installs programs from a folder of the release's files, with no socket |
+| `download_with(&[..], DownloadFrom, progress)` | Downloads from the release, a mirror, or a folder, and reports the bytes fetched |
 | `run(program, &args, RunOptions)` | Runs a program and returns a `Completed` |
 | `start(program, &args, RunOptions)` | Begins a run and returns a `Run` to step by hand |
 | `run_wasm(&wasm, &args, RunOptions)` | Runs a WebAssembly module of your own. `args` starts with its name |
+| `start_wasm(&wasm, &args, RunOptions)` | Begins a run of a module of your own and returns a `Run` |
 | `open_session(program, SessionOptions)` | Opens a session |
 | `make_snapshot(program, from, SessionOptions)` | Runs code in a new session and returns its `Snapshot` |
 | `check_snapshot(&snapshot)` | Checks that a snapshot can start a session here |
@@ -479,13 +508,15 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `results` | `Results::Values` or `Results::Figures`, for the `python` program | `Results::Off` |
 | `host` | A `RawHost`, your function that takes each request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
 | `max_host_request_bytes` | Size limit of one request to `host` | 1 MiB |
-| `max_staged_bytes` | Limit on the bytes the writable mounts hold together | 1 GiB |
+| `max_staged_bytes` | Limit on the bytes the writable mounts hold together | the smaller of `memory_bytes` and 64 MiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `cancel` | A `CancelHandle` that stops the run | none |
 | `snapshot` | A `Snapshot` to start from | none |
 | `import_path`, `local_imports` | Where the Python program imports from | none |
-| `determinism` | A `DeterminismConfig` that seeds random bytes and fixes clocks | off |
+| `determinism` | A `DeterminismConfig` that seeds random bytes, fixes the clocks, and steadies file listings | changes nothing |
 | `entrypoint` | Where a module of your own starts, for `run_wasm` | its command |
+
+`opts.staged_bytes_limit()` gives the limit on staged bytes with its default worked out. `DeterminismConfig::deterministic(seed)` fixes everything at once, with the random source keyed by `seed` and virtual clocks that start on 2026-01-01. Its default changes nothing.
 
 `SessionOptions` has the same fields, apart from `stdin`, `output_keep`, `on_output`, `cancel`, and `entrypoint`, and three of its own, `idle`, `lifetime`, and `shutdown`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. `TurnOptions` has `stdin`, `deadline`, `fuel_limit`, `output_bytes`, `output_keep`, `on_output`, and `cancel`.
 
@@ -493,16 +524,20 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 
 | Type | What it holds |
 |---|---|
-| `Catalogue` | A catalogue of your own for `WasiverseOptions`, read with `Catalogue::from_toml_str` or `Catalogue::from_file` |
-| `Completed` | `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `image_sha256`, `files`, `tools`, `value`, and `displays` |
+| `Catalogue` | A catalogue of your own for `WasiverseOptions`, read with `Catalogue::from_toml_str` or `Catalogue::from_file`. `Catalogue::built_in()` is the crate's own, and `release_tag()` names its release |
+| `Completed` | `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `image_sha256`, `files`, `tools`, `value`, `displays`, and `displays_truncated` |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `sandbox_path`, `writable`, and `source`, a `MountSource` |
-| `Session` | `run`, `snapshot`, `close`, `program`, and `ended` |
-| `Snapshot` | `save`, `Snapshot::load`, and `origin`, a `SnapshotOrigin` that names the program that made it |
+| `Session` | `run`, `start`, `step`, `answer`, `snapshot`, `close`, `check`, `program`, `ended`, `running_calls`, `wait_limit`, `private_root`, and `shutdown_outcome` |
+| `Run` | `step`, `answer`, `finish`, `cancel_handle`, `running_calls`, the tool calls left running, and `wait_limit`, how long you may wait on a gate or a tool before you answer `Answer::Timeout` |
+| `Snapshot` | `save`, `Snapshot::load`, and `origin`, a `SnapshotOrigin` with the `program` and the `engine_version` that made it |
 | `Program` | `name`, `aliases`, `version`, `licence`, `description`, `installed`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, and `imports`. Its `Display` is the package as one line |
 | `Stats` | The process's counters, such as `compiled`, `loaded`, and `sessions_open` |
 | `Tool`, `Gate`, `ToolCall`, `ToolRecord`, `ToolOutcome` | A tool, the gate, what the gate sees, and the record of a run's calls |
+| `DownloadFrom` | Where `download_with` reads a release's files, `Release`, `Mirror(url)`, or `Folder(path)` |
+| `DeterminismConfig` | `seed`, `realtime_start_ns`, `monotonic_start_ns`, `tick_per_call_ns`, `advance_on_poll_sleep`, `sort_readdir`, `normalize_filestat`, and `canonicalize_nans` |
+| `StoreError` | What went wrong in the store. Its `source` is the reason behind it |
 | `OutputChunk` | `stream`, `data`, and `cut`, one piece of output that `on_output` receives |
 | `tools::Value` | A value a tool takes or returns |
 | `results::Display`, `results::DisplayData` | A value or a figure a Python program returned, by MIME type |
