@@ -74,7 +74,10 @@ pub fn catalog() -> Result<Value> {
 /// The manual of any name the catalogue answers to, or `null` for an unknown name.
 #[napi]
 pub fn manual(name: String) -> Option<String> {
-    Wasiverse::manual(&name).map(str::to_string)
+    wasiverse_manifest::CatalogManifest::embedded()
+        .ok()?
+        .manual(&name)
+        .map(str::to_string)
 }
 
 /// One verified file of a download, as JavaScript sees it.

@@ -40,8 +40,17 @@ pub struct Session {
     provenance: SnapshotProvenance,
     image_sha256: Option<String>,
     callbacks: Callbacks,
+    /// Each turn's limits when the turn sets none of its own.
+    turn_defaults: TurnDefaults,
     turn: Option<(TurnStepMachine, HostSide)>,
     _scratch: Option<Scratch>,
+}
+
+/// The session's own limits for its turns.
+#[derive(Clone, Copy)]
+struct TurnDefaults {
+    deadline: Option<std::time::Duration>,
+    output_bytes: Option<usize>,
 }
 
 /// A session's options, lowered for the engine.
@@ -136,6 +145,10 @@ impl Session {
             opened.start.as_ref(),
             opened.writable_home,
         )?;
+        let turn_defaults = TurnDefaults {
+            deadline: opened.cfg.default_deadline,
+            output_bytes: opened.cfg.default_output.limit_bytes,
+        };
         let machine = wv
             .engine()
             .open_session(prepared.program.pre, opened.cfg, direct(&opened.callbacks))?
@@ -147,6 +160,7 @@ impl Session {
             provenance: prepared.provenance,
             image_sha256: opened.start.map(|s| s.origin().image_sha256.clone()),
             callbacks: opened.callbacks,
+            turn_defaults,
             turn: None,
             _scratch: opened.scratch,
         })
@@ -187,14 +201,15 @@ impl Session {
         if self.turn.is_some() {
             return Err(invalid("a turn is already running in this session"));
         }
+        let defaults = self.turn_defaults;
         let deadline_at = opts
             .deadline
-            .flatten()
+            .unwrap_or(defaults.deadline)
             .and_then(|d| Instant::now().checked_add(d));
         let stream_cap = opts
             .on_output
             .is_some()
-            .then_some(opts.output_bytes.flatten());
+            .then_some(opts.output_bytes.unwrap_or(defaults.output_bytes));
         let turn = TurnConfig {
             code: code.as_bytes().to_vec(),
             stdin: opts.stdin,
@@ -207,7 +222,7 @@ impl Session {
             },
             override_fuel: opts.fuel_limit.is_some(),
             override_deadline: opts.deadline.is_some(),
-            override_output: opts.output_bytes.is_some() || opts.on_output.is_some(),
+            override_output: opts.output_bytes.is_some(),
             ..TurnConfig::default()
         };
         let machine = self.machine.start_turn_step(turn)?;

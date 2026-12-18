@@ -179,7 +179,7 @@ fn a_program_without_sessions_or_snapshots_is_refused_by_name() {
     quiet.run("one;", TurnOptions::default()).unwrap();
     assert_eq!(
         quiet.snapshot().err().unwrap().to_string(),
-        "'quiet' has no snapshots, so its session cannot be checkpointed; \
+        "'quiet' has no snapshots, so its session cannot be snapshotted; \
          programs with snapshots: toy, twin"
     );
     assert_eq!(
@@ -373,4 +373,71 @@ fn make_snapshot_runs_code_in_a_new_session_and_keeps_its_memory() {
         .make_snapshot("quiet", "one;", SessionOptions::default())
         .unwrap_err();
     assert!(refused.to_string().starts_with("'quiet' has no snapshots"));
+}
+
+#[test]
+fn a_streamed_turn_keeps_the_sessions_output_limit() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let opts = SessionOptions {
+        output_bytes: Some(4),
+        ..SessionOptions::default()
+    };
+    let mut s = wv.open_session("toy", opts).unwrap();
+    let plain = s.run("bcdefg;", TurnOptions::default()).unwrap();
+    assert_eq!(plain.stdout, b"bcde");
+    assert_eq!(plain.truncated, vec![wasiverse::OutputStream::Stdout]);
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<u8>>> = Default::default();
+    let sink = std::sync::Arc::clone(&seen);
+    let streamed = TurnOptions {
+        on_output: Some(wasiverse::OnOutput::new(move |c| {
+            sink.lock().unwrap().extend_from_slice(&c.data)
+        })),
+        ..TurnOptions::default()
+    };
+    let done = s.run("hi;", streamed).unwrap();
+    assert_eq!(done.stdout, b"bcde");
+    assert_eq!(done.truncated, vec![wasiverse::OutputStream::Stdout]);
+    assert_eq!(*seen.lock().unwrap(), b"bcde");
+    let lifted = TurnOptions {
+        output_bytes: Some(None),
+        ..TurnOptions::default()
+    };
+    assert_eq!(s.run("j;", lifted).unwrap().stdout, b"bcdefg;hi;j;");
+}
+
+#[test]
+fn a_turn_stepped_by_hand_keeps_its_own_limits() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let limited = TurnOptions {
+        output_bytes: Some(Some(3)),
+        ..TurnOptions::default()
+    };
+    s.start("bcdefg;", limited).unwrap();
+    let wasiverse::Next::Done(done) = s.step().unwrap() else {
+        panic!("the turn asks for nothing, so its first step ends it");
+    };
+    assert_eq!(done.stdout, b"bcd");
+    assert_eq!(done.truncated, vec![wasiverse::OutputStream::Stdout]);
+    let whole = s.run("g;", TurnOptions::default()).unwrap();
+    assert_eq!(whole.stdout, b"bcdefg;g;");
+}
+
+#[test]
+fn a_cancelled_turn_stops_and_the_next_turn_runs() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
+    s.run("one;", TurnOptions::default()).unwrap();
+    let cancel = wasiverse::CancelHandle::new();
+    cancel.cancel();
+    let stopped = TurnOptions {
+        cancel: Some(cancel),
+        ..TurnOptions::default()
+    };
+    let done = s.run("two;", stopped).unwrap();
+    assert_eq!(done.trapped.as_deref(), Some("cancelled"));
+    assert_eq!(done.stdout, b"");
 }

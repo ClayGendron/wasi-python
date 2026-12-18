@@ -206,7 +206,7 @@ fn not_supported(f: &mut fmt::Formatter<'_>, program: &str, feature: &Feature) -
             let what = match use_ {
                 SnapshotUse::StartSession => "so a session of it cannot start from one",
                 SnapshotUse::StartRun => "so a run of it cannot start from one",
-                SnapshotUse::Snapshot => "so its session cannot be checkpointed",
+                SnapshotUse::Snapshot => "so its session cannot be snapshotted",
             };
             write!(
                 f,

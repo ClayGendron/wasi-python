@@ -17,7 +17,7 @@ pub use wasiverse_manifest::*;
 #[non_exhaustive]
 pub enum CatalogError {
     /// A file is missing, does not match its pin, or could not be fetched.
-    #[error("artifact download or verification failed: {0}")]
+    #[error("program download or verification failed: {0}")]
     Artifact(String),
     /// A precompiled module was refused by the cache it was to be installed in.
     #[error("unverified compiled module rejected: {0}")]

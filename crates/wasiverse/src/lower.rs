@@ -63,6 +63,15 @@ pub(crate) fn mounts(mounts: &[Mount]) -> Result<(Vec<MountSpec>, ProviderTable)
                 m.sandbox_path
             )));
         }
+        if let Some(j) = mounts[..i]
+            .iter()
+            .position(|o| o.sandbox_path == m.sandbox_path)
+        {
+            return Err(invalid(format!(
+                "mounts[{i}]: '{}' is already mounted by mounts[{j}]",
+                m.sandbox_path
+            )));
+        }
         let backend = match &m.source {
             MountSource::Memory(files) => {
                 let mem = MemFs::with_budget(m.writable, budget.clone());
@@ -121,18 +130,14 @@ impl Scratch {
     }
 }
 
-/// A folder name no other run is using: the process, the thread, the time, and the attempt.
+/// A folder name no other run is using: the process, 64 random bits from a freshly keyed hasher,
+/// and the attempt.
 fn scratch_name(attempt: u32) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut thread = std::collections::hash_map::DefaultHasher::new();
-    std::thread::current().id().hash(&mut thread);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
+    use std::hash::BuildHasher;
+    let random = std::collections::hash_map::RandomState::new().hash_one(attempt);
     format!(
-        "wasiverse-root-{}-{:x}-{nanos:x}-{attempt}",
-        std::process::id(),
-        thread.finish()
+        "wasiverse-root-{}-{random:016x}-{attempt}",
+        std::process::id()
     )
 }
 
@@ -275,10 +280,22 @@ fn check_import_path(entries: &[String], grants: &[Grant], mounts: &[Mount]) -> 
     let mut seen: Vec<&str> = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         let entry = entry.as_str();
+        if entry.chars().any(char::is_control) {
+            return Err(invalid(format!(
+                "import_path[{i}]: a control character cannot be on the import path"
+            )));
+        }
         if !entry.starts_with('/') {
             return Err(invalid(format!(
                 "import_path[{i}]: must be absolute, got '{entry}'"
             )));
+        }
+        if entry.len() > 1
+            && entry[1..]
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(invalid(format!("import_path[{i}]: invalid path '{entry}'")));
         }
         if entry == "/" {
             return Err(invalid(format!(
@@ -342,4 +359,26 @@ pub(crate) fn root_serves_tmp(root: Option<&Root>, grants: &[Grant], mounts: &[M
     root.is_some()
         && !grants.iter().any(|g| under(&g.sandbox_path, "/tmp"))
         && !mounts.iter().any(|m| under(&m.sandbox_path, "/tmp"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_root_serves_tmp_only_when_nothing_else_does() {
+        let mount = |path: &str| Mount {
+            sandbox_path: path.to_string(),
+            writable: true,
+            source: MountSource::Memory(BTreeMap::new()),
+        };
+        let root = Some(&Root::Private);
+        assert!(!root_serves_tmp(None, &[], &[]));
+        assert!(root_serves_tmp(root, &[], &[]));
+        assert!(root_serves_tmp(root, &[], &[mount("/tmpfiles")]));
+        assert!(!root_serves_tmp(root, &[], &[mount("/tmp")]));
+        assert!(!root_serves_tmp(root, &[], &[mount("/tmp/inner")]));
+        let grant = Grant::writable("/somewhere", "/tmp");
+        assert!(!root_serves_tmp(root, &[grant], &[]));
+    }
 }
