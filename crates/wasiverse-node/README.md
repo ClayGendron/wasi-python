@@ -20,6 +20,8 @@ process.stdout.write(done.stdout);
 
 A library call never downloads by itself: `download` fetches a program once, checks it against its pinned SHA-256, and keeps it for every later run. `run` and `runAsync` of a program not downloaded throw `ERR_WASIVERSE_NOT_INSTALLED`. `catalog()` lists the programs and `manual(name)` prints one's manual.
 
+`openSession("python")` keeps a program alive across turns. Its `checkpoint()` returns a `Snapshot`, and a session or a run with `{ snapshot }` starts from it. `packages("python")` lists the packages Python carries.
+
 The package also installs the `wasiverse` command, which downloads a program the first time it runs it:
 
 ```sh
