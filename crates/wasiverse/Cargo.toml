@@ -21,6 +21,14 @@ name = "wasiverse"
 path = "src/cli/main.rs"
 required-features = ["cli"]
 
+[[test]]
+name = "front_door"
+required-features = ["download"]
+
+[[example]]
+name = "first_program"
+required-features = ["download"]
+
 [features]
 default = ["cli", "pooling", "cache"]
 # The command: it downloads programs, compiles them and grants host folders.

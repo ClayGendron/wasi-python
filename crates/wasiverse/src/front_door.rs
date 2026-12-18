@@ -19,6 +19,7 @@ use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{Entrypoint, OutputConfig, PoolConfig, RunConfig};
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_core::snapshot::Snapshot;
+#[cfg(feature = "download")]
 use wasiverse_manifest::CatalogManifest;
 
 /// A store of downloaded programs and an engine that runs them.
@@ -37,6 +38,7 @@ pub struct Wasiverse {
     engine: SandboxEngine,
     /// Whether a catalogue other than the built-in one may put compiled modules in the engine's
     /// cache, which the caller has said is a folder of its own.
+    #[cfg(feature = "download")]
     unattested_cache: bool,
 }
 
@@ -108,6 +110,7 @@ impl Wasiverse {
         Self {
             store,
             engine,
+            #[cfg(feature = "download")]
             unattested_cache: false,
         }
     }
@@ -116,6 +119,7 @@ impl Wasiverse {
     /// engine's cache, for tests. The cache must be a folder of the caller's own, apart from
     /// every default cache; without this, a download with such a catalogue compiles nothing
     /// ahead.
+    #[cfg(feature = "download")]
     pub fn allow_unattested_test_manifest(&mut self) -> Result<(), Error> {
         let Some(dir) = self.engine.module_cache().cache_dir() else {
             return Err(crate::options::invalid(
@@ -129,6 +133,7 @@ impl Wasiverse {
 
     /// Whether a download may install compiled modules: the built-in catalogue's always, another
     /// catalogue's only when the caller allowed it for a cache of its own.
+    #[cfg(feature = "download")]
     pub(crate) fn installs_precompiled(&self) -> bool {
         let attested = CatalogManifest::embedded().is_ok_and(|m| &m == self.store.manifest());
         attested || self.unattested_cache
@@ -388,7 +393,7 @@ impl Started {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "download"))]
 mod tests {
     use super::*;
 
