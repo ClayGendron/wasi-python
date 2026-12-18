@@ -457,6 +457,7 @@ pub fn completed_to_py(py: Python<'_>, done: Completed) -> PyResult<PyObject> {
         .collect::<PyResult<Vec<_>>>()?;
     d.set_item("displays", displays)?;
     d.set_item("displays_truncated", done.displays_truncated)?;
+    d.set_item("peak_memory_bytes", done.peak_memory_bytes)?;
     Ok(d.into_any().unbind())
 }
 

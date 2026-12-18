@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import signal
+import socket
 import threading
 import warnings
 from collections.abc import Callable
@@ -46,6 +47,11 @@ class Answers:
         """Stop the call's tools waiting. Never raises."""
         if self.tools is not None:
             self.tools.close()
+
+    def cancel_tools(self) -> None:
+        """Tell the call's tools the call is cancelled. Never raises."""
+        if self.tools is not None:
+            self.tools.cancel()
 
     def raw(self, request: bytes) -> bytes | None:
         """The bytes the program reads back, or `None` when the callback fails or gives none."""
@@ -96,22 +102,60 @@ def _start_cancel_bridge(
     return done, t
 
 
+class _Interrupt:
+    """Ctrl-C during a synchronous run on the main thread. Python runs its signal handler only
+    between bytecodes, and a step holds the thread in the engine, so the signal's byte, written
+    to a wakeup socket by the C handler at once, is what stops the program and its tools; the
+    handler then marks the call, and the loop raises `KeyboardInterrupt` once it has ended."""
+
+    def __init__(self, run: Any, answers: Answers) -> None:
+        self.raised = False
+        self._run, self._answers = run, answers
+        self._prev: Any = signal.getsignal(signal.SIGINT)
+        self._reader, writer = socket.socketpair()
+        writer.setblocking(False)
+        self._writer = writer
+        self._prev_fd = signal.set_wakeup_fd(writer.fileno(), warn_on_full_buffer=False)
+        signal.signal(signal.SIGINT, self._on_sigint)
+        self._watcher = threading.Thread(
+            target=self._watch, name="wasiverse-interrupt", daemon=True
+        )
+        self._watcher.start()
+
+    def _stop(self) -> None:
+        self._run.cancel()
+        self._answers.cancel_tools()
+
+    def _on_sigint(self, _signum: int, _frame: Any) -> None:
+        self.raised = True
+        self._stop()
+
+    def _watch(self) -> None:
+        while True:
+            try:
+                got = self._reader.recv(64)
+            except OSError:
+                return
+            if not got:
+                return
+            if signal.SIGINT in got:
+                self._stop()
+
+    def close(self) -> None:
+        signal.set_wakeup_fd(self._prev_fd)
+        signal.signal(signal.SIGINT, self._prev)
+        self._writer.close()
+        self._reader.close()
+        self._watcher.join(timeout=1.0)
+
+
 def drive_sync(run: Any, answers: Answers, *, cancel: threading.Event | None) -> dict[str, Any]:
     """Step `run` to its end on this thread. Ctrl-C and the caller's `cancel` stop the program,
     and Ctrl-C is raised again once it has stopped."""
     done_ev, watcher = _start_cancel_bridge(cancel, run)
-    interrupted = False
-    prev_sigint: Any = None
-    in_main = threading.current_thread() is threading.main_thread()
-    if in_main:
-        prev_sigint = signal.getsignal(signal.SIGINT)
-
-        def _on_sigint(_signum: int, _frame: Any) -> None:
-            nonlocal interrupted
-            interrupted = True
-            run.cancel()
-
-        signal.signal(signal.SIGINT, _on_sigint)
+    interrupt = (
+        _Interrupt(run, answers) if threading.current_thread() is threading.main_thread() else None
+    )
     try:
         while True:
             try:
@@ -120,7 +164,7 @@ def drive_sync(run: Any, answers: Answers, *, cancel: threading.Event | None) ->
                 raise translate_native_error(exc) from None
             kind = event["kind"]
             if kind == "done":
-                if interrupted:
+                if interrupt is not None and interrupt.raised:
                     raise KeyboardInterrupt
                 output: dict[str, Any] = event["output"]
                 return output
@@ -136,8 +180,8 @@ def drive_sync(run: Any, answers: Answers, *, cancel: threading.Event | None) ->
         done_ev.set()
         if watcher is not None:
             watcher.join(timeout=1.0)
-        if in_main and prev_sigint is not None:
-            signal.signal(signal.SIGINT, prev_sigint)
+        if interrupt is not None:
+            interrupt.close()
 
 
 async def drain(in_flight: asyncio.Future[Any], cancel: Callable[[], None] | None) -> None:
