@@ -36,8 +36,6 @@ pub const DEFAULT_DENSE_IMAGE_SIZE: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_EPOCH_TICK_MS: u64 = 10;
 /// Default session idle timeout (900 seconds).
 pub const DEFAULT_SESSION_IDLE_S: f64 = 900.0;
-/// Default session lifetime (3,600 seconds).
-pub const DEFAULT_SESSION_LIFETIME_S: f64 = 3600.0;
 /// Default session shutdown budget (5 seconds).
 pub const DEFAULT_SESSION_SHUTDOWN_S: f64 = 5.0;
 
@@ -158,6 +156,7 @@ pub struct Defaults {
     pub max_open_files: Option<usize>,
     pub max_host_request_bytes: Option<usize>,
     pub session_idle_s: Option<f64>,
+    /// A session's age limit. None by default: a session ends when it is closed or idle.
     pub session_lifetime_s: Option<f64>,
     pub session_shutdown_s: f64,
 }
@@ -174,7 +173,7 @@ impl Default for Defaults {
             max_open_files: Some(DEFAULT_MAX_OPEN_FILES),
             max_host_request_bytes: Some(DEFAULT_HOST_REQUEST_BYTES),
             session_idle_s: Some(DEFAULT_SESSION_IDLE_S),
-            session_lifetime_s: Some(DEFAULT_SESSION_LIFETIME_S),
+            session_lifetime_s: None,
             session_shutdown_s: DEFAULT_SESSION_SHUTDOWN_S,
         }
     }
@@ -284,5 +283,22 @@ impl Default for SessionConfig {
             shutdown_timeout: Duration::from_secs_f64(d.session_shutdown_s),
             cwd: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_ends_on_idle_by_default_and_has_no_lifetime_unless_given() {
+        let d = Defaults::default();
+        assert_eq!(
+            (d.session_idle_s, d.session_lifetime_s),
+            (Some(900.0), None)
+        );
+        let cfg = SessionConfig::default();
+        assert_eq!(cfg.idle_timeout, Some(Duration::from_secs(900)));
+        assert_eq!(cfg.lifetime, None);
     }
 }

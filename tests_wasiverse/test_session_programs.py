@@ -253,6 +253,26 @@ def test_a_session_ends_cleanly_through_the_programs_shutdown(toy: Path) -> None
     assert (s.ended, s.shutdown_outcome) == ("closed", "finished")
 
 
+def test_a_session_has_no_lifetime_unless_one_is_given(
+    toy: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(process(), "clock", lambda: now[0])
+    with wasiverse.Session("toy") as kept, wasiverse.Session("toy", lifetime_s=60.0) as bounded:
+        # Two hours of calls, each within the idle bound: only the session given a lifetime ends.
+        for _ in range(12):
+            now[0] += 600.0
+            assert kept.run("k;").exit_code == 0
+            process().reap_sessions()
+        assert (kept.ended, bounded.ended) == (None, "lifetime")
+        with pytest.raises(wasiverse.SessionEnded):
+            bounded.run("k;")
+        # The idle bound still holds by default.
+        now[0] += 901.0
+        process().reap_sessions()
+        assert kept.ended == "idle"
+
+
 def test_a_program_without_its_session_file_is_refused(toy: Path) -> None:
     (toy / "toy-reactor.wasm").unlink()
     before = _open_count()
