@@ -315,7 +315,7 @@ Each argument is checked against the function's signature before the function ru
 
 ## Sessions
 
-A `Session` keeps one interpreter alive across calls. A later turn can use what an earlier turn loaded or defined. Sessions are supported by Python, JavaScript, and Perl. The other programs start fresh on every call.
+A session keeps one interpreter alive across calls. A later turn can use what an earlier turn loaded or defined. Sessions are supported by Python, JavaScript, and Perl. The other programs start fresh on every call.
 
 ```python
 import wasiverse
@@ -328,7 +328,7 @@ turns = [
 ]
 
 # all three turns run in the same interpreter
-with wasiverse.Session("python") as session:
+with wasiverse.open_session("python") as session:
     for code in turns:
         done = session.run(code)
         used = f"{done.fuel_used / 1e6:>7,.1f} million instructions"
@@ -345,7 +345,7 @@ The first turn pays for `import pandas`. The later turns use it and cost a small
 
 ### Fork a Session
 
-Load a session once, take a checkpoint, and start any number of sessions from it. Each fork begins with the imports and variables already in memory, and none can change another.
+Load a session once, take a snapshot, and start any number of sessions from it. Each fork begins with the imports and variables already in memory, and none can change another.
 
 ```python
 import wasiverse
@@ -357,16 +357,16 @@ import pandas as pd
 sales = pd.Series({'east': 165, 'west': 80, 'north': 45})
 """
 
-# load once, then keep the checkpoint
-with wasiverse.Session("python") as base:
+# load once, then keep the snapshot
+with wasiverse.open_session("python") as base:
     loaded = base.run(setup)
-    snapshot = base.checkpoint()
+    snapshot = base.snapshot()
 
 print(f"load {loaded.fuel_used / 1e6:>7,.1f} million instructions")
 
 # each fork sets one region to zero and prints the new total
 for region in ["east", "west"]:
-    with wasiverse.Session("python", snapshot=snapshot) as fork:
+    with wasiverse.open_session("python", snapshot=snapshot) as fork:
         done = fork.run(f"sales['{region}'] = 0\nprint(sales.sum())")
     used = f"{done.fuel_used / 1e6:>7,.1f} million instructions"
     print("fork", used, done.stdout.decode().strip())
@@ -378,7 +378,7 @@ fork     3.9 million instructions 125
 fork     4.0 million instructions 210
 ```
 
-The load runs once. Each fork starts with pandas imported and the full `sales` table. The second fork prints 210 because it does not see the first fork's change. `snapshot.save(path)` writes a checkpoint to disk, and `Snapshot.load(path)` reads it in a later process.
+The load runs once. Each fork starts with pandas imported and the full `sales` table. The second fork prints 210 because it does not see the first fork's change. `snapshot.save(path)` writes a snapshot to disk, and `Snapshot.load(path)` reads it in a later process.
 
 ### When a Session Ends
 
