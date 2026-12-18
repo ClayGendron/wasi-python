@@ -89,7 +89,23 @@ build_one() {
 
   (
     cd "$src"
-    sed -e "s|@ROOT@|$PERL_ROOT|g" \
+    # Two of the recipe's settings name a Linux host's facts, and macOS differs in both. Makefile.SH
+    # writes Makefile and then removes the first makefile, named makefile: on a file system that
+    # ignores case, as macOS's does by default, that removes Makefile too, so there the first
+    # makefile is GNUmakefile, as Perl's own macOS hints name it. And ln is /usr/bin/ln on Linux and
+    # /bin/ln on macOS, so where the first is absent ln is found on PATH. Both reach only
+    # Config_heavy.pl, where they are set back to the recipe's values below, so the library is the
+    # same from every host.
+    local first_makefile=makefile lns='/usr/bin/ln -s'
+    : >"$src/.case-probe"
+    if [ -e "$src/.CASE-PROBE" ]; then
+      first_makefile=GNUmakefile
+    fi
+    rm -f "$src/.case-probe"
+    [ -x /usr/bin/ln ] || lns='ln -s'
+    sed -e "s|^firstmakefile='makefile'\$|firstmakefile='$first_makefile'|" \
+        -e "s|^lns='/usr/bin/ln -s'\$|lns='$lns'|" \
+        -e "s|@ROOT@|$PERL_ROOT|g" \
         -e "s|@BUILD@|$workdir|g" \
         -e "s|@SDK@|$SDK|g" \
         -e "s|@SYSROOT@|$SYSROOT|g" \
@@ -165,7 +181,9 @@ from pathlib import Path
 for rel in ('wasm32-wasi/Config.pm', 'wasm32-wasi/Config_heavy.pl'):
     p = Path('$lib') / rel
     txt = p.read_text(encoding='utf-8')
-    for old, new in [('$workdir', '/perl-build'), ('$NATIVE_BASE', '/perl-native'), ('$REPO_ROOT', '/wasiverse')]:
+    for old, new in [('$workdir', '/perl-build'), ('$NATIVE_BASE', '/perl-native'), ('$REPO_ROOT', '/wasiverse'),
+                     (\"firstmakefile='GNUmakefile'\", \"firstmakefile='makefile'\"),
+                     (\"lns='ln -s'\", \"lns='/usr/bin/ln -s'\")]:
         txt = txt.replace(old, new)
     p.chmod(0o644)
     p.write_text(txt, encoding='utf-8')
