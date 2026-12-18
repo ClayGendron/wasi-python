@@ -15,17 +15,13 @@ first block runs, as the conformance suite gives it.
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
-from conformance.programs import catalogue_for_built
 
-from tests_wasiverse._fixtures import GUESTS_DIR, REPO_ROOT, TEST_CACHE_DIR
-from tests_wasiverse._install import clean_env, serving
+from tests_wasiverse._fixtures import REPO_ROOT
 from tests_wasiverse.first_examples import missing_files
-from tests_wasiverse.page_examples import code_with_output, fingerprint, masked, store_of
+from tests_wasiverse.page_examples import code_with_output, fingerprint, masked, run_python
 
 DOCS = REPO_ROOT / "docs" / "wasiverse"
 
@@ -94,30 +90,6 @@ GIVEN: dict[str, dict[str, str]] = {
     "python.md": {"data/sales.csv": "region,amount\neast,165\nwest,80\n", "out/.keep": ""},
 }
 
-# Gives the library the catalogue at `path` in place of its own, for the process, as it reads
-# its own and as its downloads check against.
-PINNED = r"""
-import types
-from wasiverse import _artifacts as _a
-_text = open({path!r}, encoding="utf-8").read()
-_real = _a.process
-_a.process = lambda: types.SimpleNamespace(
-    load_native=lambda: types.SimpleNamespace(native_catalog_manifest_toml=lambda: _text)
-)
-_pinned = _a._parse_catalog()
-_a.process = _real
-_a._catalog = lambda: _pinned
-import functools
-from wasiverse import _download as _d
-_d.fetch = functools.partial(_d.fetch, manifest={path!r})
-"""
-
-# Installs the programs other than Python from this tree's build, under the catalogue in force.
-INSTALL = r"""
-import wasiverse as _w
-_w.download({programs!r}, from_dir={guests!r})
-"""
-
 DRIVER = r"""
 import contextlib, io, json, sys, traceback
 plan = json.loads(sys.stdin.read())
@@ -162,8 +134,6 @@ def test_every_block_not_run_says_why_and_has_no_output() -> None:
 
 def run_page(page: str, tmp_path: Path) -> list[dict[str, str | None]]:
     """Run every block of `page` that is run, in order, and return what each printed."""
-    catalogue = catalogue_for_built(tmp_path)
-    store = store_of(tmp_path, ("python",), catalogue)
     work = tmp_path / "work"
     work.mkdir()
     for path, body in GIVEN.get(page, {}).items():
@@ -176,25 +146,7 @@ def run_page(page: str, tmp_path: Path) -> list[dict[str, str | None]]:
         )
         if why is None
     ]
-    prelude = "" if catalogue is None else PINNED.format(path=str(catalogue))
-    others = [p for p in PROGRAMS[page] if p != "python"]
-    if others:
-        prelude += INSTALL.format(programs=others, guests=str(GUESTS_DIR))
-    with serving() as server:
-        env = clean_env(
-            WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_ARTIFACTS=str(store),
-            WASIVERSE_CACHE=str(TEST_CACHE_DIR),
-        )
-        done = subprocess.run(
-            [sys.executable, "-c", prelude + DRIVER],
-            input=json.dumps(plan).encode(),
-            env=env,
-            capture_output=True,
-            cwd=work,
-        )
-        assert done.returncode == 0, done.stderr.decode()[-2000:]
-        assert server.hits == 0, server.paths
+    done = run_python(tmp_path, PROGRAMS[page], DRIVER, json.dumps(plan).encode(), work)
     return json.loads(done.stdout)
 
 

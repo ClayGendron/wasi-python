@@ -10,11 +10,13 @@ from __future__ import annotations
 import hashlib
 import re
 import subprocess
+import sys
 from pathlib import Path
 
-from conformance.programs import stage_argv
+from conformance.programs import catalogue_for_built, stage_argv
 
-from tests_wasiverse._install import built_command
+from tests_wasiverse._fixtures import GUESTS_DIR, TEST_CACHE_DIR
+from tests_wasiverse._install import built_command, clean_env, serving
 from tests_wasiverse.first_examples import command_env, stage
 
 FENCE = re.compile(r"^( *)```(\S*)\s*$")
@@ -81,3 +83,57 @@ def store_of(tmp_path: Path, programs: tuple[str, ...], catalogue: Path | None) 
         )
         assert done.returncode == 0, done.stderr.decode()
     return store
+
+
+# Gives the library the catalogue at `path` in place of its own, for the process, as it reads
+# its own and as its downloads check against.
+PINNED = r"""
+import types
+from wasiverse import _artifacts as _a
+_text = open({path!r}, encoding="utf-8").read()
+_real = _a.process
+_a.process = lambda: types.SimpleNamespace(
+    load_native=lambda: types.SimpleNamespace(native_catalog_manifest_toml=lambda: _text)
+)
+_pinned = _a._parse_catalog()
+_a.process = _real
+_a._catalog = lambda: _pinned
+import functools
+from wasiverse import _download as _d
+_d.fetch = functools.partial(_d.fetch, manifest={path!r})
+"""
+
+# Installs the programs other than Python from this tree's build, under the catalogue in force.
+INSTALL = r"""
+import wasiverse as _w
+_w.download({programs!r}, from_dir={guests!r})
+"""
+
+
+def run_python(
+    tmp_path: Path, programs: tuple[str, ...], script: str, stdin: bytes, work: Path
+) -> subprocess.CompletedProcess[bytes]:
+    """Run `script` through this interpreter in `work`, with a store of `programs` and the
+    catalogue they are pinned under, and no download allowed. It must exit cleanly."""
+    catalogue = catalogue_for_built(tmp_path)
+    store = store_of(tmp_path, ("python",), catalogue)
+    prelude = "" if catalogue is None else PINNED.format(path=str(catalogue))
+    others = [p for p in programs if p != "python"]
+    if others:
+        prelude += INSTALL.format(programs=others, guests=str(GUESTS_DIR))
+    with serving() as server:
+        env = clean_env(
+            WASIVERSE_BASE_URL=server.url,
+            WASIVERSE_ARTIFACTS=str(store),
+            WASIVERSE_CACHE=str(TEST_CACHE_DIR),
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", prelude + script],
+            input=stdin,
+            env=env,
+            capture_output=True,
+            cwd=work,
+        )
+        assert done.returncode == 0, done.stderr.decode()[-2000:]
+        assert server.hits == 0, server.paths
+    return done

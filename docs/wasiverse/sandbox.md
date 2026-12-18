@@ -55,9 +55,9 @@ open a URL -> URLError
 
 After the run, `out/report.txt` is on your machine and `data/sales.csv` is unchanged.
 
-A grant's first path is the folder on your machine, its `host_path`. The second is where the program sees it, its `sandbox_path`, which must be absolute. Two grants may not overlap.
+A grant's first path is the folder on your machine, its `host_path`. The second is where the program sees it, its `sandbox_path`, which must be absolute. Two grants may not share a `sandbox_path`. A read-only grant may not be the folder of a writable grant, or a folder inside it, because the program could change it through the writable one.
 
-A link inside a granted folder cannot lead out of it. A link that points outside the folder, or to an absolute path, is refused, and so is a path whose `..` would climb above the grant.
+A symbolic link inside a granted folder cannot lead out of it. A symbolic link that points outside the folder, or to an absolute path, is refused, and so is a path whose `..` would climb above the grant. The program sees `PermissionError`. A hard link is the file it names, wherever else that file is linked. A grant serves it as it serves any other file in the folder.
 
 ## The Working Directory
 
@@ -77,7 +77,7 @@ A mount is a folder whose files come from your code instead of your disk. You wr
 
 ## The Network
 
-No program can reach the network. WASI's socket calls are answered "not supported", and no option turns them on. Starting a process and starting a thread are refused the same way.
+No program can reach the network. WASI's socket calls are answered "not supported", and no option turns them on. Starting a process or a thread fails too.
 
 ```python
 import wasiverse
@@ -122,7 +122,7 @@ Every run takes six limits. A limit you leave out takes its default.
 | File calls | Calls that touch a file or a folder | 10,000 |
 | Open files | Files open at the same time | 1,024 |
 
-A limit stops a program in one of two ways. Time, compute, and file calls stop it where it stands, and the result's `trapped` says which one. Memory and open files make a single request fail, and the program sees an error it can handle. Output never stops a program. Writes past the limit are dropped.
+A limit stops a program in one of two ways. Time, compute, and file calls stop it where it stands, and the result's `trapped` says which one. Memory and open files make a single request fail, and the program sees an error it can handle. Output never stops a program. Writes past the limit are dropped, and the result's `truncated` names the stream that was cut.
 
 ```python
 import wasiverse
@@ -193,7 +193,7 @@ file calls -> out of file calls
 | File calls | It stops | `trapped` is `"out of file calls"`, with no exit code |
 | Memory | An allocation fails, as Python's `MemoryError` | The program's own exit code and message |
 | Open files | Opening a file fails, as `OSError` | The program's own exit code and message |
-| Output | Nothing. Its writes succeed | The output is cut at the limit |
+| Output | Nothing. Its writes succeed | The output is cut at the limit, and `truncated` names the stream |
 
 A stopped program has no exit code. Python returns `None`, Node and Bun return `null`, and Rust returns `None`.
 
