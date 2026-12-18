@@ -44,9 +44,7 @@ pub(crate) fn session_options(
     serve: Option<Py<PyAny>>,
 ) -> PyResult<SessionOptions> {
     let run = run_options(d, Arc::new(PythonMount { serve }))?;
-    let secs = |key: &str| -> PyResult<Option<Duration>> {
-        Ok(get::<f64>(d, key)?.map(Duration::from_secs_f64))
-    };
+    let secs = |key: &str| -> PyResult<Option<Duration>> { crate::front::get_seconds(d, key) };
     let defaults = SessionOptions::default();
     Ok(SessionOptions {
         env: run.env,
@@ -87,7 +85,7 @@ fn turn_options(d: &Bound<'_, PyDict>, cancel: CancelHandle) -> PyResult<TurnOpt
     };
     Ok(TurnOptions {
         stdin: get(d, "stdin")?.unwrap_or_default(),
-        deadline: Some(get::<f64>(d, "deadline_s")?.map(Duration::from_secs_f64)),
+        deadline: Some(crate::front::get_seconds(d, "deadline_s")?),
         fuel_limit: Some(get(d, "fuel")?),
         output_bytes: Some(get(d, "output_bytes")?),
         output_keep: keep,

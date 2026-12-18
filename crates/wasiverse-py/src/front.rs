@@ -514,6 +514,17 @@ fn display_to_py(py: Python<'_>, display: wasiverse::results::Display) -> PyResu
     Ok(out.into_pyobject(py)?.into_any().unbind())
 }
 
+/// Seconds as a duration, refused when no duration holds them (past about 584 billion years).
+pub(crate) fn seconds_of(key: &str, secs: f64) -> PyResult<Duration> {
+    Duration::try_from_secs_f64(secs)
+        .map_err(|_| PyValueError::new_err(format!("{key} is too large: {secs} seconds")))
+}
+
+/// The seconds `key` names, as a duration, or `None` when it is absent or `None`.
+pub(crate) fn get_seconds(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<Duration>> {
+    get::<f64>(d, key)?.map(|s| seconds_of(key, s)).transpose()
+}
+
 pub(crate) fn get<'py, T: FromPyObject<'py>>(
     d: &Bound<'py, PyDict>,
     key: &str,
@@ -586,7 +597,7 @@ pub(crate) fn run_options(
         import_path: get(d, "import_path")?.unwrap_or_default(),
         local_imports: get(d, "local_imports")?.unwrap_or(false),
         memory_bytes: get(d, "memory_bytes")?,
-        deadline: get::<f64>(d, "deadline_s")?.map(Duration::from_secs_f64),
+        deadline: get_seconds(d, "deadline_s")?,
         fuel_limit: get(d, "fuel")?,
         output_bytes: get(d, "output_bytes")?,
         output_keep: keep,

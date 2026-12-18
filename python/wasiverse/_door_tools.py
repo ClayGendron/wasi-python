@@ -338,6 +338,9 @@ class DoorTools:
         from wasiverse.tools import ToolCall
 
         t = self._by_name[str(event["tool"])]
+        if "unreadable" in event:
+            message = f"{t.name}: its arguments cannot be read: {event['unreadable']}"
+            return _Outcome("answer_ended", "invalid_arguments", message, None, False)
         args: dict[str, Any] = event["arguments"]
         if event["kind"] == "gate":
             gate = self._gate
@@ -478,7 +481,9 @@ class DoorTools:
         except asyncio.CancelledError:
             call.abandon(run, "answer_cancelled")
             raise
-        if call.filled.wait(0) or not call.abandon(run, "answer_timeout"):
+        # The thread wakes the loop just before it records its outcome: a woken loop has its
+        # answer coming, and waits the moment for it rather than calling the call timed out.
+        if filled.done() or call.filled.wait(0) or not call.abandon(run, "answer_timeout"):
             call.filled.wait()
             assert call.outcome is not None
             call.outcome.answer(run)

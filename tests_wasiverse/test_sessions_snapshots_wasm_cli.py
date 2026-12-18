@@ -487,3 +487,80 @@ def test_run_wasm_protects_artifacts_and_validates_memory_and_determinism(
     )
     raises_both(ValueError, "4 GiB", minimal_wasm, memory_bytes=(4 << 30) + 1)
     raises_both(TypeError, "DeterminismConfig", minimal_wasm, determinism="bad")
+
+
+def test_a_sync_tool_in_an_async_run_that_finished_is_never_called_timed_out(
+    artifacts_ready: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tool's thread wakes the loop before it records its outcome. Here the thread holds
+    between the two until the loop has decided, which is the order a busy machine sometimes
+    gives: the call finished, so its answer is the tool's, not a timeout."""
+    import asyncio
+    import threading
+
+    from wasiverse import _door_tools
+
+    abandoned = []
+    real = _door_tools._Call
+
+    class HeldCall(real):  # type: ignore[misc, valid-type]
+        def __init__(self, running: object) -> None:
+            super().__init__(running)
+            self.decided = threading.Event()
+
+        def start(self, work):  # type: ignore[no-untyped-def]
+            def held():  # type: ignore[no-untyped-def]
+                out = work()
+                self.decided.wait(2.0)
+                return out
+
+            super().start(held)
+
+        def abandon(self, run, answer):  # type: ignore[no-untyped-def]
+            abandoned.append(answer)
+            self.decided.set()
+            return bool(super().abandon(run, answer))
+
+    monkeypatch.setattr(_door_tools, "_Call", HeldCall)
+
+    @tool
+    def plain(n: int) -> str:
+        """Answer at once."""
+        return f"served {n}"
+
+    code = "from host import tools\nprint(tools.plain(n=3))\n"
+    done = asyncio.run(wasiverse.run_async("python", ["-c", code], tools=[plain], deadline_s=None))
+    assert done.stdout == b"served 3\n", done
+    assert abandoned == []
+
+
+def test_an_integer_too_wide_for_python_is_answered_and_the_session_goes_on(
+    artifacts_ready: Path,
+) -> None:
+    """A 5,000-digit integer is past the digits Python's int reads. The call gets an answer,
+    never an exception in the host, in a run and in a session that then serves another turn."""
+    calls = []
+
+    @tool
+    def wide(n: int) -> str:
+        """Take any integer."""
+        calls.append(n)
+        return "took it"
+
+    # The library's own client refuses such an integer, so the program writes the frame itself.
+    code = (
+        "import importlib, sys\n"
+        "sys.set_int_max_str_digits(0)\n"
+        "frames = importlib.import_module('host.tools')\n"
+        "print(frames._exchange({'op': 'call', 'tool': 'wide', 'args': {'n': int('9' * 5000)}}))\n"
+    )
+    done = wasiverse.run("python", ["-c", code], tools=[wide])
+    assert done.exit_code == 0, done
+    assert b"took it" not in done.stdout
+    refused = [o.outcome for o in done.tools.outcomes if o.outcome != "ok"]
+    assert refused in (["protocol"], ["invalid_arguments"]), done
+    with wasiverse.open_session("python", tools=[wide]) as sess:
+        r = sess.run(code)
+        assert [o.outcome for o in r.tools.outcomes if o.outcome != "ok"] == refused
+        assert sess.run("from host import tools\nprint(tools.wide(n=2))\n").stdout == b"took it\n"
+    assert calls == [2]

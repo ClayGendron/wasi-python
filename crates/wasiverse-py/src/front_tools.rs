@@ -64,7 +64,7 @@ pub(crate) fn tools_from_py(list: Option<Bound<'_, PyList>>) -> PyResult<Vec<Too
             .filter(|v| !v.is_none())
             .map(|v| v.extract::<f64>())
         {
-            b = b.timeout(Duration::from_secs_f64(secs));
+            b = b.timeout(crate::front::seconds_of("timeout_s", secs)?);
         }
         out.push(
             b.build()
@@ -79,9 +79,16 @@ pub(crate) fn tools_from_py(list: Option<Bound<'_, PyList>>) -> PyResult<Vec<Too
 pub(crate) fn call_to_py(py: Python<'_>, d: &Bound<'_, PyDict>, call: &ToolCall) -> PyResult<()> {
     d.set_item("seq", call.seq)?;
     d.set_item("tool", call.tool.name())?;
-    d.set_item("arguments", value_to_py(py, &call.arguments)?)?;
     d.set_item("request_bytes", call.request_bytes)?;
-    Ok(())
+    // Arguments Python cannot hold (an integer past its digit limit) are the program's own
+    // mistake: the call is answered as invalid, and the run goes on.
+    match value_to_py(py, &call.arguments) {
+        Ok(arguments) => d.set_item("arguments", arguments),
+        Err(e) => {
+            d.set_item("arguments", PyDict::new(py))?;
+            d.set_item("unreadable", e.value(py).str()?)
+        }
+    }
 }
 
 /// A value the front door read from a frame, as the Python object a tool takes.

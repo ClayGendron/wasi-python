@@ -95,7 +95,6 @@ STILL_REACHING_PAST: dict[str, dict[str, list[str]]] = {
     "the Python binding": {
         "wasiverse_catalog": [
             "crates/wasiverse-py/Cargo.toml",
-            "crates/wasiverse-py/src/front.rs",
             "crates/wasiverse-py/src/lib.rs",
         ],
         "wasiverse_core": [
