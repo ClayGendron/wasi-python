@@ -230,6 +230,7 @@ impl PythonOptions<'_> {
         entry: &ProgramEntry,
         grants: &[Grant],
         mounts: &[Mount],
+        has_root: bool,
         argv: &[String],
     ) -> Result<(), Error> {
         self.check_program(entry)?;
@@ -242,7 +243,7 @@ impl PythonOptions<'_> {
             )));
         }
         crate::results::check_args(argv)?;
-        check_import_path(self.import_path, grants, mounts)
+        check_import_path(self.import_path, grants, mounts, has_root)
     }
 
     /// Refuse local imports the Python set in the store cannot take. It reads the set's
@@ -327,7 +328,12 @@ fn under(path: &str, folder: &str) -> bool {
     path == folder || folder == "/" || path.starts_with(&format!("{folder}/"))
 }
 
-fn check_import_path(entries: &[String], grants: &[Grant], mounts: &[Mount]) -> Result<(), Error> {
+fn check_import_path(
+    entries: &[String],
+    grants: &[Grant],
+    mounts: &[Mount],
+    has_root: bool,
+) -> Result<(), Error> {
     let mut seen: Vec<&str> = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         let entry = entry.as_str();
@@ -338,7 +344,7 @@ fn check_import_path(entries: &[String], grants: &[Grant], mounts: &[Mount]) -> 
             )));
         }
         seen.push(entry);
-        check_import_server(i, entry, grants, mounts)?;
+        check_import_server(i, entry, grants, mounts, has_root)?;
     }
     Ok(())
 }
@@ -377,6 +383,7 @@ fn check_import_server(
     entry: &str,
     grants: &[Grant],
     mounts: &[Mount],
+    has_root: bool,
 ) -> Result<(), Error> {
     let mount = mounts
         .iter()
@@ -398,6 +405,14 @@ fn check_import_server(
             return Err(refuse(format!(
                 "is served by mounts[{j}]; only a read-only grant may serve it"
             )));
+        }
+        // With no grant or mount under the entry, the call's root serves it, and a root is
+        // writable.
+        (None, None) if has_root => {
+            return Err(refuse(
+                "is served by root, which is writable; only a read-only grant may serve it"
+                    .to_string(),
+            ));
         }
         (None, None) => {
             return Err(invalid(format!(
@@ -555,8 +570,13 @@ pub(crate) fn refuse_program_call(
     if let Some(refused) = lacks {
         return Err(refused);
     }
-    call.python
-        .check(&entry, call.grants, call.mounts, call.args)?;
+    call.python.check(
+        &entry,
+        call.grants,
+        call.mounts,
+        call.root.is_some(),
+        call.args,
+    )?;
     refuse_options(call, code)?;
     let paths = call.grants.iter().map(|g| g.sandbox_path.as_str());
     let paths = paths.chain(call.mounts.iter().map(|m| m.sandbox_path.as_str()));
@@ -693,7 +713,7 @@ fn check_mount(
     }
     if p == "/" && has_root {
         return Err(invalid(format!(
-            "mounts[{i}]: a mount at '/' serves the whole file system and cannot be combined \
+            "mounts[{i}]: a mount at '/' serves the whole filesystem and cannot be combined \
              with a root"
         )));
     }

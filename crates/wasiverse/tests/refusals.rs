@@ -208,7 +208,7 @@ fn a_mount_is_refused_by_its_sandbox_path_and_the_root_by_its_path() {
         ),
         (
             mounts(vec![memory_mount("/")], Some(Root::Private)),
-            "mounts[0]: a mount at '/' serves the whole file system and cannot be combined with \
+            "mounts[0]: a mount at '/' serves the whole filesystem and cannot be combined with \
              a root",
         ),
         (
@@ -414,6 +414,23 @@ fn a_working_directory_and_pythons_library_folder_are_refused_before_the_store_i
         ..RunOptions::default()
     };
     assert_eq!(run(cwd("/elsewhere")), invalid_grant(unserved));
+    // An import path entry that only the call's root serves is served by a writable place.
+    let import = |root: Option<Root>| RunOptions {
+        import_path: vec!["/lib".to_string()],
+        root,
+        ..RunOptions::default()
+    };
+    assert_eq!(
+        run(import(Some(Root::Private))),
+        invalid(
+            "import_path[0] '/lib' is served by root, which is writable; only a read-only \
+             grant may serve it"
+        )
+    );
+    assert_eq!(
+        run(import(None)),
+        invalid("import_path[0] '/lib': no grant serves it")
+    );
     assert_eq!(
         run(cwd("work")),
         invalid_grant(r#"cwd must be an absolute guest path; got "work""#)

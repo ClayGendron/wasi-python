@@ -193,7 +193,7 @@ targets = [
 reason = "All 136 guest Py_FinalizeEx teardown and allocator-hook checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-teardown shard)."
 
 # ---------------------------------------------------------------------------
-# Individual legacy_runner_internal exclusions (198 checks total):
+# Individual legacy_runner_internal exclusions (194 checks total):
 # Every check below either imports legacy wasmtime-py/private-module internals
 # (_wasmtime_ffi, guest_turns, _home, _call, _places, _process.held/observers,
 # DEFAULTS, legacy /tmp/wasi-python-* names, wasmtime CLI) or asserts a
@@ -325,12 +325,7 @@ node = "tests/checks/test_v1_4_sessions.py::test_a_closer_sees_the_openings_cont
 category = "legacy_runner_internal"
 reason = "Monkeypatches legacy internal _process.process().observers.clock seam."
 
-# --- test_v1_2_hostile_guest.py (90 checks) ---
-
-[[mappings]]
-prefix = "tests/checks/test_v1_2_hostile_guest.py::test_a_writable_place_never_serves_the_import_path["
-category = "legacy_runner_internal"
-reason = "Matches Python's own words for an import path that only a writable root serves ('is served by ..., which is writable; only a read-only grant may serve it'). The front door refuses the same call, before any work, with its words, 'import_path[0] '/lib': no grant serves it', and Python no longer checks import paths itself. The refusal and its exact words are held by tests_wasiverse/test_refusals_at_the_front_door.py::test_each_value_is_the_front_doors_refusal_in_its_words[an import path served only by a root] and the front door's own tests of the import path."
+# --- test_v1_2_hostile_guest.py (88 checks) ---
 
 [[mappings]]
 prefix = "tests/checks/test_v1_2_hostile_guest.py::test_planted_code_never_runs["
@@ -492,12 +487,7 @@ node = "tests/checks/test_v1_2_hostile_guest.py::test_a_triangulation_leaves_eve
 category = "legacy_runner_internal"
 reason = "Imports legacy internal _wasmtime_ffi module; grant judge anti-overlap triangulation is verified in crates/wasiverse-core/tests/crash_and_security.rs."
 
-# --- test_v1_4_embedding.py (60 checks) ---
-
-[[mappings]]
-prefix = "tests/checks/test_v1_4_embedding.py::test_a_mount_at_the_root["
-category = "legacy_runner_internal"
-reason = "Matches Python's own spelling 'whole filesystem' in the refusal of a mount at / beside a root. The front door refuses it, before any work, as 'mounts[0]: a mount at '/' serves the whole file system and cannot be combined with a root', and Python no longer checks mounts itself. The refusal and its exact words are held by tests_wasiverse/test_refusals_at_the_front_door.py::test_each_value_is_the_front_doors_refusal_in_its_words[a mount at / beside a root]; a run with a mount at / is held by tests_wasiverse/test_cwd.py."
+# --- test_v1_4_embedding.py (58 checks) ---
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_embedding.py::test_a_program_sees_real_entropy_and_file_metadata["

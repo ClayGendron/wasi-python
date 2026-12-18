@@ -383,9 +383,14 @@ class Completed:
     displays: tuple[Display, ...] = ()
 
 
+# The most an unsigned 64-bit field holds, which is what a count or a size is sent as.
+_MAX_COUNT = 2**64 - 1
+
+
 def _check_count(name: str, value: Any, *, allow_none: bool = True) -> int | None:
-    """A count or a size: an int, and not negative, which no unsigned field can hold. Whether
-    zero or a large value is allowed is the front door's to say."""
+    """A count or a size: an int that an unsigned 64-bit field can hold, so not negative and not
+    past its top. Whether zero or a large value below that is allowed is the front door's to
+    say."""
     if value is None:
         if allow_none:
             return None
@@ -398,6 +403,8 @@ def _check_count(name: str, value: Any, *, allow_none: bool = True) -> int | Non
         raise TypeError(f"{name} must be an int, not {type(value).__name__}") from None
     if iv < 0:
         raise ValueError(f"{name} must be >= 0; got {iv}")
+    if iv > _MAX_COUNT:
+        raise ValueError(f"{name} must be at most {_MAX_COUNT}; got {iv}")
     return int(iv)
 
 

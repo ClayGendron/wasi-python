@@ -129,13 +129,14 @@ def _rows(tmp: Path) -> list[tuple[str, Callable[[], Any], str]]:
         (
             "a mount at / beside a root",
             _run(root=True, mounts=[Mount(provider, "/")]),
-            "mounts[0]: a mount at '/' serves the whole file system and cannot be combined with "
+            "mounts[0]: a mount at '/' serves the whole filesystem and cannot be combined with "
             "a root",
         ),
         (
             "an import path served only by a root",
             _run(root=True, import_path=["/lib"]),
-            "import_path[0] '/lib': no grant serves it",
+            "import_path[0] '/lib' is served by root, which is writable; only a read-only grant "
+            "may serve it",
         ),
         (
             "Python's library folder",
@@ -265,13 +266,30 @@ def test_the_program_is_refused_before_a_bad_value(call: Callable[[], Any]) -> N
     [
         (_run(memory_bytes=-1), "memory_bytes must be >= 0; got -1"),
         (_run(max_open_files=-1), "max_open_files must be >= 0; got -1"),
+        (_run(memory_bytes=2**64), f"memory_bytes must be at most {2**64 - 1}; got {2**64}"),
+        (_run(fuel=2**70), f"fuel must be at most {2**64 - 1}; got {2**70}"),
+        (
+            _session(max_open_files=2**64),
+            f"max_open_files must be at most {2**64 - 1}; got {2**64}",
+        ),
         (_run(deadline_s=-1), "deadline_s must be >= 0; got -1"),
         (_run(deadline_s=float("inf")), "deadline_s must be finite; got inf"),
         (_session(idle_s=-0.5), "idle_s must be >= 0; got -0.5"),
         (_session(lifetime_s=float("nan")), "lifetime_s must be finite; got nan"),
         (_run(output_keep="middle"), "output_keep must be 'head' or 'tail'; got 'middle'"),
     ],
-    ids=["memory", "open files", "deadline", "deadline inf", "idle", "lifetime nan", "keep"],
+    ids=[
+        "memory",
+        "open files",
+        "memory past 64 bits",
+        "fuel past 64 bits",
+        "open files past 64 bits",
+        "deadline",
+        "deadline inf",
+        "idle",
+        "lifetime nan",
+        "keep",
+    ],
 )
 def test_python_keeps_what_the_front_doors_types_cannot_hold(
     call: Callable[[], Any], words: str
