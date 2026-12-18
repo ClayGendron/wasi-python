@@ -235,7 +235,7 @@ done = wv.run("python", ["-c", "print('hello')"])
 | Error | When |
 |---|---|
 | `UnknownProgram` | No program in the catalogue has the name |
-| `NotInstalled` | The program is in the catalogue and not in the store |
+| `NotInstalled` | The program is in the catalogue and not in the store, or its files do not match their pins |
 | `NotSupported` | The program has no sessions, snapshots, tools, or package listing |
 | `SessionEnded` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |

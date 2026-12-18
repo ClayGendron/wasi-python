@@ -511,7 +511,8 @@ def _check_results(results: Any, figures: Any, host: Any, argv: tuple[str, ...])
         raise TypeError("figures= without results= sends nothing: pass results=True too")
     if results and host is not None:
         raise TypeError(
-            "results= needs the runner's door, and host= hands the door to your code: pass one"
+            "results and host cannot be used together: the displays come through the import "
+            "that host hands to your function; pass one"
         )
     i = 0
     while i < len(argv):
