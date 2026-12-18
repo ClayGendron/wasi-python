@@ -59,6 +59,7 @@ nav:
       - Python and Its Packages: python-packages.md
       - Tools: tools.md
       - Sessions and Snapshots: sessions.md
+      - A Run or a Session: run-or-session.md
   - Libraries:
       - Python: python.md
       - Node and Bun: node.md
