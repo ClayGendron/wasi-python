@@ -68,7 +68,7 @@ When the command cannot write the program's output, it says so and exits 1. A cl
 
 ### Exit Status
 
-The command exits with the program's own exit status. A program stopped at a limit, or one that could not enter its working directory, exits 125, and one line on standard error says why, such as `wasiverse: guest trapped (out of fuel)`. A grant the command cannot open, or a `--cwd` that no grant serves, is refused before the program starts, with exit status 1.
+The command exits with the program's own exit status. A program stopped at a limit, or one that could not enter its working directory, exits 125, and one line on standard error says why, such as `wasiverse: the program trapped (out of fuel)`. A grant the command cannot open, or a `--cwd` that no grant serves, is refused before the program starts, with exit status 1.
 
 ### JSON Output
 

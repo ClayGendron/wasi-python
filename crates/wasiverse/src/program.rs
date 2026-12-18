@@ -353,7 +353,7 @@ fn verified_guest(
         entry.primary_guest_file()
     };
     let wanted = wanted.ok_or_else(|| match for_session {
-        false => failed(PrepareStep::Guest, "no guest binary"),
+        false => failed(PrepareStep::Guest, "no file to run"),
         true => failed(PrepareStep::Guest, "no session file"),
     })?;
     let verify = |file| {
@@ -438,7 +438,7 @@ fn python_reserved_refusal(
         .chain(cwd)
         .find(|p| reserved_for_python(p))?;
     Some(format!(
-        "guest path '{bad}' is reserved for the Python runtime (/usr/local/lib)"
+        "sandbox path '{bad}' is reserved for Python's library (/usr/local/lib)"
     ))
 }
 

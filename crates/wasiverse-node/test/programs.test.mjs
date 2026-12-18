@@ -321,10 +321,10 @@ testCase("a_mount_over_pythons_library_is_refused_as_a_grant_there_is", async (s
   );
   const [byMount, byMountBelow, byGrant] = out;
   assert.equal(byGrant[0], "ERR_WASIVERSE_INVALID_GRANT");
-  assert.match(byGrant[1], /reserved for the Python runtime/);
+  assert.match(byGrant[1], /reserved for Python's library/);
   assert.deepEqual(byMount, byGrant);
   assert.equal(byMountBelow[0], "ERR_WASIVERSE_INVALID_GRANT");
-  assert.match(byMountBelow[1], /'\/usr\/local\/lib\/site' is reserved for the Python runtime/);
+  assert.match(byMountBelow[1], /'\/usr\/local\/lib\/site' is reserved for Python's library/);
   assert.equal(server.hits, 0);
 });
 
