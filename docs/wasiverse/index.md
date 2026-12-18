@@ -104,6 +104,7 @@ Each prints the same table.
 - [Python](python.md), [Node and Bun](node.md), and [Rust](rust.md) are guides to each library, from install to tools and sessions, with a reference of each one's names.
 - [The Command](cli.md) describes `wasiverse` at the shell.
 - [Security Model](security.md) says what the sandbox guards and how.
+- [Build an Agent Loop](agent-loop.md) puts a model, a session, and tools together.
 - [Tool Protocol](tool-protocol.md) describes the bytes a program and your application exchange when a program calls a tool.
 
 ## In One Line
