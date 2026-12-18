@@ -55,6 +55,9 @@ pub enum Error {
     /// The engine failed: a module it could not start, a limit it could not set, a file it could
     /// not read.
     Engine(EngineError),
+    /// A file of the caller's own could not be read or written: the error `?` makes of a
+    /// [`std::io::Error`] in a function that returns this one. The library never returns it.
+    Io(std::io::Error),
 }
 
 /// A failure of the engine that runs programs, with its message.
@@ -209,6 +212,7 @@ impl fmt::Display for Error {
             | Self::Invalid { message }
             | Self::InvalidGrant { message } => f.write_str(message),
             Self::Engine(e) => e.fmt(f),
+            Self::Io(e) => e.fmt(f),
             Self::Prepare {
                 program,
                 step,
@@ -282,6 +286,7 @@ impl fmt::Debug for Error {
             Self::InvalidGrant { .. } => "InvalidGrant",
             Self::Store(_) => "Store",
             Self::Engine(_) => "Engine",
+            Self::Io(_) => "Io",
         };
         write!(f, "{self} [{variant}]")
     }
@@ -292,6 +297,7 @@ impl std::error::Error for Error {
         match self {
             Self::Store(e) => Some(e),
             Self::Engine(e) => Some(e),
+            Self::Io(e) => Some(e),
             _ => None,
         }
     }
@@ -327,6 +333,12 @@ impl From<CoreError> for Error {
             CoreError::Artifact(m) => Self::Store(wasiverse_catalog::CatalogError::Artifact(m)),
             other => Self::Engine(EngineError(other)),
         }
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
     }
 }
 

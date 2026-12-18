@@ -1,6 +1,6 @@
 use serde_json::json;
-use wasiverse::tools::{Tool, Value};
-use wasiverse::{RunOptions, Wasiverse};
+use wasiverse::tools::Value;
+use wasiverse::{RunOptions, Tool, Wasiverse};
 
 const CODE: &str = r#"
 from host import tools
@@ -26,7 +26,7 @@ fn main() -> Result<(), wasiverse::Error> {
     // the program sees the name, the description, and the schema
     let about = "List the invoices of a region.";
     let list_invoices = Tool::new("list_invoices", about, schema, move |args: Value| {
-        let region = args.get("region").and_then(Value::as_str).unwrap_or_default();
+        let region = args["region"].as_str().unwrap_or_default();
         let rows = invoices.as_array().into_iter().flatten();
         let found: Vec<_> = rows.filter(|row| row["region"] == region).collect();
         Ok(Value::from(json!(found)))

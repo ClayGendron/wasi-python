@@ -488,6 +488,44 @@ pub struct TurnOptions {
     pub cancel: Option<CancelHandle>,
 }
 
+impl TurnOptions {
+    /// This turn's time limit, in place of the session's.
+    pub fn deadline(mut self, limit: Duration) -> Self {
+        self.deadline = Some(Some(limit));
+        self
+    }
+
+    /// No time limit for this turn, whatever the session's is.
+    pub fn no_deadline(mut self) -> Self {
+        self.deadline = Some(None);
+        self
+    }
+
+    /// This turn's instruction budget, in place of the session's.
+    pub fn fuel_limit(mut self, limit: u64) -> Self {
+        self.fuel_limit = Some(Some(limit));
+        self
+    }
+
+    /// No instruction budget for this turn, whatever the session's is.
+    pub fn no_fuel_limit(mut self) -> Self {
+        self.fuel_limit = Some(None);
+        self
+    }
+
+    /// The bytes kept of each output stream of this turn, in place of the session's.
+    pub fn output_bytes(mut self, limit: usize) -> Self {
+        self.output_bytes = Some(Some(limit));
+        self
+    }
+
+    /// No limit on the bytes kept of this turn's output, whatever the session's is.
+    pub fn no_output_bytes(mut self) -> Self {
+        self.output_bytes = Some(None);
+        self
+    }
+}
+
 /// The tool frames a run or a turn allows by default.
 pub const DEFAULT_TOOL_CALLS: u64 = 1_000;
 /// The bytes of tool requests a run or a turn allows by default.
