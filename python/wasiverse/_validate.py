@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from wasiverse._mounts import _HANDLE_READ_METHODS, _HANDLE_WRITE_METHODS
@@ -12,14 +11,6 @@ from wasiverse._mounts import _READ_METHODS as _MOUNT_READ_METHODS
 from wasiverse._mounts import _WRITE_METHODS as _MOUNT_WRITE_METHODS
 from wasiverse._types import (
     _UNSET,
-    DEFAULT_DEADLINE_S,
-    DEFAULT_FILE_CALLS,
-    DEFAULT_HOST_REQUEST_BYTES,
-    DEFAULT_MEMORY_BYTES,
-    DEFAULT_OPEN_FILES,
-    DEFAULT_OUTPUT_BYTES,
-    DEFAULT_TOOL_CALLS,
-    DEFAULT_TOOL_REQUEST_BYTES,
     MAX_MEMORY_BYTES,
     DeterminismConfig,
     Grant,
@@ -420,47 +411,41 @@ def _check_tools(
     return tuple(out), gate
 
 
-@dataclass(frozen=True)
-class _CheckedLimits:
-    fuel: int | None
-    deadline_s: float | None
-    memory_bytes: int | None
-    output_bytes: int | None
-    file_calls: int | None
-    tool_calls: int | None
-    host_request_bytes: int | None
-    tool_request_bytes: int | None
-    open_files: int | None
+# Each limit a call may name that is a count or a size, and whether it may be zero.
+_COUNTED_LIMITS = (
+    ("output_bytes", True),
+    ("max_file_calls", True),
+    ("max_tool_calls", True),
+    ("max_host_request_bytes", True),
+    ("max_tool_request_bytes", True),
+    ("max_open_files", False),
+)
 
 
-def _check_limits(p: Mapping[str, Any]) -> _CheckedLimits:
-    """The call's limits: each one it names, checked, and the built-in value for each it omits."""
-
-    def _opt_int(key: str, default: int | None, *, allow_zero: bool = True) -> int | None:
-        val = p.get(key, _UNSET)
-        return default if val is _UNSET else _check_positive_int(key, val, allow_zero=allow_zero)
-
-    def _opt_float(key: str, default: float | None) -> float | None:
-        val = p.get(key, _UNSET)
-        return default if val is _UNSET else _check_positive_float(key, val)
-
-    eff_mem = _opt_int("memory_bytes", DEFAULT_MEMORY_BYTES, allow_zero=False)
-    if eff_mem is not None and eff_mem > MAX_MEMORY_BYTES:
-        raise ValueError(f"memory_bytes cannot exceed 4 GiB ({MAX_MEMORY_BYTES})")
+def _check_limits(p: Mapping[str, Any]) -> dict[str, Any]:
+    """The limits the call names, each checked, under the names the front door reads them by.
+    A limit the call omits is not here: the front door fills it in. `None` lifts a limit."""
+    named: dict[str, Any] = {}
+    memory = p.get("memory_bytes", _UNSET)
+    if memory is not _UNSET:
+        named["memory_bytes"] = _check_positive_int("memory_bytes", memory, allow_zero=False)
+        if named["memory_bytes"] is not None and named["memory_bytes"] > MAX_MEMORY_BYTES:
+            raise ValueError(f"memory_bytes cannot exceed 4 GiB ({MAX_MEMORY_BYTES})")
     det = p.get("determinism")
     if det is not None and not isinstance(det, DeterminismConfig):
         raise TypeError(f"determinism must be DeterminismConfig or None, not {type(det).__name__}")
-    return _CheckedLimits(
-        fuel=_check_positive_int("fuel", p.get("fuel"), allow_zero=True),
-        deadline_s=_opt_float("deadline_s", DEFAULT_DEADLINE_S),
-        memory_bytes=eff_mem,
-        output_bytes=_opt_int("output_bytes", DEFAULT_OUTPUT_BYTES),
-        file_calls=_opt_int("max_file_calls", DEFAULT_FILE_CALLS),
-        tool_calls=_opt_int("max_tool_calls", DEFAULT_TOOL_CALLS),
-        host_request_bytes=_opt_int("max_host_request_bytes", DEFAULT_HOST_REQUEST_BYTES),
-        tool_request_bytes=_opt_int("max_tool_request_bytes", DEFAULT_TOOL_REQUEST_BYTES),
-        open_files=_opt_int("max_open_files", DEFAULT_OPEN_FILES, allow_zero=False),
-    )
+    # No budget is what a call that omits `fuel` gets, so `None` is sent as an omission.
+    fuel = _check_positive_int("fuel", p.get("fuel"), allow_zero=True)
+    if fuel is not None:
+        named["fuel"] = fuel
+    deadline = p.get("deadline_s", _UNSET)
+    if deadline is not _UNSET:
+        named["deadline_s"] = _check_positive_float("deadline_s", deadline)
+    for key, allow_zero in _COUNTED_LIMITS:
+        value = p.get(key, _UNSET)
+        if value is not _UNSET:
+            named[key] = _check_positive_int(key, value, allow_zero=allow_zero)
+    return named
 
 
 def _check_sync_host(host: Any) -> Callable[[bytes], bytes | bytearray | memoryview] | None:

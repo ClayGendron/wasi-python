@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import re
 import subprocess
 import sys
 import threading
@@ -11,12 +12,11 @@ from pathlib import Path
 
 import pytest
 import wasiverse
-from wasiverse._types import (
-    DEFAULT_SESSION_IDLE_S,
-    DEFAULT_SESSION_LIFETIME_S,
-    DEFAULT_SESSION_SHUTDOWN_S,
-)
-from wasiverse._validate import _check_limits, _CheckedLimits
+import wasiverse.tools
+from wasiverse import _native
+from wasiverse._session import _session_bounds
+from wasiverse._types import _UNSET
+from wasiverse._validate import _check_limits
 
 from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
 
@@ -110,28 +110,145 @@ def test_limits_are_given_on_each_call_and_nothing_changes_them_for_the_process(
         assert name not in wasiverse.__all__, name
 
 
-def test_a_call_that_omits_a_limit_gets_the_built_in_one() -> None:
+def test_a_call_sends_only_the_limits_it_names() -> None:
     # Every entry (run, run_async, run_wasm, run_wasm_async, Session and the snapshot makers)
-    # reads its omitted limits through this one check.
-    assert _check_limits({}) == _CheckedLimits(
-        fuel=None,
-        deadline_s=60.0,
-        memory_bytes=1 << 30,
-        output_bytes=16 << 20,
-        file_calls=10_000,
-        tool_calls=1_000,
-        host_request_bytes=1 << 20,
-        tool_request_bytes=16 << 20,
-        open_files=1_024,
-    )
+    # reads its limits through this one check. A limit the call omits is not sent, so the front
+    # door fills it in; None is sent, and lifts the limit.
+    assert _check_limits({}) == {}
+    assert _check_limits({"fuel": None}) == {}
     given = _check_limits({"deadline_s": 10, "memory_bytes": 256 << 20, "max_open_files": 8})
-    assert (given.deadline_s, given.memory_bytes, given.open_files) == (10, 256 << 20, 8)
-    # A session's own bounds, which no other entry has.
-    assert (DEFAULT_SESSION_IDLE_S, DEFAULT_SESSION_LIFETIME_S, DEFAULT_SESSION_SHUTDOWN_S) == (
-        900.0,
-        None,
-        5.0,
+    assert given == {"deadline_s": 10.0, "memory_bytes": 256 << 20, "max_open_files": 8}
+    lifted = _check_limits({"deadline_s": None, "memory_bytes": None, "output_bytes": None})
+    assert lifted == {"deadline_s": None, "memory_bytes": None, "output_bytes": None}
+    every = {
+        "fuel": 5,
+        "deadline_s": 1.5,
+        "memory_bytes": 1 << 20,
+        "output_bytes": 0,
+        "max_file_calls": 0,
+        "max_tool_calls": 0,
+        "max_host_request_bytes": 0,
+        "max_tool_request_bytes": 0,
+        "max_open_files": 1,
+    }
+    assert _check_limits(every) == every
+    # A session's own bounds are sent the same way.
+    unset = {"idle_s": _UNSET, "lifetime_s": _UNSET, "shutdown_s": _UNSET}
+    assert _session_bounds(unset) == {}
+    assert _session_bounds({**unset, "idle_s": None, "shutdown_s": 0}) == {
+        "idle_s": None,
+        "shutdown_s": 0.0,
+    }
+
+
+def test_the_python_library_holds_no_limit_of_its_own() -> None:
+    # The numbers a call gets when it omits a limit are the front door's, written once in Rust.
+    sources = sorted(Path(wasiverse.__file__).parent.glob("*.py"))
+    assert len(sources) > 10
+    for source in sources:
+        held = re.findall(r"\bDEFAULT_\w+", source.read_text(encoding="utf-8"))
+        assert held == [], (source.name, held)
+
+
+RUN_LIMITS = {
+    "memory_bytes": 1 << 30,
+    "deadline_s": 60.0,
+    "fuel": None,
+    "output_bytes": 16 << 20,
+    "max_file_calls": 10_000,
+    "max_open_files": 1024,
+    "max_host_request_bytes": 1 << 20,
+    "max_tool_calls": 1000,
+    "max_tool_request_bytes": 16 << 20,
+}
+SESSION_LIMITS = {**RUN_LIMITS, "idle_s": 900.0, "lifetime_s": None, "shutdown_s": 5.0}
+
+
+@pytest.mark.parametrize("session", [False, True])
+def test_the_binding_gives_the_front_door_each_limit_as_its_caller_left_it(session: bool) -> None:
+    # What the front door is handed for a run and for a session, read back from the options the
+    # binding builds. An omitted limit is the front door's own number, None lifts it, and a value
+    # sets it, for each limit by itself.
+    built_in = SESSION_LIMITS if session else RUN_LIMITS
+    assert _native.native_settled_limits({}, session) == built_in
+    for name in built_in:
+        value = 7.0 if name.endswith("_s") else 7
+        assert _native.native_settled_limits({name: value}, session) == {**built_in, name: value}
+        if name != "shutdown_s":
+            lifted = _native.native_settled_limits({name: None}, session)
+            assert lifted == {**built_in, name: None}, name
+
+
+@wasiverse.tools.tool
+def one() -> int:
+    """Give one."""
+    return 1
+
+
+OPEN_PAST_THE_LIMIT = (
+    "held = []\n"
+    "try:\n"
+    "    for _ in range(1500):\n"
+    "        held.append(open('/work/f.txt'))\n"
+    "except OSError:\n"
+    "    print('refused')\n"
+    "print(len(held))\n"
+    "for f in held:\n"
+    "    f.close()\n"
+)
+CALL_PAST_THE_LIMIT = (
+    "from host import tools\n"
+    "made = 0\n"
+    "try:\n"
+    "    for _ in range(1100):\n"
+    "        tools.one()\n"
+    "        made += 1\n"
+    "except Exception as e:\n"
+    "    print(type(e).__name__)\n"
+    "print(made)\n"
+)
+STAT_PAST_THE_LIMIT = "import os\nfor _ in range(12000):\n    os.stat('/work/f.txt')\n"
+
+
+def test_omitted_file_and_tool_limits_hold_in_a_run_and_in_a_session(
+    artifacts_ready: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "f.txt").write_text("x")
+    given = {"grants": [wasiverse.Grant(tmp_path, "/work")], "tools": [one]}
+    opened = wasiverse.run("python", ["-c", OPEN_PAST_THE_LIMIT], **given)
+    assert opened.stdout == b"refused\n1024\n", opened.stderr
+    called = wasiverse.run("python", ["-c", CALL_PAST_THE_LIMIT], **given)
+    assert called.stdout == b"ToolBudgetExceeded\n999\n", called.stderr
+    assert wasiverse.run("python", ["-c", STAT_PAST_THE_LIMIT], **given).trapped == (
+        "out of file calls"
     )
+    lifted = {"max_open_files": None, "max_tool_calls": None, "max_file_calls": None}
+    assert wasiverse.run("python", ["-c", OPEN_PAST_THE_LIMIT], **given, **lifted).stdout == (
+        b"1500\n"
+    )
+    assert wasiverse.run("python", ["-c", CALL_PAST_THE_LIMIT], **given, **lifted).stdout == (
+        b"1100\n"
+    )
+    assert wasiverse.run("python", ["-c", STAT_PAST_THE_LIMIT], **given, **lifted).exit_code == 0
+    with wasiverse.open_session("python", **given) as session:
+        assert session.run(OPEN_PAST_THE_LIMIT).stdout == b"refused\n1024\n"
+        assert session.run(CALL_PAST_THE_LIMIT).stdout == b"ToolBudgetExceeded\n999\n"
+        printed = session.run("import sys; sys.stdout.write('x' * ((16 << 20) + 7))")
+        assert len(printed.stdout) == 16 << 20 and "stdout" in printed.truncated
+        assert session.run(STAT_PAST_THE_LIMIT).trapped == "out of file calls"
+    with wasiverse.open_session("python", **given, **lifted) as session:
+        assert session.run(OPEN_PAST_THE_LIMIT).stdout == b"1500\n"
+        assert session.run(CALL_PAST_THE_LIMIT).stdout == b"1100\n"
+        assert session.run(STAT_PAST_THE_LIMIT).exit_code == 0
+
+
+def test_a_session_reads_its_idle_and_lifetime_bounds_from_the_front_door(
+    artifacts_ready: Path,
+) -> None:
+    with wasiverse.open_session("python") as omitted:
+        assert omitted._native.bounds() == (900.0, None)
+    with wasiverse.open_session("python", idle_s=None, lifetime_s=30) as named:
+        assert named._native.bounds() == (None, 30.0)
 
 
 def test_omitted_output_host_request_and_memory_limits_hold_in_a_run(

@@ -148,7 +148,7 @@ reason = "Legacy public.txt checks target the untouched wasi_python surface; the
 [[mappings]]
 node = "tests/checks/test_v1_4_public_api.py::test_set_defaults_changes_what_run_reads"
 category = "legacy_runner_internal"
-reason = "Tests wasi_python's process-wide set_defaults and defaults, which wasiverse does not carry: like Node, Bun and Rust, it takes limits on each call. That a call which omits a limit gets the built-in one is verified by tests_wasiverse/test_runner_and_limits.py::test_a_call_that_omits_a_limit_gets_the_built_in_one, and that the names are gone by test_limits_are_given_on_each_call_and_nothing_changes_them_for_the_process."
+reason = "Tests wasi_python's process-wide set_defaults and defaults, which wasiverse does not carry: like Node, Bun and Rust, it takes limits on each call. That a call which omits a limit gets the built-in one is verified by the front door's own test of its defaults (crates/wasiverse/src/options.rs, mod defaults), by tests_wasiverse/test_runner_and_limits.py::test_a_call_sends_only_the_limits_it_names, ::test_the_binding_gives_the_front_door_each_limit_as_its_caller_left_it, ::test_omitted_output_host_request_and_memory_limits_hold_in_a_run and ::test_omitted_file_and_tool_limits_hold_in_a_run_and_in_a_session, and that the names are gone by test_limits_are_given_on_each_call_and_nothing_changes_them_for_the_process."
 
 [[mappings]]
 node = "tests/checks/test_v1_4_public_api.py::test_the_pool_takes_the_newest_size"

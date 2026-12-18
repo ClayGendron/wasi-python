@@ -41,7 +41,6 @@ from wasiverse._validate import (
     _check_sync_host,
     _check_sync_providers,
     _check_wasm_source,
-    _CheckedLimits,
     _claim_output_feed,
 )
 
@@ -66,7 +65,7 @@ class _WasmCall:
     host: Callable[[bytes], bytes | bytearray | memoryview] | None
     on_output: Callable[[OutputChunk], object] | None
     output_keep: Literal["head", "tail"]
-    limits: _CheckedLimits
+    limits: Mapping[str, Any]
     determinism: DeterminismConfig | None
 
 

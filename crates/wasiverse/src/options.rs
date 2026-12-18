@@ -632,3 +632,40 @@ mod staged_bytes {
         assert_eq!(RunOptions::default().max_staged_bytes, None);
     }
 }
+
+#[cfg(test)]
+mod defaults {
+    use super::*;
+
+    #[test]
+    fn a_run_that_names_no_limit_gets_these() {
+        let d = RunOptions::default();
+        assert_eq!(d.memory_bytes, Some(1 << 30));
+        assert_eq!(d.deadline, Some(Duration::from_secs(60)));
+        assert_eq!(d.fuel_limit, None);
+        assert_eq!(d.output_bytes, Some(16 << 20));
+        assert_eq!(d.max_file_calls, Some(10_000));
+        assert_eq!(d.max_open_files, Some(1_024));
+        assert_eq!(d.max_host_request_bytes, Some(1 << 20));
+        assert_eq!(d.max_tool_calls, Some(1_000));
+        assert_eq!(d.max_tool_request_bytes, Some(16 << 20));
+        assert_eq!(d.max_staged_bytes, None);
+    }
+
+    #[test]
+    fn a_session_that_names_no_limit_gets_a_runs_and_its_own_bounds() {
+        let (d, run) = (SessionOptions::default(), RunOptions::default());
+        assert_eq!(d.memory_bytes, run.memory_bytes);
+        assert_eq!(d.deadline, run.deadline);
+        assert_eq!(d.fuel_limit, run.fuel_limit);
+        assert_eq!(d.output_bytes, run.output_bytes);
+        assert_eq!(d.max_file_calls, run.max_file_calls);
+        assert_eq!(d.max_open_files, run.max_open_files);
+        assert_eq!(d.max_host_request_bytes, run.max_host_request_bytes);
+        assert_eq!(d.max_tool_calls, run.max_tool_calls);
+        assert_eq!(d.max_tool_request_bytes, run.max_tool_request_bytes);
+        assert_eq!(d.idle, Some(Duration::from_secs(900)));
+        assert_eq!(d.lifetime, None);
+        assert_eq!(d.shutdown, Duration::from_secs(5));
+    }
+}

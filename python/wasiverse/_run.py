@@ -45,7 +45,6 @@ from wasiverse._validate import (
     _check_sync_host,
     _check_sync_providers,
     _check_tools,
-    _CheckedLimits,
     _claim_output_feed,
 )
 
@@ -71,7 +70,7 @@ def options(
     host: bool,
     on_output: Callable[[OutputChunk], object] | None,
     output_keep: str,
-    limits: _CheckedLimits,
+    limits: Mapping[str, Any],
     determinism: DeterminismConfig | None,
     import_path: tuple[str, ...] = (),
     local_imports: bool = False,
@@ -80,7 +79,8 @@ def options(
     gate: bool = False,
     results_mode: str | None = None,
 ) -> dict[str, Any]:
-    """The front door's options for a run, from the caller's checked arguments."""
+    """The front door's options for a run, from the caller's checked arguments. `limits` holds
+    only the limits the caller named; the front door fills in each of the others."""
     det = determinism
     return {
         "env": env,
@@ -92,14 +92,8 @@ def options(
         "cwd": cwd,
         "import_path": list(import_path),
         "local_imports": local_imports,
-        "memory_bytes": limits.memory_bytes,
-        "deadline_s": limits.deadline_s,
-        "fuel": limits.fuel,
-        "output_bytes": limits.output_bytes,
+        **limits,
         "output_keep": output_keep,
-        "max_file_calls": limits.file_calls,
-        "max_open_files": limits.open_files,
-        "max_host_request_bytes": limits.host_request_bytes,
         "host": host,
         "stream": on_output is not None,
         "determinism": None
@@ -117,8 +111,6 @@ def options(
         "snapshot": snapshot,
         "tools": _door_tools.descriptors(tools),
         "gate": gate,
-        "max_tool_calls": limits.tool_calls,
-        "max_tool_request_bytes": limits.tool_request_bytes,
         "results": results_mode,
     }
 
@@ -162,10 +154,11 @@ def front_door(p: Mapping[str, Any] | None) -> Any:
     )
 
 
-def dispatcher(mounts: tuple[Mount, ...], limits: _CheckedLimits) -> _mounts._MountDispatcher:
-    """The caller's mounts, ready to answer their file operations."""
+def dispatcher(mounts: tuple[Mount, ...], limits: Mapping[str, Any]) -> _mounts._MountDispatcher:
+    """The caller's mounts, ready to answer their file operations within the bytes the front
+    door lets them hold together, which it decides from the limits the caller named."""
     native = process().load_native()
-    staging = int(native.native_staged_bytes_limit(None, limits.memory_bytes))
+    staging = int(native.native_staged_bytes_limit(dict(limits)))
     return _mounts._MountDispatcher(mounts, staging_limit=staging)
 
 
@@ -293,7 +286,7 @@ class CheckedRun:
     results_mode: str | None
     on_output: Callable[[OutputChunk], object] | None
     output_keep: Literal["head", "tail"]
-    limits: _CheckedLimits
+    limits: Mapping[str, Any]
     determinism: DeterminismConfig | None
 
 

@@ -581,6 +581,8 @@ def test_the_staged_bytes_bound_is_the_front_doors() -> None:
     for memory, bound in ((64 << 10, 64 << 10), (None, 64 << 20), (1 << 30, 64 << 20)):
         limits = _validate._check_limits({"memory_bytes": memory})
         assert _run.dispatcher((), limits).recorder.staging_limit == bound
+    # A call that names no memory limit gets the front door's, and the bound that follows from it.
+    assert _run.dispatcher((), _validate._check_limits({})).recorder.staging_limit == 64 << 20
 
 
 def test_a_second_large_file_in_a_served_mount_is_refused(artifacts_ready: Path) -> None:

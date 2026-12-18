@@ -22,9 +22,6 @@ from wasiverse import _artifacts, _door_tools, _drive, _run, _validate
 from wasiverse._process import process, translate_native_error
 from wasiverse._types import (
     _UNSET,
-    DEFAULT_SESSION_IDLE_S,
-    DEFAULT_SESSION_LIFETIME_S,
-    DEFAULT_SESSION_SHUTDOWN_S,
     Completed,
     DeterminismConfig,
     Grant,
@@ -111,26 +108,18 @@ class _TurnCancel(threading.Event):
         return super().wait(timeout) or self._user.is_set()
 
 
-def _session_bounds(p: Mapping[str, Any]) -> tuple[float | None, float | None, float]:
-    """The session's idle, lifetime and shutdown bounds: each one given, checked, or its
-    built-in value."""
-    eff_idle = (
-        DEFAULT_SESSION_IDLE_S
-        if p["idle_s"] is _UNSET
-        else _check_positive_float("idle_s", p["idle_s"])
-    )
-    eff_life = (
-        DEFAULT_SESSION_LIFETIME_S
-        if p["lifetime_s"] is _UNSET
-        else _check_positive_float("lifetime_s", p["lifetime_s"])
-    )
-    eff_shut = (
-        DEFAULT_SESSION_SHUTDOWN_S
-        if p["shutdown_s"] is _UNSET
-        else _check_positive_float("shutdown_s", p["shutdown_s"], allow_none=False, allow_zero=True)
-    )
-    assert eff_shut is not None
-    return eff_idle, eff_life, eff_shut
+def _session_bounds(p: Mapping[str, Any]) -> dict[str, float | None]:
+    """The session's idle, lifetime and shutdown bounds the call names, each checked. One it
+    omits is not here: the front door fills it in."""
+    named: dict[str, float | None] = {}
+    for key in ("idle_s", "lifetime_s"):
+        if p[key] is not _UNSET:
+            named[key] = _check_positive_float(key, p[key])
+    if p["shutdown_s"] is not _UNSET:
+        named["shutdown_s"] = _check_positive_float(
+            "shutdown_s", p["shutdown_s"], allow_none=False, allow_zero=True
+        )
+    return named
 
 
 class Session:
@@ -232,12 +221,12 @@ class Session:
                 snapshot=p["snapshot"],
             )
         cl = _validate._check_limits(p)
-        eff_idle, eff_life, eff_shut = _session_bounds(p)
+        bounds = _session_bounds(p)
         self._tools, self._gate = checked_tools, checked_gate
         self._results_mode = results_mode
         self._open_at_front_door(
             _run.Layout(checked_root, checked_grants, checked_mounts),
-            (eff_idle, eff_life, eff_shut),
+            bounds,
             p,
             env=checked_env,
             host=host,
@@ -248,13 +237,13 @@ class Session:
     def _open_at_front_door(
         self,
         layout: _run.Layout,
-        bounds: tuple[float | None, float | None, float],
+        bounds: Mapping[str, float | None],
         p: Mapping[str, Any],
         *,
         env: dict[str, str],
         host: Callable[[bytes], bytes | bytearray | memoryview] | None,
         import_path: tuple[str, ...],
-        cl: _validate._CheckedLimits,
+        cl: Mapping[str, Any],
     ) -> None:
         """Open the session at the front door, which finds the program's files, lays out its
         folders and starts it. Only the caller's mounts and callbacks stay in Python."""
@@ -265,7 +254,6 @@ class Session:
 
         if not isinstance(snapshot, (bool, Snapshot)):
             raise TypeError(f"snapshot must be bool or Snapshot, not {type(snapshot).__name__}")
-        idle, life, shut = bounds
         opts = _run.options(
             layout=layout,
             env=env,
@@ -283,7 +271,7 @@ class Session:
             gate=self._gate is not None,
             results_mode=self._results_mode,
         )
-        opts.update(idle_s=idle, lifetime_s=life, shutdown_s=shut)
+        opts.update(bounds)
         if self._tools is not None:
             self._tool_loop = _door_tools._ToolLoop()
         dispatcher = _run.dispatcher(layout.mounts, cl)
@@ -294,17 +282,13 @@ class Session:
 
         self._dispatcher = dispatcher
         self._raw_host = host
-        self._default_fuel = cl.fuel
-        self._default_deadline = cl.deadline_s
-        self._default_output = cl.output_bytes
-        self._idle_s = idle
-        self._lifetime_s = life
         self._parent_sha = snapshot.origin.image_sha256 if isinstance(snapshot, Snapshot) else None
         try:
             self._native = _run.open_session(door, self._argv0, opts, serve)
         except BaseException:
             self._finish_ended_locked("open failed", "skipped")
             raise
+        self._idle_s, self._lifetime_s = self._native.bounds()
         root = self._native.private_root()
         self._private_root = None if root is None else _DoorRoot(Path(root))
         self._opened_at = process().clock()
@@ -478,25 +462,22 @@ class Session:
             self._release_turn_slot(native, native.ended(), native.shutdown_outcome())
             self._turn_done.set()
 
-    def _resolve_turn_limits(
-        self, fuel: int | None, deadline_s: float | None, output_bytes: int | None
-    ) -> tuple[int | None, float | None, int | None]:
-        eff_fuel = (
-            self._default_fuel
-            if fuel is _UNSET
-            else _check_positive_int("fuel", fuel, allow_zero=True)
-        )
-        eff_deadline = (
-            self._default_deadline
-            if deadline_s is _UNSET
-            else _check_positive_float("deadline_s", deadline_s)
-        )
-        eff_out = (
-            self._default_output
-            if output_bytes is _UNSET
-            else _check_positive_int("output_bytes", output_bytes, allow_zero=True)
-        )
-        return eff_fuel, eff_deadline, eff_out
+    @staticmethod
+    def _turn_limits(
+        fuel: int | None, deadline_s: float | None, output_bytes: int | None
+    ) -> dict[str, Any]:
+        """The limits a turn names, each checked. One it omits is not here, and is then the
+        session's; `None` lifts the session's limit for this turn."""
+        named: dict[str, Any] = {}
+        if fuel is not _UNSET:
+            named["fuel"] = _check_positive_int("fuel", fuel, allow_zero=True)
+        if deadline_s is not _UNSET:
+            named["deadline_s"] = _check_positive_float("deadline_s", deadline_s)
+        if output_bytes is not _UNSET:
+            named["output_bytes"] = _check_positive_int(
+                "output_bytes", output_bytes, allow_zero=True
+            )
+        return named
 
     def _validate_turn_args(
         self,
@@ -515,9 +496,7 @@ class Session:
         bytes,
         Callable[[OutputChunk], object] | None,
         Literal["head", "tail"],
-        int | None,
-        float | None,
-        int | None,
+        dict[str, Any],
     ]:
         if cancel is not None and not isinstance(cancel, threading.Event):
             raise TypeError(f"cancel must be threading.Event or None, not {type(cancel).__name__}")
@@ -525,16 +504,8 @@ class Session:
         checked_stdin = _validate._check_stdin(stdin)
         checked_on_output = _validate._check_on_output(on_output, asynchronous=asynchronous)
         checked_keep = _validate._check_output_keep(output_keep)
-        eff_fuel, eff_deadline, eff_out = self._resolve_turn_limits(fuel, deadline_s, output_bytes)
-        return (
-            checked_code,
-            checked_stdin,
-            checked_on_output,
-            checked_keep,
-            eff_fuel,
-            eff_deadline,
-            eff_out,
-        )
+        named = self._turn_limits(fuel, deadline_s, output_bytes)
+        return checked_code, checked_stdin, checked_on_output, checked_keep, named
 
     def _abort_turn_state(self, native: Any, default_reason: str) -> None:
         with self._lock:
@@ -562,31 +533,24 @@ class Session:
     ) -> tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None]:
         """Check a turn's arguments, take the session's turn and begin it at the front door. The
         session's tools answer the turn's calls within the turn's bounds."""
-        checked_code, checked_stdin, checked_on_output, keep, eff_fuel, eff_deadline, eff_out = (
-            self._validate_turn_args(
-                code=code,
-                fuel=fuel,
-                deadline_s=deadline_s,
-                output_bytes=output_bytes,
-                stdin=stdin,
-                on_output=on_output,
-                output_keep=output_keep,
-                cancel=cancel,
-                asynchronous=asynchronous,
-            )
+        checked_code, checked_stdin, checked_on_output, keep, named = self._validate_turn_args(
+            code=code,
+            fuel=fuel,
+            deadline_s=deadline_s,
+            output_bytes=output_bytes,
+            stdin=stdin,
+            on_output=on_output,
+            output_keep=output_keep,
+            cancel=cancel,
+            asynchronous=asynchronous,
         )
-        if self._lifetime_s is not None:
-            rem_life = max(0.001, (self._opened_at + self._lifetime_s) - process().clock())
-            eff_deadline = rem_life if eff_deadline is None else min(eff_deadline, rem_life)
         turn_cancel = _TurnCancel(cancel)
         native = self._claim_turn_slot(turn_cancel=turn_cancel)
         self._dispatcher.recorder.reset_turn()
         feed = checked_on_output if isinstance(checked_on_output, OutputFeed) else None
         opts = {
+            **named,
             "stdin": checked_stdin,
-            "fuel": eff_fuel,
-            "deadline_s": eff_deadline,
-            "output_bytes": eff_out,
             "output_keep": keep,
             "stream": checked_on_output is not None,
         }

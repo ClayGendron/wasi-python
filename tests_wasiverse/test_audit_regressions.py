@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
 import wasiverse
 from wasiverse import _artifacts, _native
 from wasiverse._process import process
+from wasiverse.tools import tool
 
 from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
 from tests_wasiverse._stored_modules import run_wasm_both
@@ -296,6 +298,35 @@ def test_session_turn_none_overrides_and_lifetime_cap() -> None:
         uncapped = sess.run("print(sum(range(50_000)))", fuel=None)
         assert uncapped.exit_code == 0, uncapped.stderr
         assert uncapped.stdout.strip() == b"1249975000"
+
+
+def test_a_sessions_lifetime_ends_a_turns_wait_on_a_tool() -> None:
+    """A tool still running when the session's lifetime runs out is answered timed out, as one
+    running past the turn's deadline is, though the turn and the session name no deadline."""
+    _skip_without_python()
+    release = threading.Event()
+
+    @tool
+    def held() -> int:
+        """Wait until the test lets go."""
+        release.wait(20)
+        return 1
+
+    code = (
+        "from host import tools\n"
+        "try:\n"
+        "    tools.held()\n"
+        "except Exception as e:\n"
+        "    print(type(e).__name__)\n"
+    )
+    try:
+        with wasiverse.open_session(
+            "python", tools=[held], lifetime_s=1.0, deadline_s=None
+        ) as sess:
+            done = sess.run(code)
+    finally:
+        release.set()
+    assert done.stdout == b"ToolTimeout\n", (done.trapped, done.stderr)
 
 
 def test_abandoned_session_runs_guest_shutdown_on_gc(tmp_path: Path) -> None:

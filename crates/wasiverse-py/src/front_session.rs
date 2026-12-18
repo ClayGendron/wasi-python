@@ -4,16 +4,17 @@
 //! callable, which takes the lock only for that call.
 
 use crate::convert::{host_request_to_py, parse_fs_reply};
-use crate::front::{error_to_py, get, next_to_py, run_options};
+use crate::front::{
+    error_to_py, get, named, named_seconds, next_to_py, output_keep, run_options, shared,
+};
 use crate::snapshot::NativeSnapshot;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use wasiverse::{
-    Answer, CancelHandle, Errno, FsError, FsReply, FsRequest, MountProvider, OnOutput, OutputKeep,
-    Session, SessionOptions, TurnOptions,
+    Answer, CancelHandle, Errno, FsError, FsReply, FsRequest, MountProvider, OnOutput, Session,
+    SessionOptions, TurnOptions,
 };
 use wasiverse_core::step::HostRequest;
 
@@ -38,57 +39,110 @@ impl MountProvider for PythonMount {
 }
 
 /// The front door's session options from the dict Python's layer builds of its checked
-/// arguments: a run's, and the session's own bounds.
+/// arguments: the front door's own, with what the caller named in their place.
 pub(crate) fn session_options(
     d: &Bound<'_, PyDict>,
     serve: Option<Py<PyAny>>,
 ) -> PyResult<SessionOptions> {
-    let run = run_options(d, Arc::new(PythonMount { serve }))?;
-    let secs = |key: &str| -> PyResult<Option<Duration>> { crate::front::get_seconds(d, key) };
-    let defaults = SessionOptions::default();
+    let own = SessionOptions::default();
+    let shared = shared(d, Arc::new(PythonMount { serve }))?;
     Ok(SessionOptions {
-        env: run.env,
-        grants: run.grants,
-        mounts: run.mounts,
-        root: run.root,
-        cwd: run.cwd,
-        import_path: run.import_path,
-        local_imports: run.local_imports,
-        results: run.results,
-        memory_bytes: run.memory_bytes,
-        deadline: run.deadline,
-        fuel_limit: run.fuel_limit,
-        output_bytes: run.output_bytes,
-        max_file_calls: run.max_file_calls,
-        max_open_files: run.max_open_files,
-        max_host_request_bytes: run.max_host_request_bytes,
-        max_staged_bytes: run.max_staged_bytes,
-        host: run.host,
-        tools: run.tools,
-        gate: run.gate,
-        max_tool_calls: run.max_tool_calls,
-        max_tool_request_bytes: run.max_tool_request_bytes,
-        determinism: run.determinism,
-        idle: secs("idle_s")?,
-        lifetime: secs("lifetime_s")?,
-        shutdown: secs("shutdown_s")?.unwrap_or(defaults.shutdown),
-        snapshot: run.snapshot,
+        env: shared.env,
+        grants: shared.grants,
+        mounts: shared.mounts,
+        root: shared.root,
+        cwd: shared.cwd,
+        import_path: shared.import_path,
+        local_imports: shared.local_imports,
+        results: shared.results,
+        memory_bytes: named(d, "memory_bytes", own.memory_bytes)?,
+        deadline: named_seconds(d, "deadline_s", own.deadline)?,
+        fuel_limit: named(d, "fuel", own.fuel_limit)?,
+        output_bytes: named(d, "output_bytes", own.output_bytes)?,
+        max_file_calls: named(d, "max_file_calls", own.max_file_calls)?,
+        max_open_files: named(d, "max_open_files", own.max_open_files)?,
+        max_host_request_bytes: named(d, "max_host_request_bytes", own.max_host_request_bytes)?,
+        host: shared.host,
+        tools: shared.tools,
+        gate: shared.gate,
+        max_tool_calls: named(d, "max_tool_calls", own.max_tool_calls)?,
+        max_tool_request_bytes: named(d, "max_tool_request_bytes", own.max_tool_request_bytes)?,
+        determinism: shared.determinism,
+        idle: named_seconds(d, "idle_s", own.idle)?,
+        lifetime: named_seconds(d, "lifetime_s", own.lifetime)?,
+        shutdown: crate::front::get_seconds(d, "shutdown_s")?.unwrap_or(own.shutdown),
+        snapshot: shared.snapshot,
+        ..own
     })
 }
 
-/// One turn's options: its input, and the limits Python settled from the turn's own and the
-/// session's.
+/// Write the limits a run's and a session's options hold alike into a dict, under the names
+/// Python sends them by.
+macro_rules! limits_into {
+    ($out:ident, $opts:ident) => {
+        $out.set_item("memory_bytes", $opts.memory_bytes)?;
+        $out.set_item("deadline_s", $opts.deadline.map(|d| d.as_secs_f64()))?;
+        $out.set_item("fuel", $opts.fuel_limit)?;
+        $out.set_item("output_bytes", $opts.output_bytes)?;
+        $out.set_item("max_file_calls", $opts.max_file_calls)?;
+        $out.set_item("max_open_files", $opts.max_open_files)?;
+        $out.set_item("max_host_request_bytes", $opts.max_host_request_bytes)?;
+        $out.set_item("max_tool_calls", $opts.max_tool_calls)?;
+        $out.set_item("max_tool_request_bytes", $opts.max_tool_request_bytes)?;
+    };
+}
+
+/// The limits the front door is handed for a run, or with `session` for a session, whose caller
+/// named the ones in `options`: read back from the options this binding builds, so a check can
+/// hold that an omitted limit is the front door's own, that `None` lifts it and a value sets it.
+#[pyfunction]
+#[pyo3(signature = (options, session=false))]
+pub(crate) fn native_settled_limits<'py>(
+    py: Python<'py>,
+    options: &Bound<'py, PyDict>,
+    session: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    if session {
+        let opts = session_options(options, None)?;
+        limits_into!(out, opts);
+        out.set_item("idle_s", opts.idle.map(|d| d.as_secs_f64()))?;
+        out.set_item("lifetime_s", opts.lifetime.map(|d| d.as_secs_f64()))?;
+        out.set_item("shutdown_s", opts.shutdown.as_secs_f64())?;
+    } else {
+        let opts = run_options(options, Arc::new(PythonMount { serve: None }))?;
+        limits_into!(out, opts);
+    }
+    Ok(out)
+}
+
+/// A turn's own limit as the caller left it: a key the dict lacks is the session's, `None`
+/// lifts the limit for this turn, and a value sets it.
+fn turn_limit<'py, T: FromPyObject<'py>>(
+    d: &Bound<'py, PyDict>,
+    key: &str,
+) -> PyResult<Option<Option<T>>> {
+    match d.get_item(key)? {
+        None => Ok(None),
+        Some(v) if v.is_none() => Ok(Some(None)),
+        Some(v) => Ok(Some(Some(v.extract()?))),
+    }
+}
+
+/// One turn's options: its input, and the limits its caller named. The front door settles each
+/// of the others from the session's.
 fn turn_options(d: &Bound<'_, PyDict>, cancel: CancelHandle) -> PyResult<TurnOptions> {
-    let keep = match get::<String>(d, "output_keep")?.as_deref() {
-        Some("tail") => OutputKeep::Tail,
-        _ => OutputKeep::Head,
+    let deadline = match turn_limit::<f64>(d, "deadline_s")? {
+        Some(Some(secs)) => Some(Some(crate::front::seconds_of("deadline_s", secs)?)),
+        Some(None) => Some(None),
+        None => None,
     };
     Ok(TurnOptions {
         stdin: get(d, "stdin")?.unwrap_or_default(),
-        deadline: Some(crate::front::get_seconds(d, "deadline_s")?),
-        fuel_limit: Some(get(d, "fuel")?),
-        output_bytes: Some(get(d, "output_bytes")?),
-        output_keep: keep,
+        deadline,
+        fuel_limit: turn_limit(d, "fuel")?,
+        output_bytes: turn_limit(d, "output_bytes")?,
+        output_keep: output_keep(d)?,
         on_output: get::<bool>(d, "stream")?
             .unwrap_or(false)
             .then(|| OnOutput::new(|_| {})),
@@ -109,6 +163,8 @@ struct Status {
 #[pyclass(name = "NativeDoorSession", module = "wasiverse._native", frozen)]
 pub struct NativeDoorSession {
     private_root: Option<String>,
+    /// The session's idle and lifetime bounds in seconds, as the front door settled them.
+    bounds: (Option<f64>, Option<f64>),
     inner: Mutex<Option<Session>>,
     running: wasiverse::tools::RunningCalls,
     turn_cancel: Mutex<Option<CancelHandle>>,
@@ -116,8 +172,9 @@ pub struct NativeDoorSession {
 }
 
 impl NativeDoorSession {
-    pub(crate) fn new(session: Session) -> Self {
+    pub(crate) fn new(session: Session, bounds: (Option<f64>, Option<f64>)) -> Self {
         Self {
+            bounds,
             private_root: session
                 .private_root()
                 .map(|p| p.to_string_lossy().into_owned()),
@@ -271,6 +328,12 @@ impl NativeDoorSession {
         {
             std::mem::forget(session);
         }
+    }
+
+    /// How long the session may go with no turn, and how long it may live, in seconds; `None`
+    /// for no bound.
+    fn bounds(&self) -> (Option<f64>, Option<f64>) {
+        self.bounds
     }
 
     /// The private folder on the host the session sees as `/`, if it has one.

@@ -172,11 +172,15 @@ impl NativeWasiverse {
         serve: Option<Py<PyAny>>,
     ) -> PyResult<NativeDoorSession> {
         let opts = front_session::session_options(options, serve)?;
+        let bounds = (
+            opts.idle.map(|d| d.as_secs_f64()),
+            opts.lifetime.map(|d| d.as_secs_f64()),
+        );
         let wv = Arc::clone(&self.inner);
         let session = py
             .allow_threads(move || wv.open_session(&program, opts))
             .map_err(error_to_py)?;
-        Ok(NativeDoorSession::new(session))
+        Ok(NativeDoorSession::new(session, bounds))
     }
 
     /// Run code, or the imports of `packages` (every listed package with `all_packages`), in a
@@ -530,22 +534,59 @@ pub(crate) fn get<'py, T: FromPyObject<'py>>(
     }
 }
 
-/// The front door's run options from the dict Python's layer builds of its checked arguments,
-/// each of the caller's mounts served by `provider`.
-pub(crate) fn run_options(
+/// A limit as the caller left it. Python sends only the limits its caller named: a key the dict
+/// lacks keeps `default`, which is the front door's own; `None` lifts the limit; a value sets it.
+pub(crate) fn named<'py, T: FromPyObject<'py>>(
+    d: &Bound<'py, PyDict>,
+    key: &str,
+    default: Option<T>,
+) -> PyResult<Option<T>> {
+    match d.get_item(key)? {
+        None => Ok(default),
+        Some(v) if v.is_none() => Ok(None),
+        Some(v) => Ok(Some(v.extract()?)),
+    }
+}
+
+/// A time limit in seconds as the caller left it, as [`named`] reads any limit.
+pub(crate) fn named_seconds(
     d: &Bound<'_, PyDict>,
-    provider: Arc<dyn MountProvider>,
-) -> PyResult<RunOptions> {
+    key: &str,
+    default: Option<Duration>,
+) -> PyResult<Option<Duration>> {
+    match d.get_item(key)? {
+        None => Ok(default),
+        Some(v) if v.is_none() => Ok(None),
+        Some(v) => seconds_of(key, v.extract()?).map(Some),
+    }
+}
+
+/// What a run and a session take alike, apart from their limits.
+pub(crate) struct Shared {
+    pub env: BTreeMap<String, String>,
+    pub grants: Vec<Grant>,
+    pub mounts: Vec<Mount>,
+    pub root: Option<Root>,
+    pub cwd: Option<String>,
+    pub import_path: Vec<String>,
+    pub local_imports: bool,
+    pub results: Results,
+    pub host: Option<RawHost>,
+    pub tools: Vec<wasiverse::tools::Tool>,
+    pub gate: Option<wasiverse::tools::Gate>,
+    pub determinism: DeterminismConfig,
+    pub snapshot: Option<wasiverse::Snapshot>,
+}
+
+/// The folders, callbacks and start of a run or a session from the dict Python's layer builds
+/// of its checked arguments, each of the caller's mounts served by `provider`.
+pub(crate) fn shared(d: &Bound<'_, PyDict>, provider: Arc<dyn MountProvider>) -> PyResult<Shared> {
     let grants: Vec<(String, String, bool)> = get(d, "grants")?.unwrap_or_default();
     let mounts: Vec<(String, bool)> = get(d, "mounts")?.unwrap_or_default();
     let root = match (get::<bool>(d, "root_private")?, get::<String>(d, "root")?) {
         (_, Some(folder)) => Some(Root::Folder(PathBuf::from(folder))),
         (Some(true), None) => Some(Root::Private),
         _ => None,
-    };
-    let keep = match get::<String>(d, "output_keep")?.as_deref() {
-        Some("tail") => OutputKeep::Tail,
-        _ => OutputKeep::Head,
     };
     let snapshot = match d.get_item("snapshot")? {
         Some(s) if !s.is_none() => Some(s.extract::<PyRef<'_, NativeSnapshot>>()?.inner.clone()),
@@ -555,22 +596,13 @@ pub(crate) fn run_options(
         Some(v) if !v.is_none() => determinism(v.downcast::<PyDict>()?)?,
         _ => DeterminismConfig::default(),
     };
-    let entrypoint = match get::<String>(d, "entrypoint")?.as_deref() {
-        None | Some("command") => wasiverse::Entrypoint::Command,
-        Some("reactor") => wasiverse::Entrypoint::Reactor,
-        Some(name) => wasiverse::Entrypoint::Export(name.to_string()),
-    };
     let results = match get::<String>(d, "results")?.as_deref() {
         Some("figures") => Results::Figures,
         Some("results") => Results::Values,
         _ => Results::Off,
     };
-    Ok(RunOptions {
-        entrypoint,
-        results,
-        allow_host_door: get(d, "allow_host_door")?.unwrap_or(false),
+    Ok(Shared {
         env: get::<BTreeMap<String, String>>(d, "env")?.unwrap_or_default(),
-        stdin: get(d, "stdin")?.unwrap_or_default(),
         grants: grants
             .into_iter()
             .map(|(host_path, sandbox_path, writable)| Grant {
@@ -591,18 +623,10 @@ pub(crate) fn run_options(
         cwd: get(d, "cwd")?,
         import_path: get(d, "import_path")?.unwrap_or_default(),
         local_imports: get(d, "local_imports")?.unwrap_or(false),
-        memory_bytes: get(d, "memory_bytes")?,
-        deadline: get_seconds(d, "deadline_s")?,
-        fuel_limit: get(d, "fuel")?,
-        output_bytes: get(d, "output_bytes")?,
-        output_keep: keep,
-        max_file_calls: get(d, "max_file_calls")?,
-        max_open_files: get(d, "max_open_files")?,
-        max_host_request_bytes: get(d, "max_host_request_bytes")?,
+        results,
         host: get::<bool>(d, "host")?
             .unwrap_or(false)
             .then(|| RawHost::new(|_| None)),
-        max_staged_bytes: None,
         tools: front_tools::tools_from_py(get(d, "tools")?)?,
         // A gate Python runs: the front door hands each call to it as an event and never calls
         // the function here.
@@ -613,14 +637,63 @@ pub(crate) fn run_options(
                 })
             })
         }),
-        max_tool_calls: get(d, "max_tool_calls")?,
-        max_tool_request_bytes: get(d, "max_tool_request_bytes")?,
+        determinism,
+        snapshot,
+    })
+}
+
+/// Which bytes of a stream past its limit the dict asks to keep.
+pub(crate) fn output_keep(d: &Bound<'_, PyDict>) -> PyResult<OutputKeep> {
+    Ok(match get::<String>(d, "output_keep")?.as_deref() {
+        Some("tail") => OutputKeep::Tail,
+        _ => OutputKeep::Head,
+    })
+}
+
+/// The front door's run options from the dict Python's layer builds of its checked arguments:
+/// the front door's own, with what the caller named in their place.
+pub(crate) fn run_options(
+    d: &Bound<'_, PyDict>,
+    provider: Arc<dyn MountProvider>,
+) -> PyResult<RunOptions> {
+    let entrypoint = match get::<String>(d, "entrypoint")?.as_deref() {
+        None | Some("command") => wasiverse::Entrypoint::Command,
+        Some("reactor") => wasiverse::Entrypoint::Reactor,
+        Some(name) => wasiverse::Entrypoint::Export(name.to_string()),
+    };
+    let own = RunOptions::default();
+    let shared = shared(d, provider)?;
+    Ok(RunOptions {
+        entrypoint,
+        results: shared.results,
+        allow_host_door: get(d, "allow_host_door")?.unwrap_or(false),
+        env: shared.env,
+        stdin: get(d, "stdin")?.unwrap_or_default(),
+        grants: shared.grants,
+        mounts: shared.mounts,
+        root: shared.root,
+        cwd: shared.cwd,
+        import_path: shared.import_path,
+        local_imports: shared.local_imports,
+        memory_bytes: named(d, "memory_bytes", own.memory_bytes)?,
+        deadline: named_seconds(d, "deadline_s", own.deadline)?,
+        fuel_limit: named(d, "fuel", own.fuel_limit)?,
+        output_bytes: named(d, "output_bytes", own.output_bytes)?,
+        output_keep: output_keep(d)?,
+        max_file_calls: named(d, "max_file_calls", own.max_file_calls)?,
+        max_open_files: named(d, "max_open_files", own.max_open_files)?,
+        max_host_request_bytes: named(d, "max_host_request_bytes", own.max_host_request_bytes)?,
+        host: shared.host,
+        tools: shared.tools,
+        gate: shared.gate,
+        max_tool_calls: named(d, "max_tool_calls", own.max_tool_calls)?,
+        max_tool_request_bytes: named(d, "max_tool_request_bytes", own.max_tool_request_bytes)?,
         on_output: get::<bool>(d, "stream")?
             .unwrap_or(false)
             .then(|| OnOutput::new(|_| {})),
-        cancel: None,
-        determinism,
-        snapshot,
+        determinism: shared.determinism,
+        snapshot: shared.snapshot,
+        ..own
     })
 }
 

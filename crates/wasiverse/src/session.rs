@@ -284,10 +284,16 @@ impl Session {
             return Err(invalid("a turn is already running in this session"));
         }
         let defaults = &self.turn_defaults;
-        let deadline_at = opts
+        // A turn cannot outlast its session. The engine stops the program at the session's
+        // lifetime; this stops a wait on a gate or a tool there too, which the engine cannot.
+        let turn_ends = opts
             .deadline
             .unwrap_or(defaults.deadline)
             .and_then(|d| Instant::now().checked_add(d));
+        let deadline_at = match (turn_ends, self.machine.lifetime_ends_at()) {
+            (Some(turn), Some(life)) => Some(turn.min(life)),
+            (turn, life) => turn.or(life),
+        };
         let stream_cap = opts
             .on_output
             .is_some()

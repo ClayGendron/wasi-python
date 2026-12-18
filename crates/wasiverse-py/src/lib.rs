@@ -97,19 +97,15 @@ fn native_default_cache_dir() -> Option<String> {
 }
 
 /// The bytes a run's writable mounts may hold together, as the front door decides it from the
-/// caller's `max_staged_bytes` and memory limit; Python's served mounts count against it.
+/// limits the caller named in `limits`; Python's served mounts count against it.
 #[pyfunction]
-#[pyo3(signature = (max_staged_bytes=None, memory_bytes=None))]
-fn native_staged_bytes_limit(
-    max_staged_bytes: Option<usize>,
-    memory_bytes: Option<usize>,
-) -> usize {
+fn native_staged_bytes_limit(limits: &Bound<'_, PyDict>) -> PyResult<usize> {
+    let own = wasiverse::RunOptions::default();
     let options = wasiverse::RunOptions {
-        max_staged_bytes,
-        memory_bytes,
-        ..wasiverse::RunOptions::default()
+        memory_bytes: front::named(limits, "memory_bytes", own.memory_bytes)?,
+        ..own
     };
-    options.staged_bytes_limit()
+    Ok(options.staged_bytes_limit())
 }
 
 /// Download and SHA-256 verify pinned catalog program assets (and matching platform `.cwasm`
@@ -297,6 +293,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("NativeNotSupported", py.get_type::<NativeNotSupported>())?;
     m.add("NativePoolExhausted", py.get_type::<NativePoolExhausted>())?;
     m.add_function(wrap_pyfunction!(native_stats, m)?)?;
+    m.add_function(wrap_pyfunction!(front_session::native_settled_limits, m)?)?;
     m.add_function(wrap_pyfunction!(front::deterministic_preset, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_tool_threads_delta, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_warning_callback, m)?)?;

@@ -321,6 +321,13 @@ impl SessionMachine {
         self.cancel.clone()
     }
 
+    /// When the session's lifetime runs out, or `None` with no lifetime. A turn's deadline is cut
+    /// to this, so whoever waits on the host's side for a turn can stop at the same moment.
+    pub fn lifetime_ends_at(&self) -> Option<Instant> {
+        self.lifetime
+            .and_then(|life| self.opened_at.checked_add(life))
+    }
+
     /// Check idle and lifetime bounds before starting a turn or checkpoint.
     pub fn check_bounds(&mut self) -> Result<(), CoreError> {
         if let Some(ref reason) = self.ended_reason {

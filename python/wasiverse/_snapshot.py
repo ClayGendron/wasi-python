@@ -95,7 +95,7 @@ class _SnapshotArgs(NamedTuple):
     import_path: tuple[str, ...]
     env: dict[str, str]
     host: Callable[[bytes], bytes | bytearray | memoryview] | None
-    limits: _validate._CheckedLimits
+    limits: Mapping[str, Any]
 
 
 def _check_snapshot_args(p: Mapping[str, Any]) -> _SnapshotArgs:
