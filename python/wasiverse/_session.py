@@ -19,7 +19,16 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from wasiverse import _artifacts, _drive, _engine_session, _mounts, _results, _run, _runner
+from wasiverse import (
+    _artifacts,
+    _door_tools,
+    _drive,
+    _engine_session,
+    _mounts,
+    _results,
+    _run,
+    _runner,
+)
 from wasiverse._process import process, translate_native_error
 from wasiverse._types import (
     _UNSET,
@@ -106,15 +115,10 @@ def _finalize_door_session(owner_pid: int, native: Any) -> None:
         pass
 
 
-def _at_front_door(p: Mapping[str, Any], tools: Any, results_mode: str | None) -> bool:
-    """Whether the front door runs the session. Tools and results, a Python set given by its
-    files, and Python's plain file still take the engine directly."""
-    return (
-        tools is None
-        and results_mode is None
-        and p["artifacts"] is None
-        and p["snapshot"] is not False
-    )
+def _at_front_door(p: Mapping[str, Any], results_mode: str | None) -> bool:
+    """Whether the front door runs the session. Results, a Python set given by its files, and
+    Python's plain file still take the engine directly."""
+    return results_mode is None and p["artifacts"] is None and p["snapshot"] is not False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -280,8 +284,9 @@ class Session:
             )
         cl = _runner._check_limits(p)
         eff_idle, eff_life, eff_shut = _session_bounds(p)
-        self._door = _at_front_door(p, checked_tools, results_mode)
+        self._door = _at_front_door(p, results_mode)
         if self._door:
+            self._tools, self._gate = checked_tools, checked_gate
             return self._open_at_front_door(
                 _run.Layout(checked_root, checked_grants, checked_mounts),
                 (eff_idle, eff_life, eff_shut),
@@ -345,8 +350,14 @@ class Session:
             import_path=import_path,
             local_imports=self._local_imports,
             snapshot=snapshot._native if isinstance(snapshot, Snapshot) else None,
+            tools=self._tools,
         )
         opts.update(idle_s=idle, lifetime_s=life, shutdown_s=shut)
+        if self._tools is not None:
+            from wasiverse import _tool_host
+
+            self._tool_bounded = _runner._make_tool_bounded(cancel=None, deadline_s=cl.deadline_s)
+            self._tool_loop = _tool_host._ToolLoop(loop=None, count=process().adjust_tool_threads)
         dispatcher = _run.dispatcher(layout.mounts, cl)
         door = _run.front_door(p, determinism, None)
 
@@ -1040,7 +1051,8 @@ class Session:
         cancel: threading.Event | None,
         asynchronous: bool,
     ) -> tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None]:
-        """Check a turn's arguments, take the session's turn and begin it at the front door."""
+        """Check a turn's arguments, take the session's turn and begin it at the front door. The
+        session's tools answer the turn's calls within the turn's bounds."""
         checked_code, checked_stdin, checked_on_output, keep, eff_fuel, eff_deadline, eff_out = (
             self._validate_turn_args(
                 code=code,
@@ -1079,15 +1091,30 @@ class Session:
             self._release_turn_slot(native, native.ended(), native.shutdown_outcome())
             self._turn_done.set()
             raise translate_native_error(exc) from None
+        tools = None
+        if self._tools is not None:
+            tools = _door_tools.DoorTools(
+                self._tools,
+                self._gate,
+                cancel=turn_cancel,
+                deadline_s=eff_deadline,
+                loop=asyncio.get_running_loop() if asynchronous else None,
+                shared_bounded=self._tool_bounded,
+                shared_tool_loop=self._tool_loop,
+            )
         answers = _drive.Answers(
-            dispatcher=self._dispatcher, host=self._raw_host, on_output=checked_on_output
+            dispatcher=self._dispatcher,
+            host=self._raw_host,
+            on_output=checked_on_output,
+            tools=tools,
         )
         return native, answers, turn_cancel, feed
 
     def _door_abort(
         self, turn: tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None], reason: str
     ) -> None:
-        native, _, _, feed = turn
+        native, answers, _, feed = turn
+        answers.close()
         if feed is not None:
             feed._end()
         self._abort_turn_state(native, reason)
@@ -1105,6 +1132,7 @@ class Session:
         except BaseException:
             self._door_abort(turn, "error")
             raise
+        answers.close()
         if feed is not None:
             feed._end()
         ended_now = native.ended()

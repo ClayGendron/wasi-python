@@ -1129,6 +1129,18 @@ testCase("a_session_opens_by_name_and_forks_from_its_snapshot", async () => {
     for (const bad of [{}, { code: "x", packages: [] }, null]) {
       assert.throws(() => wv.makeSnapshot("toy", bad), (err) => err.code === ERROR_CODES.INVALID, JSON.stringify(bad));
     }
+    // Code that fails refuses the snapshot with its reason and the output of the code that ran.
+    assert.throws(
+      () => wv.makeSnapshot("toy", { code: "x" }),
+      (err) => {
+        assert.equal(err.code, ERROR_CODES.SNAPSHOT_FAILED);
+        assert.match(err.message, /^snapshot failed \(exit\): /);
+        assert.equal(err.reason, "exit");
+        assert.ok(err.completed !== null && Buffer.isBuffer(err.completed.stdout));
+        assert.equal(err.completed.exitCode, null);
+        return true;
+      }
+    );
 
     const quit = base.run("q");
     assert.equal(quit.exitCode, 7);

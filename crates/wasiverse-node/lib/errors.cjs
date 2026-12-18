@@ -27,7 +27,22 @@ function invalid(message, Kind = TypeError) {
   return err;
 }
 
-const CODE_PREFIX_RE = /^\[(ERR_WASIVERSE_[A-Z_]+)\]\s*/;
+const CODE_PREFIX_RE = /^\[(ERR_WASIVERSE_[A-Z_]+)(?: ([A-Za-z0-9+/=]+))?\]\s*/;
+
+// A refused snapshot's reason, and the output of the code that ran for it as `completed`, or
+// `null` when no code ran.
+function addDetail(err, detail) {
+  err.reason = detail.reason;
+  err.completed = detail.output
+    ? Object.freeze({
+        exitCode: null,
+        trapped: null,
+        stdout: Buffer.from(detail.output.stdoutB64, "base64"),
+        stderr: Buffer.from(detail.output.stderrB64, "base64"),
+        fuelUsed: null,
+      })
+    : null;
+}
 
 function normalizeError(err) {
   if (!(err instanceof Error)) {
@@ -39,6 +54,7 @@ function normalizeError(err) {
   if (match) {
     err.code = match[1];
     err.message = err.message.slice(match[0].length);
+    if (match[2]) addDetail(err, JSON.parse(Buffer.from(match[2], "base64").toString("utf8")));
   } else if (!err.code || err.code === "GenericFailure") {
     err.code = ERROR_CODES.RUNTIME;
   }

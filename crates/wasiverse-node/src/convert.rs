@@ -41,6 +41,19 @@ pub fn lib_err(err: Error) -> napi::Error {
         },
         _ => "ERR_WASIVERSE_RUNTIME",
     };
+    if let Error::SnapshotFailed { reason, output, .. } = &err {
+        // A refused snapshot carries its reason and the output of the code that ran, or none
+        // when no code ran, as base64 JSON after the code; the JavaScript layer reads it back.
+        let detail = serde_json::json!({
+            "reason": reason,
+            "output": output.as_ref().map(|o| serde_json::json!({
+                "stdoutB64": b64_encode(&o.stdout),
+                "stderrB64": b64_encode(&o.stderr),
+            })),
+        });
+        let detail = b64_encode(detail.to_string().as_bytes());
+        return napi::Error::new(Status::GenericFailure, format!("[{code} {detail}] {err}"));
+    }
     coded_error(code, err)
 }
 

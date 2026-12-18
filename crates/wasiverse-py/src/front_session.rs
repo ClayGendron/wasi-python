@@ -179,6 +179,23 @@ impl NativeDoorSession {
         self.with(py, move |s| s.answer(Answer::File(result)))
     }
 
+    fn answer_tool(&self, py: Python<'_>, value: &str) -> PyResult<()> {
+        let answer = crate::front_tools::value_answer(value)?;
+        self.with(py, move |s| s.answer(answer))
+    }
+
+    fn answer_ended(
+        &self,
+        py: Python<'_>,
+        kind: String,
+        message: String,
+        fault: Option<String>,
+        abandoned: bool,
+    ) -> PyResult<()> {
+        let answer = crate::front_tools::ended_answer(kind, message, fault, abandoned);
+        self.with(py, move |s| s.answer(answer))
+    }
+
     /// Stop the turn under way, from any thread.
     fn cancel(&self) {
         if let Ok(slot) = self.turn_cancel.lock()

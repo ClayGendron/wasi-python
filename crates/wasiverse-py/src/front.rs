@@ -5,6 +5,7 @@
 
 use crate::convert::{core_err_to_py, file_record_to_py, host_request_to_py, parse_fs_reply};
 use crate::front_session::{self, NativeDoorSession};
+use crate::front_tools;
 use crate::snapshot::NativeSnapshot;
 use crate::{
     NativeArtifactsMissing, NativeNotSupported, NativeSessionEnded, NativeSnapshotFailed,
@@ -44,19 +45,24 @@ pub fn error_to_py(err: Error) -> PyErr {
         Error::NotInstalled { .. } => NativeArtifactsMissing::new_err(message),
         Error::SessionEnded { reason } => NativeSessionEnded::new_err(reason),
         Error::SnapshotMismatch { .. } => NativeSnapshotMismatch::new_err(message),
+        // The caller reads the front door's own words, "snapshot failed (<reason>): ...".
         Error::SnapshotFailed {
             reason,
-            message,
-            stdout,
-            stderr,
+            output: None,
+            ..
+        } => NativeSnapshotFailed::new_err((message, reason)),
+        Error::SnapshotFailed {
+            reason,
+            output: Some(out),
+            ..
         } => Python::with_gil(|py| {
             let d = PyDict::new(py);
             let filled = (|| -> PyResult<()> {
                 d.set_item("exit_code", py.None())?;
                 d.set_item("trapped", py.None())?;
                 d.set_item("fuel_used", py.None())?;
-                d.set_item("stdout", PyBytes::new(py, &stdout))?;
-                d.set_item("stderr", PyBytes::new(py, &stderr))
+                d.set_item("stdout", PyBytes::new(py, &out.stdout))?;
+                d.set_item("stderr", PyBytes::new(py, &out.stderr))
             })();
             match filled {
                 Ok(()) => NativeSnapshotFailed::new_err((message, reason, d.unbind())),
@@ -350,6 +356,22 @@ impl NativeRun {
         self.answer(Answer::File(parse_fs_reply(reply)?))
     }
 
+    /// Answer the call that waits with its tool's value, as JSON.
+    fn answer_tool(&self, value: &str) -> PyResult<()> {
+        self.answer(front_tools::value_answer(value)?)
+    }
+
+    /// Answer the call that waits as Python's tool host ended it.
+    fn answer_ended(
+        &self,
+        kind: String,
+        message: String,
+        fault: Option<String>,
+        abandoned: bool,
+    ) -> PyResult<()> {
+        self.answer(front_tools::ended_answer(kind, message, fault, abandoned))
+    }
+
     /// Stop the run from any thread; it ends with `trapped` set to `"cancelled"`.
     fn cancel(&self) {
         self.cancel.cancel();
@@ -397,6 +419,10 @@ pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
             d.set_item("data", PyBytes::new(py, &chunk.data))?;
             d.set_item("cut", chunk.cut)?;
         }
+        Next::Event(Event::Tool { call } | Event::Gate { call }) => {
+            d.set_item("kind", "tool")?;
+            front_tools::call_to_py(py, &d, &call)?;
+        }
         Next::Event(other) => {
             return Err(PyRuntimeError::new_err(format!(
                 "an event this library does not answer: {other:?}"
@@ -417,6 +443,7 @@ pub fn completed_to_py(py: Python<'_>, done: Completed) -> PyResult<PyObject> {
     d.set_item("truncated", truncated)?;
     d.set_item("image_sha256", done.image_sha256)?;
     d.set_item("file_record", file_record_to_py(py, done.files)?)?;
+    d.set_item("tools", front_tools::record_to_py(py, done.tools)?)?;
     Ok(d.into_any().unbind())
 }
 
@@ -490,12 +517,12 @@ pub(crate) fn run_options(
         host: get::<bool>(d, "host")?
             .unwrap_or(false)
             .then(|| RawHost::new(|_| None)),
-        // The Python library serves tools with its own frame host, through `host`.
         max_staged_bytes: None,
-        tools: Vec::new(),
+        // Python runs the gate itself, with each tool, when the call comes to it.
+        tools: front_tools::tools_from_py(get(d, "tools")?)?,
         gate: None,
-        max_tool_calls: None,
-        max_tool_request_bytes: None,
+        max_tool_calls: get(d, "max_tool_calls")?,
+        max_tool_request_bytes: get(d, "max_tool_request_bytes")?,
         on_output: get::<bool>(d, "stream")?
             .unwrap_or(false)
             .then(|| OnOutput::new(|_| {})),

@@ -29,12 +29,12 @@ pub enum Error {
     /// files changed since.
     SnapshotMismatch { reason: String },
     /// A snapshot could not be made: a file was left open, or the code that was to make it
-    /// failed. `reason` names which; `stdout` and `stderr` are what the code wrote.
+    /// failed. `reason` names which; `output` is what the code wrote, and `None` when the
+    /// snapshot was refused with no code run for it.
     SnapshotFailed {
         reason: String,
         message: String,
-        stdout: Vec<u8>,
-        stderr: Vec<u8>,
+        output: Option<SnapshotOutput>,
     },
     /// A tool failed, with the message the program reads.
     ToolError { message: String },
@@ -297,6 +297,13 @@ impl std::error::Error for Error {
     }
 }
 
+/// What the code that was to make a snapshot wrote before the snapshot failed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SnapshotOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
 impl From<CoreError> for Error {
     fn from(e: CoreError) -> Self {
         match e {
@@ -306,18 +313,14 @@ impl From<CoreError> for Error {
                 reason,
                 message,
                 output,
-            } => {
-                let (stdout, stderr) = output.map_or((Vec::new(), Vec::new()), |o| {
-                    let o = *o;
-                    (o.stdout, o.stderr)
-                });
-                Self::SnapshotFailed {
-                    reason,
-                    message,
-                    stdout,
-                    stderr,
-                }
-            }
+            } => Self::SnapshotFailed {
+                reason,
+                message,
+                output: output.map(|o| SnapshotOutput {
+                    stdout: o.stdout,
+                    stderr: o.stderr,
+                }),
+            },
             e @ (CoreError::InvalidGrant(_) | CoreError::InvalidCwd(_)) => Self::InvalidGrant {
                 message: e.to_string(),
             },
@@ -330,5 +333,26 @@ impl From<CoreError> for Error {
 impl From<wasiverse_catalog::CatalogError> for Error {
     fn from(e: wasiverse_catalog::CatalogError) -> Self {
         Self::Store(e)
+    }
+}
+
+#[cfg(test)]
+mod snapshot_failed_tests {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_refused_for_an_open_file_carries_no_output() {
+        let refused = Error::from(CoreError::SnapshotFailed {
+            reason: "open file".to_string(),
+            message: "a file is open".to_string(),
+            output: None,
+        });
+        match refused {
+            Error::SnapshotFailed { reason, output, .. } => {
+                assert_eq!(reason, "open file");
+                assert_eq!(output, None);
+            }
+            other => panic!("not SnapshotFailed: {other:?}"),
+        }
     }
 }

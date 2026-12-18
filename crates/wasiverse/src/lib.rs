@@ -30,7 +30,8 @@ pub mod tools;
 
 pub use drive::{Answer, Event, Next, Run};
 pub use error::{
-    EngineError, EngineErrorKind, Error, Feature, KnownNames, PrepareStep, SnapshotUse,
+    EngineError, EngineErrorKind, Error, Feature, KnownNames, PrepareStep, SnapshotOutput,
+    SnapshotUse,
 };
 pub use front_door::{
     Cache, Catalogue, Completed, Program, SnapshotFrom, Stats, Wasiverse, WasiverseOptions,
