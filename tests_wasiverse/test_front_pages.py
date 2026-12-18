@@ -54,8 +54,19 @@ WASI_PYTHON_FILES = frozenset(
 WASIVERSE_SITE_FOLDER = "docs/wasiverse/"
 
 # The README's sections, in order.
-HEADINGS = ["Install", "The first program", "Programs", "The sandbox", "Platforms", "Documentation"]
-README_MOST_LINES = 150
+HEADINGS = [
+    "Install",
+    "The First Program",
+    "The Programs",
+    "Python, With the Scientific Stack",
+    "The Sandbox",
+    "Your Own Tools",
+    "Sessions",
+    "The Things it Does Not Do",
+    "Platforms",
+    "Documentation",
+]
+README_MOST_LINES = 450
 # Each world's first example: the package README it is copied from, and the fence's language.
 EXAMPLES = [
     ("python/README.md", "python"),
@@ -300,7 +311,7 @@ def test_the_readmes_examples_are_the_package_readmes() -> None:
 
 def test_the_readmes_programs_are_the_catalogues() -> None:
     text = (ROOT / "README.md").read_text(encoding="utf-8")
-    rows = table_rows(section(text, "Programs"))
+    rows = table_rows(section(text, "The Programs"))
     assert all(len(r) == 4 and r[1] for r in rows), rows
     assert [(r[0].strip("`"), r[2], r[3]) for r in rows] == catalogue(ROOT)
 

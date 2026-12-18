@@ -92,7 +92,7 @@ fn main() -> Result<(), wasiverse::Error> {
 }
 ```
 
-Each prints the same table. Remaining examples on this page will be written in Python.
+Each prints the same table.
 
 ```text
             total
@@ -101,6 +101,8 @@ Each prints the same table. Remaining examples on this page will be written in P
 2026-09-30   3764
 2026-12-31   3651
 ```
+
+Remaining examples on this page will be written in Python, but are also supported in Node, Bun, and Rust.
 
 ## The Programs
 
@@ -162,7 +164,17 @@ prompt = "Python packages you can import:\n" + "\n".join(map(str, packages))
 
 ## The Sandbox
 
-A program starts with no files and no network. You grant the folders it may use, and you set the limits it stops at.
+A program does not run in a container. It runs in a WebAssembly sandbox inside your application's process, and it starts with no file access and no network access. You grant the folders it may use, and you set the limits it stops at.
+
+### How WebAssembly Contains a Program
+
+WebAssembly is an instruction format built to run untrusted code in web browsers. Most languages that compile programs can compile them to it. Every program in wasiverse has been compiled to WebAssembly. That includes Python, which has NumPy, pandas, and its other native packages compiled into a single file.
+
+wasiverse runs each program with Wasmtime, inside your application's process. There is no second operating system, no image, and no service to call. The program's memory is one block of its own, so it cannot read or write your application's memory. If the program crashes, the call returns an error and your application keeps running.
+
+A WebAssembly program cannot call the operating system. It can call only the functions its host gives it. The standard set of those functions is named WASI, and wasiverse gives a program the WASI calls for clocks, random numbers, and files. A file call reaches only the folders you grant. Every socket call is refused, so a program cannot reach the network.
+
+WebAssembly code is a sequence of simple instructions, so the host can count each one as it runs. wasiverse names that count fuel, and it stops a program that passes the fuel limit you set. The memory block has a size cap for the same reason, and a program cannot grow past it.
 
 ### Files and Network
 
@@ -273,7 +285,7 @@ INVOICES = [
 
 
 # the program sees this function's name, signature, and docstring
-@tool(read_only=True)
+@tool
 def list_invoices(region: str) -> list[dict]:
     """List the invoices of a region.
 
@@ -303,7 +315,7 @@ Each argument is checked against the function's signature before the function ru
 
 ## Sessions
 
-A `Session` keeps one interpreter alive across calls, so a later turn can use what an earlier turn loaded or defined. Python, JavaScript, and Perl have sessions. The other programs start fresh on every call.
+A `Session` keeps one interpreter alive across calls, so a later turn can use what an earlier turn loaded or defined. Sessions are supported by Python, JavaScript, and Perl. The other programs start fresh on every call.
 
 ```python
 import wasiverse
@@ -368,50 +380,39 @@ fork     4.0 million instructions 210
 
 The load runs once. Each fork starts with pandas imported and the full `sales` table, so the second fork prints 210 and does not see the first fork's change. `snapshot.save(path)` writes a checkpoint to disk, and `Snapshot.load(path)` reads it in a later process.
 
-### Other Languages
-
-A session takes the program's name first, as `run` does. This one keeps JavaScript constants between turns.
-
-```python
-import wasiverse
-
-turns = [
-    "const sales = { east: 165, west: 80, north: 45 }",
-    "const total = Object.values(sales).reduce((a, b) => a + b)",
-    "console.log(total)",
-]
-
-# the third turn still has the constants from the first two
-with wasiverse.Session("js") as session:
-    for code in turns:
-        done = session.run(code)
-
-print(done.stdout.decode(), end="")
-```
-
-```text
-290
-```
-
 ### When a Session Ends
 
-A session holds its interpreter's memory until it ends. Close it when you are done, or use `with` as above. wasiverse also ends a session that has had no call for 15 minutes, so a forgotten session does not hold memory. A call on an ended session raises `SessionEnded`. `idle_s` changes the 15 minutes, and `lifetime_s` sets a total time, which has no default. Each turn has its own limits.
+A session holds its interpreter's memory until it ends. Close it when you are done, or use `with` as above. wasiverse also ends a session that has had no call for 15 minutes by default, so a forgotten session does not hold memory. A call on an ended session raises `SessionEnded`.
 
-A checkpoint is not a session and does not end. Keep one for the life of your application and fork a session from it for each conversation. If a conversation's session has ended, fork a new one.
+## The Things it Does Not Do
+
+wasiverse is not a container or a virtual machine. A program in the sandbox cannot do the following.
+
+- **Reach the network.** A program cannot open a socket, and no option changes that. A tool you pass is the only way out.
+- **Install a package.** There is no `pip`, and nothing can be downloaded from inside. Each program ships a fixed set.
+- **Run a shell.** There is no `sh` or `bash`, and no pipe between programs. Your application passes one program's output to the next as standard input.
+- **Start a process or a thread.** A program cannot start another program, and it runs on one thread.
+- **Run native code.** Only WebAssembly runs in the sandbox. A Python package with a compiled extension works only if it is in the set.
 
 ## Platforms
 
-The command and the npm package are published for each platform below. The Python wheel is published for each but Android. On Android, install with the install script, a release archive, `npm install wasiverse`, or `cargo install wasiverse`.
+The command and the npm package are published for each platform below. The Python wheel is published for each but Android.
 
 - Linux x86-64 and aarch64, with glibc 2.28 or later or musl 1.2 or later
 - macOS x86-64 and aarch64
 - Windows x86-64 and aarch64
 - Android x86-64 and aarch64
 
-On another platform that Rust and Wasmtime support, `cargo install wasiverse` builds the command from source.
+The Rust crate builds from source on each of these. On another platform that Rust and Wasmtime support, `cargo install wasiverse` builds the command from source.
 
 ## Documentation
 
-- [The documentation](https://claygendron.github.io/wasiverse/)
-- [Security policy](SECURITY.md)
-- [Licence](LICENSE): Apache License 2.0
+The documentation is at [claygendron.github.io/wasiverse](https://claygendron.github.io/wasiverse/).
+
+- [Install](https://claygendron.github.io/wasiverse/install/) covers every way to install and how to check a download.
+- [Python](https://claygendron.github.io/wasiverse/python/), [Node and Bun](https://claygendron.github.io/wasiverse/node/), and [The command](https://claygendron.github.io/wasiverse/cli/) describe each library and the command.
+- [Programs](https://claygendron.github.io/wasiverse/guests/) describes each program and how it differs from the native tool.
+- [Security model](https://claygendron.github.io/wasiverse/security/) says what the sandbox guards and how.
+- [Security policy](SECURITY.md) says how to report a vulnerability.
+
+wasiverse is licensed under the [Apache License 2.0](LICENSE).
