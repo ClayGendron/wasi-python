@@ -415,5 +415,6 @@ pub(crate) fn completed(out: RunOutput, image_sha256: Option<String>) -> Complet
         fuel_used: out.fuel_used,
         truncated,
         image_sha256,
+        files: out.file_record,
     }
 }

@@ -478,3 +478,31 @@ fn pythons_own_options_are_checked_before_anything_starts() {
         "import_path= is for the Python program alone, not 'jq'"
     );
 }
+
+#[test]
+fn a_run_records_its_file_calls_under_a_mount_the_caller_serves() {
+    let wv = front_door();
+    let served = RunOptions {
+        mounts: vec![Mount {
+            sandbox_path: "/work".to_string(),
+            writable: true,
+            source: MountSource::Provider(Arc::new(OneFile)),
+        }],
+        ..RunOptions::default()
+    };
+    let done = wv
+        .run_wasm(&fixture("mount_write.wat"), &["mw_ok"], served)
+        .unwrap();
+    assert_eq!(done.files.calls.get("open"), Some(&1));
+    assert_eq!(done.files.refused_total, 1);
+    let refused = &done.files.refused[0];
+    assert_eq!(
+        (
+            refused.mount.as_str(),
+            refused.method.as_str(),
+            refused.errno
+        ),
+        ("/work", "open", Errno::Acces)
+    );
+    assert_eq!(refused.paths, ["/work/out.txt"]);
+}
