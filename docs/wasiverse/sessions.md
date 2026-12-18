@@ -56,7 +56,7 @@ with wasiverse.open_session("js") as session:
 
 A static `import` is refused, with a message that says to write `const m = await import("node:fs")` instead.
 
-A turn's exit status follows Node's rules, and only two things end the session.
+A turn's exit status follows Node's rules.
 
 - An uncaught error or an unhandled rejection gives the turn status 1, and the session goes on.
 - `process.exitCode` set in a turn is that turn's status.
