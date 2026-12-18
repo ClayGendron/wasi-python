@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse import ArtifactsMissing, Mount
+from wasiverse import Mount, NotInstalled
 
 from tests_wasiverse._fixtures import (
     REPO_ROOT,
@@ -162,7 +162,7 @@ def test_local_imports_on_a_set_that_does_not_name_it_is_refused_before_any_work
     monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(set_without_local_imports))
     provider = SyncProvider(FILES)
     before = wasiverse.stats()
-    with pytest.raises(ArtifactsMissing, match=r"MANIFEST does not name local-imports"):
+    with pytest.raises(NotInstalled, match=r"MANIFEST does not name local-imports"):
         _entries(provider)[entry](local_imports=True)
     after = wasiverse.stats()
     assert loads == []

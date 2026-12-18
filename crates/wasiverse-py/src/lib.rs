@@ -26,6 +26,8 @@ create_exception!(wasiverse._native, NativeArtifactsMissing, PyRuntimeError);
 create_exception!(wasiverse._native, NativeSnapshotMismatch, PyValueError);
 create_exception!(wasiverse._native, NativeSnapshotFailed, PyRuntimeError);
 create_exception!(wasiverse._native, NativeSessionEnded, PyRuntimeError);
+create_exception!(wasiverse._native, NativeUnknownProgram, PyValueError);
+create_exception!(wasiverse._native, NativeNotSupported, PyValueError);
 
 /// Return a snapshot of all 7 process-wide observability counters.
 #[pyfunction]
@@ -305,6 +307,11 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
         py.get_type::<NativeSnapshotFailed>(),
     )?;
     m.add("NativeSessionEnded", py.get_type::<NativeSessionEnded>())?;
+    m.add(
+        "NativeUnknownProgram",
+        py.get_type::<NativeUnknownProgram>(),
+    )?;
+    m.add("NativeNotSupported", py.get_type::<NativeNotSupported>())?;
     m.add_function(wrap_pyfunction!(native_stats, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_tool_threads_delta, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_warning_callback, m)?)?;

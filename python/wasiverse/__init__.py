@@ -22,7 +22,6 @@ from wasiverse._session import Session, open_session
 from wasiverse._snapshot import Snapshot, make_package_snapshot, make_snapshot
 from wasiverse._types import (
     Artifacts,
-    ArtifactsMissing,
     Completed,
     DeterminismConfig,
     Display,
@@ -34,6 +33,8 @@ from wasiverse._types import (
     HandleFileProvider,
     HandleMount,
     Mount,
+    NotInstalled,
+    NotSupported,
     OutputChunk,
     OutputFeed,
     Program,
@@ -43,14 +44,15 @@ from wasiverse._types import (
     SnapshotMismatch,
     SnapshotOrigin,
     Stat,
+    UnknownProgram,
     WritableFileProvider,
 )
+from wasiverse.tools import ToolDenied, ToolError
 
 __version__ = "0.1.0"
 
 __all__ = [
     "Artifacts",
-    "ArtifactsMissing",
     "Completed",
     "DeterminismConfig",
     "Display",
@@ -62,6 +64,8 @@ __all__ = [
     "HandleFileProvider",
     "HandleMount",
     "Mount",
+    "NotInstalled",
+    "NotSupported",
     "OutputChunk",
     "OutputFeed",
     "Package",
@@ -74,6 +78,9 @@ __all__ = [
     "SnapshotMismatch",
     "SnapshotOrigin",
     "Stat",
+    "ToolDenied",
+    "ToolError",
+    "UnknownProgram",
     "WritableFileProvider",
     "artifact_dir",
     "artifacts",

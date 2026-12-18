@@ -120,11 +120,11 @@ def _installed() -> dict[str, bool]:
 
 
 def _run_gets_past_lookup(name: str) -> bool:
-    """True unless `run` raises `ArtifactsMissing` saying the program is not downloaded."""
+    """True unless `run` raises `NotInstalled` saying the program is not downloaded."""
     argv = ["-c", "pass"] if name == "python" else []
     try:
         wasiverse.run(name, argv)
-    except wasiverse.ArtifactsMissing as exc:
+    except wasiverse.NotInstalled as exc:
         return "is not downloaded" not in str(exc)
     return True
 
@@ -214,7 +214,7 @@ def test_installed_is_true_exactly_when_a_default_run_finds_its_files(
             assert installed[name] is _run_gets_past_lookup(name), (label, name)
             if label == "every needed file, wrong bytes":
                 assert installed[name] is True
-                with pytest.raises(wasiverse.ArtifactsMissing):
+                with pytest.raises(wasiverse.NotInstalled):
                     wasiverse.run(name, ["-c", "pass"] if name == "python" else [])
 
 
@@ -252,7 +252,7 @@ def test_the_catalogue_is_parsed_once_across_runs_catalog_and_manual_calls(
     names = sorted(n for m in manual_examples.manual_map().values() for n in m)
     for i in range(100):
         wasiverse.manual(names[i % len(names)])
-        with pytest.raises(wasiverse.ArtifactsMissing):
+        with pytest.raises(wasiverse.NotInstalled):
             wasiverse.run("python" if i % 2 else "rev", ["-c", "pass"] if i % 2 else [])
         wasiverse.catalog()
     assert parses["n"] == 1

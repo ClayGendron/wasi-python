@@ -15,7 +15,7 @@ from zipfile import ZipFile
 
 from wasiverse import _artifacts
 from wasiverse._process import process
-from wasiverse._types import Artifacts, ArtifactsMissing
+from wasiverse._types import Artifacts, NotInstalled, NotSupported, UnknownProgram
 
 MEMBER_BYTES = 1 << 20
 _LINE_BREAKER = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
@@ -55,7 +55,7 @@ def packages(program: str, artifacts: Artifacts | None = None) -> tuple[Package,
         resolved = str(path.resolve())
         named = os.stat(path)
     except OSError as e:
-        raise ArtifactsMissing(f"{path} cannot be read ({e})") from None
+        raise NotInstalled(f"{path} cannot be read ({e})") from None
     cache = process().packages
     found = cache.get((resolved, *_artifacts._stamp(named)))
     if found is not None:
@@ -66,10 +66,10 @@ def packages(program: str, artifacts: Artifacts | None = None) -> tuple[Package,
             opened, named = os.fstat(fd), os.stat(path)
             with ZipFile(f) as zf:
                 found = _read_zip(zf, path)
-    except ArtifactsMissing:
+    except NotInstalled:
         raise
     except Exception as e:
-        raise ArtifactsMissing(f"{path} cannot be read ({type(e).__name__}: {e})") from e
+        raise NotInstalled(f"{path} cannot be read ({type(e).__name__}: {e})") from e
     if os.path.samestat(opened, named):
         cache[(resolved, *_artifacts._stamp(named))] = found
     return found
@@ -86,9 +86,9 @@ def _check_listed(program: object) -> None:
     cat = _artifacts._catalog()
     entry = cat.by_name.get(program)
     if entry is None:
-        raise ValueError(f"unknown name {program!r}; known names: {', '.join(cat.names)}")
+        raise UnknownProgram(f"unknown name {program!r}; known names: {', '.join(cat.names)}")
     if entry["name"] != LISTED:
-        raise ValueError(f"{program!r} has no package listing; only {LISTED!r} has one today")
+        raise NotSupported(f"{program!r} has no package listing; only {LISTED!r} has one today")
 
 
 def _read_zip(zf: ZipFile, path: os.PathLike[str]) -> tuple[Package, ...]:
@@ -98,7 +98,7 @@ def _read_zip(zf: ZipFile, path: os.PathLike[str]) -> tuple[Package, ...]:
         if sep and top.endswith(".dist-info"):
             folders.add(top)
             if info.file_size > MEMBER_BYTES:
-                raise ArtifactsMissing(
+                raise NotInstalled(
                     f"{path}: {info.filename} holds {info.file_size} bytes, over 1 MiB"
                 )
     found = [_package(zf, folder, path) for folder in sorted(folders)]
@@ -114,13 +114,13 @@ def _package(zf: ZipFile, folder: str, path: os.PathLike[str]) -> Package:
         version = _header(meta, "Version")
         top_level = dist.read_text("top_level.txt")
     except (UnicodeDecodeError, ValueError) as e:
-        raise ArtifactsMissing(f"{where} cannot be read ({e})") from e
+        raise NotInstalled(f"{where} cannot be read ({e})") from e
     if not name or not version:
-        raise ArtifactsMissing(f"{where} has no Name or no Version in its METADATA")
+        raise NotInstalled(f"{where} has no Name or no Version in its METADATA")
     imports = tuple(sorted(set((top_level or "").split())))
     for text in (name, version, *imports):
         if _LINE_BREAKER.search(text):
-            raise ArtifactsMissing(f"{where}: {text!r} holds a control character")
+            raise NotInstalled(f"{where}: {text!r} holds a control character")
     return Package(name, version, imports)
 
 

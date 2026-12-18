@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
 from wasiverse._process import process
-from wasiverse._types import Artifacts, ArtifactsMissing, Program
+from wasiverse._types import Artifacts, NotInstalled, NotSupported, Program, UnknownProgram
 
 _PACKAGE_ARTIFACT_DIR = Path(__file__).resolve().parent / "artifacts"
 _WASIVERSE_ARTIFACTS_ENV = "WASIVERSE_ARTIFACTS"
@@ -73,7 +73,7 @@ def _role_name(entry: dict[str, object], role: str) -> str:
     """Return the file name the catalogue gives one role of a program (for example `MANIFEST`)."""
     item = _role_file(entry, role)
     if item is None:
-        raise ArtifactsMissing(f"the catalogue has no {role!r} file for {entry.get('name')!r}")
+        raise NotInstalled(f"the catalogue has no {role!r} file for {entry.get('name')!r}")
     return Path(str(item["local_path"])).name
 
 
@@ -87,7 +87,7 @@ def _role_file(entry: dict[str, object], role: str) -> dict[str, object] | None:
 def _python_entry() -> dict[str, object]:
     entry = _catalog().by_name.get("python")
     if entry is None:
-        raise ArtifactsMissing("the catalogue has no python program")
+        raise NotInstalled("the catalogue has no python program")
     return entry
 
 
@@ -128,7 +128,7 @@ def artifact_dir() -> Path:
     found = _python_set_dir()
     if found is not None:
         return found
-    raise ArtifactsMissing(
+    raise NotInstalled(
         f"no runtime artifacts found: ${_WASIVERSE_ARTIFACTS_ENV} and ${_LEGACY_ARTIFACTS_ENV} "
         f"are unset, and none of {_default_store_dir()}, {_CHECKOUT_ARTIFACT_DIR}, or "
         f"{_PACKAGE_ARTIFACT_DIR} has MANIFEST"
@@ -172,7 +172,7 @@ def artifacts() -> Artifacts:
     """Return the `Artifacts` paths inside `artifact_dir()`."""
     found = _artifacts_in(artifact_dir())
     if not found.manifest.is_file():
-        raise ArtifactsMissing(f"{found.manifest.parent} has no MANIFEST")
+        raise NotInstalled(f"{found.manifest.parent} has no MANIFEST")
     return found
 
 
@@ -257,7 +257,7 @@ def _require_local_imports(manifest: Path) -> None:
     skips the host's flag as an option it does not know, so the program would run without its
     folder on the import path and without the source-only rule, and nothing would say so."""
     if "local-imports" not in _host_features(manifest):
-        raise ArtifactsMissing(
+        raise NotInstalled(
             f"{manifest} does not name local-imports on its x-host-features line; "
             "local_imports=True needs a Python set built with it"
         )
@@ -271,13 +271,13 @@ class _Checked(NamedTuple):
 def _found_and_checked(snapshot: bool) -> tuple[Artifacts, _Checked]:
     files = default_run_files("python", snapshot=snapshot)
     if files.missing:
-        raise ArtifactsMissing(_missing_message(files))
+        raise NotInstalled(_missing_message(files))
     found = _artifacts_in(files.found["manifest"].parent)
     sums_path = files.found["checksums"]
     try:
         text = sums_path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
-        raise ArtifactsMissing(
+        raise NotInstalled(
             f"{sums_path} cannot be read ({e}): discovered artifact sets must verify SHA256SUMS"
         ) from None
     sums: dict[str, str] = {}
@@ -290,13 +290,13 @@ def _found_and_checked(snapshot: bool) -> tuple[Artifacts, _Checked]:
     for path in (found.manifest, binary, found.stdlib_zip):
         want = sums.get(path.name)
         if want is None or path.parent != found.manifest.parent:
-            raise ArtifactsMissing(f"{path} is not listed in {sums_path}")
+            raise NotInstalled(f"{path} is not listed in {sums_path}")
         try:
             got = _digest(path)
         except OSError as e:
-            raise ArtifactsMissing(f"{path} cannot be read ({e})") from None
+            raise NotInstalled(f"{path} cannot be read ({e})") from None
         if got != want:
-            raise ArtifactsMissing(
+            raise NotInstalled(
                 f"{path} does not match {sums_path} (SHA-256 {got[:16]}..., listed {want[:16]}...)"
             )
         got_of[path] = got
@@ -357,9 +357,9 @@ def _catalog_index() -> tuple[str, dict[str, dict[str, object]], list[str]]:
     return cat.default_tag, cat.by_name, cat.canonical_names
 
 
-def _unknown_program(program: str) -> ValueError:
+def _unknown_program(program: str) -> UnknownProgram:
     known = ", ".join(_catalog().canonical_names)
-    return ValueError(f"unknown program {program!r}; known programs: {known}")
+    return UnknownProgram(f"unknown program {program!r}; known programs: {known}")
 
 
 def canonical_program_name(program: str) -> str:
@@ -536,9 +536,9 @@ def _verified(path: Path, want_sha: str) -> Path:
     try:
         got_sha = _digest(path)
     except OSError as exc:
-        raise ArtifactsMissing(f"{path} cannot be read ({exc})") from None
+        raise NotInstalled(f"{path} cannot be read ({exc})") from None
     if got_sha != want_sha:
-        raise ArtifactsMissing(
+        raise NotInstalled(
             f"{path} failed SHA-256 verification "
             f"(got {got_sha[:16]}..., expected {want_sha[:16]}...)"
         )
@@ -549,7 +549,7 @@ def _resolve_non_python_program(program: str) -> _ProgramSpec:
     """Resolve a non-Python catalog program or alias via the embedded manifest and verify pins."""
     files = default_run_files(program)
     if files.missing:
-        raise ArtifactsMissing(_missing_message(files))
+        raise NotInstalled(_missing_message(files))
     entry = _catalog().by_name[program]
     assert files.guest_role is not None
     chosen = _role_file(entry, files.guest_role)
@@ -590,7 +590,7 @@ def session_program(program: str) -> dict[str, object]:
         raise _unknown_program(program)
     if entry.get("supports_sessions") is not True:
         with_sessions = ", ".join(programs_with("supports_sessions"))
-        raise ValueError(f"{program!r} has no sessions; programs with sessions: {with_sessions}")
+        raise NotSupported(f"{program!r} has no sessions; programs with sessions: {with_sessions}")
     return entry
 
 
@@ -603,7 +603,7 @@ def _resolve_session_file(program: str) -> _ProgramSpec:
     canonical = str(entry["name"])
     reactor = _role_file(entry, "reactor")
     if reactor is None:
-        raise ArtifactsMissing(f"{canonical!r} names no reactor file, which its sessions need")
+        raise NotInstalled(f"{canonical!r} names no reactor file, which its sessions need")
     release_tag = str(entry.get("release_tag") or cat.default_tag)
     wanted = [reactor, *[f for f in (_role_file(entry, "stdlib"),) if f is not None]]
     found: dict[str, Path] = {}
@@ -615,7 +615,7 @@ def _resolve_session_file(program: str) -> _ProgramSpec:
         else:
             found[str(item["role"])] = _verified(path, str(item["sha256"]).lower())
     if missing:
-        raise ArtifactsMissing(_missing_message(RunFiles(canonical, {}, tuple(missing), None)))
+        raise NotInstalled(_missing_message(RunFiles(canonical, {}, tuple(missing), None)))
     return _ProgramSpec(
         name=canonical,
         wasm_path=found["reactor"],
@@ -674,5 +674,5 @@ def manual(name: str) -> str:
     if isinstance(file, str):
         text = process().load_native().native_manual_text(file)
     if text is None:
-        raise ValueError(f"unknown name {name!r}; known names: {', '.join(cat.names)}")
+        raise UnknownProgram(f"unknown name {name!r}; known names: {', '.join(cat.names)}")
     return text

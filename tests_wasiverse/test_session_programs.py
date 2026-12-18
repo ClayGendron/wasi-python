@@ -253,7 +253,7 @@ def test_a_session_has_no_lifetime_unless_one_is_given(
 def test_a_program_without_its_session_file_is_refused(toy: Path) -> None:
     (toy / "toy-reactor.wasm").unlink()
     before = _open_count()
-    with pytest.raises(wasiverse.ArtifactsMissing) as error:
+    with pytest.raises(wasiverse.NotInstalled) as error:
         wasiverse.open_session("toy")
     assert "missing artifact 'toy-reactor.wasm'" in str(error.value)
     assert str(error.value).endswith("run 'wasiverse download toy' to fetch it again")
@@ -262,7 +262,7 @@ def test_a_program_without_its_session_file_is_refused(toy: Path) -> None:
 
 def test_a_session_file_that_does_not_match_its_pin_is_refused(toy: Path) -> None:
     (toy / "toy-reactor.wasm").write_bytes(bytes(wasmtime.wat2wasm(TOY_COMMAND_WAT)))
-    with pytest.raises(wasiverse.ArtifactsMissing, match="SHA-256 mismatch for 'toy-reactor.wasm'"):
+    with pytest.raises(wasiverse.NotInstalled, match="SHA-256 mismatch for 'toy-reactor.wasm'"):
         wasiverse.open_session("toy")
 
 

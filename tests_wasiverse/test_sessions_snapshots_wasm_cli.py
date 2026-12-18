@@ -260,7 +260,7 @@ def test_typed_exception_translation_for_snapshot_mismatch_and_missing_artifacts
         wasiverse.open_session("python", snapshot=snap, memory_bytes=1024 * 1024)
 
     eng = process().run_engine(cache_dir=None, disable_cache=True)
-    with pytest.raises(wasiverse.ArtifactsMissing):
+    with pytest.raises(wasiverse.NotInstalled):
         process().load_pre_module(
             eng, str(tmp_path / "does-not-exist.wasm"), expected_sha256=None, allow_host_door=False
         )

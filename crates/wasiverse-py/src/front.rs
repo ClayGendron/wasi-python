@@ -7,7 +7,8 @@ use crate::convert::{core_err_to_py, file_record_to_py, host_request_to_py, pars
 use crate::front_session::{self, NativeDoorSession};
 use crate::snapshot::NativeSnapshot;
 use crate::{
-    NativeArtifactsMissing, NativeSessionEnded, NativeSnapshotFailed, NativeSnapshotMismatch,
+    NativeArtifactsMissing, NativeNotSupported, NativeSessionEnded, NativeSnapshotFailed,
+    NativeSnapshotMismatch, NativeUnknownProgram,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -71,12 +72,12 @@ pub fn error_to_py(err: Error) -> PyErr {
             step: PrepareStep::Verify | PrepareStep::Guest | PrepareStep::Load(_),
             ..
         } => NativeArtifactsMissing::new_err(message),
+        Error::UnknownProgram { .. } => NativeUnknownProgram::new_err(message),
+        Error::NotSupported { .. } => NativeNotSupported::new_err(message),
         Error::Prepare {
             step: PrepareStep::Reserved,
             ..
         }
-        | Error::UnknownProgram { .. }
-        | Error::NotSupported { .. }
         | Error::Invalid { .. }
         | Error::InvalidGrant { .. } => PyValueError::new_err(message),
         Error::Store(CatalogError::Artifact(_)) => NativeArtifactsMissing::new_err(message),

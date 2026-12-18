@@ -1,7 +1,6 @@
 module wasiverse
 exports:
   dataclass Artifacts (frozen): snapshot, plain, stdlib_zip, manifest
-  exception ArtifactsMissing(RuntimeError)
   dataclass Completed (frozen): exit_code, stdout, stderr, trapped, fuel_used, truncated, files, tools, image_sha256, value, displays
   dataclass DeterminismConfig (frozen): seed, realtime_start_ns, monotonic_start_ns, tick_per_call_ns, advance_on_poll_sleep, sort_readdir, normalize_filestat, canonicalize_nans
   dataclass Display (frozen): data, truncated, stdout_at, stderr_at
@@ -30,6 +29,8 @@ exports:
     def write(handle, data, kw:offset=None, kw:append=False)
   dataclass HandleMount (frozen): provider, guest, writable
   dataclass Mount (frozen): provider, guest, writable
+  exception NotInstalled(RuntimeError)
+  exception NotSupported(ValueError)
   dataclass OutputChunk (frozen): stream, data, cut
   class OutputFeed
     __init__()
@@ -53,6 +54,9 @@ exports:
   exception SnapshotMismatch(ValueError)
   dataclass SnapshotOrigin (frozen): prelude, prelude_sha256, prelude_fuel, image_bytes, image_sha256, home, guest_paths, env_names, snapshot_sha256, stdlib_zip_sha256, wasi_python, made_at, kind, parent_sha256, program
   dataclass Stat (frozen): kind, size, mtime_ns
+  exception ToolDenied(ToolError)
+  exception ToolError(Exception)
+  exception UnknownProgram(ValueError)
   class WritableFileProvider
     def mkdir(path)
     def remove(path)

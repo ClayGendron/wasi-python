@@ -32,6 +32,7 @@ from wasiverse._types import (
     Grant,
     HandleMount,
     Mount,
+    NotSupported,
     OutputChunk,
     OutputFeed,
     SessionEnded,
@@ -776,7 +777,7 @@ class Session:
         from wasiverse._snapshot import Snapshot
 
         if not _artifacts.has_snapshots(self._argv0):
-            raise ValueError(
+            raise NotSupported(
                 f"{self._argv0!r} has no snapshots, so its session cannot be snapshotted; "
                 "programs with snapshots: "
                 f"{', '.join(_artifacts.programs_with('supports_snapshots'))}"

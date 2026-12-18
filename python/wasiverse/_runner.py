@@ -30,7 +30,6 @@ from wasiverse._types import (
     _UNSET,
     MAX_MEMORY_BYTES,
     Artifacts,
-    ArtifactsMissing,
     Completed,
     DeterminismConfig,
     Display,
@@ -38,6 +37,8 @@ from wasiverse._types import (
     Grant,
     HandleMount,
     Mount,
+    NotInstalled,
+    NotSupported,
     OutputChunk,
     OutputFeed,
 )
@@ -864,7 +865,7 @@ def _resolve_python_target(
         native_snap = snapshot._native
         image_sha = snapshot.origin.image_sha256
     if tools is not None and not _artifacts._has_guest_package(found.manifest):
-        raise ArtifactsMissing(
+        raise NotInstalled(
             f"{found.manifest} has no guest tools package; tools= requires a set built with it"
         )
     if local_imports:
@@ -1006,7 +1007,7 @@ def _refuse_what_python_alone_has(
     if snapshot is False:
         raise ValueError(f"snapshot=False is for the Python program alone, not {program!r}")
     if isinstance(snapshot, Snapshot) and not _artifacts.has_snapshots(program):
-        raise ValueError(
+        raise NotSupported(
             f"{program!r} has no snapshots, so a {entry} of it cannot start from one; "
             f"programs with snapshots: {', '.join(_artifacts.programs_with('supports_snapshots'))}"
         )

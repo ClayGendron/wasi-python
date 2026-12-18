@@ -112,7 +112,7 @@ def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tam
     data[-1] ^= 0xFF
     tampered_awk.write_bytes(bytes(data))
     process()._pre_modules.clear()
-    with pytest.raises(wasiverse.ArtifactsMissing):
+    with pytest.raises(wasiverse.NotInstalled):
         wasiverse.run("awk", ["BEGIN { print 1 }"])
 
 
@@ -180,7 +180,7 @@ def test_sync_sleep_enforces_deadline() -> None:
     """Synchronous wasiverse.run() bounds HostRequest::Sleep by deadline_s and reports deadline."""
     try:
         wasiverse.artifacts()
-    except wasiverse.ArtifactsMissing:
+    except wasiverse.NotInstalled:
         pytest.skip("Python guest artifacts not staged")
     res = wasiverse.run(
         "python",
@@ -195,7 +195,7 @@ def test_readonly_grant_and_mount_raise_eperm_and_colon_allowed_on_posix(tmp_pat
     """Read-only grants/mounts return EPERM; virtual mounts refuse ':', POSIX grants allow ':'."""
     try:
         wasiverse.artifacts()
-    except wasiverse.ArtifactsMissing:
+    except wasiverse.NotInstalled:
         pytest.skip("Python guest artifacts not staged")
     import os
 
@@ -254,7 +254,7 @@ def test_builtin_stdlib_mounts_excluded_from_max_file_calls(tmp_path: Path) -> N
     """Built-in Python stdlib mounts do not consume the caller's max_file_calls budget."""
     try:
         wasiverse.artifacts()
-    except wasiverse.ArtifactsMissing:
+    except wasiverse.NotInstalled:
         pytest.skip("Python guest artifacts not staged")
     data = tmp_path / "data"
     data.mkdir()
@@ -284,7 +284,7 @@ def test_unclosed_session_cleans_up_private_root_on_gc() -> None:
     """An abandoned open_session("python", root=True) removes its temporary root directory on GC."""
     try:
         wasiverse.artifacts()
-    except wasiverse.ArtifactsMissing:
+    except wasiverse.NotInstalled:
         pytest.skip("Python guest artifacts not staged")
     import gc
 
@@ -303,7 +303,7 @@ def test_session_turn_none_overrides_and_lifetime_cap() -> None:
     """Explicit None on Session.run() lifts session defaults while lifetime_s still caps turns."""
     try:
         wasiverse.artifacts()
-    except wasiverse.ArtifactsMissing:
+    except wasiverse.NotInstalled:
         pytest.skip("Python guest artifacts not staged")
 
     with wasiverse.open_session("python", deadline_s=0.15) as sess:
@@ -341,7 +341,7 @@ def test_abandoned_session_runs_guest_shutdown_on_gc(tmp_path: Path) -> None:
     """Garbage-collecting an unclosed Session runs guest shutdown so atexit handlers flush."""
     try:
         wasiverse.artifacts()
-    except wasiverse.ArtifactsMissing:
+    except wasiverse.NotInstalled:
         pytest.skip("Python guest artifacts not staged")
     import gc
 
@@ -385,7 +385,7 @@ def test_post_fork_refuses_inherited_step_machine_and_session(tmp_path: Path) ->
     try:
         wasiverse.artifacts()
         sess = wasiverse.open_session("python")
-    except wasiverse.ArtifactsMissing:
+    except wasiverse.NotInstalled:
         sess = None
 
     pid = os.fork()

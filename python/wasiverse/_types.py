@@ -42,8 +42,17 @@ def _default_async_workers() -> int:
     return min(8, os.cpu_count() or 1)
 
 
-class ArtifactsMissing(RuntimeError):
-    """Raised when no usable runtime artifact set can be located or verified."""
+class NotInstalled(RuntimeError):
+    """The program is in the catalogue and its files are not in the store, or do not match
+    their pins."""
+
+
+class UnknownProgram(ValueError):
+    """The name is not in the catalogue."""
+
+
+class NotSupported(ValueError):
+    """The program has no sessions, snapshots, tools or package listing."""
 
 
 class SessionEnded(RuntimeError):

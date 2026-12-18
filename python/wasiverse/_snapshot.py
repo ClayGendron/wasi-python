@@ -19,11 +19,11 @@ from wasiverse._process import process, translate_native_error
 from wasiverse._types import (
     _UNSET,
     Artifacts,
-    ArtifactsMissing,
     DeterminismConfig,
     Grant,
     HandleMount,
     Mount,
+    NotInstalled,
     SnapshotFailed,
     SnapshotMismatch,
     SnapshotOrigin,
@@ -380,7 +380,7 @@ def _select_package_imports(found: Artifacts, packages: list[str] | None) -> lis
             if pkg.imports:
                 available[_normalize_dist(pkg.name)] = pkg.imports
     if not available:
-        raise ArtifactsMissing(f"{found.manifest} lists no snapshot packages")
+        raise NotInstalled(f"{found.manifest} lists no snapshot packages")
     imports: list[str] = []
     if packages is None:
         for names in available.values():

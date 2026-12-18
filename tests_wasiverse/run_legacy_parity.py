@@ -84,6 +84,8 @@ _RUN_IDS = itertools.count()
 _LEGACY_RUN_SOURCE = """
 import wasiverse as _wasiverse
 
+ArtifactsMissing = _wasiverse.NotInstalled
+
 
 def run(argv, **kwargs):
     return _wasiverse.run("python", argv, **kwargs)
@@ -223,7 +225,7 @@ def install_guest_driver_shim() -> None:
                 return False, False, None
         try:
             found = wasiverse.artifacts()
-        except wasiverse.ArtifactsMissing:
+        except wasiverse.NotInstalled:
             return False, False, None
         if stdlib.resolve() != found.stdlib_zip.resolve():
             return False, False, None

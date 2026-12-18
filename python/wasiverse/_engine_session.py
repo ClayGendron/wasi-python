@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from wasiverse import _artifacts, _runner
 from wasiverse._process import process, translate_native_error
-from wasiverse._types import Artifacts, ArtifactsMissing, DeterminismConfig
+from wasiverse._types import Artifacts, DeterminismConfig, NotInstalled
 
 if TYPE_CHECKING:
     from wasiverse._snapshot import Snapshot
@@ -123,7 +123,7 @@ def _python_target(
         native_snap = snapshot._native
         parent_sha = snapshot.origin.image_sha256
     if tools is not None and not _artifacts._has_guest_package(found.manifest):
-        raise ArtifactsMissing(
+        raise NotInstalled(
             f"{found.manifest} has no guest tools package; tools= requires a set built with it"
         )
     if local_imports:

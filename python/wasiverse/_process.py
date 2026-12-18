@@ -22,11 +22,13 @@ from typing import TYPE_CHECKING, Any
 
 from wasiverse._types import (
     DEFAULT_MEMORY_BYTES,
-    ArtifactsMissing,
     Completed,
+    NotInstalled,
+    NotSupported,
     SessionEnded,
     SnapshotFailed,
     SnapshotMismatch,
+    UnknownProgram,
     _default_async_workers,
 )
 
@@ -203,7 +205,7 @@ class _Process:
         try:
             st = os.stat(wasm_path)
         except OSError as exc:
-            raise ArtifactsMissing(f"{wasm_path} cannot be read ({exc})") from None
+            raise NotInstalled(f"{wasm_path} cannot be read ({exc})") from None
         stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
         key = (id(engine), os.path.abspath(wasm_path), allow_host_door)
         with self.lock:
@@ -340,9 +342,13 @@ def translate_native_error(exc: BaseException) -> BaseException:
 
     msg = str(exc)
     if isinstance(exc, native.NativeArtifactsMissing):
-        return ArtifactsMissing(msg)
+        return NotInstalled(msg)
     if isinstance(exc, native.NativeSnapshotMismatch):
         return SnapshotMismatch(msg)
+    if isinstance(exc, native.NativeUnknownProgram):
+        return UnknownProgram(msg)
+    if isinstance(exc, native.NativeNotSupported):
+        return NotSupported(msg)
     if isinstance(exc, native.NativeSnapshotFailed):
         return _translate_snapshot_failed(exc, msg)
     if isinstance(exc, native.NativeSessionEnded):
