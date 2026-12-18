@@ -15,16 +15,24 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use wasiverse_manifest::sha256_hex;
 
-/// File format magic line matching the existing `.wpsnap` wire format.
+/// The file's first line. It is the format's name from before it held more than one program's
+/// images, and it stays so that every saved file still loads.
 pub const SNAPSHOT_MAGIC: &[u8] = b"wasi-python snapshot\n";
 pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;
 pub const SNAPSHOT_PAGE_BYTES: usize = 65536;
 pub const MAX_SNAPSHOT_HEADER_BYTES: usize = 17 * 1024 * 1024;
 pub const MAX_SNAPSHOT_IMAGE_BYTES: usize = 4 * 1024 * 1024 * 1024;
 
-/// 14-field provenance metadata binding a snapshot image to the exact artifact set that built it.
+/// Where a starting image came from: the program and the exact files that made it, and what its
+/// maker was given. A start from the image is refused unless the program, its binary, and its
+/// library are the same. Some field names are older than the program field and keep their
+/// spelling so that saved files still load; each says what it holds for any program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotOrigin {
+    /// The catalogue name of the program that made the image. A file saved before images named
+    /// their program reads as `python`, the one program that made them then.
+    #[serde(default = "python_program")]
+    pub program: String,
     pub prelude: String,
     pub prelude_sha256: String,
     pub prelude_fuel: Option<u64>,
@@ -33,12 +41,70 @@ pub struct SnapshotOrigin {
     pub home: String,
     pub guest_paths: Vec<String>,
     pub env_names: Vec<String>,
+    /// The SHA-256 of the module whose memory the image is.
     pub snapshot_sha256: String,
+    /// The SHA-256 of the program's library file, or empty for a program that has none.
     pub stdlib_zip_sha256: String,
+    /// The version of the engine that made the image.
     pub wasi_python: String,
     pub made_at: String,
     pub kind: String,
     pub parent_sha256: Option<String>,
+}
+
+fn python_program() -> String {
+    "python".to_string()
+}
+
+/// What the maker of a starting image knows that the image does not: the program, its files, and
+/// the start it was given. [`SnapshotProvenance::checkpoint_origin`] and
+/// [`SnapshotProvenance::prelude_origin`] turn it into a [`SnapshotOrigin`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SnapshotProvenance {
+    /// The catalogue name of the program, or empty for a module that is not a catalogue program.
+    pub program: String,
+    /// The SHA-256 of the module the session runs.
+    pub binary_sha256: String,
+    /// The SHA-256 of the program's library file, or empty when it has none.
+    pub library_sha256: String,
+    pub home: String,
+    pub guest_paths: Vec<String>,
+    pub env_names: Vec<String>,
+    /// The image the session started from, if it started from one.
+    pub parent_sha256: Option<String>,
+    pub made_at: String,
+}
+
+impl SnapshotProvenance {
+    /// The origin of a live session's memory, taken between two turns.
+    pub fn checkpoint_origin(self, image: &[u8]) -> SnapshotOrigin {
+        self.origin(image, "checkpoint", "", None)
+    }
+
+    /// The origin of an image made by running `prelude` once in a fresh instance.
+    pub fn prelude_origin(self, image: &[u8], prelude: &str, fuel: Option<u64>) -> SnapshotOrigin {
+        self.origin(image, "prelude", prelude, fuel)
+    }
+
+    fn origin(self, image: &[u8], kind: &str, prelude: &str, fuel: Option<u64>) -> SnapshotOrigin {
+        SnapshotOrigin {
+            program: self.program,
+            prelude: prelude.to_string(),
+            prelude_sha256: sha256_hex(prelude.as_bytes()),
+            prelude_fuel: fuel,
+            image_bytes: image.len(),
+            image_sha256: sha256_hex(image),
+            home: self.home,
+            guest_paths: self.guest_paths,
+            env_names: self.env_names,
+            snapshot_sha256: self.binary_sha256,
+            stdlib_zip_sha256: self.library_sha256,
+            wasi_python: env!("CARGO_PKG_VERSION").to_string(),
+            made_at: self.made_at,
+            kind: kind.to_string(),
+            parent_sha256: self.parent_sha256,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -83,13 +149,22 @@ impl Snapshot {
         &self.origin
     }
 
-    /// Verify that this snapshot matches the given binary and stdlib SHA-256 digests and memory cap.
+    /// Verify that this snapshot was made by `program` (a catalogue name), with the binary and the
+    /// library whose SHA-256 digests are given, and that it fits the memory cap. Another program's
+    /// image is refused by name before any digest is compared.
     pub fn check(
         &self,
+        program: &str,
         snapshot_sha256: &str,
         stdlib_zip_sha256: &str,
         memory_limit: Option<usize>,
     ) -> Result<(), CoreError> {
+        if self.origin.program != program {
+            return Err(CoreError::SnapshotMismatch(format!(
+                "this snapshot was made by '{}', so '{program}' cannot start from it",
+                self.origin.program
+            )));
+        }
         if self.origin.snapshot_sha256 != snapshot_sha256 {
             return Err(CoreError::SnapshotMismatch(format!(
                 "snapshot was made with binary {}, current binary is {snapshot_sha256}; make it again with this set",
@@ -98,7 +173,7 @@ impl Snapshot {
         }
         if self.origin.stdlib_zip_sha256 != stdlib_zip_sha256 {
             return Err(CoreError::SnapshotMismatch(format!(
-                "snapshot was made with stdlib {}, current stdlib is {stdlib_zip_sha256}; make it again with this set",
+                "snapshot was made with library {}, current library is {stdlib_zip_sha256}; make it again with this set",
                 self.origin.stdlib_zip_sha256
             )));
         }
@@ -296,4 +371,82 @@ fn read_bounded_line<R: BufRead>(
         reader.consume(len);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provenance(program: &str) -> SnapshotProvenance {
+        SnapshotProvenance {
+            program: program.to_string(),
+            binary_sha256: "aa".repeat(32),
+            library_sha256: "bb".repeat(32),
+            home: "/tmp/.home".to_string(),
+            guest_paths: Vec::new(),
+            env_names: Vec::new(),
+            parent_sha256: None,
+            made_at: "2026-12-17T00:00:00Z".to_string(),
+        }
+    }
+
+    fn image() -> Vec<u8> {
+        vec![7u8; SNAPSHOT_PAGE_BYTES]
+    }
+
+    #[test]
+    fn a_snapshot_names_the_program_that_made_it_and_refuses_another_by_name() {
+        let made = provenance("js").checkpoint_origin(&image());
+        assert_eq!(made.program, "js");
+        let snap = Snapshot::from_raw(image(), made).unwrap();
+        let theirs = snap
+            .check("python", &"aa".repeat(32), &"bb".repeat(32), None)
+            .unwrap_err();
+        assert_eq!(
+            theirs.to_string(),
+            "snapshot mismatch: this snapshot was made by 'js', so 'python' cannot start from it"
+        );
+        snap.check("js", &"aa".repeat(32), &"bb".repeat(32), None)
+            .unwrap();
+    }
+
+    #[test]
+    fn an_origin_saved_before_programs_were_named_reads_as_python() {
+        let origin = provenance("python").checkpoint_origin(&image());
+        let mut json = serde_json::to_value(&origin).unwrap();
+        json.as_object_mut().unwrap().remove("program");
+        let read: SnapshotOrigin = serde_json::from_value(json).unwrap();
+        assert_eq!(read, origin);
+    }
+
+    #[test]
+    fn a_checkpoint_and_a_prelude_record_what_the_maker_was_given() {
+        let made = provenance("perl").checkpoint_origin(&image());
+        assert_eq!(
+            (
+                made.kind.as_str(),
+                made.snapshot_sha256.as_str(),
+                made.stdlib_zip_sha256.as_str(),
+                made.image_bytes,
+                made.wasi_python.as_str(),
+            ),
+            (
+                "checkpoint",
+                "aa".repeat(32).as_str(),
+                "bb".repeat(32).as_str(),
+                SNAPSHOT_PAGE_BYTES,
+                env!("CARGO_PKG_VERSION"),
+            )
+        );
+        let prelude = provenance("python").prelude_origin(&image(), "x = 1", Some(9));
+        assert_eq!(
+            (
+                prelude.kind.as_str(),
+                prelude.prelude.as_str(),
+                prelude.prelude_fuel
+            ),
+            ("prelude", "x = 1", Some(9))
+        );
+        assert_eq!(prelude.prelude_sha256, sha256_hex(b"x = 1"));
+    }
 }

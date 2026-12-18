@@ -264,13 +264,14 @@ testCase("download_then_run_and_runAsync_print_3", async (server) => {
   assert.equal(server.hits, 2);
 });
 
-testCase("a_mount_over_pythons_library_is_refused_as_a_grant_there_is", async (server) => {
+// A fresh store holding the Python set this tree staged, or null when it is not staged here.
+function pythonStore() {
   const missing = Object.values(PYTHON_SET).filter((f) => !fs.existsSync(path.join(ARTIFACTS_DIR, f)));
   if (missing.length) {
     const why = `the python set is not staged: ${missing.join(", ")} absent under build/artifacts/`;
     if (REQUIRE_PYTHON_SET) throw new Error(`${why}, and WASIVERSE_REQUIRE_TREE_PYTHON_SET is 1`);
     console.log(`SKIP ${why}`);
-    return "skipped";
+    return null;
   }
   const store = freshStore();
   for (const [local, staged] of Object.entries(PYTHON_SET)) {
@@ -279,6 +280,12 @@ testCase("a_mount_over_pythons_library_is_refused_as_a_grant_there_is", async (s
     // A hard link: the store's files are opened without following a symbolic link.
     fs.linkSync(path.join(ARTIFACTS_DIR, staged), target);
   }
+  return store;
+}
+
+testCase("a_mount_over_pythons_library_is_refused_as_a_grant_there_is", async (server) => {
+  const store = pythonStore();
+  if (store === null) return "skipped";
   const host = fs.mkdtempSync(path.join(scratch, "grant-"));
   const out = await child(
     `const caught = [];
@@ -300,6 +307,44 @@ testCase("a_mount_over_pythons_library_is_refused_as_a_grant_there_is", async (s
   assert.deepEqual(byMount, byGrant);
   assert.equal(byMountBelow[0], "ERR_WASIVERSE_INVALID_GRANT");
   assert.match(byMountBelow[1], /'\/usr\/local\/lib\/site' is reserved for the Python runtime/);
+  assert.equal(server.hits, 0);
+});
+
+testCase("a_python_session_by_name_forks_from_its_checkpoint", async (server) => {
+  const store = pythonStore();
+  if (store === null) return "skipped";
+  const saved = fs.mkdtempSync(path.join(scratch, "saved-"));
+  const out = await child(
+    `const base = api.openSession("python3");
+     const set = base.run("import json\\nseen = [1]");
+     const image = base.checkpoint();
+     base.run("seen.append(2)");
+     const fork = api.openSession("python", { snapshot: image });
+     const forked = fork.run("print(json.dumps(seen))");
+     const file = ${JSON.stringify(path.join(saved, "base.wpsnap"))};
+     image.save(file);
+     const again = api.openSession("python", { snapshot: api.Snapshot.load(file) });
+     const loaded = (await again.runAsync("print(len(seen))")).stdout.toString();
+     const packages = api.packages("python").map((p) => p.name);
+     for (const s of [base, fork, again]) s.close();
+     return {
+       set: set.exitCode,
+       program: image.origin.program,
+       kind: image.origin.kind,
+       forked: forked.stdout.toString(),
+       loaded,
+       numpy: packages.includes("numpy"),
+     };`,
+    { store, baseUrl: server.url }
+  );
+  assert.deepEqual(out, {
+    set: 0,
+    program: "python",
+    kind: "checkpoint",
+    forked: "[1]\n",
+    loaded: "1\n",
+    numpy: true,
+  });
   assert.equal(server.hits, 0);
 });
 

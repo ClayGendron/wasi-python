@@ -858,7 +858,7 @@ def _resolve_python_target(
         bin_sha = checked_bin or _artifacts._digest(found.snapshot)
         zip_sha = checked_zip or _artifacts._digest(found.stdlib_zip)
         try:
-            snapshot._native.check(bin_sha, zip_sha, memory_bytes)
+            snapshot._native.check("python", bin_sha, zip_sha, memory_bytes)
         except BaseException as exc:
             raise translate_native_error(exc) from None
         native_snap = snapshot._native
@@ -905,8 +905,16 @@ def _resolve_run_target(
     cache_dir: str | os.PathLike[str] | None | bool,
     determinism: DeterminismConfig | None,
 ) -> _RunTarget:
-    from wasiverse._snapshot import Snapshot
-
+    canonical = _artifacts.canonical_program_name(program)
+    if canonical != "python":
+        _refuse_what_python_alone_has(
+            program,
+            entry="run",
+            import_path=import_path,
+            results_mode=results_mode,
+            artifacts=artifacts,
+            snapshot=snapshot,
+        )
     cache_path, disable_cache = _artifacts.resolve_cache_dir(cache_dir)
     canon_nans = determinism.canonicalize_nans if determinism is not None else False
     engine = process().run_engine(
@@ -915,7 +923,6 @@ def _resolve_run_target(
         canonicalize_nans=canon_nans,
         memory_bytes=memory_bytes,
     )
-    canonical = _artifacts.canonical_program_name(program)
     if canonical == "python":
         return _resolve_python_target(
             engine=engine,
@@ -928,9 +935,29 @@ def _resolve_run_target(
             local_imports=local_imports,
             memory_bytes=memory_bytes,
         )
+    return _resolve_other_target(engine, program, canonical, argv, snapshot, memory_bytes)
+
+
+def _resolve_other_target(
+    engine: Any,
+    program: str,
+    canonical: str,
+    argv: tuple[str, ...],
+    snapshot: bool | Snapshot,
+    memory_bytes: int | None,
+) -> _RunTarget:
+    """A run of a program other than Python: its run file, or, from a starting image, the
+    session file the image was taken from, entered at its `run` export."""
+    from wasiverse._snapshot import Snapshot
+
+    native_snap = None
+    image_sha = None
     if isinstance(snapshot, Snapshot):
-        raise TypeError("Snapshot objects are only supported with program='python'")
-    spec = _artifacts._resolve_non_python_program(program)
+        spec = _artifacts._resolve_session_file(program)
+        native_snap = _check_start_image(snapshot, canonical, memory_bytes)
+        image_sha = snapshot.origin.image_sha256
+    else:
+        spec = _artifacts._resolve_non_python_program(program)
     pre = process().load_pre_module(
         engine,
         str(spec.wasm_path),
@@ -948,12 +975,55 @@ def _resolve_run_target(
         entrypoint=spec.entrypoint,
         stdlib_zip=None,
         ver_tag=None,
-        native_snap=None,
-        image_sha=None,
+        native_snap=native_snap,
+        image_sha=image_sha,
         artifact_dirs=art_dirs,
         inject_python_env=False,
         perl_stdlib_zip=spec.stdlib_path if spec.name == "perl" else None,
     )
+
+
+def _refuse_what_python_alone_has(
+    program: str,
+    *,
+    entry: Literal["run", "session"],
+    import_path: tuple[str, ...],
+    results_mode: str | None,
+    artifacts: Artifacts | None,
+    snapshot: object,
+) -> None:
+    """Refuse, before any work, an option only the Python program can honour, for another
+    program: the import path, results and figures, a Python set, its plain binary, and a
+    starting image for a program whose catalogue entry has no snapshots."""
+    from wasiverse._snapshot import Snapshot
+
+    if import_path:
+        raise ValueError(f"import_path= is for the Python program alone, not {program!r}")
+    if results_mode is not None:
+        raise ValueError(f"results= is for the Python program alone, not {program!r}")
+    if artifacts is not None:
+        raise ValueError(f"artifacts= names a Python set: it is for 'python', not {program!r}")
+    if snapshot is False:
+        raise ValueError(f"snapshot=False is for the Python program alone, not {program!r}")
+    if isinstance(snapshot, Snapshot) and not _artifacts.has_snapshots(program):
+        raise ValueError(
+            f"{program!r} has no snapshots, so a {entry} of it cannot start from one; "
+            f"programs with snapshots: {', '.join(_artifacts.programs_with('supports_snapshots'))}"
+        )
+
+
+def _check_start_image(snapshot: Snapshot, program: str, memory_bytes: int | None) -> Any:
+    """Check a starting image against the installed session file of `program`, another program
+    than Python, and its library: the engine refuses another program's image by name, then any
+    file that differs. Returns the native image to start from."""
+    spec = _artifacts._resolve_session_file(program)
+    library = _artifacts._digest(spec.stdlib_path) if spec.stdlib_path is not None else ""
+    canonical = _artifacts.canonical_program_name(program)
+    try:
+        snapshot._native.check(canonical, spec.expected_sha256, library, memory_bytes)
+    except BaseException as exc:
+        raise translate_native_error(exc) from None
+    return snapshot._native
 
 
 @contextlib.contextmanager

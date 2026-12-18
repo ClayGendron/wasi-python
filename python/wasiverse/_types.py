@@ -298,7 +298,12 @@ class Display:
 
 @dataclass(frozen=True)
 class SnapshotOrigin:
-    """Fourteen-field provenance metadata binding a snapshot image to its runtime set."""
+    """Where a starting image came from: the program that made it and the exact files it ran.
+
+    `program` is the catalogue name of that program; a start of any other program is refused by
+    name. `snapshot_sha256` is the SHA-256 of the module whose memory the image is,
+    `stdlib_zip_sha256` that of the program's library file (empty when it has none), and
+    `wasi_python` the version of the engine that made it."""
 
     prelude: str
     prelude_sha256: str
@@ -314,6 +319,7 @@ class SnapshotOrigin:
     made_at: str
     kind: str = "prelude"
     parent_sha256: str | None = None
+    program: str = "python"
 
 
 @dataclass(frozen=True)

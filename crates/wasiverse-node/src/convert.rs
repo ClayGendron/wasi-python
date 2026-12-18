@@ -124,6 +124,27 @@ pub struct JsEngineOptions {
     pub allow_system_cache: Option<bool>,
 }
 
+/// Where an engine's by-name calls find programs: a store folder and a catalogue file, each in
+/// place of the built-in one when given.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JsStoreOptions {
+    pub store_dir: Option<PathBuf>,
+    pub manifest_path: Option<PathBuf>,
+}
+
+pub fn parse_store_options(val: Option<&Value>) -> napi::Result<JsStoreOptions> {
+    match val {
+        None | Some(Value::Null) => Ok(JsStoreOptions::default()),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+            coded_error(
+                "ERR_WASIVERSE_RUNTIME",
+                format!("invalid engine options: {e}"),
+            )
+        }),
+    }
+}
+
 pub fn parse_engine_options(
     val: Option<Value>,
 ) -> napi::Result<(PoolConfig, Option<PathBuf>, bool, bool)> {
@@ -536,11 +557,68 @@ pub fn parse_run_options(
     Ok((cfg, grants, judge_ctx))
 }
 
+/// A session's own bounds, in milliseconds: left out, the default; `null`, none (`shutdownMs`
+/// takes no `null`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JsSessionBounds {
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    idle_ms: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    lifetime_ms: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    shutdown_ms: Option<Option<f64>>,
+}
+
+fn session_bound(
+    name: &str,
+    given: Option<Option<f64>>,
+    default: Option<Duration>,
+) -> napi::Result<Option<Duration>> {
+    match given {
+        None => Ok(default),
+        Some(None) => Ok(None),
+        Some(Some(ms)) if ms.is_finite() && ms > 0.0 => {
+            Ok(Some(Duration::from_secs_f64(ms / 1000.0)))
+        }
+        Some(Some(_)) => Err(coded_error(
+            "ERR_WASIVERSE_RUNTIME",
+            format!("{name} must be finite and positive, or null for no bound"),
+        )),
+    }
+}
+
+fn parse_session_bounds(val: Option<&Value>, cfg: &mut SessionConfig) -> napi::Result<()> {
+    let bounds: JsSessionBounds = match val {
+        None | Some(Value::Null) => JsSessionBounds::default(),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
+            coded_error(
+                "ERR_WASIVERSE_RUNTIME",
+                format!("invalid session options: {e}"),
+            )
+        })?,
+    };
+    cfg.idle_timeout = session_bound("idleMs", bounds.idle_ms, cfg.idle_timeout)?;
+    cfg.lifetime = session_bound("lifetimeMs", bounds.lifetime_ms, cfg.lifetime)?;
+    cfg.shutdown_timeout = match bounds.shutdown_ms {
+        None => cfg.shutdown_timeout,
+        Some(Some(ms)) if ms.is_finite() && ms >= 0.0 => Duration::from_secs_f64(ms / 1000.0),
+        Some(_) => {
+            return Err(coded_error(
+                "ERR_WASIVERSE_RUNTIME",
+                "shutdownMs must be finite and not negative",
+            ));
+        }
+    };
+    Ok(())
+}
+
 pub fn parse_session_options(
     val: Option<Value>,
 ) -> napi::Result<(SessionConfig, Vec<HostGrant>, GrantJudgeContext)> {
+    let bounds = val.clone();
     let (run, grants, judge_ctx) = parse_run_options(val)?;
-    let cfg = SessionConfig {
+    let mut cfg = SessionConfig {
         args: run.args,
         env: run.env,
         memory_bytes: run.memory_bytes,
@@ -558,6 +636,7 @@ pub fn parse_session_options(
         cwd: run.cwd,
         ..SessionConfig::default()
     };
+    parse_session_bounds(bounds.as_ref(), &mut cfg)?;
     Ok((cfg, grants, judge_ctx))
 }
 

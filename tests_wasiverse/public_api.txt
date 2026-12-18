@@ -51,7 +51,7 @@ exports:
     def save(path)
   exception SnapshotFailed(RuntimeError)
   exception SnapshotMismatch(ValueError)
-  dataclass SnapshotOrigin (frozen): prelude, prelude_sha256, prelude_fuel, image_bytes, image_sha256, home, guest_paths, env_names, snapshot_sha256, stdlib_zip_sha256, wasi_python, made_at, kind, parent_sha256
+  dataclass SnapshotOrigin (frozen): prelude, prelude_sha256, prelude_fuel, image_bytes, image_sha256, home, guest_paths, env_names, snapshot_sha256, stdlib_zip_sha256, wasi_python, made_at, kind, parent_sha256, program
   dataclass Stat (frozen): kind, size, mtime_ns
   class WritableFileProvider
     def mkdir(path)

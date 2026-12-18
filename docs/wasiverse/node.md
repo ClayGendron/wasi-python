@@ -54,6 +54,30 @@ Both synchronous (`runWasm`) and asynchronous (`runWasmAsync`) methods are expor
 - **`onStdout`, `onStderr`, `streamOutput`** — streaming callbacks receiving `Buffer` chunks as the guest writes stdout or stderr.
 - **`determinism`** — `{ seedHex, virtualClock, realtimeStartNs, monotonicStartNs, tickPerCallNs, sortReaddir, normalizeFilestat }` for byte-identical replay (pass `{ canonicalizeNans: true }` to `new Engine(...)` when cross-architecture NaN canonicalization is required).
 
-## Persistent sessions
+## Sessions and forks
 
-`engine.openSession(wasmBytes, opts)` opens a stateful multi-turn reactor session (`session.run(code, turnOpts)` / `await session.runAsync(code, turnOpts)`), supporting `session.checkpoint()` and `session.close()`. Call `session.close()` and `engine.close()` when finished so compiled module caches and pool slots are released promptly.
+A session keeps one program alive across turns, so a turn sees what earlier turns left. `openSession(program, options)` opens one by the program's name or an alias, from the store. It never downloads. The program's catalogue entry must have sessions. Today Python's has.
+
+```js
+import { openSession } from "wasiverse";
+
+const base = openSession("python");
+base.run("import json\nseen = [1]");
+const image = base.checkpoint();
+
+const agent = openSession("python", { snapshot: image });
+const done = agent.run("print(json.dumps(seen))");
+process.stdout.write(done.stdout);
+```
+
+This prints `[1]`. `session.run(code, turnOptions)` and `await session.runAsync(code, turnOptions)` run one turn. A turn takes `stdin`, its own limits, `onStdout`, `onStderr`, `outputKeep`, and `signal`. A session takes a run's options, which are each turn's limits by default, and three bounds of its own. `idleMs` ends it after that long with no turn, 15 minutes by default. `lifetimeMs` ends it that long after it opened, with no bound by default. `shutdownMs` bounds the program's own shutdown at a close, 5 seconds by default. `null` lifts `idleMs` or `lifetimeMs`. `session.endedReason` says why a session ended, and a turn after the end throws `ERR_WASIVERSE_SESSION_ENDED`.
+
+`session.checkpoint()` captures the session between turns as a `Snapshot`. A fork is a session or a run that starts from one, with `{ snapshot }`. `run(program, args, { snapshot })` calls the program's `run` entry point in the image. `snapshot.save(path)` writes it with owner-only permissions, `Snapshot.load(path)` reads it back, and `snapshot.check()` checks that the program it names is downloaded with the same files. `snapshot.origin.program` names the program that made it. Another program's image throws `ERR_WASIVERSE_SNAPSHOT_MISMATCH`, and its message names both programs.
+
+A program whose catalogue entry has no sessions or no snapshots throws `ERR_WASIVERSE_NOT_OFFERED`. The message names the program and lists the programs that have the feature.
+
+`packages(program)` lists the packages a program carries, each with its `name`, `version`, and `imports`, without starting it. Only Python has a listing. Another program throws `ERR_WASIVERSE_NOT_OFFERED`, and an unknown name throws `ERR_WASIVERSE_UNKNOWN_PROGRAM`.
+
+`new Engine({ storeDir, manifestPath })` reads another store folder and catalogue file for its by-name calls, as the command's `--dir` and `--manifest` do.
+
+`engine.openSession(wasmBytes, options)` opens a session of a reactor module you supply. Its `checkpoint()` returns the raw image as a `Buffer`, since the module is no catalogue program. Call `session.close()` and `engine.close()` when finished, so compiled modules and pool slots are released promptly.

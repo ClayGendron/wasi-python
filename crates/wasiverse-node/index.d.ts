@@ -11,7 +11,8 @@ export interface WasiverseError extends Error {
     | "ERR_WASIVERSE_UNSUPPORTED_PLATFORM"
     | "ERR_WASIVERSE_NATIVE_PACKAGE_MISSING"
     | "ERR_WASIVERSE_NOT_INSTALLED"
-    | "ERR_WASIVERSE_UNKNOWN_PROGRAM";
+    | "ERR_WASIVERSE_UNKNOWN_PROGRAM"
+    | "ERR_WASIVERSE_NOT_OFFERED";
 }
 
 export declare const ERROR_CODES: Readonly<{
@@ -31,6 +32,11 @@ export declare const ERROR_CODES: Readonly<{
   NOT_INSTALLED: "ERR_WASIVERSE_NOT_INSTALLED";
   /** No catalogue program has this name; the message lists the catalogue. */
   UNKNOWN_PROGRAM: "ERR_WASIVERSE_UNKNOWN_PROGRAM";
+  /**
+   * The program's catalogue entry has no sessions, no snapshots, or no package listing; the
+   * message names the program and lists those that have it.
+   */
+  NOT_OFFERED: "ERR_WASIVERSE_NOT_OFFERED";
 }>;
 
 export interface EngineOptions {
@@ -43,6 +49,10 @@ export interface EngineOptions {
   cacheDir?: string;
   disableCache?: boolean;
   allowSystemCache?: boolean;
+  /** The store a by-name call reads, in place of `$WASIVERSE_ARTIFACTS` or the platform's folder. */
+  storeDir?: string;
+  /** A catalogue file a by-name call reads, in place of the built-in catalogue. */
+  manifestPath?: string;
 }
 
 export interface HostGrantSpec {
@@ -232,7 +242,72 @@ export interface DownloadedFile {
  * How a catalogue program runs: a module's options without `args` and `entrypoint`. The host
  * door's options, `host` and `hostDoorEnabled`, are among them.
  */
-export type ProgramRunOptions = Omit<RunOptions, "args" | "entrypoint">;
+export type ProgramRunOptions = Omit<RunOptions, "args" | "entrypoint"> & {
+  /** A checkpoint to start from. The program's catalogue entry must have snapshots. */
+  snapshot?: Snapshot;
+};
+
+/**
+ * How a session of a catalogue program runs: a run's options, each turn's limits by default, and
+ * the session's own bounds. A bound left out is the default; `null` is none.
+ */
+export interface ProgramSessionOptions extends ProgramRunOptions {
+  /** How long the session may go with no turn before it ends. Default 900000 (15 minutes). */
+  idleMs?: number | null;
+  /** How long the session may live from its opening. Default `null`, no bound. */
+  lifetimeMs?: number | null;
+  /** How long the program's own shutdown may take at a close. Default 5000; not `null`. */
+  shutdownMs?: number;
+}
+
+/** Where a starting image came from: the fields Python and Rust name, in camelCase. */
+export interface SnapshotOrigin {
+  /** The catalogue name of the program that made the image. */
+  program: string;
+  /** `"checkpoint"` for a live session's image. */
+  kind: string;
+  prelude: string;
+  preludeSha256: string;
+  preludeFuel: number | null;
+  imageBytes: number;
+  imageSha256: string;
+  home: string;
+  guestPaths: string[];
+  envNames: string[];
+  /** The SHA-256 of the module whose memory the image is. */
+  snapshotSha256: string;
+  /** The SHA-256 of the program's library file, or `""` when it has none. */
+  stdlibZipSha256: string;
+  /** The version of the engine that made the image. */
+  wasiPython: string;
+  /** When it was made, in UTC, as `YYYY-MM-DDTHH:MM:SSZ`. */
+  madeAt: string;
+  /** The image the session that made it had started from, if any. */
+  parentSha256: string | null;
+}
+
+/** One package a program carries. */
+export interface Package {
+  name: string;
+  version: string;
+  /** The names it is imported by, sorted. */
+  imports: string[];
+}
+
+/**
+ * A starting image: a checkpoint of a session opened by name. A session or a run of the same
+ * program starts from it with `{ snapshot }`; another program's is refused by name.
+ */
+export declare class Snapshot {
+  private constructor();
+  static load(path: string): Snapshot;
+  readonly origin: SnapshotOrigin;
+  readonly image: Buffer;
+  /** Save with owner-only permissions, replacing any file at `path` in one step. */
+  save(path: string): void;
+  /** Check that the program it names is downloaded with the files that made it. */
+  check(): void;
+}
 
 export type SessionPhase = "open" | "in_turn" | "stopping" | "ended";
 
@@ -261,13 +336,19 @@ export declare class StepMachine {
   [Symbol.dispose](): void;
 }
 
-export declare class Session {
+/**
+ * A program kept alive across turns. `Checkpoint` is what `checkpoint()` returns: a `Snapshot` for
+ * a session opened by a program's name, the raw image for one opened from a module's bytes.
+ */
+export declare class Session<Checkpoint extends Snapshot | Buffer = Snapshot> {
+  /** The program's name as the session was opened with it; `null` for a module's bytes. */
+  readonly program: string | null;
   readonly phase: SessionPhase;
   readonly endedReason: string | null;
   readonly shutdownOutcome: "clean" | "skipped" | "trapped" | null;
   run(code: string, options?: TurnOptions): TurnResult;
   runAsync(code: string, options?: TurnOptions): Promise<TurnResult>;
-  checkpoint(): Buffer;
+  checkpoint(): Checkpoint;
   close(): void;
   [Symbol.dispose](): void;
 }
@@ -284,7 +365,11 @@ export declare class Engine {
   ): { machine: StepMachine; mountTable: Map<number, unknown> };
   run(name: string, args?: string[], options?: ProgramRunOptions): RunResult;
   runAsync(name: string, args?: string[], options?: ProgramRunOptions): Promise<RunResult>;
-  openSession(wasmBytes: Buffer | Uint8Array, options?: RunOptions): Session;
+  /** Open a session of a downloaded catalogue program by name or alias; it never downloads. */
+  openSession(program: string, options?: ProgramSessionOptions): Session<Snapshot>;
+  openSession(wasmBytes: Buffer | Uint8Array, options?: RunOptions): Session<Buffer>;
+  checkSnapshot(snapshot: Snapshot): void;
+  packages(program: string): Package[];
   stats(): ProcessStats;
   close(): void;
   [Symbol.dispose](): void;
@@ -292,7 +377,9 @@ export declare class Engine {
 
 export declare function runWasm(wasmBytes: Buffer | Uint8Array, options?: RunOptions): RunResult;
 export declare function runWasmAsync(wasmBytes: Buffer | Uint8Array, options?: RunOptions): Promise<RunResult>;
-export declare function openSession(wasmBytes: Buffer | Uint8Array, options?: RunOptions): Session;
+/** Open a session of a downloaded catalogue program by name or alias; it never downloads. */
+export declare function openSession(program: string, options?: ProgramSessionOptions): Session<Snapshot>;
+export declare function openSession(wasmBytes: Buffer | Uint8Array, options?: RunOptions): Session<Buffer>;
 /** Fetch each named catalogue program once, checking every file against its pin. */
 export declare function download(names: string[]): Promise<DownloadedFile[]>;
 /** Run a downloaded catalogue program by name or alias; it never downloads. */
@@ -307,6 +394,8 @@ export declare function runAsync(
 export declare function catalog(): Program[];
 /** The manual of any name the catalogue answers to, or `null`. */
 export declare function manual(name: string): string | null;
+/** The packages a program carries, read without starting it. Only Python has a listing. */
+export declare function packages(program: string): Package[];
 export declare function stats(): ProcessStats;
 export declare function setWarningHandler(handler?: ((category: string, message: string) => void) | null): void;
 export declare function resetStatsForTest(): void;
@@ -315,6 +404,7 @@ declare const defaultExport: {
   Engine: typeof Engine;
   StepMachine: typeof StepMachine;
   Session: typeof Session;
+  Snapshot: typeof Snapshot;
   Mount: typeof Mount;
   HandleMount: typeof HandleMount;
   ERROR_CODES: typeof ERROR_CODES;
@@ -326,6 +416,7 @@ declare const defaultExport: {
   runAsync: typeof runAsync;
   catalog: typeof catalog;
   manual: typeof manual;
+  packages: typeof packages;
   stats: typeof stats;
   setWarningHandler: typeof setWarningHandler;
   resetStatsForTest: typeof resetStatsForTest;

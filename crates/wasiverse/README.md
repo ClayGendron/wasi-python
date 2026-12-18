@@ -25,6 +25,8 @@ fn main() -> Result<(), wasiverse::Error> {
 
 A library call never downloads by itself: `download` fetches a program once, checks it against its pinned SHA-256, and keeps it for every later run. `run` of a program not downloaded returns `Error::NotInstalled`. The engine underneath is `wasiverse::core`.
 
+`open_session("python", SessionOptions::default())` keeps a program alive across turns. Its `checkpoint()` returns a `Snapshot`, and a session or a run with `snapshot: Some(image)` starts from it. `packages("python")` lists the packages Python carries.
+
 The crate also builds the `wasiverse` command, which downloads a program the first time it runs it:
 
 ```sh

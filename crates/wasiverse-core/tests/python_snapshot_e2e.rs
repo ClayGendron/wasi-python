@@ -14,6 +14,7 @@ use wasiverse_core::epoch::EpochTicker;
 use wasiverse_core::error::{CoreError, Termination};
 use wasiverse_core::session::TurnConfig;
 use wasiverse_core::snapshot::Snapshot;
+use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::{HostReply, HostRequest};
 use wasiverse_core::wasi_p1::{DeterminismConfig, MemFs, MountBackend, MountSpec, ZipFs};
 use wasiverse_manifest::sha256_reader;
@@ -240,19 +241,20 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
     )
     .unwrap();
     let checkpoint = session
-        .checkpoint(
-            snap_sha.clone(),
-            stdlib_sha.clone(),
-            "/tmp/.home-wasiverse".to_string(),
-            vec!["/usr/local/lib".to_string()],
-            vec![
+        .checkpoint(SnapshotProvenance {
+            program: "python".to_string(),
+            binary_sha256: snap_sha.clone(),
+            library_sha256: stdlib_sha.clone(),
+            home: "/tmp/.home-wasiverse".to_string(),
+            guest_paths: vec!["/usr/local/lib".to_string()],
+            env_names: vec![
                 "HOME".to_string(),
                 "PYTHONTZPATH".to_string(),
                 "TMPDIR".to_string(),
             ],
-            None,
-            "2026-12-13T00:00:00Z".to_string(),
-        )
+            parent_sha256: None,
+            made_at: "2026-12-13T00:00:00Z".to_string(),
+        })
         .expect("checkpoint session");
 
     let snap_tmp = TempDir::new().unwrap();
@@ -267,7 +269,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
     checkpoint.save(&snap_file).expect("save snapshot");
     let reloaded = Snapshot::load(&snap_file).expect("load snapshot");
     reloaded
-        .check(&snap_sha, &stdlib_sha, Some(512 * 1024 * 1024))
+        .check("python", &snap_sha, &stdlib_sha, Some(512 * 1024 * 1024))
         .expect("check reloaded snapshot");
 
     // Verify open-FD refusal during checkpoint
@@ -286,15 +288,16 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
         )
         .expect("open file in session");
     assert_eq!(open_res.termination, Termination::Exited(0));
-    let ckpt_err = session.checkpoint(
-        snap_sha.clone(),
-        stdlib_sha.clone(),
-        "/tmp/.home-wasiverse".to_string(),
-        vec![],
-        vec![],
-        None,
-        "2026-12-13T00:00:00Z".to_string(),
-    );
+    let ckpt_err = session.checkpoint(SnapshotProvenance {
+        program: "python".to_string(),
+        binary_sha256: snap_sha.clone(),
+        library_sha256: stdlib_sha.clone(),
+        home: "/tmp/.home-wasiverse".to_string(),
+        guest_paths: vec![],
+        env_names: vec![],
+        parent_sha256: None,
+        made_at: "2026-12-13T00:00:00Z".to_string(),
+    });
     assert!(matches!(
         ckpt_err,
         Err(CoreError::SnapshotFailed { ref reason, .. }) if reason == "open file"
@@ -382,12 +385,16 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 ..SessionConfig::default()
             },
             "PRELUDE_VAL = 99\n",
-            snap_sha.clone(),
-            stdlib_sha.clone(),
-            "/tmp/.home-wasiverse".to_string(),
-            vec!["/usr/local/lib".to_string()],
-            vec![],
-            "2026-12-14T00:00:00Z".to_string(),
+            SnapshotProvenance {
+                program: "python".to_string(),
+                binary_sha256: snap_sha.clone(),
+                library_sha256: stdlib_sha.clone(),
+                home: "/tmp/.home-wasiverse".to_string(),
+                guest_paths: vec!["/usr/local/lib".to_string()],
+                env_names: vec![],
+                made_at: "2026-12-14T00:00:00Z".to_string(),
+                ..SnapshotProvenance::default()
+            },
             |seq, _| HostReply::Slept { seq },
         )
         .expect("prepare_snapshot");
