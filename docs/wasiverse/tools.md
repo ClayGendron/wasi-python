@@ -215,6 +215,8 @@ for call in done.tools.outcomes:
 
 The first request is the program asking which tools exist, which `from host import tools` does once. Each later line is one call.
 
+[Build an Agent Loop](agent-loop.md#when-the-gate-refuses-a-call) shows how to tell the model about a call the gate refused.
+
 ## Limits on Tools
 
 Tool calls have limits of their own, beside the run's other limits.
