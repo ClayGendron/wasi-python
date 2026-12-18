@@ -26,6 +26,23 @@ PYTHON_VERSION="$(sed -n 's/^PYTHON_VERSION=//p' "$REPO_ROOT/scripts/line.conf" 
 [ -n "$PYTHON_VERSION" ] || { echo "ERROR: cannot read PYTHON_VERSION from scripts/line.conf" >&2; exit 1; }
 
 CACHE_DIR="${WASIVERSE_PYTHON_LAYER_CACHE:-$REPO_ROOT/build/python-layer-cache}"
+
+# The same script runs on Linux and on macOS, whose /bin/bash is 3.2: no associative arrays, and
+# each command that differs between the two is chosen here once.
+# sha256sum on Linux, shasum on macOS. Both print "<digest>  <name>", so a key is the same on both.
+if command -v sha256sum >/dev/null 2>&1; then
+  SHA256=(sha256sum)
+else
+  SHA256=(shasum -a 256)
+fi
+# GNU tar writes a layer in name order with fixed times and owners. bsdtar on macOS has no --sort
+# or --mtime; a layer is a cache that only tar -x reads back, so its order and times reach no
+# artifact, and the cache key is computed from the inputs, never from an archive.
+if tar --version 2>/dev/null | head -n 1 | grep -q 'GNU tar'; then
+  TAR_LAYER_FLAGS=(--sort=name "--mtime=@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner)
+else
+  TAR_LAYER_FLAGS=(--uid 0 --gid 0 --numeric-owner)
+fi
 MODE="build"
 TARGET_KEY_STEP=""
 VERIFY_PARITY=0
@@ -183,10 +200,10 @@ compute_step_cache_key() {
     # Hash all build drivers, line.conf, wrappers, and step helpers so edits invalidate cleanly.
     (
       cd "$REPO_ROOT"
-      find scripts -maxdepth 2 -type f ! -path '*/__pycache__/*' | LC_ALL=C sort | xargs sha256sum
+      find scripts -maxdepth 2 -type f ! -path '*/__pycache__/*' | LC_ALL=C sort | xargs "${SHA256[@]}"
     )
     if [ "$prefixes" = "ALL" ]; then
-      sha256sum "$REPO_ROOT/downloads/SHA256SUMS"
+      "${SHA256[@]}" "$REPO_ROOT/downloads/SHA256SUMS"
     else
       local p
       for p in $prefixes; do
@@ -194,9 +211,9 @@ compute_step_cache_key() {
       done | LC_ALL=C sort
     fi
     if [ -d "$REPO_ROOT/recipes" ]; then
-      (cd "$REPO_ROOT" && find recipes -type f | LC_ALL=C sort | xargs sha256sum)
+      (cd "$REPO_ROOT" && find recipes -type f | LC_ALL=C sort | xargs "${SHA256[@]}")
     fi
-  } | sha256sum | awk '{print $1}'
+  } | "${SHA256[@]}" | awk '{print $1}'
 }
 
 stage_side_artifacts() {
@@ -229,8 +246,7 @@ pack_layer_archive() {
   fi
   mkdir -p "$CACHE_DIR"
   local tmp="${archive}.tmp.$$"
-  tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
-    -C "$REPO_ROOT/build" -cf - "${rels[@]}" | zstd -q -T0 -3 -o "$tmp"
+  tar "${TAR_LAYER_FLAGS[@]}" -C "$REPO_ROOT/build" -cf - "${rels[@]}" | zstd -q -T0 -3 -o "$tmp"
   mv -f "$tmp" "$archive"
 }
 
@@ -292,18 +308,30 @@ if [ "$MODE" = "list" ]; then
   exit 0
 fi
 
-declare -A STEP_KEYS=()
+# Each step's key, at the step's own index in STEPS.
+STEP_KEYS=()
 prev_key="root"
 for step in "${STEPS[@]}"; do
   k="$(compute_step_cache_key "$step" "$prev_key")"
-  STEP_KEYS["$step"]="$k"
+  STEP_KEYS+=("$k")
   prev_key="$k"
 done
+
+step_key() {
+  local i
+  for i in "${!STEPS[@]}"; do
+    if [ "${STEPS[$i]}" = "$1" ]; then
+      echo "${STEP_KEYS[$i]}"
+      return 0
+    fi
+  done
+  return 1
+}
 
 if [ "$MODE" = "cache-key" ]; then
   if [ "$TARGET_KEY_STEP" = "all" ]; then
     for step in "${STEPS[@]}"; do
-      printf '%-26s %s\n' "$step" "${STEP_KEYS[$step]}"
+      printf '%-26s %s\n' "$step" "$(step_key "$step")"
     done
     exit 0
   fi
@@ -311,7 +339,7 @@ if [ "$MODE" = "cache-key" ]; then
     echo "ERROR: unknown step '$TARGET_KEY_STEP'" >&2
     exit 2
   fi
-  printf '%s\n' "${STEP_KEYS[$TARGET_KEY_STEP]}"
+  step_key "$TARGET_KEY_STEP"
   exit 0
 fi
 
@@ -319,10 +347,12 @@ if [ "${#SELECTED_STEPS[@]}" -eq 0 ]; then
   SELECTED_STEPS=("${STEPS[@]}")
 fi
 
-declare -A EXECUTED_BACKING=()
-declare -A RESTORED_IN_GROUP=()
+# The backing scripts already run, as " <script> <script> ", and the steps a cache hit restored, as
+# " <script>:<step> " pairs, so a split group's sibling layers can be laid back over its script.
+EXECUTED_BACKING=" "
+RESTORED_IN_GROUP=" "
 for step in "${SELECTED_STEPS[@]}"; do
-  key="${STEP_KEYS[$step]}"
+  key="$(step_key "$step")"
   archive="$CACHE_DIR/${step}-${key}.tar.zst"
   backing="$(step_backing_script "$step")"
   if [ "$MODE" = "dry-run" ]; then
@@ -333,19 +363,27 @@ for step in "${SELECTED_STEPS[@]}"; do
   fi
   if restore_layer_archive "$step" "$key"; then
     printf 'CACHE HIT  %-26s (%s)\n' "$step" "${key:0:16}"
-    RESTORED_IN_GROUP["$backing"]="${RESTORED_IN_GROUP[$backing]:-} $step"
+    RESTORED_IN_GROUP="$RESTORED_IN_GROUP$backing:$step "
     continue
   fi
   printf 'CACHE MISS %-26s -> %s\n' "$step" "$backing"
-  if [ -z "${EXECUTED_BACKING[$backing]:-}" ]; then
-    "$REPO_ROOT/$backing"
-    EXECUTED_BACKING["$backing"]=1
-    # Re-overlay any sibling layers in the same split group that hit cache earlier
-    # so the backing script's clean-prefix removal never discards cached siblings.
-    for restored in ${RESTORED_IN_GROUP[$backing]:-}; do
-      restore_layer_archive "$restored" "${STEP_KEYS[$restored]}"
-    done
-  fi
+  case "$EXECUTED_BACKING" in
+    *" $backing "*) ;;
+    *)
+      "$REPO_ROOT/$backing"
+      EXECUTED_BACKING="$EXECUTED_BACKING$backing "
+      # Re-overlay any sibling layers in the same split group that hit cache earlier
+      # so the backing script's clean-prefix removal never discards cached siblings.
+      for pair in $RESTORED_IN_GROUP; do
+        case "$pair" in
+          "$backing:"*)
+            restored="${pair#"$backing:"}"
+            restore_layer_archive "$restored" "$(step_key "$restored")"
+            ;;
+        esac
+      done
+      ;;
+  esac
   stage_side_artifacts "$step"
   pack_layer_archive "$step" "$key"
 done
@@ -357,7 +395,7 @@ if [ "$VERIFY_PARITY" -eq 1 ] && [ "$MODE" = "build" ]; then
       exit 1
     fi
   done
-  sha256sum "$REPO_ROOT/build/artifacts/python.wasm" \
+  "${SHA256[@]}" "$REPO_ROOT/build/artifacts/python.wasm" \
     "$REPO_ROOT/build/artifacts/python-stdlib.zip" \
     "$REPO_ROOT/build/artifacts/python-snapshot.wasm"
 fi
