@@ -16,7 +16,7 @@ WebAssembly is an instruction format. Like your processor's machine code, it is 
 
 A compiler can target WebAssembly the way it targets a processor. Each program in wasiverse is C, C++, or Rust source compiled to one `.wasm` file. Python is CPython's C source compiled together with the native parts of NumPy, pandas, SciPy, and its other packages.
 
-wasiverse runs these files with Wasmtime, a WebAssembly runtime. Wasmtime translates a program into your processor's machine code before it runs, and wasiverse keeps the translation in a cache for the next run. Wasmtime runs inside your application's process. There is no second operating system, no container, and no service to call.
+wasiverse runs these files with Wasmtime, a WebAssembly runtime. Wasmtime translates a program into your processor's machine code before it runs. Each release has already made that translation for the platforms wasiverse ships for, and a download brings it with the program. On any other platform, the first run makes the translation and keeps it in a cache for later runs. [Programs](programs.md#compiled-ahead-of-time) says more. Wasmtime runs inside your application's process. There is no second operating system, no container, and no service to call.
 
 Three rules of WebAssembly do the work of containing a program.
 
@@ -67,7 +67,7 @@ wasiverse can stop a program at an exact point, because every resource passes th
 - **Time.** A deadline is time on the clock. When it passes, wasiverse interrupts the program, even while it sleeps.
 - **Memory.** A program's memory grows only when it asks for more, with one instruction. wasiverse refuses a request that would pass your limit. The program sees an allocation fail, as it would on a machine that is out of memory.
 - **Output.** A program's output goes to wasiverse, not to a terminal. wasiverse keeps it up to your limit, drops the rest, and names the cut stream in the result's `truncated`.
-- **Files.** Every file call is an import. wasiverse counts the calls and the files open at once, and refuses past each limit.
+- **Files.** Every file call is an import. wasiverse counts file calls and stops the program at the limit. It counts open files and fails the one open that would pass that limit.
 
 A limit holds because it is checked at the only places the resource can be used. A program cannot go around the instruction count, the memory request, or the import call.
 
@@ -75,7 +75,7 @@ A limit holds because it is checked at the only places the resource can be used.
 
 A program can fail in two ways. It can exit with an error, as a Python script does when an exception goes uncaught. It can also stop at a trap, a point where WebAssembly refuses to go on, such as reading memory outside its block or running out of fuel.
 
-Either way, the program ends and your call returns a result. The result holds the exit code, the output, and, for a trap, why the program stopped. A trap has no exit code, and `trapped` holds the reason, such as `"stack overflow"` or ``"wasm `unreachable` instruction executed"``. Your application keeps running, and its next call runs as usual.
+Either way, the program ends and your call returns a result. The result holds the exit code, the output, and, for a trap, why the program stopped. A trap has no exit code, and `trapped` holds the reason, such as `"stack overflow"` or ``"wasm `unreachable` instruction executed"``. [The Sandbox](sandbox.md#every-value-of-trapped) lists every reason. Your application keeps running, and its next call runs as usual.
 
 ## Starting Quickly
 
