@@ -15,9 +15,11 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use wasiverse_manifest::sha256_hex;
 
-/// The file's first line. It is the format's name from before it held more than one program's
-/// images, and it stays so that every saved file still loads.
-pub const SNAPSHOT_MAGIC: &[u8] = b"wasi-python snapshot\n";
+/// The file's first line, which names the file's kind.
+pub const SNAPSHOT_MAGIC: &[u8] = b"wasiverse snapshot\n";
+/// The first line of the files another product writes, which share the name of this one's
+/// format but not its header; such a file is refused by name.
+const OTHER_PRODUCTS_MAGIC: &[u8] = b"wasi-python snapshot\n";
 pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;
 pub const SNAPSHOT_PAGE_BYTES: usize = 65536;
 pub const MAX_SNAPSHOT_HEADER_BYTES: usize = 17 * 1024 * 1024;
@@ -47,7 +49,7 @@ pub struct SnapshotOrigin {
     /// The SHA-256 of the program's library file, or empty for a program that has none.
     pub stdlib_zip_sha256: String,
     /// The version of the engine that made the image.
-    pub wasi_python: String,
+    pub engine_version: String,
     pub made_at: String,
     pub kind: String,
     pub parent_sha256: Option<String>,
@@ -100,7 +102,7 @@ impl SnapshotProvenance {
             env_names: self.env_names,
             snapshot_sha256: self.binary_sha256,
             stdlib_zip_sha256: self.library_sha256,
-            wasi_python: env!("CARGO_PKG_VERSION").to_string(),
+            engine_version: env!("CARGO_PKG_VERSION").to_string(),
             made_at: self.made_at,
             kind: kind.to_string(),
             parent_sha256: self.parent_sha256,
@@ -255,6 +257,12 @@ impl Snapshot {
 
         let mut magic = Vec::new();
         read_bounded_line(&mut reader, 64, &mut magic)?;
+        if magic == OTHER_PRODUCTS_MAGIC {
+            return Err(CoreError::SnapshotMismatch(format!(
+                "'{}' is a wasi-python snapshot, not a wasiverse one",
+                path.display()
+            )));
+        }
         if magic != SNAPSHOT_MAGIC {
             return Err(CoreError::SnapshotMismatch(
                 "file is not a valid snapshot (bad magic header)".to_string(),
@@ -429,7 +437,7 @@ mod tests {
                 made.snapshot_sha256.as_str(),
                 made.stdlib_zip_sha256.as_str(),
                 made.image_bytes,
-                made.wasi_python.as_str(),
+                made.engine_version.as_str(),
             ),
             (
                 "checkpoint",

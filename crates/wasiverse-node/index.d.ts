@@ -384,7 +384,7 @@ export interface SnapshotOrigin {
   envNames: string[];
   snapshotSha256: string;
   stdlibZipSha256: string;
-  wasiPython: string;
+  engineVersion: string;
   madeAt: string;
   parentSha256: string | null;
 }

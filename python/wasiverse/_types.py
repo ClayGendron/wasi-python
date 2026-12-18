@@ -305,7 +305,7 @@ class SnapshotOrigin:
     `program` is the catalogue name of that program; a start of any other program is refused by
     name. `snapshot_sha256` is the SHA-256 of the module whose memory the image is,
     `stdlib_zip_sha256` that of the program's library file (empty when it has none), and
-    `wasi_python` the version of the engine that made it."""
+    `engine_version` the version of the engine that made it."""
 
     prelude: str
     prelude_sha256: str
@@ -317,7 +317,7 @@ class SnapshotOrigin:
     env_names: tuple[str, ...]
     snapshot_sha256: str
     stdlib_zip_sha256: str
-    wasi_python: str
+    engine_version: str
     made_at: str
     kind: str = "prelude"
     parent_sha256: str | None = None

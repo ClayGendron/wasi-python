@@ -40,7 +40,7 @@ def _origin_from_dict(d: dict[str, Any]) -> SnapshotOrigin:
         env_names=tuple(d["env_names"]),
         snapshot_sha256=str(d["snapshot_sha256"]),
         stdlib_zip_sha256=str(d["stdlib_zip_sha256"]),
-        wasi_python=str(d["wasi_python"]),
+        engine_version=str(d["engine_version"]),
         made_at=str(d["made_at"]),
         kind=str(d.get("kind", "prelude")),
         parent_sha256=d.get("parent_sha256"),

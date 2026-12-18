@@ -448,7 +448,7 @@ pub fn origin_to_py(py: Python<'_>, o: &SnapshotOrigin) -> PyResult<PyObject> {
     d.set_item("env_names", &o.env_names)?;
     d.set_item("snapshot_sha256", &o.snapshot_sha256)?;
     d.set_item("stdlib_zip_sha256", &o.stdlib_zip_sha256)?;
-    d.set_item("wasi_python", &o.wasi_python)?;
+    d.set_item("engine_version", &o.engine_version)?;
     d.set_item("made_at", &o.made_at)?;
     d.set_item("kind", &o.kind)?;
     d.set_item("parent_sha256", &o.parent_sha256)?;
