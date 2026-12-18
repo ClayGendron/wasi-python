@@ -1,6 +1,6 @@
 # The words of wasiverse
 
-- **Status:** research and a proposal, 2026-12-18. Nothing here is decided until the owner agrees to it. No code has changed.
+- **Status:** research and a proposal, 2026-12-18. The owner answered the eight choices of section 3.3 the same day; the answers are in `../decisions.md` and differ from the recommendation in two places: choice 1 (American spelling, in names and prose) and choice 8 (names keep `dir`). Where this text and the decisions differ, the decisions hold. No code has changed.
 - **Owner:** Clay Gendron
 - **Researcher:** an agent (Claude), the session https://claude.ai/code/session_01ThzDEVT2VLeoUvT233humh, from two inventories made by fresh sub-agents: every public name in the three libraries and the command, and every word a user reads in the pages, the messages, the help and the manuals.
 - **Read at:** `wasiverse-build` at `8121e329`. The renames waiting in specification 239's build are named where they matter.
