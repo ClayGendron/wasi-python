@@ -185,13 +185,8 @@ pub fn prepare_session_judged(
     writable_home: bool,
 ) -> Result<PreparedSession, Error> {
     let entry = resolve(store.manifest(), name)?;
-    if !entry.supports_sessions {
-        return Err(Error::NotSupported {
-            program: name.to_string(),
-            feature: Feature::Sessions {
-                with: programs_with(store.manifest(), |e| e.supports_sessions),
-            },
-        });
+    if let Some(refused) = sessions_refusal(store.manifest(), &entry, name) {
+        return Err(refused);
     }
     let mut parts = GuestParts {
         args: &mut cfg.args,
@@ -452,13 +447,47 @@ fn python_reserved_refusal(
 ) -> Option<String> {
     let named = grants.iter().map(|g| g.guest_path.as_str());
     let mounted = mounts.iter().map(|m| m.guest_path.as_str());
-    let bad = named
-        .chain(mounted)
-        .chain(cwd)
-        .find(|p| reserved_for_python(p))?;
+    reserved_path_refusal(named.chain(mounted).chain(cwd))
+}
+
+/// Why the first of `paths` that names Python's library folder may not, if one does.
+fn reserved_path_refusal<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let bad = paths.into_iter().find(|p| reserved_for_python(p))?;
     Some(format!(
         "sandbox path '{bad}' is reserved for Python's library (/usr/local/lib)"
     ))
+}
+
+/// The refusal of a call of the Python program that names its library folder among `paths`,
+/// the sandbox paths of its grants and mounts and its working directory, made before anything
+/// of the program is read; `None` for any other program, and when no path names the folder.
+pub(crate) fn library_folder_refusal<'a>(
+    entry: &ProgramEntry,
+    paths: impl IntoIterator<Item = &'a str>,
+) -> Option<Error> {
+    if entry.name != "python" {
+        return None;
+    }
+    reserved_path_refusal(paths).map(|reason| Error::Prepare {
+        program: entry.name.clone(),
+        step: PrepareStep::Reserved,
+        reason,
+    })
+}
+
+/// The refusal of a session of a program whose catalogue entry has no sessions, by the name the
+/// caller gave; `None` when it has them.
+pub(crate) fn sessions_refusal(
+    manifest: &CatalogManifest,
+    entry: &ProgramEntry,
+    name: &str,
+) -> Option<Error> {
+    (!entry.supports_sessions).then(|| Error::NotSupported {
+        program: name.to_string(),
+        feature: Feature::Sessions {
+            with: programs_with(manifest, |e| e.supports_sessions),
+        },
+    })
 }
 
 /// Mount the program's own library zip where the program looks for it: Python's standard library

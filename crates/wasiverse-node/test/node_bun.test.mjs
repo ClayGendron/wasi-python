@@ -520,6 +520,41 @@ testCase("cwd_sets_pwd_and_a_refused_cwd_throws_before_the_guest_starts", async 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+testCase("a_wrong_grant_or_limit_is_refused_by_name_before_the_module_is_compiled", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-refused-"));
+  // Bytes that are not WebAssembly: a refusal made after compiling would say so instead.
+  const notWasm = Buffer.from("not a module");
+  for (const [opts, code, message] of [
+    [
+      { grants: [{ hostPath: tmp, sandboxPath: "lib" }] },
+      ERROR_CODES.INVALID,
+      "grants[0]: sandbox_path must be absolute, got 'lib'",
+    ],
+    [
+      {
+        grants: [
+          { hostPath: tmp, sandboxPath: "/data" },
+          { hostPath: tmp, sandboxPath: "/data" },
+        ],
+      },
+      ERROR_CODES.INVALID,
+      "grants[1]: '/data' is already granted by grants[0]",
+    ],
+    [
+      { memoryBytes: 4 * 1024 ** 3 + 1 },
+      ERROR_CODES.INVALID,
+      "memory_bytes cannot exceed 4 GiB (4294967296)",
+    ],
+  ]) {
+    assert.throws(
+      () => runWasm(notWasm, ["mine"], opts),
+      (err) => err instanceof Error && err.code === code && err.message === message,
+      JSON.stringify(opts)
+    );
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
 testCase("typed_error_codes_and_a_protected_cache", async () => {
   const badImportWasm = loadWasm("bad_import");
   assert.throws(

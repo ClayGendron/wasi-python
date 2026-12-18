@@ -6,7 +6,7 @@
 use crate::drive::Run;
 use crate::error::Error;
 use crate::listing::{self, Package};
-use crate::lower::{PythonOptions, Started};
+use crate::lower::{PythonOptions, Started, Target};
 use crate::options::{OutputStream, RunOptions, SessionOptions};
 use crate::program;
 use crate::session::Session;
@@ -414,6 +414,11 @@ impl Wasiverse {
     /// Start the catalogue program `program` as [`Wasiverse::run`] does, and hand back the run to
     /// step by hand.
     pub fn start(&self, program: &str, args: &[&str], opts: RunOptions) -> Result<Run, Error> {
+        let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let call = crate::lower::Call::of_run(&opts, &argv);
+        let entry =
+            crate::lower::refuse_program_call(self.store.manifest(), Target::Run(program), &call)?;
+        // The two options that are a module's alone, refused once the program is known.
         if opts.entrypoint != crate::options::Entrypoint::Command {
             return Err(crate::options::invalid(
                 "entrypoint is for a module of the caller's own; a catalogue program starts where \
@@ -426,14 +431,12 @@ impl Wasiverse {
                  says whether it has the door",
             ));
         }
-        let entry = program::resolve(self.store.manifest(), program)?;
-        let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         let python = PythonOptions {
             import_path: &opts.import_path,
             local_imports: opts.local_imports,
             results: opts.results,
         };
-        python.check(&self.store, &entry, &opts.grants, &opts.mounts, &argv)?;
+        python.check_store(&self.store, &entry)?;
         let mut guest_args = python.run_args();
         guest_args.extend(argv);
         let judge = self.judge(python.judge(&opts.grants));
@@ -489,7 +492,8 @@ impl Wasiverse {
             }
             crate::options::Entrypoint::Export(name) => Entrypoint::NamedExport(name.clone()),
         };
-        let argv = args.iter().map(|a| a.to_string()).collect();
+        let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        crate::lower::refuse_module_call(&crate::lower::Call::of_run(&opts, &argv))?;
         let engine = self.engine_for(&opts.determinism)?;
         let links_door = opts.allow_host_door;
         let mut started = Started::new(opts, argv)?;
@@ -527,16 +531,26 @@ impl Wasiverse {
             SnapshotFrom::Code(code) => code,
             SnapshotFrom::Packages(names) => {
                 let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                self.package_code(program, Some(&names))?
+                self.package_code(program, Some(&names), &opts)?
             }
-            SnapshotFrom::AllPackages => self.package_code(program, None)?,
+            SnapshotFrom::AllPackages => self.package_code(program, None, &opts)?,
         };
         crate::session::make_snapshot(self, program, &code, opts)
     }
 
-    fn package_code(&self, program: &str, packages: Option<&[&str]>) -> Result<String, Error> {
+    /// The code that imports the packages, read from the program's listing once the call's own
+    /// refusals are made: the listing is a file of the store.
+    fn package_code(
+        &self,
+        program: &str,
+        packages: Option<&[&str]>,
+        opts: &SessionOptions,
+    ) -> Result<String, Error> {
         listing::check_listed(self.store.manifest(), program)?;
         listing::check_packages(packages)?;
+        let call = crate::lower::Call::of_session(opts);
+        let target = Target::Snapshot(program, None);
+        crate::lower::refuse_program_call(self.store.manifest(), target, &call)?;
         listing::package_imports(&self.packages(program)?, packages)
     }
 

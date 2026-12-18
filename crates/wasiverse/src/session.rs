@@ -3,7 +3,7 @@
 //! turns, its snapshots, and the sessions that start from them.
 
 use crate::drive::{Answer, Callbacks, HostSetup, HostSide, Next, completed};
-use crate::error::{Error, Feature, SnapshotUse};
+use crate::error::{Error, SnapshotUse};
 use crate::front_door::Completed;
 use crate::lower::{self, PythonOptions, Scratch};
 use crate::options::{SessionOptions, TurnOptions, invalid};
@@ -15,7 +15,7 @@ use wasiverse_core::session::{
 };
 use wasiverse_core::snapshot::{Snapshot, SnapshotProvenance};
 use wasiverse_core::step::HostRequest;
-use wasiverse_manifest::CatalogManifest;
+use wasiverse_manifest::{CatalogManifest, ProgramEntry};
 
 /// A catalogue program kept alive across turns, opened by [`crate::Wasiverse::open_session`].
 ///
@@ -97,20 +97,28 @@ struct Opened {
     scratch: Option<Scratch>,
 }
 
-fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Result<Opened, Error> {
-    let entry = program::resolve(wv.store().manifest(), name)?;
+/// Refuse a session's opening, or a snapshot's making, that is wrong in its arguments, before
+/// anything is read or made; then what the store must hold for the call's options. Returns the
+/// program's catalogue entry.
+fn refuse(
+    wv: &crate::Wasiverse,
+    target: lower::Target<'_>,
+    opts: &SessionOptions,
+) -> Result<ProgramEntry, Error> {
+    let call = lower::Call::of_session(opts);
+    let entry = lower::refuse_program_call(wv.store().manifest(), target, &call)?;
+    call.python.check_store(wv.store(), &entry)?;
+    Ok(entry)
+}
+
+/// A session's options lowered for the engine, once [`refuse`] has passed them.
+fn lower_session(wv: &crate::Wasiverse, opts: SessionOptions) -> Result<Opened, Error> {
     let python = PythonOptions {
         import_path: &opts.import_path,
         local_imports: opts.local_imports,
         results: opts.results,
     };
-    python.check(wv.store(), &entry, &opts.grants, &opts.mounts, &[])?;
     let judge = wv.judge(python.judge(&opts.grants));
-    crate::options::check_tools(&opts.tools, opts.gate.as_ref(), opts.host.as_ref())?;
-    crate::results::check(opts.results, opts.host.is_some())?;
-    if opts.idle.is_some_and(|idle| idle.is_zero()) {
-        return Err(invalid("idle must be positive, or None for no bound"));
-    }
     let staged_bytes = opts.staged_bytes_limit();
     let turn_defaults = TurnDefaults {
         deadline: opts.deadline,
@@ -193,8 +201,9 @@ impl Session {
         program_name: &str,
         opts: SessionOptions,
     ) -> Result<Self, Error> {
+        refuse(wv, lower::Target::Session(program_name), &opts)?;
         let engine = wv.engine_for(&opts.determinism)?;
-        let mut opened = lower_session(wv, program_name, opts)?;
+        let mut opened = lower_session(wv, opts)?;
         let prepared = program::prepare_session_judged(
             engine,
             wv.store(),
@@ -280,6 +289,11 @@ impl Session {
 
     /// Begin a turn that runs `code`, to step by hand with [`Session::step`].
     pub fn start(&mut self, code: &str, opts: TurnOptions) -> Result<(), Error> {
+        let limits = crate::options::Limits {
+            deadline: opts.deadline.flatten(),
+            ..crate::options::Limits::default()
+        };
+        limits.check()?;
         if self.turn.is_some() {
             return Err(invalid("a turn is already running in this session"));
         }
@@ -475,21 +489,12 @@ pub(crate) fn make_snapshot(
     code: &str,
     opts: SessionOptions,
 ) -> Result<Snapshot, Error> {
-    let entry = program::resolve(wv.store().manifest(), name)?;
-    if !entry.supports_snapshots {
-        return Err(Error::NotSupported {
-            program: name.to_string(),
-            feature: Feature::Snapshots {
-                use_: SnapshotUse::Snapshot,
-                with: program::programs_with(wv.store().manifest(), |e| e.supports_snapshots),
-            },
-        });
-    }
+    let entry = refuse(wv, lower::Target::Snapshot(name, Some(code)), &opts)?;
     if entry.name != "python" {
         return snapshot_after_a_turn(wv, name, code, opts);
     }
     let engine = wv.engine_for(&opts.determinism)?;
-    let mut opened = lower_session(wv, name, opts)?;
+    let mut opened = lower_session(wv, opts)?;
     let prepared = program::prepare_session_judged(
         engine,
         wv.store(),

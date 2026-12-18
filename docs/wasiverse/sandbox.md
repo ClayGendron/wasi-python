@@ -55,7 +55,7 @@ open a URL -> URLError
 
 After the run, `out/report.txt` is on your machine and `data/sales.csv` is unchanged. A program's `chmod` returns without an error and changes nothing, because a program has no call that sets permissions.
 
-A grant's first path is the folder on your machine, its `host_path`. The second is where the program sees it, its `sandbox_path`, which must be absolute.
+A grant's first path is the folder on your machine, its `host_path`. The second is where the program sees it, its `sandbox_path`, which must be absolute. It may not be `/`, and no part of it may be empty, `.`, or `..`.
 
 A read-only grant is a promise that the program cannot change those files. Two grants can break that promise when they name the same files. Say you grant `data` read-only at `/data`, and the folder that holds `data` writable at `/work`. The program cannot write `/data/sales.csv`. It can write `/work/data/sales.csv`, which is the same file. wasiverse refuses such a pair before the run starts. A read-only grant may not be the folder of a writable grant, or a folder inside it. Two grants may not share a `sandbox_path` either.
 

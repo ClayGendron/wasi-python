@@ -599,6 +599,72 @@ pub(crate) fn check_tools(
     Ok(())
 }
 
+/// The most memory a 32-bit module can address: 4 GiB.
+const MAX_MEMORY_BYTES: u64 = 4 << 30;
+
+/// The limits of a run, a session or a turn that cannot hold at some values: a memory or open
+/// files bound of zero, memory past what the module can address, and a time bound of zero. A
+/// lifted limit (`None`) holds.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Limits {
+    pub(crate) memory_bytes: Option<usize>,
+    pub(crate) max_open_files: Option<usize>,
+    pub(crate) deadline: Option<Duration>,
+    pub(crate) idle: Option<Duration>,
+    pub(crate) lifetime: Option<Duration>,
+}
+
+impl Limits {
+    pub(crate) fn of_run(opts: &RunOptions) -> Self {
+        Self {
+            memory_bytes: opts.memory_bytes,
+            max_open_files: opts.max_open_files,
+            deadline: opts.deadline,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn of_session(opts: &SessionOptions) -> Self {
+        Self {
+            memory_bytes: opts.memory_bytes,
+            max_open_files: opts.max_open_files,
+            deadline: opts.deadline,
+            idle: opts.idle,
+            lifetime: opts.lifetime,
+        }
+    }
+
+    /// Refuse a limit that cannot hold, the first in the order the fields are listed.
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        let positive =
+            |name: &str| invalid(format!("{name} must be positive, or None for no bound"));
+        if self.memory_bytes == Some(0) {
+            return Err(positive("memory_bytes"));
+        }
+        if self
+            .memory_bytes
+            .is_some_and(|m| u64::try_from(m).map_or(true, |m| m > MAX_MEMORY_BYTES))
+        {
+            return Err(invalid(format!(
+                "memory_bytes cannot exceed 4 GiB ({MAX_MEMORY_BYTES})"
+            )));
+        }
+        if self.max_open_files == Some(0) {
+            return Err(positive("max_open_files"));
+        }
+        if self.deadline.is_some_and(|d| d.is_zero()) {
+            return Err(positive("deadline"));
+        }
+        if self.idle.is_some_and(|d| d.is_zero()) {
+            return Err(positive("idle"));
+        }
+        if self.lifetime.is_some_and(|d| d.is_zero()) {
+            return Err(positive("lifetime"));
+        }
+        Ok(())
+    }
+}
+
 /// A refusal of an argument, with the message the caller reads.
 pub(crate) fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid {

@@ -4,10 +4,12 @@
 
 use crate::drive::{Callbacks, HostSetup};
 use crate::error::Error;
-use crate::options::RunOptions;
-use crate::options::{Grant, Mount, MountProvider, MountSource, Root, invalid};
+use crate::error::SnapshotUse;
+use crate::options::{Grant, Limits, Mount, MountProvider, MountSource, RawHost, Root, invalid};
+use crate::options::{RunOptions, SessionOptions};
 use crate::results::ResultHost;
 use crate::tools::ToolHost;
+use crate::tools::{Gate, Tool};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,7 +18,7 @@ use wasiverse_core::config::HostGrant;
 use wasiverse_core::config::{Entrypoint, OutputConfig, RunConfig};
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_core::snapshot::Snapshot;
-use wasiverse_manifest::ProgramEntry;
+use wasiverse_manifest::{CatalogManifest, ProgramEntry};
 use wasiverse_wasi_p1::{MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs};
 
 /// The guest's argument that turns on Python's local imports.
@@ -56,7 +58,8 @@ pub(crate) fn grants(grants: &[Grant]) -> Vec<HostGrant> {
         .collect()
 }
 
-/// The engine's mounts for the caller's, and the table of those the caller serves.
+/// The engine's mounts for the caller's, and the table of those the caller serves. Their sandbox
+/// paths were checked with the call's other options, before any work.
 pub(crate) fn mounts(
     mounts: &[Mount],
     staged_bytes: usize,
@@ -65,21 +68,6 @@ pub(crate) fn mounts(
     let mut specs = Vec::with_capacity(mounts.len());
     let mut table = ProviderTable::default();
     for (i, m) in mounts.iter().enumerate() {
-        if !m.sandbox_path.starts_with('/') {
-            return Err(invalid(format!(
-                "mounts[{i}]: sandbox_path must be absolute, got '{}'",
-                m.sandbox_path
-            )));
-        }
-        if let Some(j) = mounts[..i]
-            .iter()
-            .position(|o| o.sandbox_path == m.sandbox_path)
-        {
-            return Err(invalid(format!(
-                "mounts[{i}]: '{}' is already mounted by mounts[{j}]",
-                m.sandbox_path
-            )));
-        }
         let backend = match &m.source {
             MountSource::Memory(files) => {
                 let mem = MemFs::with_budget(m.writable, budget.clone());
@@ -92,9 +80,6 @@ pub(crate) fn mounts(
                 MountBackend::Inline(mem.into_arc())
             }
             MountSource::Zip(path) => {
-                if m.writable {
-                    return Err(invalid(format!("mounts[{i}]: a zip mount is read-only")));
-                }
                 let bytes = std::fs::read(path)
                     .map_err(|e| invalid(format!("mounts[{i}]: {}: {e}", path.display())))?;
                 let zip = ZipFs::from_bytes_with_budget(bytes, budget.clone())
@@ -239,9 +224,9 @@ impl PythonOptions<'_> {
         )))
     }
 
-    pub(crate) fn check(
+    /// Refuse the options, and Python's own flags in `argv`, from the call alone.
+    fn check(
         &self,
-        store: &ArtifactStore,
         entry: &ProgramEntry,
         grants: &[Grant],
         mounts: &[Mount],
@@ -257,10 +242,20 @@ impl PythonOptions<'_> {
             )));
         }
         crate::results::check_args(argv)?;
-        if self.local_imports {
+        check_import_path(self.import_path, grants, mounts)
+    }
+
+    /// Refuse local imports the Python set in the store cannot take. It reads the set's
+    /// MANIFEST, so it comes after every refusal the call alone decides.
+    pub(crate) fn check_store(
+        &self,
+        store: &ArtifactStore,
+        entry: &ProgramEntry,
+    ) -> Result<(), Error> {
+        if self.local_imports && entry.name == "python" {
             require_local_imports(store, entry)?;
         }
-        check_import_path(self.import_path, grants, mounts)
+        Ok(())
     }
 
     /// The arguments a run's Python takes before the caller's: the import path's start line, the
@@ -436,6 +431,285 @@ fn check_import_server(
     Ok(())
 }
 
+/// What a call of a catalogue program starts, for the refusals its options alone decide.
+#[derive(Clone, Copy)]
+pub(crate) enum Target<'a> {
+    /// A run of the program by this name.
+    Run(&'a str),
+    /// A session of the program by this name.
+    Session(&'a str),
+    /// A snapshot made of the program by this name, from the caller's code when the caller gave
+    /// code.
+    Snapshot(&'a str, Option<&'a str>),
+}
+
+/// A call's options as the refusals made before any work read them.
+pub(crate) struct Call<'a> {
+    /// The arguments after the program's name, or a module's whole argument list.
+    pub(crate) args: &'a [String],
+    pub(crate) env: &'a BTreeMap<String, String>,
+    pub(crate) grants: &'a [Grant],
+    pub(crate) mounts: &'a [Mount],
+    pub(crate) root: Option<&'a Root>,
+    pub(crate) cwd: Option<&'a str>,
+    pub(crate) python: PythonOptions<'a>,
+    pub(crate) tools: &'a [Tool],
+    pub(crate) gate: Option<&'a Gate>,
+    pub(crate) host: Option<&'a RawHost>,
+    pub(crate) limits: Limits,
+    /// Whether the call starts from a snapshot.
+    pub(crate) from_snapshot: bool,
+}
+
+impl<'a> Call<'a> {
+    pub(crate) fn of_run(opts: &'a RunOptions, args: &'a [String]) -> Self {
+        Self {
+            args,
+            env: &opts.env,
+            grants: &opts.grants,
+            mounts: &opts.mounts,
+            root: opts.root.as_ref(),
+            cwd: opts.cwd.as_deref(),
+            python: PythonOptions {
+                import_path: &opts.import_path,
+                local_imports: opts.local_imports,
+                results: opts.results,
+            },
+            tools: &opts.tools,
+            gate: opts.gate.as_ref(),
+            host: opts.host.as_ref(),
+            limits: Limits::of_run(opts),
+            from_snapshot: opts.snapshot.is_some(),
+        }
+    }
+
+    pub(crate) fn of_session(opts: &'a SessionOptions) -> Self {
+        Self {
+            args: &[],
+            env: &opts.env,
+            grants: &opts.grants,
+            mounts: &opts.mounts,
+            root: opts.root.as_ref(),
+            cwd: opts.cwd.as_deref(),
+            python: PythonOptions {
+                import_path: &opts.import_path,
+                local_imports: opts.local_imports,
+                results: opts.results,
+            },
+            tools: &opts.tools,
+            gate: opts.gate.as_ref(),
+            host: opts.host.as_ref(),
+            limits: Limits::of_session(opts),
+            from_snapshot: opts.snapshot.is_some(),
+        }
+    }
+}
+
+/// The most bytes of code, as UTF-8, a snapshot may be made from.
+const MAX_SNAPSHOT_CODE_BYTES: usize = 16 << 20;
+
+/// Refuse a call of a catalogue program that is wrong in its arguments, before the front door
+/// reads a file of the store, makes a folder, builds an engine, loads or compiles a module, or
+/// walks a host path. A run, a session and a snapshot keep one order:
+///
+/// 1. a name the catalogue does not hold;
+/// 2. what the program lacks: sessions, for a session; snapshots, for a snapshot of it or a start
+///    from one;
+/// 3. the options only Python takes, and Python's own flags among the arguments;
+/// 4. tools and the gate, and results beside a raw host;
+/// 5. limits that cannot hold, then code for a snapshot past 16 MiB;
+/// 6. a NUL in an argument;
+/// 7. env keys and values;
+/// 8. the root's path, then each grant and each mount by its sandbox path;
+/// 9. the working directory: its spelling, `PWD` in env, and what serves it;
+/// 10. for Python, a grant, a mount or a working directory at or under its library folder.
+///
+/// A run then refuses the two options that are a module's alone. A refusal that needs the store
+/// or the host's file system comes after all of these.
+pub(crate) fn refuse_program_call(
+    manifest: &CatalogManifest,
+    target: Target<'_>,
+    call: &Call<'_>,
+) -> Result<ProgramEntry, Error> {
+    let (name, code) = match target {
+        Target::Run(name) | Target::Session(name) => (name, None),
+        Target::Snapshot(name, code) => (name, code),
+    };
+    let entry = crate::program::resolve(manifest, name)?;
+    let lacks = match target {
+        Target::Session(_) => crate::program::sessions_refusal(manifest, &entry, name),
+        Target::Snapshot(..) => {
+            crate::program::snapshot_refusal(manifest, name, SnapshotUse::Snapshot)
+        }
+        Target::Run(_) => None,
+    };
+    let start = match target {
+        Target::Session(_) => SnapshotUse::StartSession,
+        _ => SnapshotUse::StartRun,
+    };
+    let lacks = lacks.or_else(|| {
+        call.from_snapshot
+            .then(|| crate::program::snapshot_refusal(manifest, name, start))
+            .flatten()
+    });
+    if let Some(refused) = lacks {
+        return Err(refused);
+    }
+    call.python
+        .check(&entry, call.grants, call.mounts, call.args)?;
+    refuse_options(call, code)?;
+    let paths = call.grants.iter().map(|g| g.sandbox_path.as_str());
+    let paths = paths.chain(call.mounts.iter().map(|m| m.sandbox_path.as_str()));
+    match crate::program::library_folder_refusal(&entry, paths.chain(call.cwd)) {
+        Some(refused) => Err(refused),
+        None => Ok(entry),
+    }
+}
+
+/// Refuse a call of a module of the caller's own that is wrong in its arguments, before the
+/// module is compiled: steps 4 to 9 of [`refuse_program_call`]'s order. Python's options and its
+/// library folder are not a module's.
+pub(crate) fn refuse_module_call(call: &Call<'_>) -> Result<(), Error> {
+    refuse_options(call, None)
+}
+
+/// Steps 4 to 9 of [`refuse_program_call`]'s order.
+fn refuse_options(call: &Call<'_>, code: Option<&str>) -> Result<(), Error> {
+    crate::options::check_tools(call.tools, call.gate, call.host)?;
+    crate::results::check(call.python.results, call.host.is_some())?;
+    call.limits.check()?;
+    if code.is_some_and(|c| c.len() > MAX_SNAPSHOT_CODE_BYTES) {
+        return Err(invalid("code must be at most 16,777,216 bytes as UTF-8"));
+    }
+    if let Some(i) = call.args.iter().position(|a| a.contains('\0')) {
+        return Err(invalid(format!(
+            "args[{i}] must not contain a NUL character"
+        )));
+    }
+    check_env(call.env)?;
+    check_layout(call.root, call.grants, call.mounts)?;
+    let root = call.root.map(|_| "/");
+    let served = root
+        .into_iter()
+        .chain(call.grants.iter().map(|g| g.sandbox_path.as_str()));
+    let served = served.chain(call.mounts.iter().map(|m| m.sandbox_path.as_str()));
+    crate::internal::check_cwd(call.cwd, call.env, served)
+}
+
+/// Refuse an env entry the guest cannot hold: a key that is empty, holds `=` or a NUL, or begins
+/// `_PYTHON_`, which names steer CPython's start and a module of the caller's own may be a
+/// CPython; and a value with a NUL, where the guest's string would end.
+fn check_env(env: &BTreeMap<String, String>) -> Result<(), Error> {
+    for (key, value) in env {
+        if key.contains('\0') {
+            return Err(invalid("env: a key must not contain a NUL character"));
+        }
+        if key.is_empty() || key.contains('=') {
+            return Err(invalid(format!("invalid env key '{key}'")));
+        }
+        if key.starts_with("_PYTHON_") {
+            return Err(invalid(format!(
+                "env key '{key}' is reserved: a name that begins with _PYTHON_ steers \
+                 CPython's start"
+            )));
+        }
+        if value.contains('\0') {
+            return Err(invalid(format!(
+                "env['{key}'] must not contain a NUL character"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a sandbox path has no empty, `.` or `..` part after its leading `/`.
+fn is_plain(path: &str) -> bool {
+    path == "/"
+        || !path[1..]
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+}
+
+/// Refuse the root's path, and each grant and mount by its sandbox path, checked together: a
+/// grant is absolute, plain, not `/` (the root's), at a path no other grant holds, and of a host
+/// path that is not empty; a mount is absolute, plain, at no grant's or other mount's path, and
+/// not at `/` when the call has a root. Nested paths are allowed.
+fn check_layout(root: Option<&Root>, grants: &[Grant], mounts: &[Mount]) -> Result<(), Error> {
+    if let Some(Root::Folder(path)) = root
+        && path.as_os_str().is_empty()
+    {
+        return Err(Error::InvalidGrant {
+            message: "root: the path is empty".to_string(),
+        });
+    }
+    for (i, g) in grants.iter().enumerate() {
+        let p = g.sandbox_path.as_str();
+        if !p.starts_with('/') {
+            return Err(invalid(format!(
+                "grants[{i}]: sandbox_path must be absolute, got '{p}'"
+            )));
+        }
+        if p == "/" {
+            return Err(invalid(format!("grants[{i}]: '/' is reserved for root")));
+        }
+        if !is_plain(p) {
+            return Err(invalid(format!("grants[{i}]: invalid path '{p}'")));
+        }
+        if let Some(j) = grants[..i].iter().position(|o| o.sandbox_path == p) {
+            return Err(invalid(format!(
+                "grants[{i}]: '{p}' is already granted by grants[{j}]"
+            )));
+        }
+        if g.host_path.as_os_str().is_empty() {
+            return Err(Error::InvalidGrant {
+                message: format!("grants[{i}]: the host path is empty"),
+            });
+        }
+    }
+    for (i, m) in mounts.iter().enumerate() {
+        check_mount(i, m, &mounts[..i], grants, root.is_some())?;
+    }
+    Ok(())
+}
+
+fn check_mount(
+    i: usize,
+    m: &Mount,
+    before: &[Mount],
+    grants: &[Grant],
+    has_root: bool,
+) -> Result<(), Error> {
+    let p = m.sandbox_path.as_str();
+    if !p.starts_with('/') {
+        return Err(invalid(format!(
+            "mounts[{i}]: sandbox_path must be absolute, got '{p}'"
+        )));
+    }
+    if !is_plain(p) {
+        return Err(invalid(format!("mounts[{i}]: invalid path '{p}'")));
+    }
+    if m.writable && matches!(m.source, MountSource::Zip(_)) {
+        return Err(invalid(format!("mounts[{i}]: a zip mount is read-only")));
+    }
+    if p == "/" && has_root {
+        return Err(invalid(format!(
+            "mounts[{i}]: a mount at '/' serves the whole file system and cannot be combined \
+             with a root"
+        )));
+    }
+    if let Some(j) = grants.iter().position(|g| g.sandbox_path == p) {
+        return Err(invalid(format!(
+            "mounts[{i}]: '{p}' is already granted by grants[{j}]"
+        )));
+    }
+    if let Some(j) = before.iter().position(|o| o.sandbox_path == p) {
+        return Err(invalid(format!(
+            "mounts[{i}]: '{p}' is already mounted by mounts[{j}]"
+        )));
+    }
+    Ok(())
+}
+
 /// Whether a writable `/` serves `/tmp`: a root, with no grant or mount of `/tmp` of its own.
 pub(crate) fn root_serves_tmp(root: Option<&Root>, grants: &[Grant], mounts: &[Mount]) -> bool {
     root.is_some()
@@ -470,8 +744,6 @@ pub(crate) struct Started {
 
 impl Started {
     pub(crate) fn new(opts: RunOptions, args: Vec<String>) -> Result<Self, Error> {
-        crate::options::check_tools(&opts.tools, opts.gate.as_ref(), opts.host.as_ref())?;
-        crate::results::check(opts.results, opts.host.is_some())?;
         let results = opts
             .results
             .is_on()
