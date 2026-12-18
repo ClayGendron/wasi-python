@@ -385,6 +385,35 @@ fn a_run_fetches_a_missing_program_once_and_then_runs_it() {
     assert_eq!(server.hits(), 1);
 }
 
+/// A compiled module is loaded as code, so the cache folder must be its owner's alone. One that
+/// others may read or write is not used, and the command says so once on each call, in one
+/// line, while the run itself goes on.
+#[cfg(unix)]
+#[test]
+fn a_cache_folder_others_can_open_is_not_used_and_the_command_says_so_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let demo = Demo::new();
+    let cache = demo.tmp.path().join("cache");
+    std::fs::create_dir(&cache).unwrap();
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let server = Server::start(demo.routes(), Duration::ZERO);
+    demo.cmd("download", &["demo"])
+        .env("WASIVERSE_BASE_URL", &server.url)
+        .output()
+        .unwrap();
+    for _ in 0..2 {
+        let out = demo.cmd("run", &["demo"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(out.stdout, b"hello\n");
+        let err = text(&out.stderr);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(err.starts_with("wasiverse: warning: "), "{err}");
+        assert!(err.contains(&format!("'{}'", cache.display())), "{err}");
+        assert!(err.contains("0700"), "{err}");
+    }
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+}
+
 #[test]
 fn a_run_that_may_not_or_cannot_fetch_says_how_and_exits_3() {
     let demo = Demo::new();
