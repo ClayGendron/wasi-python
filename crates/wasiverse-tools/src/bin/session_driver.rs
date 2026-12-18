@@ -9,8 +9,11 @@
 
 #[path = "../conformance_tools.rs"]
 mod conformance_tools;
+#[path = "../readme_tools.rs"]
+mod readme_tools;
 
 use conformance_tools::{GateCase, named_gate, named_tools};
+use readme_tools::readme_tools;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -31,6 +34,8 @@ struct Case {
     program: String,
     #[serde(default)]
     tools: bool,
+    #[serde(default)]
+    readme_tools: bool,
     gate: Option<GateCase>,
     #[serde(default)]
     grants: Vec<GrantCase>,
@@ -96,11 +101,17 @@ fn options(case: &Case, root: &Path, from: Option<Snapshot>) -> SessionOptions {
             })
             .collect(),
         cwd: case.cwd.clone(),
-        tools: if case.tools {
-            named_tools()
-        } else {
-            Vec::new()
-        },
+        tools: [
+            (
+                case.tools,
+                named_tools as fn() -> Vec<wasiverse::tools::Tool>,
+            ),
+            (case.readme_tools, readme_tools),
+        ]
+        .into_iter()
+        .filter(|(wanted, _)| *wanted)
+        .flat_map(|(_, make)| make())
+        .collect(),
         gate: case.gate.as_ref().map(named_gate),
         snapshot: from,
         ..SessionOptions::default()

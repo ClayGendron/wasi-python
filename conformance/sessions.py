@@ -160,6 +160,43 @@ sys.path.insert(0, sys.argv[1] + "/conformance")
 import wasiverse
 from run_conformance import _python_gate, _python_tools
 
+from wasiverse.tools import tool
+
+INVOICES = [
+    {"region": "EMEA", "amount": 1200, "overdue": True},
+    {"region": "EMEA", "amount": 800, "overdue": False},
+    {"region": "APAC", "amount": 450, "overdue": True},
+    {"region": "EMEA", "amount": 300, "overdue": True},
+]
+
+
+# the README's tool, as the README defines it
+@tool
+def list_invoices(region: str) -> list[dict]:
+    '''List the invoices of a region.
+
+    Args:
+        region: The region's name, such as "EMEA".
+    '''
+    return [row for row in INVOICES if row["region"] == region]
+
+
+def answer(topic: str):  # no return hint, so no output schema
+    return f"help on {topic}"
+
+
+HELP_SCHEMA = {
+    "type": "object",
+    "properties": {"topic": {"type": "string"}},
+    "required": ["topic"],
+    "additionalProperties": False,
+}
+README_TOOLS = [
+    list_invoices,
+    tool(answer, name="help", description="Answer a question about a topic.",
+         input_schema=HELP_SCHEMA),
+]
+
 suite_path, ids = sys.argv[2], set(sys.argv[3:])
 root = suite_path.rsplit("/", 1)[0]
 cases = json.load(open(suite_path, encoding="utf-8"))["cases"]
@@ -171,7 +208,9 @@ def error_row(exc):
 
 def run_case(case):
     grants = [wasiverse.Grant(f"{root}/{g['host']}", g["guest"]) for g in case.get("grants", [])]
-    tools = _python_tools() if case.get("tools") else []
+    tools = (_python_tools() if case.get("tools") else []) + (
+        README_TOOLS if case.get("readme_tools") else []
+    )
     gate = _python_gate(case.get("gate"))
     sessions, images, rows = {}, {}, []
     for step in case["steps"]:
