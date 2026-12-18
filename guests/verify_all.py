@@ -653,6 +653,36 @@ def _verify_js_apis(wasm: bytes) -> None:
         )
 
 
+def _verify_js_stdin(wasm: bytes) -> None:
+    """Standard input read as Node reads it: descriptor 0 and `/dev/stdin` in `readFileSync`,
+    and `readSync(0, ...)`, which takes what one read gives."""
+    cases = [
+        (
+            "process.stdout.write(require('fs').readFileSync(0, 'utf8'))",
+            b"one\ntwo\n",
+            "one\ntwo\n",
+        ),
+        ("console.log(require('fs').readFileSync('/dev/stdin').length)", b"12345", "5\n"),
+        (
+            "const fs = require('fs'); const b = Buffer.alloc(8, 46);"
+            "const n = fs.readSync(0, b, 2, 3); console.log(n, b.toString());"
+            "console.log(JSON.stringify(fs.readFileSync(0, 'utf8')))",
+            b"abcdef",
+            '3 ..abc...\n"def"\n',
+        ),
+        ("console.log(require('fs').readFileSync(0, 'utf8') === '')", b"", "true\n"),
+        (
+            "try { require('fs').readSync(5, Buffer.alloc(1)) } catch (e) { console.log(e.code) }",
+            b"",
+            "EBADF\n",
+        ),
+    ]
+    for code, stdin, want in cases:
+        r = wasiverse.run_wasm(wasm, argv=["node", "-e", code], stdin=stdin, allow_host_door=True)
+        got = (r.exit_code, r.stdout.decode(), r.stderr.decode())
+        assert got == (0, want, ""), (code, got)
+
+
 def _verify_js_door_and_sandbox(wasm: bytes) -> None:
     ok_js = (
         'import { call } from "wasiverse:host"; '
@@ -784,6 +814,7 @@ def verify_js(*, require_upstream: bool = False) -> dict[str, Any]:
     assert r_ts.exit_code == 0 and r_ts.stdout.decode().strip() == "42", (r_ts.stdout, r_ts.stderr)
 
     _verify_js_apis(wasm)
+    _verify_js_stdin(wasm)
     _verify_js_door_and_sandbox(wasm)
     _verify_js_module_names(wasm)
 

@@ -93,6 +93,31 @@ static JSValue js_read_stdin(JSContext *ctx, JSValueConst this_val, int argc, JS
     return arr;
 }
 
+/* One read of standard input, of at most argv[0] bytes, as a read(2) gives it: fewer bytes
+ * than asked is not the end, and none is. */
+static JSValue js_read_stdin_some(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int64_t want = 0;
+    if (argc < 1 || JS_ToInt64(ctx, &want, argv[0]) < 0) return JS_EXCEPTION;
+    static const uint8_t none = 0;
+    if (want <= 0) return JS_NewUint8ArrayCopy(ctx, &none, 0);
+    if (want > (1 << 24)) want = 1 << 24;
+    uint8_t *buf = (uint8_t *)malloc((size_t)want);
+    if (!buf) return JS_ThrowOutOfMemory(ctx);
+    ssize_t n;
+    do {
+        n = read(STDIN_FILENO, buf, (size_t)want);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        int e = errno;
+        free(buf);
+        return throw_errno(ctx, "read", "0", e);
+    }
+    JSValue arr = JS_NewUint8ArrayCopy(ctx, buf, (size_t)n);
+    free(buf);
+    return arr;
+}
+
 static JSValue js_fs_read(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 1) return JS_ThrowTypeError(ctx, "path required");
@@ -402,6 +427,7 @@ static JSValue js_wasi_sleep_ms(JSContext *ctx, JSValueConst this_val, int argc,
 void wasiverse_register_wasi_io(JSContext *ctx, JSValue global) {
     JS_SetPropertyStr(ctx, global, "__io_write", JS_NewCFunction(ctx, js_io_write, "__io_write", 2));
     JS_SetPropertyStr(ctx, global, "__read_stdin", JS_NewCFunction(ctx, js_read_stdin, "__read_stdin", 0));
+    JS_SetPropertyStr(ctx, global, "__read_stdin_some", JS_NewCFunction(ctx, js_read_stdin_some, "__read_stdin_some", 1));
     JS_SetPropertyStr(ctx, global, "__fs_read", JS_NewCFunction(ctx, js_fs_read, "__fs_read", 1));
     JS_SetPropertyStr(ctx, global, "__fs_write", JS_NewCFunction(ctx, js_fs_write, "__fs_write", 3));
     JS_SetPropertyStr(ctx, global, "__fs_stat", JS_NewCFunction(ctx, js_fs_stat, "__fs_stat", 2));

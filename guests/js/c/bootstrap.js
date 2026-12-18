@@ -549,11 +549,30 @@
       }
     }
   }
+  // Descriptor 0 and /dev/stdin name standard input, as they do in Node.
+  const isStdin = (p) => p === 0 || p === "/dev/stdin";
   const nodeFs = {
     readFileSync(p, opts) {
-      const bytes = Buffer.from(G.__fs_read(String(p)));
+      const bytes = Buffer.from(isStdin(p) ? G.__read_stdin() : G.__fs_read(String(p)));
       const enc = typeof opts === "string" ? opts : opts && opts.encoding;
       return enc ? bytes.toString(enc) : bytes;
+    },
+    readSync(fd, buffer, offset, length) {
+      if (fd !== 0) {
+        const e = new Error("EBADF: bad file descriptor, read");
+        e.code = "EBADF";
+        e.syscall = "read";
+        throw e;
+      }
+      if (offset !== null && typeof offset === "object") {
+        length = offset.length;
+        offset = offset.offset;
+      }
+      const at = offset == null ? 0 : offset;
+      const want = length == null ? buffer.byteLength - at : length;
+      const got = G.__read_stdin_some(want);
+      new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength).set(got, at);
+      return got.length;
     },
     writeFileSync(p, data) {
       G.__fs_write(String(p), typeof data === "string" ? data : Buffer.from(data), false);
