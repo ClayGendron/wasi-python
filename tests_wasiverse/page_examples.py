@@ -24,6 +24,9 @@ FENCE = re.compile(r"^( *)```(\S*)\s*$")
 # A fuel count as the pages print it: a number of instructions, or of millions of them.
 FUEL = re.compile(r"[\d.,_]+ (?:million instructions|fuel)")
 
+# A run's measures as the command's JSON prints them, which vary as fuel does.
+MEASURES = re.compile(r'"(fuel_used|peak_memory_bytes)": \d+')
+
 
 def blocks(text: str) -> list[tuple[str, str]]:
     """(language, body) of every fenced block, in order. A block indented under a tab keeps its
@@ -64,8 +67,8 @@ def fingerprint(code: str) -> str:
 
 
 def masked(text: str) -> str:
-    """`text` with each fuel count replaced by one word."""
-    return FUEL.sub("FUEL", text)
+    """`text` with each fuel count, and each measure of a run in JSON, replaced by one word."""
+    return MEASURES.sub(r'"\1": N', FUEL.sub("FUEL", text))
 
 
 def store_of(tmp_path: Path, programs: tuple[str, ...], catalogue: Path | None) -> Path:
