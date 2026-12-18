@@ -48,8 +48,11 @@ if errs:
 "
     # ripgrep's build step asks git for the commit of the folder it is built in and puts it in
     # `rg --version`. The source is unpacked inside this repository, so git would answer with
-    # this repository's commit. The ceiling hides it: rg's bytes depend on its source alone.
-    GIT_CEILING_DIRECTORIES="$workdir" \
+    # this repository's commit. The ceiling hides it: rg's bytes depend on its source alone. A
+    # GIT_DIR or GIT_WORK_TREE in the environment would name the repository past the ceiling, so
+    # the build drops both.
+    env -u GIT_DIR -u GIT_WORK_TREE \
+      GIT_CEILING_DIRECTORIES="$workdir" \
       CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
       CARGO_PROFILE_RELEASE_LTO=fat \
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \

@@ -19,11 +19,10 @@ DIFFERENCES
     written in Rust for the sandbox; it is not GNU coreutils. It reads and
     writes only files in folders granted to the run, and a read-only folder
     refuses every write. It starts no process and opens no network
-    connection. It prints no help text. The guest catalogue in the
-    wasiverse documentation (docs/wasiverse/guests.md) lists what the
-    sandbox refuses.
-    Paths are resolved inside the sandbox's own tree of granted folders.
-    A failure prints no message; only the exit status reports it.
+    connection. It prints no help text. The programs page of the wasiverse
+    documentation (docs/wasiverse/programs.md) lists what the sandbox
+    refuses. Paths are resolved inside the sandbox's own tree of granted
+    folders. A failure prints no message; only the exit status reports it.
 
 EXIT STATUS
     0   Every FILE was resolved.

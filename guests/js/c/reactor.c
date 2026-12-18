@@ -3,9 +3,10 @@
  *   _initialize   the C constructors, once. An instance whose memory was copied from a snapshot
  *                 holds their results already, and its _initialize does nothing.
  *   turn          one turn: code from host_alloc'd memory, evaluated as a global script with
- *                 top-level await, so a turn's let, const, class, and function declarations are
+ *                 top-level await. A turn's let, const, class, and function declarations are
  *                 seen by the next. Its last value, when not undefined, is printed as console.log
- *                 prints it. Pending jobs and timers then run to the end, inside the turn.
+ *                 prints it. Pending jobs and timers then run to the end, inside the turn; one
+ *                 that throws is printed and the rest still run. No job or timer outlives it.
  *   shutdown      the session's end: the process's 'exit' handlers, once.
  *   checkpoint    called twice around the host's read of the session's memory between turns:
  *                 checkpoint(1) leaves the instance ready to be copied, checkpoint(0) puts the live
@@ -13,7 +14,9 @@
  *
  * A turn returns its status, 0 to 255: 1 for an error nothing caught or a rejection nothing
  * handled, else process.exitCode. process.exit(n) ends the turn with 256 plus n, and the host
- * then closes the session. -1 refuses the call and runs no JavaScript.
+ * then closes the session; no job or timer of the turn runs after it. A top-level await that
+ * nothing will settle ends the turn with 256 plus 13, as Node ends a script, so no later turn can
+ * resume it. -1 refuses the call and runs no JavaScript.
  *
  * The first turn enters the working directory the host names and makes the runtime; the runtime
  * reads its arguments and environment there. The same program built as a command, js.wasm, runs
@@ -29,8 +32,7 @@
 
 /* main.c */
 int wasiverse_js_start(JSRuntime **rt_out, JSContext **ctx_out, int argc, char **argv);
-int wasiverse_js_drain(JSRuntime *rt, JSContext *ctx);
-int wasiverse_js_take_rejections(void);
+int wasiverse_js_take_rejections(JSContext *ctx, int report);
 int32_t wasiverse_js_exit_code(JSContext *ctx);
 int wasiverse_js_emit_exit(JSContext *ctx, int status);
 void wasiverse_js_print_value_error(JSContext *ctx, JSValueConst exc);
@@ -131,12 +133,22 @@ static JSValue js_print_error(JSContext *c, JSValueConst this_val, int argc, JSV
     return JS_UNDEFINED;
 }
 
+/* Once process.exit has been called in a turn, no more JavaScript of the turn runs: the engine
+ * asks this between instructions and stops the code at once. */
+static int interrupt_after_exit(JSContext *c, void *opaque)
+{
+    (void)c;
+    (void)opaque;
+    return wasiverse_js_exit_requested;
+}
+
 static int start_runtime(void)
 {
     int argc = 0;
     char **argv = wasi_argv(&argc);
     if (wasiverse_js_start(&rt, &ctx, argc, argv) != 0)
         return -1;
+    JS_SetInterruptHandler(rt, interrupt_after_exit, NULL);
     JSValue global = JS_GetGlobalObject(ctx);
     JS_SetPropertyStr(ctx, global, "__proc_exit", JS_NewCFunction(ctx, js_session_exit, "__proc_exit", 1));
     JS_SetPropertyStr(ctx, global, "__eval_turn", JS_NewCFunction(ctx, js_eval_turn, "__eval_turn", 2));
@@ -170,7 +182,72 @@ static int failed(void)
     return 1;
 }
 
-/* The turn's code, run: its status, or QUIT plus the status of process.exit. */
+/* An exception a job or a timer threw: printed, unless it is the turn's exit. Returns 1 for an
+ * error that was printed. */
+static int job_failed(JSContext *c)
+{
+    JSValue exc = JS_GetException(c);
+    int printed = !wasiverse_js_exit_requested;
+    if (printed)
+        wasiverse_js_print_value_error(c, exc);
+    JS_FreeValue(c, exc);
+    return printed;
+}
+
+/* Runs every pending job, then each timer in the order it falls due, until none is left or the
+ * turn called process.exit. A job or a timer that throws is printed and the rest still run, as
+ * Node's prompt goes on. Returns how many threw. */
+static int session_drain(void)
+{
+    int errors = 0;
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue step = JS_GetPropertyStr(ctx, global, "__step_timers");
+    JS_FreeValue(ctx, global);
+    while (!wasiverse_js_exit_requested) {
+        JSContext *pctx = NULL;
+        int ran = JS_ExecutePendingJob(rt, &pctx);
+        if (ran < 0) {
+            errors += job_failed(pctx != NULL ? pctx : ctx);
+            continue;
+        }
+        if (ran > 0)
+            continue;
+        if (!JS_IsFunction(ctx, step))
+            break;
+        JSValue more = JS_Call(ctx, step, JS_UNDEFINED, 0, NULL);
+        if (JS_IsException(more)) {
+            errors += job_failed(ctx);
+            continue;
+        }
+        int again = JS_ToBool(ctx, more);
+        JS_FreeValue(ctx, more);
+        if (!again)
+            break;
+    }
+    JS_FreeValue(ctx, step);
+    return errors;
+}
+
+/* The number the bootstrap's function `name` returns, or -1 when it throws or is missing. */
+static int32_t global_count(const char *name)
+{
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue fn = JS_GetPropertyStr(ctx, global, name);
+    JS_FreeValue(ctx, global);
+    JSValue res = JS_IsFunction(ctx, fn) ? JS_Call(ctx, fn, JS_UNDEFINED, 0, NULL) : JS_EXCEPTION;
+    JS_FreeValue(ctx, fn);
+    int32_t n = -1;
+    if (JS_IsException(res)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return -1;
+    }
+    if (JS_ToInt32(ctx, &n, res) != 0)
+        n = -1;
+    JS_FreeValue(ctx, res);
+    return n;
+}
+
+/* The turn's code, run: its status, or QUIT plus the status that ends the session. */
 static int run_turn(const char *code, size_t len)
 {
     JSValue source = JS_NewStringLen(ctx, code, len);
@@ -180,9 +257,10 @@ static int run_turn(const char *code, size_t len)
     JS_FreeValue(ctx, source);
     if (JS_IsException(state))
         return failed();
-    int drained = wasiverse_js_drain(rt, ctx);
+    int errors = session_drain();
     if (wasiverse_js_exit_requested) {
         JS_FreeValue(ctx, state);
+        wasiverse_js_take_rejections(ctx, 0);
         return QUIT + exit_status;
     }
     JSValue end = call_global("__wasiverse_turn_end", state);
@@ -193,9 +271,13 @@ static int run_turn(const char *code, size_t len)
     if (JS_IsNumber(end))
         JS_ToInt32(ctx, &status, end);
     JS_FreeValue(ctx, end);
-    if (drained != 0 && status == 0)
+    if (status >= QUIT) {
+        wasiverse_js_take_rejections(ctx, 0);
+        return status;
+    }
+    if (errors != 0 && status == 0)
         status = 1;
-    if (wasiverse_js_take_rejections() > 0 && status == 0)
+    if (wasiverse_js_take_rejections(ctx, 1) > 0 && status == 0)
         status = 1;
     int32_t code_set = wasiverse_js_exit_code(ctx);
     if (code_set != 0)
@@ -329,13 +411,16 @@ __attribute__((noinline)) static void clear_unused_stack(void)
 /* checkpoint(1) records the clock's reading as the floor a copy's clock starts from, zeroes the
  * dead stack, and marks the instance, a mark its copies keep; checkpoint(0) clears the mark in
  * the live instance, which goes on unchanged. Returns 0, or -1 for a refusal, which changes
- * nothing: checkpoint(1) before a turn returned, during a turn, after the shutdown, and while
- * marked; checkpoint(0) unless marked; any other argument. */
+ * nothing: checkpoint(1) before a turn returned, during a turn, after the shutdown, while
+ * marked, and while a job or a timer is pending, which every copy would otherwise run;
+ * checkpoint(0) unless marked; any other argument. */
 __attribute__((export_name("checkpoint"))) int32_t wasiverse_js_checkpoint(int32_t enter);
 __attribute__((export_name("checkpoint"))) int32_t wasiverse_js_checkpoint(int32_t enter)
 {
     if (enter == 1) {
         if (!turned || in_turn || shut || checkpointing || resuming || rt == NULL)
+            return -1;
+        if (JS_IsJobPending(rt) || global_count("__wasiverse_pending_timers") != 0)
             return -1;
         __wasi_timestamp_t now = 0;
         if (__wasi_clock_time_get(__WASI_CLOCKID_MONOTONIC, 1, &now) != __WASI_ERRNO_SUCCESS)

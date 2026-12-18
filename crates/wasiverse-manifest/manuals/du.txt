@@ -23,10 +23,10 @@ DIFFERENCES
     written in Rust for the sandbox; it is not GNU coreutils. It reads and
     writes only files in folders granted to the run, and a read-only folder
     refuses every write. It starts no process and opens no network
-    connection. It prints no help text. The guest catalogue in the
-    wasiverse documentation (docs/wasiverse/guests.md) lists what the
-    sandbox refuses.
-    It measures sizes as the sandbox reports them, not disk blocks.
+    connection. It prints no help text. The programs page of the wasiverse
+    documentation (docs/wasiverse/programs.md) lists what the sandbox
+    refuses. It measures sizes as the sandbox reports them, not disk
+    blocks.
 
 EXIT STATUS
     0   Every PATH was measured.
