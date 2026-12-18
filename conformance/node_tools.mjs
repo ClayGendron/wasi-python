@@ -79,3 +79,41 @@ export function namedGate(spec) {
     return !deny.includes(call.tool.name);
   };
 }
+
+// The tools of the root README's example, beside the named tools: `list_invoices` as the README
+// defines it, and `help`, a tool whose name a program's own tool listing also uses.
+const INVOICES = [
+  { region: "EMEA", amount: 1200, overdue: true },
+  { region: "EMEA", amount: 800, overdue: false },
+  { region: "APAC", amount: 450, overdue: true },
+  { region: "EMEA", amount: 300, overdue: true },
+];
+
+export function readmeTools() {
+  return [
+    tool({
+      name: "list_invoices",
+      description: "List the invoices of a region.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          region: { type: "string", description: 'The region\'s name, such as "EMEA".' },
+        },
+        required: ["region"],
+        additionalProperties: false,
+      },
+      fn: ({ region }) => INVOICES.filter((row) => row.region === region),
+    }),
+    tool({
+      name: "help",
+      description: "Answer a question about a topic.",
+      inputSchema: {
+        type: "object",
+        properties: { topic: { type: "string" } },
+        required: ["topic"],
+        additionalProperties: false,
+      },
+      fn: ({ topic }) => `help on ${topic}`,
+    }),
+  ];
+}

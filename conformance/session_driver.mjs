@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Wasiverse } from "../crates/wasiverse-node/index.mjs";
-import { namedGate, namedTools } from "./node_tools.mjs";
+import { namedGate, namedTools, readmeTools } from "./node_tools.mjs";
 
 const USAGE = "usage: session_driver.mjs --suite FILE [--manifest FILE] [--case ID]...";
 
@@ -53,7 +53,8 @@ function sessionOptions(c, root, snapshot) {
     })),
     cwd: c.cwd ?? undefined,
   };
-  if (c.tools) opts.tools = namedTools();
+  const tools = [...(c.tools ? namedTools() : []), ...(c.readme_tools ? readmeTools() : [])];
+  if (tools.length > 0) opts.tools = tools;
   if (c.gate) opts.gate = namedGate(c.gate);
   if (snapshot) opts.snapshot = snapshot;
   return opts;
