@@ -33,9 +33,7 @@ pub const MAX_SNAPSHOT_IMAGE_BYTES: usize = 4 * 1024 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SnapshotOrigin {
-    /// The catalogue name of the program that made the image. A file saved before images named
-    /// their program reads as `python`, the one program that made them then.
-    #[serde(default = "python_program")]
+    /// The catalogue name of the program that made the image.
     pub program: String,
     pub prelude: String,
     pub prelude_sha256: String,
@@ -54,10 +52,6 @@ pub struct SnapshotOrigin {
     pub made_at: String,
     pub kind: String,
     pub parent_sha256: Option<String>,
-}
-
-fn python_program() -> String {
-    "python".to_string()
 }
 
 /// What the maker of a starting image knows that the image does not: the program, its files, and
@@ -277,15 +271,7 @@ impl Snapshot {
                 "snapshot header exceeds maximum allowed size".to_string(),
             ));
         }
-        let header: SnapshotFileHeader = serde_json::from_slice(&header_line).map_err(|e| {
-            CoreError::SnapshotMismatch(format!("corrupt snapshot header JSON: {e}"))
-        })?;
-        if header.format != SNAPSHOT_FORMAT_VERSION {
-            return Err(CoreError::SnapshotMismatch(format!(
-                "unsupported snapshot format version {}",
-                header.format
-            )));
-        }
+        let header = read_header(&header_line)?;
         if header.codec != "zlib" {
             return Err(CoreError::SnapshotMismatch(format!(
                 "unsupported snapshot codec '{}'",
@@ -334,6 +320,28 @@ impl Snapshot {
             origin: header.origin,
         })
     }
+}
+
+/// The header's format alone, read before the rest, since another format's fields may differ.
+#[derive(Deserialize)]
+struct SnapshotFileFormat {
+    format: u32,
+}
+
+/// Read a header: its format first, refused by its number when it is not this one, and then the
+/// whole header in this format.
+fn read_header(line: &[u8]) -> Result<SnapshotFileHeader, CoreError> {
+    let corrupt = |e: serde_json::Error| {
+        CoreError::SnapshotMismatch(format!("corrupt snapshot header JSON: {e}"))
+    };
+    let format: SnapshotFileFormat = serde_json::from_slice(line).map_err(corrupt)?;
+    if format.format != SNAPSHOT_FORMAT_VERSION {
+        return Err(CoreError::SnapshotMismatch(format!(
+            "unsupported snapshot format version {}",
+            format.format
+        )));
+    }
+    serde_json::from_slice(line).map_err(corrupt)
 }
 
 fn validate_snapshot_bytes(image: &[u8]) -> Result<(), CoreError> {
@@ -421,12 +429,12 @@ mod tests {
     }
 
     #[test]
-    fn an_origin_saved_before_programs_were_named_reads_as_python() {
+    fn an_origin_that_names_no_program_is_refused() {
         let origin = provenance("python").checkpoint_origin(&image());
         let mut json = serde_json::to_value(&origin).unwrap();
         json.as_object_mut().unwrap().remove("program");
-        let read: SnapshotOrigin = serde_json::from_value(json).unwrap();
-        assert_eq!(read, origin);
+        let read = serde_json::from_value::<SnapshotOrigin>(json).unwrap_err();
+        assert_eq!(read.to_string(), "missing field `program`");
     }
 
     #[test]

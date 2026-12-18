@@ -411,6 +411,23 @@ def test_a_snapshots_origin_names_its_size_and_its_sandbox_paths(
     assert wasiverse.Snapshot.load(saved).origin == origin
 
 
+def test_a_save_into_a_folder_a_live_session_may_write_is_refused_by_the_reason_alone(
+    toy_with_snapshots: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    with wasiverse.open_session("toy") as s:
+        s.run("one;")
+        image = s.snapshot()
+    # Beside the store, which a writable grant may not cover.
+    writable = tmp_path_factory.mktemp("out")
+    grant = wasiverse.Grant(str(writable), "/out", writable=True)
+    with wasiverse.open_session("toy", grants=[grant]), pytest.raises(ValueError) as refused:
+        image.save(writable / "toy.wpsnap")
+    assert type(refused.value) is ValueError
+    assert str(refused.value) == (
+        f"snapshot directory '{writable}' overlaps an active writable guest grant"
+    )
+
+
 def test_one_programs_image_is_refused_by_name_for_another(toy_beside_python: Path) -> None:
     with wasiverse.open_session("toy") as toy_session:
         toy_session.run("one;")
@@ -431,7 +448,7 @@ def test_one_programs_image_is_refused_by_name_for_another(toy_beside_python: Pa
         wasiverse.run("toy", [], snapshot=python_image)
 
 
-def test_a_python_image_saved_before_images_named_their_program_still_starts(
+def test_a_python_image_whose_header_names_no_program_is_refused(
     artifacts_ready: Path, tmp_path: Path
 ) -> None:
     with wasiverse.open_session("python") as s:
@@ -443,10 +460,9 @@ def test_a_python_image_saved_before_images_named_their_program_still_starts(
     fields = json.loads(header)
     del fields["origin"]["program"]
     saved.write_bytes(magic + b"\n" + json.dumps(fields).encode() + b"\n" + rest)
-    old = wasiverse.Snapshot.load(saved)
-    assert old.origin.program == "python"
-    with wasiverse.open_session("python", snapshot=old) as fork:
-        assert fork.run("print(x + 1)").stdout == b"42\n"
+    with pytest.raises(wasiverse.SnapshotMismatch) as refused:
+        wasiverse.Snapshot.load(saved)
+    assert str(refused.value).startswith("corrupt snapshot header JSON: missing field `program`")
 
 
 def test_a_checkpoint_is_refused_for_a_program_without_snapshots(toy: Path) -> None:

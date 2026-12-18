@@ -1961,12 +1961,9 @@ fn a_snapshot_file_names_wasiverse_and_another_products_file_is_refused_by_name(
     );
 }
 
-/// A saved image's header names the image's size and the sandbox paths under the words the
-/// engine uses for them, and a file of the format before those words is refused by its version.
-#[test]
-fn a_snapshot_file_of_an_earlier_format_is_refused_by_its_version() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("one.snap");
+/// A saved image, and the three parts of its file: the first line, the header, and the
+/// compressed memory after them.
+fn saved_parts(path: &std::path::Path) -> (Vec<u8>, serde_json::Value, Vec<u8>) {
     let image = vec![0u8; 65536];
     let origin = wasiverse_core::snapshot::SnapshotProvenance {
         program: "python".to_string(),
@@ -1975,29 +1972,86 @@ fn a_snapshot_file_of_an_earlier_format_is_refused_by_its_version() {
     }
     .prelude_origin(&image, "", None);
     let snap = wasiverse_core::snapshot::Snapshot::from_raw(image, origin).unwrap();
-    snap.save(&path).unwrap();
-    let saved = std::fs::read(&path).unwrap();
-    let text = String::from_utf8_lossy(&saved);
-    assert!(text.contains("\"snapshot_bytes\":65536"), "{text}");
-    assert!(text.contains("\"sandbox_paths\":[]"), "{text}");
+    snap.save(path).unwrap();
+    let saved = std::fs::read(path).unwrap();
+    let magic_end = saved.iter().position(|&b| b == b'\n').unwrap() + 1;
+    let header_end = magic_end + saved[magic_end..].iter().position(|&b| b == b'\n').unwrap();
+    let header = serde_json::from_slice(&saved[magic_end..header_end]).unwrap();
+    (
+        saved[..magic_end].to_vec(),
+        header,
+        saved[header_end..].to_vec(),
+    )
+}
 
-    let current = format!(
-        "{{\"format\":{},",
-        wasiverse_core::snapshot::SNAPSHOT_FORMAT_VERSION
-    );
-    let header = saved
-        .windows(current.len())
-        .position(|w| w == current.as_bytes())
-        .expect("the header names its format first");
-    let mut earlier = saved[..header].to_vec();
-    earlier.extend_from_slice(b"{\"format\":1,");
-    earlier.extend_from_slice(&saved[header + current.len()..]);
-    std::fs::write(&path, earlier).unwrap();
-    let Err(err) = wasiverse_core::snapshot::Snapshot::load(&path) else {
-        panic!("a file of the earlier format was read");
-    };
+/// What loading the file of `magic`, `header` and `rest` answers.
+fn load_written(path: &std::path::Path, magic: &[u8], header: &[u8], rest: &[u8]) -> String {
+    let mut file = magic.to_vec();
+    file.extend_from_slice(header);
+    file.extend_from_slice(rest);
+    std::fs::write(path, file).unwrap();
+    match wasiverse_core::snapshot::Snapshot::load(path) {
+        Ok(_) => "loaded".to_string(),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// A saved image's header names the image's size and the sandbox paths under the words the
+/// engine uses for them. A file of another format, older or newer, is refused by its version
+/// before any other field of its header is read; a damaged file is refused as damaged.
+#[test]
+fn a_snapshot_file_of_another_format_is_refused_by_its_version() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("one.snap");
+    let (magic, header, rest) = saved_parts(&path);
+    assert_eq!(header["origin"]["snapshot_bytes"], 65536);
+    assert_eq!(header["origin"]["sandbox_paths"], serde_json::json!([]));
+
+    let mut earlier = header.clone();
+    earlier["format"] = 1.into();
+    let origin = earlier["origin"].as_object_mut().unwrap();
+    let size = origin.remove("snapshot_bytes").unwrap();
+    let paths = origin.remove("sandbox_paths").unwrap();
+    origin.remove("program");
+    origin.insert("image_bytes".to_string(), size);
+    origin.insert("guest_paths".to_string(), paths);
+    let earlier = serde_json::to_vec(&earlier).unwrap();
     assert_eq!(
-        err.to_string(),
+        load_written(&path, &magic, &earlier, &rest),
         "snapshot mismatch: unsupported snapshot format version 1"
+    );
+
+    let mut later = header.clone();
+    later["format"] = 3.into();
+    later["origin"]["a_field_of_a_later_engine"] = true.into();
+    later["origin"].as_object_mut().unwrap().remove("home");
+    let later = serde_json::to_vec(&later).unwrap();
+    assert_eq!(
+        load_written(&path, &magic, &later, &rest),
+        "snapshot mismatch: unsupported snapshot format version 3"
+    );
+
+    let mut unnamed = header.clone();
+    unnamed["origin"].as_object_mut().unwrap().remove("program");
+    let unnamed = serde_json::to_vec(&unnamed).unwrap();
+    assert!(
+        load_written(&path, &magic, &unnamed, &rest).starts_with(
+            "snapshot mismatch: corrupt snapshot header JSON: missing field `program`"
+        ),
+    );
+
+    let whole = serde_json::to_vec(&header).unwrap();
+    assert_eq!(load_written(&path, &magic, &whole, &rest), "loaded");
+    assert!(
+        load_written(&path, &magic, b"{not json", &rest)
+            .starts_with("snapshot mismatch: corrupt snapshot header JSON: "),
+    );
+    assert!(
+        load_written(&path, &magic, b"{\"codec\":\"zlib\"}", &rest)
+            .starts_with("snapshot mismatch: corrupt snapshot header JSON: "),
+    );
+    assert_eq!(
+        load_written(&path, &magic, &whole, &rest[..rest.len() / 2]),
+        "snapshot mismatch: failed decompressing snapshot image: incomplete deflate stream"
     );
 }

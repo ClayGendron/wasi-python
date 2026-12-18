@@ -15,7 +15,7 @@ use wasiverse::{
     AccessMode, DirEntry, DirPage, Errno, FdFlags, FileStat, FileType, FsError, FsReply, FsRequest,
     MountProvider, OpenFlags, OpenedHandle, TimeSpec, WriteTarget,
 };
-use wasiverse::{Cache, Catalogue, SessionOptions, Snapshot, SnapshotOrigin, Wasiverse};
+use wasiverse::{Cache, Catalogue, Grant, SessionOptions, Snapshot, SnapshotOrigin, Wasiverse};
 use wasiverse::{Error, Gate, Tool, ToolCall, ToolOutcome, ToolRecord, TurnOptions};
 use wasiverse::{VerifiedFile, WasiverseOptions};
 
@@ -342,9 +342,69 @@ fn a_snapshots_life_is_written_from_the_crates_names_alone() {
     assert_eq!(reason, "file is not a valid snapshot (bad magic header)");
     let nowhere: Error = made.save(std::path::Path::new("/")).unwrap_err();
     assert_eq!(nowhere.code(), "SNAPSHOT_MISMATCH");
+
+    let writable = tempfile::tempdir().unwrap();
+    let grants = vec![Grant::writable(writable.path(), "/out")];
+    let writer = wv.open_session(
+        "toy",
+        SessionOptions {
+            grants,
+            ..SessionOptions::default()
+        },
+    );
+    let _writer = writer.unwrap();
+    let refused: Error = made.save(&writable.path().join("toy.snap")).unwrap_err();
+    assert_eq!(refused.code(), "INVALID_GRANT");
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "invalid grant or mount configuration: snapshot directory '{}' overlaps an active \
+             writable guest grant",
+            writable.path().display()
+        )
+    );
+}
+
+/// Whether `T` is made from `L` by a public `From`: the first trait is chosen when `T: From<L>`
+/// holds, and the second, one reference further away, when it does not.
+struct Probe<T, L>(std::marker::PhantomData<(T, L)>);
+
+trait MadeFrom {
+    fn made_from(&self) -> bool {
+        true
+    }
+}
+impl<T: From<L>, L> MadeFrom for Probe<T, L> {}
+
+trait NotMadeFrom {
+    fn made_from(&self) -> bool {
+        false
+    }
+}
+impl<T, L> NotMadeFrom for &Probe<T, L> {}
+
+/// The crate's own snapshot types are not made from the engine's or the store's by any public
+/// conversion, so neither lower crate's type is part of this crate's surface.
+#[test]
+fn the_snapshot_types_name_no_lower_crates_type() {
+    macro_rules! made_from {
+        ($t:ty, $l:ty) => {
+            (&Probe::<$t, $l>(std::marker::PhantomData)).made_from()
+        };
+    }
+    type EngineOrigin = wasiverse_core::snapshot::SnapshotOrigin;
+    type EngineSnapshot = wasiverse_core::snapshot::Snapshot;
+    type StoreFile = wasiverse_catalog::VerifiedFile;
+    assert!(!made_from!(SnapshotOrigin, &EngineOrigin));
+    assert!(!made_from!(SnapshotOrigin, EngineOrigin));
+    assert!(!made_from!(Snapshot, EngineSnapshot));
+    assert!(!made_from!(VerifiedFile, StoreFile));
+    assert!(!made_from!(VerifiedFile, &StoreFile));
+    assert!(made_from!(String, &str));
 }
 
 /// A download answers with the crate's own record of each file it checked.
+#[cfg(feature = "download")]
 #[test]
 fn a_download_answers_with_the_crates_own_file_record() {
     fn fields(file: &VerifiedFile) -> (&str, &str, &std::path::Path, &str, u64) {

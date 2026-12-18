@@ -403,7 +403,7 @@ impl Wasiverse {
                         &mut |done, total| progress(name, done, total),
                     )?
                     .into_iter()
-                    .map(VerifiedFile::from),
+                    .map(VerifiedFile::of),
             );
         }
         Ok(files)

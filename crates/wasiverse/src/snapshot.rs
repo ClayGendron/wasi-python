@@ -45,8 +45,9 @@ pub struct SnapshotOrigin {
     pub parent_sha256: Option<String>,
 }
 
-impl From<&wasiverse_core::snapshot::SnapshotOrigin> for SnapshotOrigin {
-    fn from(o: &wasiverse_core::snapshot::SnapshotOrigin) -> Self {
+impl SnapshotOrigin {
+    /// The engine's origin, as this crate names it.
+    fn of(o: &wasiverse_core::snapshot::SnapshotOrigin) -> Self {
         Self {
             program: o.program.clone(),
             prelude: o.prelude.clone(),
@@ -77,7 +78,7 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub(crate) fn of(engine: wasiverse_core::snapshot::Snapshot) -> Self {
-        let origin = SnapshotOrigin::from(engine.origin());
+        let origin = SnapshotOrigin::of(engine.origin());
         Self { engine, origin }
     }
 
@@ -143,8 +144,9 @@ pub struct VerifiedFile {
 }
 
 #[cfg(feature = "download")]
-impl From<wasiverse_catalog::VerifiedFile> for VerifiedFile {
-    fn from(f: wasiverse_catalog::VerifiedFile) -> Self {
+impl VerifiedFile {
+    /// The store's record of a file, as this crate names it.
+    pub(crate) fn of(f: wasiverse_catalog::VerifiedFile) -> Self {
         Self {
             program: f.program,
             role: f.role,

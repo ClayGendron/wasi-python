@@ -1509,6 +1509,19 @@ testCase("a_session_opens_by_name_and_forks_from_its_snapshot", async () => {
     const file = path.join(dir, "saved", "toy.wpsnap");
     fs.mkdirSync(path.dirname(file), { mode: 0o700 });
     image.save(file);
+    // A folder a live session may write to is refused, in the front door's words. It is
+    // beside the store, which a writable grant may not cover.
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-out-"));
+    const writer = wv.openSession("toy", {
+      grants: [{ hostPath: out, sandboxPath: "/out", writable: true }],
+    });
+    throwsWith(
+      () => image.save(path.join(out, "again.wpsnap")),
+      ERROR_CODES.INVALID_GRANT,
+      `invalid grant or mount configuration: snapshot directory '${out}' overlaps an active writable guest grant`
+    );
+    writer.close();
+    fs.rmSync(out, { recursive: true, force: true });
     const loaded = Snapshot.load(file);
     assert.deepEqual(loaded.origin, image.origin);
     const c = wv.openSession("toy", { snapshot: loaded });
