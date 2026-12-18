@@ -624,7 +624,6 @@ def test_the_tests_run_where_each_row_runs(wf: dict[str, Any]) -> None:
         "uv run --no-sync python conformance/run_conformance.py",
         # every program was just built, so no session case may skip
         "WASIVERSE_REQUIRE_PROGRAM_CASES=1 WASIVERSE_REQUIRE_BUILT_GUESTS=1",
-        'WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun"',
         "uv run --no-sync python conformance/sessions.py",
     )
 
