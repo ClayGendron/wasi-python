@@ -55,7 +55,7 @@ Every run has bounds, enforced in Rust.
 ## Downloads and the Cache
 
 - **Pinned digests.** Every file of every program is pinned by SHA-256 in the catalogue built into each package. A download is checked against its pin before it enters the store.
-- **A private cache.** Compiled native modules are loaded only from a private folder that belongs to your user, and wasiverse checks that the folder is not a link and that no one else can write it. A catalogue file you supply cannot write into the shared system cache. A module you pass to `run_wasm` is compiled in memory and never written to disk.
+- **A private cache.** Compiled native modules are loaded only from a private folder that belongs to your user, and wasiverse checks that the folder is not a link and that no one else can write it. On Linux and macOS, no one else may read it either. A folder that fails the check is not used, and each module is compiled in memory. The command prints one warning line that says so. A catalogue file you supply cannot write into the shared system cache. A module you pass to `run_wasm` is compiled in memory and never written to disk.
 - **Release provenance.** Each release builds the programs twice, on Linux x86-64 and aarch64, and requires the same bytes from both. It runs the download checks and the programs' own test suites before it publishes anything. Every release file carries a GitHub build attestation. After it publishes, the release reads back PyPI's PEP 740 provenance, npm's SLSA provenance and SHA-512 integrity, and the exact SHA-256 of each crate on crates.io, which must match the attested file.
 
 ## What the Sandbox Does Not Guard
