@@ -48,7 +48,7 @@ EAST
 WEST
 ```
 
-`onStdout` and `onStderr` receive each piece of output as a `Buffer` while the program runs. `signal` takes an `AbortSignal`. A run it stops reports `trapped` as `"cancelled"`.
+`onOutput` receives each piece of output while the program runs, as `{ stream, data, cut }`. `stream` is `"stdout"` or `"stderr"`, `data` is a `Buffer`, and `cut` is `true` where the stream reached its limit. `signal` takes an `AbortSignal`. A run it stops reports `trapped` as `"cancelled"`.
 
 ## Grants and Limits
 
@@ -353,14 +353,14 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `maxToolRequestBytes` | Limit on the bytes of all tool requests in a run | 16 MiB |
 | `host` | A raw callback, your function that takes each request the program sends through its import as a `Buffer` and returns the answer, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes | none |
 | `maxHostRequestBytes` | Size limit of one request to `host` | 1 MiB |
-| `onStdout`, `onStderr` | Receive each piece of output as it is written | none |
+| `onOutput` | Receives each piece of output as it is written | none |
 | `signal` | An `AbortSignal` that stops the run | none |
 | `snapshot` | A `Snapshot` to start from | none |
 | `determinism` | Seeds random bytes and fixes clocks for repeatable runs | none |
 
 `null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A `maxStagedBytes` you name is not bounded by `memoryBytes`, since the staged files are held in your process's memory.
 
-`runWasm` also takes `entrypoint`, and `allowHostDoor`, which lets a module that imports the raw callback start with no `host` and no `tools`. `openSession` takes the same options, apart from `stdin` and the output callbacks, and three of its own, `idleMs`, `lifetimeMs`, and `shutdownMs`. The last is the time the program's own shutdown may take at a close, 5,000 by default. A turn, `session.run(code, options)`, takes `stdin`, `deadlineMs`, `fuelLimit`, `outputBytes`, `outputKeep`, `onStdout`, `onStderr`, and `signal`. A turn's limit you leave out is the session's.
+`runWasm` also takes `entrypoint`, and `allowHostDoor`, which lets a module that imports the raw callback start with no `host` and no `tools`. `openSession` takes the same options, apart from `stdin` and `onOutput`, and three of its own, `idleMs`, `lifetimeMs`, and `shutdownMs`. The last is the time the program's own shutdown may take at a close, 5,000 by default. A turn, `session.run(code, options)`, takes `stdin`, `deadlineMs`, `fuelLimit`, `outputBytes`, `outputKeep`, `onOutput`, and `signal`. A turn's limit you leave out is the session's.
 
 `determinism` takes `seed`, `realtimeStartNs`, `monotonicStartNs`, `tickPerCallNs`, `advanceOnPollSleep`, `sortReaddir`, `normalizeFilestat`, and `canonicalizeNans`, the fields Python and Rust name. A field left out changes nothing. `deterministic(seed)` returns them all fixed, the same preset the other libraries give.
 

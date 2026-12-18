@@ -127,11 +127,8 @@ for (const c of suite.cases) {
   if (c.max_host_request_bytes !== undefined) opts.maxHostRequestBytes = c.max_host_request_bytes;
   const streamed = [];
   if (c.stream_output) {
-    opts.onStdout = (chunk) => {
-      streamed.push(Buffer.from(chunk));
-    };
-    opts.onStderr = (chunk) => {
-      streamed.push(Buffer.from(chunk));
+    opts.onOutput = (chunk) => {
+      streamed.push(Buffer.from(chunk.data));
     };
   }
 

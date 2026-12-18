@@ -264,8 +264,8 @@ export interface CommonOptions {
 export interface RunOptions extends CommonOptions {
   stdin?: Buffer | Uint8Array | string;
   outputKeep?: "head" | "tail";
-  onStdout?: (chunk: Buffer) => void | Promise<void>;
-  onStderr?: (chunk: Buffer) => void | Promise<void>;
+  /** Receives each piece of output as it is written. */
+  onOutput?: (chunk: OutputChunk) => void | Promise<void>;
   /** Stops an async run. */
   signal?: AbortSignal;
   /** A snapshot to start a catalogue program from. */
@@ -299,9 +299,17 @@ export interface TurnOptions {
   fuelLimit?: number | bigint | null;
   outputBytes?: number | null;
   outputKeep?: "head" | "tail";
-  onStdout?: (chunk: Buffer) => void | Promise<void>;
-  onStderr?: (chunk: Buffer) => void | Promise<void>;
+  /** Receives each piece of output as it is written. */
+  onOutput?: (chunk: OutputChunk) => void | Promise<void>;
   signal?: AbortSignal;
+}
+
+/** One piece of output, as it was written. */
+export interface OutputChunk {
+  readonly stream: "stdout" | "stderr";
+  readonly data: Buffer;
+  /** Whether the stream reached its limit here. */
+  readonly cut: boolean;
 }
 
 export interface FileFault {

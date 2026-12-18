@@ -43,6 +43,8 @@ Standard input is passed to the program when it is a pipe or a file.
 | `--grant <host>:<sandbox>` | Grants a folder from your machine, read-only, at a path in the sandbox | none |
 | `--grant-rw <host>:<sandbox>` | Grants a folder the program may write | none |
 | `--cwd <path>` | Starts the program in this sandbox folder, which a grant must serve | `/` |
+| `--env <KEY>=<VALUE>` | Gives the program one environment variable; repeat it for more. The program sees only the variables named here | none |
+| `--entrypoint <name>` | With `--wasm`, starts the module at this export, or `command` or `reactor` | `command` |
 | `--deadline-s <seconds>` | Time limit, in seconds | 60 |
 | `--fuel <n>` | Compute limit, in instructions | none |
 | `--memory-mib <n>` | Memory limit, from 1 to 4096 MiB | 1024 |
