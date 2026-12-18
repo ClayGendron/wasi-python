@@ -147,6 +147,10 @@ fn a_javascript_session_keeps_its_declarations_echoes_and_refuses_a_static_impor
         (Some(0), "12\n", "")
     );
     assert_eq!(
+        out(&turn(&mut s, "console.log(prices.length)")),
+        (Some(0), "3\n", "")
+    );
+    assert_eq!(
         out(&turn(&mut s, "prices.push(6); prices.length")),
         (Some(0), "4\n", "")
     );
@@ -299,4 +303,276 @@ fn a_missing_working_folder_ends_the_session(program: &str) {
 fn a_session_on_a_missing_folder_ends_at_its_first_turn() {
     a_missing_working_folder_ends_the_session("js");
     a_missing_working_folder_ends_the_session("perl");
+}
+
+fn with_stdin(stdin: &[u8]) -> TurnOptions {
+    TurnOptions {
+        stdin: stdin.to_vec(),
+        ..TurnOptions::default()
+    }
+}
+
+#[test]
+fn a_javascript_timer_that_throws_is_printed_and_the_rest_still_run_in_its_turn() {
+    let Some((_store, wv)) = front_door(&["js"]) else {
+        return;
+    };
+    let mut s = wv.open_session("js", SessionOptions::default()).unwrap();
+    let done = turn(
+        &mut s,
+        "setTimeout(() => { throw new Error('a') }, 1); \
+         setTimeout(() => console.log('late'), 20); 'x'",
+    );
+    assert_eq!((done.exit_code, text(&done.stdout)), (Some(1), "x\nlate\n"));
+    assert!(
+        text(&done.stderr).contains("Error: a"),
+        "{}",
+        text(&done.stderr)
+    );
+    assert_eq!(out(&turn(&mut s, "1")), (Some(0), "1\n", ""));
+    let done = turn(
+        &mut s,
+        "setTimeout(() => { throw 0 }, 1); \
+         await new Promise((r) => setTimeout(() => r(5), 20))",
+    );
+    assert_eq!((done.exit_code, text(&done.stdout)), (Some(1), "5\n"));
+    assert_eq!(out(&turn(&mut s, "2")), (Some(0), "2\n", ""));
+}
+
+#[test]
+fn a_javascript_top_level_await_that_never_settles_ends_the_session() {
+    let Some((_store, wv)) = front_door(&["js"]) else {
+        return;
+    };
+    let mut s = wv.open_session("js", SessionOptions::default()).unwrap();
+    turn(
+        &mut s,
+        "let resolve; const p = new Promise((r) => { resolve = r })",
+    );
+    let done = turn(&mut s, "await p; console.log('resumed')");
+    assert_eq!(
+        out(&done),
+        (
+            Some(13),
+            "",
+            "wasiverse: the turn's top-level await never settled\n"
+        )
+    );
+    assert_eq!(s.ended(), Some("quit"));
+}
+
+#[test]
+fn javascript_process_exit_after_an_await_stops_the_turn_at_once() {
+    let Some((_store, wv)) = front_door(&["js"]) else {
+        return;
+    };
+    let mut s = wv.open_session("js", SessionOptions::default()).unwrap();
+    let done = turn(
+        &mut s,
+        "setTimeout(() => console.log('after'), 0); await null; process.exit(3)",
+    );
+    assert_eq!(out(&done), (Some(3), "", ""));
+    assert_eq!(s.ended(), Some("quit"));
+}
+
+#[test]
+fn a_javascript_rejection_is_reported_in_its_own_turn_whatever_another_handler_does() {
+    let Some((_store, wv)) = front_door(&["js"]) else {
+        return;
+    };
+    let mut s = wv.open_session("js", SessionOptions::default()).unwrap();
+    let done = turn(&mut s, "globalThis.p = Promise.reject(new Error('a'))");
+    assert_eq!(done.exit_code, Some(1));
+    let done = turn(
+        &mut s,
+        "Promise.reject(new Error('b')); p.catch(() => {}); 1",
+    );
+    assert_eq!(done.exit_code, Some(1));
+    assert!(
+        text(&done.stderr).contains("Error: b"),
+        "{}",
+        text(&done.stderr)
+    );
+}
+
+#[test]
+fn javascript_exit_code_is_the_bootstraps_own_and_a_getter_cannot_replace_it() {
+    let Some((_store, wv)) = front_door(&["js"]) else {
+        return;
+    };
+    let mut s = wv.open_session("js", SessionOptions::default()).unwrap();
+    let done = turn(
+        &mut s,
+        "Object.defineProperty(process, 'exitCode', { get() { process.exit(9) } })",
+    );
+    assert_eq!(done.exit_code, Some(1));
+    assert!(
+        text(&done.stderr).contains("TypeError"),
+        "{}",
+        text(&done.stderr)
+    );
+    assert_eq!(turn(&mut s, "process.exitCode = 7").exit_code, Some(7));
+    assert_eq!(out(&turn(&mut s, "process.exitCode")), (Some(0), "0\n", ""));
+    assert_eq!(s.ended(), None);
+}
+
+#[test]
+fn deep_javascript_recursion_is_a_range_error_and_the_session_lives() {
+    let Some((_store, wv)) = front_door(&["js"]) else {
+        return;
+    };
+    let mut s = wv.open_session("js", SessionOptions::default()).unwrap();
+    assert_eq!(
+        out(&turn(
+            &mut s,
+            "function f() { return f() } try { f() } catch (e) { e.name }"
+        )),
+        (Some(0), "RangeError\n", "")
+    );
+    assert_eq!(out(&turn(&mut s, "1 + 1")), (Some(0), "2\n", ""));
+}
+
+#[test]
+fn a_kept_math_random_draws_apart_in_two_sessions_from_one_snapshot() {
+    let Some((_store, wv)) = front_door(&["js"]) else {
+        return;
+    };
+    let mut s = wv.open_session("js", SessionOptions::default()).unwrap();
+    turn(&mut s, "const r = Math.random; r()");
+    let image = s.snapshot().unwrap();
+    let mut a = wv.open_session("js", from(&image)).unwrap();
+    let mut b = wv.open_session("js", from(&image)).unwrap();
+    let draw = "[r(), r()].join(' ')";
+    assert_ne!(turn(&mut a, draw).stdout, turn(&mut b, draw).stdout);
+}
+
+#[test]
+fn a_snapshot_copy_takes_typescript_by_the_name_it_is_opened_with() {
+    let Some((_store, wv)) = front_door(&["js"]) else {
+        return;
+    };
+    let typed = "const n: number = 6; n * 7";
+    let mut js = wv.open_session("js", SessionOptions::default()).unwrap();
+    turn(&mut js, "let base = 1");
+    let from_js = js.snapshot().unwrap();
+    let mut as_bun = wv.open_session("bun", from(&from_js)).unwrap();
+    assert_eq!(out(&turn(&mut as_bun, typed)), (Some(0), "42\n", ""));
+
+    let mut bun = wv.open_session("bun", SessionOptions::default()).unwrap();
+    turn(&mut bun, "let base: number = 1");
+    let from_bun = bun.snapshot().unwrap();
+    let mut as_js = wv.open_session("js", from(&from_bun)).unwrap();
+    assert_eq!(turn(&mut as_js, typed).exit_code, Some(1));
+    assert_eq!(out(&turn(&mut as_js, "base + 1")), (Some(0), "2\n", ""));
+}
+
+/// A copy opened with its own environment, grants, and working folder sees those, not the ones
+/// of the session the snapshot was taken in.
+fn a_copy_sees_its_own_world(program: &str, read: &str) {
+    let Some((_store, wv)) = front_door(&[program]) else {
+        return;
+    };
+    let world = |who: &str| {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join("here")).unwrap();
+        std::fs::write(dir.path().join("here").join("name.txt"), who).unwrap();
+        let opts = SessionOptions {
+            env: [("WHO".to_string(), who.to_string())].into(),
+            grants: vec![Grant::read_only(dir.path(), "/work")],
+            cwd: Some("/work/here".to_string()),
+            ..SessionOptions::default()
+        };
+        (dir, opts)
+    };
+    let (_first, opts) = world("first");
+    let mut s = wv.open_session(program, opts).unwrap();
+    assert_eq!(out(&turn(&mut s, read)), (Some(0), "first first\n", ""));
+    let image = s.snapshot().unwrap();
+    let (_second, mut opts) = world("second");
+    opts.snapshot = Some(image);
+    let mut copy = wv.open_session(program, opts).unwrap();
+    assert_eq!(
+        out(&turn(&mut copy, read)),
+        (Some(0), "second second\n", ""),
+        "{program}"
+    );
+}
+
+#[test]
+fn a_snapshot_copy_sees_its_own_environment_grants_and_working_folder() {
+    a_copy_sees_its_own_world(
+        "js",
+        "console.log(process.env.WHO, require('fs').readFileSync('name.txt', 'utf8'))",
+    );
+    a_copy_sees_its_own_world(
+        "perl",
+        "open my $f, '<', 'name.txt' or die $!; print qq($ENV{WHO} ), <$f>, qq(\\n)",
+    );
+}
+
+#[test]
+fn a_perl_snapshot_after_rand_starts_sessions_that_draw_apart() {
+    let Some((_store, wv)) = front_door(&["perl"]) else {
+        return;
+    };
+    let mut s = wv.open_session("perl", SessionOptions::default()).unwrap();
+    turn(&mut s, "our $first = rand();");
+    let image = s.snapshot().unwrap();
+    let mut a = wv.open_session("perl", from(&image)).unwrap();
+    let mut b = wv.open_session("perl", from(&image)).unwrap();
+    let draw = "print rand(), qq( ), rand(), qq(\\n)";
+    assert_ne!(turn(&mut a, draw).stdout, turn(&mut b, draw).stdout);
+}
+
+#[test]
+fn a_perl_snapshot_is_refused_while_a_file_is_open() {
+    let Some((_store, wv)) = front_door(&["perl"]) else {
+        return;
+    };
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("x.txt"), "x\n").unwrap();
+    let opts = SessionOptions {
+        grants: vec![Grant::read_only(dir.path(), "/work")],
+        ..SessionOptions::default()
+    };
+    let mut s = wv.open_session("perl", opts).unwrap();
+    turn(&mut s, "open our $fh, '<', '/work/x.txt' or die $!;");
+    let refused = s.snapshot().unwrap_err().to_string();
+    assert!(refused.contains("open"), "{refused}");
+    turn(&mut s, "close $fh;");
+    s.snapshot().unwrap();
+}
+
+#[test]
+fn a_perl_turn_reads_only_its_own_input_after_a_decoding_layer() {
+    let Some((_store, wv)) = front_door(&["perl"]) else {
+        return;
+    };
+    let mut s = wv.open_session("perl", SessionOptions::default()).unwrap();
+    let mut big = b"first\n".to_vec();
+    big.extend(std::iter::repeat_n(b'x', 50_000));
+    big.extend(b"\nlast\n");
+    let first = s
+        .run(
+            "binmode STDIN, ':encoding(UTF-8)'; my $l = <STDIN>; print $l",
+            with_stdin(&big),
+        )
+        .unwrap();
+    assert_eq!(out(&first), (Some(0), "first\n", ""));
+    let second = s
+        .run(
+            "my $l = <STDIN>; print defined $l ? qq(got $l) : qq(eof\\n)",
+            with_stdin(b"two\n"),
+        )
+        .unwrap();
+    assert_eq!(out(&second), (Some(0), "got two\n", ""));
+    let image = s.snapshot().unwrap();
+    let mut copy = wv.open_session("perl", from(&image)).unwrap();
+    assert_eq!(
+        out(&turn(
+            &mut copy,
+            "print defined(<STDIN>) ? qq(left\\n) : qq(eof\\n)"
+        )),
+        (Some(0), "eof\n", "")
+    );
 }

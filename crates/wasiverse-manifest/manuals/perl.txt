@@ -7,37 +7,44 @@ SYNOPSIS
 DESCRIPTION
     perl is Perl 5.42.3 with its core modules, the core XS extensions,
     Cpanel::JSON::XS, JSON::MaybeXS, Text::CSV_XS, Text::CSV,
-    MIME::Base64, Algorithm::Diff, Host::Door and Host::Tools. It runs
+    MIME::Base64, Algorithm::Diff, Host::Door, and Host::Tools. It runs
     FILE, or the CODE given with -e, and reads its library from the
-    archive that ships beside it. One-liners with -n, -p, -l, -a and -0
+    archive that ships beside it. One-liners with -n, -p, -l, -a, and -0
     work as in Perl. Host::Door::call(BYTES) sends bytes to the program
     that started the run and returns its answer; it dies when no answer
     is offered.
 
     Host::Tools calls the caller's tools by name.
     Host::Tools->lookup_region(code => "EMEA") calls one and returns its
-    value. Host::Tools->help prints each tool with its arguments. A failed
-    call dies with a Host::Tools::Error whose kind names the failure.
+    value. Host::Tools->help prints each tool with its arguments. A
+    failed call dies with a Host::Tools::Error whose kind names the
+    failure. The names help, call, tools, bytes, can, isa, DOES,
+    VERSION, import, unimport, DESTROY, AUTOLOAD, and those that begin
+    with an underscore reach the package's own subs.
+    Host::Tools->call($name, %args) calls a tool by any name, these
+    among them.
 
     A session keeps one interpreter alive across calls, and each call is
     a turn. A turn is one piece of code, evaluated in package main as -e
     CODE is, with strict and warnings off until the turn turns them on.
     Subs, our and package variables, loaded modules, open handles, and
     END blocks stay for the next turn. A top-level my variable lasts one
-    turn, and so does a package statement. Use `our` or a package
-    variable to keep a value. A turn prints only what it prints; its last
-    value is not echoed. die ends the turn with the status a run would
+    turn, and so does a package statement. Use our or a package variable
+    to keep a value. A turn prints only what it prints; its last value
+    is not echoed. Each turn reads its own standard input, with STDIN on
+    its default layers. die ends the turn with the status a run would
     give, and the session goes on. exit ends the turn and the session,
-    and END blocks and destruction run when the session closes. A session
-    can be snapshotted between turns. Each session started from the
-    snapshot has the same state, new seeds for rand and srand, a new $^T,
-    and its own environment and @ARGV. In Python:
+    and END blocks and destruction run when the session closes. A
+    session can be snapshotted between turns, unless a file is open.
+    Each session started from the snapshot has the same state, new seeds
+    for rand and srand, a new $^T, and its own environment and @ARGV. In
+    Python:
 
-        with wasiverse.Session("perl") as s:
+        with wasiverse.open_session("perl") as s:
             s.run("our $total = 40; my $gone = 1;")
             s.run("print $total + 2").stdout      # b"42"
-            snap = s.checkpoint()
-        with wasiverse.Session("perl", snapshot=snap) as again:
+            snap = s.snapshot()
+        with wasiverse.open_session("perl", snapshot=snap) as again:
             again.run("print $total").stdout      # b"40"
 
 OPTIONS

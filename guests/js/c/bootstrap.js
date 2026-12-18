@@ -4,28 +4,34 @@
 
   // 1. Reseed Math.random() from WASI random_get at run() entry for deterministic replay. A session
   // started from a snapshot seeds it again, so two sessions from one snapshot draw apart.
+  // One function, whose state a new seed replaces in place: a reference to Math.random kept
+  // before a snapshot draws from the new seed too.
+  let s0 = 0;
+  let s1 = 0;
+  let s2 = 0;
+  let s3 = 0;
   function seedMathRandom() {
     const seed = G.__wasi_random_bytes(16);
     const dv = new DataView(seed.buffer, seed.byteOffset, seed.byteLength);
-    let s0 = dv.getUint32(0, true) || 0x9e3779b9;
-    let s1 = dv.getUint32(4, true) || 0x243f6a88;
-    let s2 = dv.getUint32(8, true) || 0xb7e15162;
-    let s3 = dv.getUint32(12, true) || 0x6a09e667;
-    function rotl(x, k) {
-      return ((x << k) | (x >>> (32 - k))) >>> 0;
-    }
-    Math.random = function random() {
-      const result = Math.imul(rotl(Math.imul(s1, 5) >>> 0, 7), 9) >>> 0;
-      const t = (s1 << 9) >>> 0;
-      s2 ^= s0;
-      s3 ^= s1;
-      s1 ^= s2;
-      s0 ^= s3;
-      s2 ^= t;
-      s3 = rotl(s3, 11);
-      return result / 4294967296;
-    };
+    s0 = dv.getUint32(0, true) || 0x9e3779b9;
+    s1 = dv.getUint32(4, true) || 0x243f6a88;
+    s2 = dv.getUint32(8, true) || 0xb7e15162;
+    s3 = dv.getUint32(12, true) || 0x6a09e667;
   }
+  function rotl(x, k) {
+    return ((x << k) | (x >>> (32 - k))) >>> 0;
+  }
+  Math.random = function random() {
+    const result = Math.imul(rotl(Math.imul(s1, 5) >>> 0, 7), 9) >>> 0;
+    const t = (s1 << 9) >>> 0;
+    s2 ^= s0;
+    s3 ^= s1;
+    s1 ^= s2;
+    s0 ^= s3;
+    s2 ^= t;
+    s3 = rotl(s3, 11);
+    return result / 4294967296;
+  };
   seedMathRandom();
 
   // 2. UTF-8 TextEncoder / TextDecoder + Base64 atob / btoa
@@ -290,13 +296,14 @@
   function formatArgs(args) {
     return args.map((a) => (typeof a === "string" ? a : inspectVal(a))).join(" ");
   }
+  // Each returns undefined, as Node's do, so a turn that ends with one prints nothing more.
   G.console = {
-    log: (...a) => G.__io_write(1, formatArgs(a) + "\n"),
-    info: (...a) => G.__io_write(1, formatArgs(a) + "\n"),
-    debug: (...a) => G.__io_write(1, formatArgs(a) + "\n"),
-    dir: (v) => G.__io_write(1, inspectVal(v) + "\n"),
-    warn: (...a) => G.__io_write(2, formatArgs(a) + "\n"),
-    error: (...a) => G.__io_write(2, formatArgs(a) + "\n"),
+    log: (...a) => void G.__io_write(1, formatArgs(a) + "\n"),
+    info: (...a) => void G.__io_write(1, formatArgs(a) + "\n"),
+    debug: (...a) => void G.__io_write(1, formatArgs(a) + "\n"),
+    dir: (v) => void G.__io_write(1, inspectVal(v) + "\n"),
+    warn: (...a) => void G.__io_write(2, formatArgs(a) + "\n"),
+    error: (...a) => void G.__io_write(2, formatArgs(a) + "\n"),
   };
 
   const t0 = Number(G.__wasi_mono_ns()) / 1e6;
@@ -345,6 +352,7 @@
 
   // Runs the timer that falls due first, waiting for it. Returns whether one ran, so the caller
   // runs the jobs its callback queued before it looks for the next timer.
+  Object.defineProperty(G, "__wasiverse_pending_timers", { value: () => timers.size });
   G.__step_timers = function __step_timers() {
     if (timers.size === 0) return false;
     let earliestId = null;
@@ -824,7 +832,6 @@
       if (!G.__wasiverse_session) emitExit(c);
       G.__proc_exit(c);
     },
-    exitCode: 0,
     on(ev, fn) {
       procEvents.on(ev, fn);
       return proc;
@@ -854,6 +861,19 @@
     stderr: { write: (d) => (G.__io_write(2, d), true) },
     stdin: { readAllSync: () => Buffer.from(G.__read_stdin()) },
   };
+  // process.exitCode is the bootstrap's own record. The end of a run or a turn reads the record,
+  // so no code of the program's runs there.
+  let exitCodeValue = 0;
+  Object.defineProperty(proc, "exitCode", {
+    get: () => exitCodeValue,
+    set: (v) => {
+      exitCodeValue = v;
+    },
+    enumerable: true,
+  });
+  Object.defineProperty(G, "__wasiverse_exit_code", {
+    value: () => (typeof exitCodeValue === "number" ? exitCodeValue : 0),
+  });
   G.process = proc;
 
   // 10. bun:sqlite, bun:test, wasiverse:host, and Bun global
@@ -1040,11 +1060,16 @@
         if (LONE_SURROGATE.test(k)) {
           throw new ToolArgumentError(`${where} has a key with a lone surrogate, which is not UTF-8`, "invalid_arguments");
         }
-        out[k] = toolEncode(value[k], `${where}.${k}`, depth + 1);
+        dataKey(out, k, toolEncode(value[k], `${where}.${k}`, depth + 1));
       }
       return out;
     }
     throw new ToolArgumentError(`${where} is a ${typeof value}, which has no JSON form`, "invalid_arguments");
+  }
+
+  // Every key is data, `__proto__` among them: an assignment would set the object's prototype.
+  function dataKey(obj, key, value) {
+    Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
   }
 
   // `{"$bytes": "<base64>"}` back into a Buffer, at every level of an answer.
@@ -1059,7 +1084,7 @@
         return Buffer.from(value.$bytes, "base64");
       }
       const out = {};
-      for (const k of keys) out[k] = toolDecode(value[k]);
+      for (const k of keys) dataKey(out, k, toolDecode(value[k]));
       return out;
     }
     return value;
@@ -1218,19 +1243,36 @@
     G.__io_write(1, (list.length ? list.map(toolHelpText).join("\n\n") : "no tools") + "\n");
   }
 
+  // Calls the tool `name` with `args`, for a tool whose name is one of the reserved names below.
+  function toolsCall(name, args = {}) {
+    const found = discoverTools();
+    const fn = found.get(String(name));
+    if (!fn) throw new ToolArgumentError(`no tool named ${name}; this session offers: ${[...found.keys()].join(", ") || "none"}`, "unknown_tool");
+    return fn(args);
+  }
+
+  // Names the tools object answers itself, without asking the host: its own two functions, a
+  // promise's `then`, and what every object has (toString, valueOf, toJSON, constructor and the
+  // rest), which printing or converting the object reads. A tool with one of these names is
+  // called with tools.call(name, args).
+  const TOOLS_RESERVED = new Set(["help", "call", "then", "toJSON"]);
+
   const tools = new Proxy(
     {},
     {
       get(_, name) {
         if (name === "help") return toolsHelp;
-        if (typeof name !== "string" || name === "then") return undefined;
+        if (name === "call") return toolsCall;
+        if (typeof name !== "string" || TOOLS_RESERVED.has(name)) return undefined;
+        if (name in Object.prototype) return Object.prototype[name];
         const found = discoverTools();
         if (found.has(name)) return found.get(name);
-        if (name in Object.prototype) return Object.prototype[name];
         throw new ToolArgumentError(`no tool named ${name}; this session offers: ${[...found.keys()].join(", ") || "none"}`, "unknown_tool");
       },
       has(_, name) {
-        return name === "help" || (typeof name === "string" && discoverTools().has(name));
+        if (name === "help" || name === "call") return true;
+        if (typeof name !== "string" || TOOLS_RESERVED.has(name) || name in Object.prototype) return false;
+        return discoverTools().has(name);
       },
       ownKeys() {
         return [...discoverTools().keys()];
@@ -1557,10 +1599,11 @@
   // 13. A session's turns (js-reactor.wasm). A turn is a global script with top-level await, as
   // QuickJS's own prompt evaluates a line, so its declarations stay for the next turn. A session
   // opened as `bun` takes TypeScript, as `bun -e` does; the types are stripped first.
-  const sessionAlias = (() => {
-    const base = nodePath.basename(proc.argv[0] || "js").replace(/\.wasm$/, "");
+  function aliasOf(argv0) {
+    const base = nodePath.basename(argv0 || "js").replace(/\.wasm$/, "");
     return ["bun", "node", "js", "qjs"].includes(base) ? base : "js";
-  })();
+  }
+  let sessionAlias = aliasOf(proc.argv[0]);
 
   // A static import cannot run in a script. The parser's own message names a token; this one
   // says what to write instead.
@@ -1576,7 +1619,7 @@
   }
 
   G.__wasiverse_turn_begin = function __wasiverse_turn_begin(source) {
-    proc.exitCode = 0;
+    exitCodeValue = 0;
     const state = { done: false, ok: false };
     let code;
     try {
@@ -1609,22 +1652,25 @@
     return state;
   };
 
-  // The turn's status once its jobs and timers are done: 0, 1 for an error, or 13 for a
-  // top-level await that nothing will settle, as Node gives.
+  // The turn's status once its jobs and timers are done: 0, or 1 for an error. A top-level await
+  // that nothing will settle ends the session with 13, as Node ends a script, so no later turn can
+  // resume the code that waits.
   G.__wasiverse_turn_end = function __wasiverse_turn_end(state) {
     if (!state.done) {
       G.__io_write(2, "wasiverse: the turn's top-level await never settled\n");
-      return 13;
+      return 256 + 13;
     }
     return state.ok ? 0 : 1;
   };
 
   // The first turn of a session started from a snapshot, after it entered its working directory:
-  // its own arguments and environment, a fresh seed for Math.random, the clock's origin, and the
-  // tool list asked again, since this session's caller may serve other tools.
+  // its own arguments and environment, the name it was opened by, a fresh seed for Math.random,
+  // the clock's origin, and the tool list asked again, since this session's caller may serve
+  // other tools.
   G.__wasiverse_resume = function __wasiverse_resume(argv) {
     seedMathRandom();
     resumeClock();
+    sessionAlias = aliasOf(argv[0]);
     proc.argv = argv.slice();
     G.__raw_argv = argv.slice();
     proc.env = G.__proc_env();

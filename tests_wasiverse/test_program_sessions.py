@@ -14,6 +14,7 @@ digests of the files there, and a missing file fails the check instead of skippi
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 import wasiverse
@@ -21,6 +22,7 @@ from wasiverse import Grant
 from wasiverse.tools import ToolCall, ToolDenied, ToolError, tool
 
 from tests_wasiverse._fixtures import (
+    GUESTS_DIR,
     _wasiverse_test_env,
     find_built_guests,
     require_built_guest,
@@ -291,3 +293,101 @@ def test_perl_calls_the_callers_tools_by_name(perl: str) -> None:
             "print ref($@), qq( ), $@->kind, qq(\\n)"
         )
         assert out(done) == "Host::Tools::Error denied\n"
+
+
+# Edges both programs share
+
+
+@pytest.mark.parametrize("program", ["js", "perl"])
+def test_a_turn_the_host_had_no_memory_for_is_the_programs_own_out_of_memory(
+    program: str, tmp_path: Path
+) -> None:
+    """A null buffer with a length above zero means the host had no memory for the turn's code;
+    the program reports its own out-of-memory error and refuses nothing."""
+    import wasmtime
+
+    files = {"js": "js-reactor.wasm", "perl": "perl-reactor.wasm"}
+    require_built_guest(program, (files[program],))
+    engine = wasmtime.Engine()
+    module = wasmtime.Module.from_file(engine, str(GUESTS_DIR / files[program]))
+    linker = wasmtime.Linker(engine)
+    linker.define_wasi()
+    for imp in module.imports:
+        if imp.module != "wasi_snapshot_preview1":
+            linker.define_func(imp.module, imp.name, imp.type, lambda *a: 0)
+    store = wasmtime.Store(engine)
+    config = wasmtime.WasiConfig()
+    config.stderr_file = str(tmp_path / "stderr")
+    config.argv = [program]
+    store.set_wasi(config)
+    exports = linker.instantiate(store, module).exports(store)
+    exports["_initialize"](store)
+    status = exports["turn"](store, 0, 5)
+    said = (tmp_path / "stderr").read_bytes()
+    assert (status, said) == (
+        1,
+        {"js": b"InternalError: out of memory\n", "perl": b"Out of memory!\n"}[program],
+    )
+
+
+@tool
+def help(topic: str) -> str:  # noqa: A001
+    """A tool whose name the tools object uses itself."""
+    return f"help on {topic}"
+
+
+@tool
+def echo(__proto__: dict[str, Any]) -> dict[str, Any]:
+    """Return the argument it was given."""
+    return {"got": __proto__, "__proto__": {"isAdmin": True}}
+
+
+def test_js_tools_call_reaches_a_reserved_name_and_printing_the_object_asks_nothing(
+    js: str,
+) -> None:
+    with wasiverse.Session(js, tools=[help, lookup_region]) as s:
+        s.run("const { tools } = require('wasiverse:host')")
+        assert out(s.run("tools.call('help', { topic: 'x' })")) == "help on x\n"
+        assert out(s.run("tools.call('lookup_region', { code: 'EMEA' }).offices")) == "12\n"
+        done = s.run("[String(tools), JSON.stringify(tools), typeof tools.then].join(' ')")
+        assert out(done) == "[object Object] {} undefined\n", err(done)
+
+
+def test_js_a_proto_key_crosses_as_data_both_ways(js: str) -> None:
+    with wasiverse.Session(js, tools=[echo]) as s:
+        s.run("const { tools } = require('wasiverse:host')")
+        s.run('const r = tools.echo(JSON.parse(\'{"__proto__": {"isAdmin": true}}\'))')
+        done = s.run(
+            "[Object.getPrototypeOf(r) === Object.prototype, String(r.isAdmin), "
+            "JSON.stringify(r.got), Object.keys(r).join(',')].join(' ')"
+        )
+        assert out(done) == 'true undefined {"isAdmin":true} got,__proto__\n', err(done)
+
+
+def test_perl_tools_call_reaches_a_reserved_name(perl: str) -> None:
+    with wasiverse.Session(perl, tools=[help, lookup_region]) as s:
+        s.run("use Host::Tools;")
+        done = s.run("print Host::Tools->call('help', topic => 'x'), qq(\\n)")
+        assert out(done) == "help on x\n", err(done)
+        done = s.run("print Host::Tools->call('lookup_region', { code => 'EMEA' })->{offices}")
+        assert out(done) == "12", err(done)
+
+
+@pytest.mark.parametrize(
+    ("program", "setup", "listing"),
+    [
+        ("js", "const { tools } = require('wasiverse:host'); tools.help()", "tools.help()"),
+        ("perl", "use Host::Tools; Host::Tools->help;", "Host::Tools->help;"),
+    ],
+)
+def test_a_snapshot_copy_lists_the_tools_of_its_own_caller(
+    program: str, setup: str, listing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    require_built_guest(program, FILES[program])
+    find_built_guests(monkeypatch)
+    with wasiverse.Session(program, tools=[lookup_region]) as s:
+        assert "lookup_region" in out(s.run(setup))
+        image = s.checkpoint()
+    with wasiverse.Session(program, snapshot=image, tools=[help]) as copy:
+        listed = out(copy.run(listing))
+        assert "help(" in listed and "lookup_region" not in listed, listed
