@@ -7,11 +7,17 @@ SYNOPSIS
 DESCRIPTION
     perl is Perl 5.42.3 with its core modules, the core XS extensions,
     Cpanel::JSON::XS, JSON::MaybeXS, Text::CSV_XS, Text::CSV,
-    MIME::Base64, Algorithm::Diff and Host::Door. It runs FILE, or the
-    CODE given with -e, and reads its library from the archive that
-    ships beside it. One-liners with -n, -p, -l, -a and -0 work as in
-    Perl. Host::Door::call(BYTES) sends bytes to the program that started
-    the run and returns its answer; it dies when no answer is offered.
+    MIME::Base64, Algorithm::Diff, Host::Door and Host::Tools. It runs
+    FILE, or the CODE given with -e, and reads its library from the
+    archive that ships beside it. One-liners with -n, -p, -l, -a and -0
+    work as in Perl. Host::Door::call(BYTES) sends bytes to the program
+    that started the run and returns its answer; it dies when no answer
+    is offered.
+
+    Host::Tools calls the caller's tools by name.
+    Host::Tools->lookup_region(code => "EMEA") calls one and returns its
+    value. Host::Tools->help prints each tool with its arguments. A failed
+    call dies with a Host::Tools::Error whose kind names the failure.
 
     A session keeps one interpreter alive across calls, and each call is
     a turn. A turn is one piece of code, evaluated in package main as -e

@@ -66,7 +66,7 @@ supports_snapshots = true
 release_tag = "wasiverse-v0.1.0"
 description = "JavaScript and TypeScript runtime built on QuickJS-ng 0.18.0, OXC 0.162 transpiler, SQLite 3.54.1, and curated Web/Node/Bun APIs."
 manuals = { "bun" = "bun.txt", "js" = "js.txt", "node" = "node.txt", "qjs" = "js.txt" }
-manual_sha256 = { "bun.txt" = "145d3b627bf014002a394adef1f928604a8f7582d0d8c39f545f1d68758c9f7e", "js.txt" = "accb8f811fdf26ca322dec258de46c47989986130d3bb1952d75590368c4b8a7", "node.txt" = "c77f7a73b255d72cd7c1d690a293954f659ea4024a36a9161f1bc9c24f77b32d" }
+manual_sha256 = { "bun.txt" = "145d3b627bf014002a394adef1f928604a8f7582d0d8c39f545f1d68758c9f7e", "js.txt" = "b58311c22ffe89fdbb1ee016fb8e1278d946dc6935b44e9d6682ba176284cfcd", "node.txt" = "c77f7a73b255d72cd7c1d690a293954f659ea4024a36a9161f1bc9c24f77b32d" }
 
 [[programs.files]]
 role = "plain"
@@ -106,7 +106,7 @@ supports_snapshots = true
 release_tag = "wasiverse-v0.1.0"
 description = "Perl 5.42.3 with core XS modules, Cpanel::JSON::XS, Text::CSV_XS, MIME::Base64, pure-Perl CPAN, and Host::Door bridge."
 manuals = { "perl" = "perl.txt" }
-manual_sha256 = { "perl.txt" = "f476b1c0a4bb5d9a0b228378171716119e97af29017290bf583295cd38b52357" }
+manual_sha256 = { "perl.txt" = "6fba84fa90262e4bfaeb087697873666730044eb6f287f8c4ef126a34163cdec" }
 
 [[programs.files]]
 role = "plain"

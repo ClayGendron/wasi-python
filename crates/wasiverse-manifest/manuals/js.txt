@@ -17,6 +17,12 @@ DESCRIPTION
     file; any other name that is not a built-in module is refused. qjs
     is the same program under another name.
 
+    The tools object of the wasiverse:host module holds the caller's
+    tools as functions. tools.lookup_region({ code: "EMEA" }) calls one
+    and returns its value. tools.help() prints each tool with its
+    arguments. A failed call throws a ToolError, or a subclass of it,
+    whose kind names the failure.
+
     A session keeps one program alive across calls, and each call is a
     turn. A turn runs as a global script with top-level await, so its
     let, const, class, and function declarations stay for the next

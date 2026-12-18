@@ -168,6 +168,9 @@ our $VERSION = '0.1.0';
 1;
 EOF
     chmod 0444 "$lib/Host/Door.pm"
+    # The host's tools by name, over the door (recipes/Host/Tools.pm).
+    cp "$RECIPES/Host/Tools.pm" "$lib/Host/Tools.pm"
+    chmod 0444 "$lib/Host/Tools.pm"
 
     find "$lib" \( -name pod -o -name CORE \) -type d -prune -exec rm -rf {} +
     find "$lib" -type f \( -name '*.pod' -o -name '*.a' -o -name '.packlist' -o -name '*.bs' \

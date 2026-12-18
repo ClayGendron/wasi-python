@@ -6,7 +6,7 @@ a global script with top-level await, so its declarations stay for the next turn
 value is printed. A Perl turn is one piece of code evaluated in package `main`: subs, `our` and
 package variables, and open handles stay, and a top-level `my` lasts one turn. Both can be
 snapshotted between turns, and a session started from the snapshot has the state in memory, its
-own random numbers, and its own clock.
+own random numbers, and its own clock. Both call the caller's tools by name.
 
 Where the guests were just built (`WASIVERSE_REQUIRE_BUILT_GUESTS=1`), the catalogue takes the
 digests of the files there, and a missing file fails the check instead of skipping it."""
@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 import wasiverse
 from wasiverse import Grant
+from wasiverse.tools import ToolCall, ToolDenied, ToolError, tool
 
 from tests_wasiverse._fixtures import (
     _wasiverse_test_env,
@@ -53,6 +54,21 @@ def out(done: wasiverse.Completed) -> str:
 
 def err(done: wasiverse.Completed) -> str:
     return done.stderr.decode("utf-8")
+
+
+@tool
+def lookup_region(code: str) -> dict:
+    """Look up a sales region by its code."""
+    regions = {"EMEA": {"name": "Europe, Middle East, and Africa", "offices": 12}}
+    if code not in regions:
+        raise ToolError(f"no region {code}")
+    return regions[code]
+
+
+def _gate(call: ToolCall) -> bool:
+    if call.arguments.get("code") == "SECRET":
+        raise ToolDenied("SECRET is not for this session")
+    return True
 
 
 def test_both_programs_say_they_have_sessions_and_snapshots() -> None:
@@ -170,6 +186,23 @@ def test_js_snapshot_starts_sessions_that_keep_state_and_draw_apart(js: str) -> 
         )
 
 
+def test_js_calls_the_callers_tools_by_name(js: str) -> None:
+    with wasiverse.Session(js, tools=[lookup_region], gate=_gate) as s:
+        s.run("const { tools, ToolError, ToolDenied } = require('wasiverse:host')")
+        assert out(s.run("tools.lookup_region({ code: 'EMEA' }).offices")) == "12\n"
+        assert "Look up a sales region by its code." in out(s.run("tools.help()"))
+        done = s.run(
+            "try { tools.lookup_region({ code: 'XX' }) }\n"
+            "catch (e) { `${e instanceof ToolError} ${e.kind} ${e.message}` }"
+        )
+        assert out(done) == "true tool_error no region XX\n"
+        done = s.run(
+            "try { tools.lookup_region({ code: 'SECRET' }) }\n"
+            "catch (e) { `${e instanceof ToolDenied} ${e.kind}` }"
+        )
+        assert out(done) == "true denied\n"
+
+
 # Perl
 
 
@@ -240,3 +273,21 @@ def test_perl_snapshot_starts_sessions_that_keep_state_and_draw_apart(perl: str)
         rb = out(b.run("print rand(), qq( ), rand(), qq(\\n)"))
         assert ra != rb
         assert out(a.run("print time() - $^T < 60 ? qq(fresh\\n) : qq(stale\\n)")) == "fresh\n"
+
+
+def test_perl_calls_the_callers_tools_by_name(perl: str) -> None:
+    with wasiverse.Session(perl, tools=[lookup_region], gate=_gate) as s:
+        s.run("use Host::Tools;")
+        done = s.run("print Host::Tools->lookup_region(code => 'EMEA')->{offices}, qq(\\n)")
+        assert out(done) == "12\n", err(done)
+        assert "Look up a sales region by its code." in out(s.run("Host::Tools->help"))
+        done = s.run(
+            "eval { Host::Tools->lookup_region(code => 'XX') };\n"
+            "print $@->kind, qq( ), $@->message, qq(\\n)"
+        )
+        assert out(done) == "tool_error no region XX\n"
+        done = s.run(
+            "eval { Host::Tools->lookup_region(code => 'SECRET') };\n"
+            "print ref($@), qq( ), $@->kind, qq(\\n)"
+        )
+        assert out(done) == "Host::Tools::Error denied\n"
