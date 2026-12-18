@@ -48,10 +48,53 @@ pub struct ArtifactStore {
     manifest: CatalogManifest,
 }
 
+/// Names a folder of programs this machine has built. When it is set and not empty, every store
+/// takes each file found there by name as that file's pin, in place of the catalogue's: see
+/// [`ArtifactStore::pinned_to_folder`]. It is for a checkout that has just built the programs,
+/// whose bytes may differ from the build the catalogue pins. Unset, every pin is the catalogue's.
+pub const BUILT_PROGRAMS_ENV: &str = "WASIVERSE_BUILT_PROGRAMS";
+
 impl ArtifactStore {
-    /// Open an artifact store at `root` using the provided catalog manifest.
+    /// Open an artifact store at `root` using the provided catalog manifest, pinned to the folder
+    /// `$WASIVERSE_BUILT_PROGRAMS` names when it is set.
     pub fn new(root: PathBuf, manifest: CatalogManifest) -> Self {
-        Self { root, manifest }
+        let store = Self { root, manifest };
+        match std::env::var_os(BUILT_PROGRAMS_ENV) {
+            Some(folder) if !folder.is_empty() => store.pinned_to_folder(Path::new(&folder)),
+            _ => store,
+        }
+    }
+
+    /// This store with each program file found in `folder` pinned to the bytes found there: the
+    /// unpacked file by the name it has in the store, and the release asset by its asset name. A
+    /// file not in `folder` keeps the catalogue's pin, and so does a precompiled module. Every
+    /// file is still checked against its pin when it is installed and when a run reads it.
+    pub fn pinned_to_folder(mut self, folder: &Path) -> Self {
+        let digest = |name: &str| -> Option<(String, u64)> {
+            let file = File::open(folder.join(name)).ok()?;
+            let size = file.metadata().ok()?.len();
+            Some((sha256_reader(file, name).ok()?, size))
+        };
+        for file in self.manifest.programs.iter_mut().flat_map(|p| &mut p.files) {
+            if file.role == "cwasm" {
+                continue;
+            }
+            let Some(name) = Path::new(&file.local_path).file_name() else {
+                continue;
+            };
+            let name = name.to_string_lossy();
+            if let Some((sha256, size)) = digest(&name) {
+                file.sha256 = sha256;
+                file.size_bytes = size;
+            }
+            if file.asset_name != name
+                && let Some((sha256, size)) = digest(&file.asset_name)
+            {
+                file.compressed_sha256 = Some(sha256);
+                file.compressed_size_bytes = Some(size);
+            }
+        }
+        self
     }
 
     /// A store at `root` holding the catalogue built into this crate.
