@@ -11,7 +11,7 @@ exports:
     def read(path)
     def stat(path)
   dataclass FileRecord (frozen): calls, faults, refused, refused_total
-  dataclass Grant (frozen): host, guest, writable
+  dataclass Grant (frozen): host_path, sandbox_path, writable
   class HandleFileProvider
     def close(handle, kw:commit=True)
     def mkdir(path)
@@ -27,8 +27,7 @@ exports:
     def sync(handle, kw:data_only=False)
     def unlink(path)
     def write(handle, data, kw:offset=None, kw:append=False)
-  dataclass HandleMount (frozen): provider, guest, writable
-  dataclass Mount (frozen): provider, guest, writable
+  dataclass Mount (frozen): provider, sandbox_path, writable
   exception NotInstalled(RuntimeError)
   exception NotSupported(ValueError)
   dataclass OutputChunk (frozen): stream, data, cut

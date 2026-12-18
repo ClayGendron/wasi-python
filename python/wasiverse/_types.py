@@ -182,29 +182,29 @@ class HandleFileProvider(Protocol):
 
 @dataclass(frozen=True)
 class Grant:
-    """Host directory granted to a guest at `guest`, read-only unless `writable=True`."""
+    """A folder of the host, `host_path`, that a program sees at `sandbox_path`; read-only unless
+    `writable=True`."""
 
-    host: str | os.PathLike[str]
-    guest: str
+    host_path: str | os.PathLike[str]
+    sandbox_path: str
     writable: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
 class Mount:
-    """Path-based virtual mount backed by a `FileProvider` or `WritableFileProvider`."""
+    """A folder a program sees at `sandbox_path`, whose files the caller's `provider` serves.
 
-    provider: FileProvider
-    guest: str
+    A provider answers by path (`FileProvider`, or `WritableFileProvider` for a writable mount),
+    or by open handle (`HandleFileProvider`): one with a `read_at` method is taken as the latter."""
+
+    provider: FileProvider | HandleFileProvider
+    sandbox_path: str
     writable: bool = field(default=False, kw_only=True)
 
-
-@dataclass(frozen=True)
-class HandleMount:
-    """Handle-based virtual mount backed directly by a `HandleFileProvider`."""
-
-    provider: HandleFileProvider
-    guest: str
-    writable: bool = field(default=False, kw_only=True)
+    @property
+    def serves_handles(self) -> bool:
+        """Whether the provider answers by open handle rather than by path."""
+        return callable(getattr(self.provider, "read_at", None))
 
 
 @dataclass(frozen=True)

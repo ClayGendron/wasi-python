@@ -23,7 +23,6 @@ from wasiverse._types import (
     Completed,
     DeterminismConfig,
     Grant,
-    HandleMount,
     Mount,
     OutputChunk,
     OutputFeed,
@@ -58,7 +57,7 @@ class _WasmCall:
     allow_host_door: bool
     root: str | bool | None
     grants: tuple[Grant, ...]
-    mounts: tuple[Mount | HandleMount, ...]
+    mounts: tuple[Mount, ...]
     env: dict[str, str]
     cwd: str | None
     stdin: bytes
@@ -241,7 +240,7 @@ def run_wasm(
     entrypoint: str = "command",
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
-    mounts: Iterable[Mount | HandleMount] = (),
+    mounts: Iterable[Mount] = (),
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
@@ -271,7 +270,7 @@ async def run_wasm_async(
     entrypoint: str = "command",
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
-    mounts: Iterable[Mount | HandleMount] = (),
+    mounts: Iterable[Mount] = (),
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,

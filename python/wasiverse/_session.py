@@ -30,7 +30,6 @@ from wasiverse._types import (
     Completed,
     DeterminismConfig,
     Grant,
-    HandleMount,
     Mount,
     NotSupported,
     OutputChunk,
@@ -187,7 +186,7 @@ class Session:
         *,
         root: str | os.PathLike[str] | bool | None = False,
         grants: Iterable[Grant] = (),
-        mounts: Iterable[Mount | HandleMount] = (),
+        mounts: Iterable[Mount] = (),
         import_path: Iterable[str] = (),
         local_imports: bool = False,
         env: Mapping[str, str] | None = None,
@@ -408,7 +407,7 @@ class Session:
         *,
         checked_root: str | bool | None,
         checked_grants: tuple[Grant, ...],
-        checked_mounts: tuple[Mount | HandleMount, ...],
+        checked_mounts: tuple[Mount, ...],
         checked_import_path: tuple[str, ...],
         checked_env: dict[str, str],
         host: Callable[[bytes], bytes | bytearray | memoryview] | None,
@@ -489,7 +488,7 @@ class Session:
         dispatcher: _mounts._MountDispatcher,
         guest_home: str,
         checked_grants: tuple[Grant, ...],
-        checked_mounts: tuple[Mount | HandleMount, ...],
+        checked_mounts: tuple[Mount, ...],
         checked_env: dict[str, str],
         snapshot_sha: str,
         stdlib_sha: str,
@@ -513,8 +512,8 @@ class Session:
             sorted(
                 {
                     _runner.ZIP_GUEST,
-                    *(g.guest for g in checked_grants),
-                    *(m.guest for m in checked_mounts),
+                    *(g.sandbox_path for g in checked_grants),
+                    *(m.sandbox_path for m in checked_mounts),
                 }
             )
         )
@@ -1346,7 +1345,7 @@ def open_session(
     *,
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
-    mounts: Iterable[Mount | HandleMount] = (),
+    mounts: Iterable[Mount] = (),
     import_path: Iterable[str] = (),
     local_imports: bool = False,
     env: Mapping[str, str] | None = None,

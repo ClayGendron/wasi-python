@@ -1,4 +1,4 @@
-"""Host-driven virtual mounts (`Mount` path-staging adapter and `HandleMount` direct dispatcher).
+"""Host-driven virtual mounts: a path provider's staging adapter, a handle provider's dispatcher.
 
 Handles both synchronous and `async def` Python providers seamlessly over `wasiverse-core`'s
 18-operation handle-based `FsRequest` yield protocol. Catches `Exception` (never `BaseException`,
@@ -14,18 +14,20 @@ import inspect
 import types
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from wasiverse._types import (
     MAX_MEMORY_BYTES,
     Errno,
     FileFault,
     FileRecord,
-    HandleMount,
     Mount,
     RefusedWrite,
     Stat,
 )
+
+if TYPE_CHECKING:
+    from wasiverse._types import HandleFileProvider
 
 _MAX_FAULTS = 1000
 _MAX_REFUSED = 1000
@@ -238,7 +240,7 @@ class _PathMountAdapter:
     def __init__(self, mount: Mount, recorder: _MountRecorder) -> None:
         self.mount = mount
         self.provider: Any = mount.provider
-        self.guest = mount.guest
+        self.guest = mount.sandbox_path
         self.writable = mount.writable
         self.rec = recorder
         self._next_handle = 1
@@ -949,7 +951,7 @@ class _PathMountAdapter:
         return {"seq": seq, "kind": "fs", "reply": "unit"}
 
 
-# The methods `_HandleMountAdapter` calls on a `HandleMount` provider by name: the first group on
+# The methods `_HandleMountAdapter` calls on a handle provider by name: the first group on
 # every mount, the second only on a writable one, whose descriptors alone carry the rights to
 # write, sync, resize, create, remove or rename. Any other operation is optional.
 _HANDLE_READ_METHODS = (
@@ -965,12 +967,12 @@ _HANDLE_WRITE_METHODS = ("write", "set_size", "sync", "mkdir", "unlink", "rmdir"
 
 
 class _HandleMountAdapter:
-    """Direct 18-operation dispatcher for `HandleMount` (`HandleFileProvider`)."""
+    """Direct 18-operation dispatcher for a mount whose provider answers by handle."""
 
-    def __init__(self, mount: HandleMount, recorder: _MountRecorder) -> None:
+    def __init__(self, mount: Mount, recorder: _MountRecorder) -> None:
         self.mount = mount
-        self.provider = mount.provider
-        self.guest = mount.guest
+        self.provider = cast("HandleFileProvider", mount.provider)
+        self.guest = mount.sandbox_path
         self.writable = mount.writable
         self.rec = recorder
 
@@ -1126,11 +1128,11 @@ class _HandleMountAdapter:
 
 
 class _MountDispatcher:
-    """Dispatches `FsRequest` dicts across all `Mount` and `HandleMount` entries for one call."""
+    """Dispatches `FsRequest` dicts across all `Mount` entries for one call."""
 
     def __init__(
         self,
-        mounts: tuple[Mount | HandleMount, ...],
+        mounts: tuple[Mount, ...],
         *,
         staging_limit: int = MAX_MEMORY_BYTES,
     ) -> None:
@@ -1138,7 +1140,7 @@ class _MountDispatcher:
         self._adapters: dict[int, _PathMountAdapter | _HandleMountAdapter] = {}
         self.native_specs: list[dict[str, Any]] = []
         for idx, m in enumerate(mounts, start=1):
-            if isinstance(m, HandleMount):
+            if m.serves_handles:
                 self._adapters[idx] = _HandleMountAdapter(m, self.recorder)
             else:
                 self._adapters[idx] = _PathMountAdapter(m, self.recorder)
@@ -1146,7 +1148,7 @@ class _MountDispatcher:
                 {
                     "kind": "host",
                     "mount_id": idx,
-                    "guest": m.guest,
+                    "guest": m.sandbox_path,
                     "writable": m.writable,
                 }
             )

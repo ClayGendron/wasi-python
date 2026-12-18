@@ -3,7 +3,7 @@
 Implements `run`, `run_async`, `run_wasm`, `run_wasm_async` and `stats` with full argument
 checking, host-door routing (`host=` / `tools=` / `results=` / `figures=`), streaming
 `OutputChunk` / `OutputFeed` delivery, `cancel` / `Ctrl-C` / `asyncio.CancelledError` draining,
-and virtual mount dispatch (`Mount` / `HandleMount`).
+and virtual mount dispatch (`Mount`).
 """
 
 from __future__ import annotations
@@ -35,7 +35,6 @@ from wasiverse._types import (
     Display,
     FileRecord,
     Grant,
-    HandleMount,
     Mount,
     NotInstalled,
     NotSupported,
@@ -406,7 +405,7 @@ def _configure_root_and_home(
     *,
     root: str | bool | None,
     grants: tuple[Grant, ...],
-    mounts: tuple[Mount | HandleMount, ...],
+    mounts: tuple[Mount, ...],
     memory_bytes: int | None,
     fixed_home: str | None,
     inject_home: bool = True,
@@ -421,8 +420,8 @@ def _configure_root_and_home(
     inline_mounts: list[dict[str, Any]] = []
     private_root: _PrivateRoot | None = None
     guest_home = fixed_home or f"/tmp/.home-{secrets.token_hex(8)}"
-    has_tmp_mount = any(m.guest == "/tmp" for m in mounts)
-    tmp_grant = next((g for g in grants if g.guest == "/tmp"), None)
+    has_tmp_mount = any(m.sandbox_path == "/tmp" for m in mounts)
+    tmp_grant = next((g for g in grants if g.sandbox_path == "/tmp"), None)
     writable_tmp = not has_tmp_mount and (
         tmp_grant.writable if tmp_grant is not None else (root is None or isinstance(root, str))
     )
@@ -449,7 +448,7 @@ def _prepare_filesystem_layout(
     *,
     root: str | bool | None,
     grants: tuple[Grant, ...],
-    mounts: tuple[Mount | HandleMount, ...],
+    mounts: tuple[Mount, ...],
     python_stdlib_zip: Path | None,
     python_version_tag: str | None,
     memory_bytes: int | None,
@@ -473,7 +472,7 @@ def _prepare_filesystem_layout(
         inject_home=inject_home,
     )
     for g in grants:
-        native_grants.append((str(g.host), g.guest, g.writable))
+        native_grants.append((str(g.host_path), g.sandbox_path, g.writable))
     if python_stdlib_zip is not None and python_version_tag is not None:
         zip_name = f"python{python_version_tag}.zip"
         inline_mounts.append(
@@ -496,7 +495,7 @@ def _prepare_filesystem_layout(
             }
         )
     if perl_stdlib_zip is not None:
-        occupied = {g.guest for g in grants} | {m.guest for m in mounts}
+        occupied = {g.sandbox_path for g in grants} | {m.sandbox_path for m in mounts}
         if "/usr/local" not in occupied:
             inline_mounts.append(
                 {
@@ -1318,7 +1317,7 @@ def run(
     *,
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
-    mounts: Iterable[Mount | HandleMount] = (),
+    mounts: Iterable[Mount] = (),
     import_path: Iterable[str] = (),
     local_imports: bool = False,
     env: Mapping[str, str] | None = None,
@@ -1357,7 +1356,7 @@ async def run_async(
     *,
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
-    mounts: Iterable[Mount | HandleMount] = (),
+    mounts: Iterable[Mount] = (),
     import_path: Iterable[str] = (),
     local_imports: bool = False,
     env: Mapping[str, str] | None = None,

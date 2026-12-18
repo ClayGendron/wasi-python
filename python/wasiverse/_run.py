@@ -20,7 +20,6 @@ from wasiverse._types import (
     Completed,
     DeterminismConfig,
     Grant,
-    HandleMount,
     Mount,
     OutputChunk,
     OutputFeed,
@@ -56,7 +55,7 @@ class Layout:
 
     root: str | bool | None
     grants: tuple[Grant, ...]
-    mounts: tuple[Mount | HandleMount, ...]
+    mounts: tuple[Mount, ...]
 
 
 def options(
@@ -79,8 +78,8 @@ def options(
     return {
         "env": env,
         "stdin": stdin,
-        "grants": [(str(g.host), g.guest, g.writable) for g in layout.grants],
-        "mounts": [(m.guest, m.writable) for m in layout.mounts],
+        "grants": [(str(g.host_path), g.sandbox_path, g.writable) for g in layout.grants],
+        "mounts": [(m.sandbox_path, m.writable) for m in layout.mounts],
         "root": layout.root if isinstance(layout.root, str) else None,
         "root_private": layout.root is None,
         "cwd": cwd,
@@ -125,9 +124,7 @@ def front_door(
     )
 
 
-def dispatcher(
-    mounts: tuple[Mount | HandleMount, ...], limits: _CheckedLimits
-) -> _mounts._MountDispatcher:
+def dispatcher(mounts: tuple[Mount, ...], limits: _CheckedLimits) -> _mounts._MountDispatcher:
     """The caller's mounts, ready to answer their file operations."""
     memory = limits.memory_bytes
     staging = MAX_MEMORY_BYTES if memory is None else min(memory, MAX_MEMORY_BYTES)

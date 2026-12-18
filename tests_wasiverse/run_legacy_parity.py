@@ -85,6 +85,7 @@ _LEGACY_RUN_SOURCE = """
 import wasiverse as _wasiverse
 
 ArtifactsMissing = _wasiverse.NotInstalled
+HandleMount = _wasiverse.Mount
 
 
 def run(argv, **kwargs):

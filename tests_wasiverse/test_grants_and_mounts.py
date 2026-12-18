@@ -1,4 +1,4 @@
-"""Tests for root=, Grant, import_path=, protected-dir refusal, Mount, and HandleMount."""
+"""Tests for root=, Grant, import_path=, protected-dir refusal, and Mount, by path and by handle."""
 
 from __future__ import annotations
 
@@ -384,7 +384,7 @@ def test_async_mount_and_handle_mount(artifacts_ready: Path) -> None:
             "    f.write(data + b'!')\n"
             "print(data.decode())\n",
         ],
-        mounts=[wasiverse.HandleMount(hprov, "/hm", writable=True)],
+        mounts=[wasiverse.Mount(hprov, "/hm", writable=True)],
     )
     assert hdone.exit_code == 0, hdone.stderr.decode("utf-8", "replace")
     assert hdone.stdout.strip() == b"handle-hello"

@@ -21,7 +21,6 @@ from wasiverse._types import (
     Artifacts,
     DeterminismConfig,
     Grant,
-    HandleMount,
     Mount,
     NotInstalled,
     SnapshotFailed,
@@ -130,7 +129,7 @@ class _SnapshotArgs(NamedTuple):
 
     root: str | bool | None
     grants: tuple[Grant, ...]
-    mounts: tuple[Mount | HandleMount, ...]
+    mounts: tuple[Mount, ...]
     import_path: tuple[str, ...]
     env: dict[str, str]
     host: Callable[[bytes], bytes | bytearray | memoryview] | None
@@ -251,7 +250,7 @@ def _prepare_snapshot_native(
     zip_sha: str,
     guest_home: str,
     checked_grants: tuple[Grant, ...],
-    checked_mounts: tuple[Mount | HandleMount, ...],
+    checked_mounts: tuple[Mount, ...],
     checked_env: dict[str, str],
     native_grants: list[tuple[str, str, bool]],
     inline_mounts: list[dict[str, Any]],
@@ -270,7 +269,11 @@ def _prepare_snapshot_native(
         cl=cl,
     )
     guest_paths = sorted(
-        {_runner.ZIP_GUEST, *(g.guest for g in checked_grants), *(m.guest for m in checked_mounts)}
+        {
+            _runner.ZIP_GUEST,
+            *(g.sandbox_path for g in checked_grants),
+            *(m.sandbox_path for m in checked_mounts),
+        }
     )
     env_names = sorted(checked_env.keys())
     made_at = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -322,7 +325,7 @@ def make_snapshot(
     *,
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
-    mounts: Iterable[Mount | HandleMount] = (),
+    mounts: Iterable[Mount] = (),
     import_path: Iterable[str] = (),
     env: Mapping[str, str] | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
@@ -406,7 +409,7 @@ def make_package_snapshot(
     *,
     root: str | os.PathLike[str] | bool | None = True,
     grants: Iterable[Grant] = (),
-    mounts: Iterable[Mount | HandleMount] = (),
+    mounts: Iterable[Mount] = (),
     import_path: Iterable[str] = (),
     env: Mapping[str, str] | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
