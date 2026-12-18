@@ -1,6 +1,6 @@
 # 235: Python sends only the limits its caller named
 
-- **Status:** drafted and built 2026-12-18 on `wasiverse-build`; the review is `../reviews/235-python-sends-only-the-limits-its-caller-named-pr-2026-12-18.md`.
+- **Status:** landed 2026-12-18 on `wasiverse-build` at `e683b8e`; drafted and built the same day from the owner's choice of "Thin Python"; the review is `../reviews/235-python-sends-only-the-limits-its-caller-named-pr-2026-12-18.md`.
 - **Owner:** Clay Gendron
 - **Kind:** the inside of the Python library `wasiverse` and of its binding crate `wasiverse-py`, and one cut the front door now makes for every language (Decision 6). No public name, signature or default value changes, so `tests_wasiverse/public_api.txt` is unchanged. Two things a caller can see do change, and Decision 6 names both. Not structural by `AGENTS.md`: no `unsafe`, no `tokio` or `wasmtime-wasi` added to `wasiverse-core` or `wasiverse-wasi-p1`, no `pyo3` in `wasiverse-core`, no global state. No guest, artifact set or build recipe changes, so no second review before the build.
 - **Depends on:** the front door as built on the night of 2026-12-17 (`../research/2026-12-18-the-night-of-milestones-2-and-3.md`).
@@ -77,4 +77,11 @@ None open. Decision 3 names one that would open if the front door's default fuel
 
 ## Landing notes
 
-To be written when the change lands.
+Built 2026-12-18 by an agent (Claude), session https://claude.ai/code/session_01ThzDEVT2VLeoUvT233humh, by direct commit to `wasiverse-build`. No pull request, no news file and no CHANGELOG line, by the owner's ruling of 2026-12-16 for this work.
+
+- **Commits.** `ec0c497` (the change, with the first round's fixes), `3e51175` and `5e11e29` (two checks made independent of the host), `e683b8e` (the conformance runner).
+- **The review.** `../reviews/235-python-sends-only-the-limits-its-caller-named-pr-2026-12-18.md`, by a fresh sub-agent, four rounds, "Lands" on `e683b8e`. Round one found a High: Python's deleted lifetime sum had also ended a turn's wait on a tool, and nothing did any more. Decision 6 is its fix, in the front door. It also found a Medium, that no check held the join; criterion 8 closes it. The author found a second Medium while walking CI's jobs: the conformance runner read the deleted limits object.
+- **Runs on this machine** (Linux, Rust 1.100.0, the Python set of CI run 50310911765, a wheel built from the tree): `tests_wasiverse` 779 passed, 324 skipped, 0 failed, also under `ulimit -n 1024`; the unchanged tree gave 769 passed and 4 failed for reasons of this container, with the same 324 skipped, which are the programs not built here. `cargo test --workspace` 255 passed; clippy and fmt clean; the published crates check under Rust 1.97.0; the conformance suite (33 cases across Rust, Python, Node and Bun, and the 16 session case runs), the Node and Bun test files, and the Rust job's release-mode Python tests pass.
+- **Not run here.** Windows, macOS, and every check that needs a program other than Python.
+- **Not built.** A Rust test of Decision 6's cut in `crates/wasiverse/tests/sessions.rs`: the guests it needs are not built in this container, and a test that was never run is not committed. One Python check holds the cut.
+- **Not shrunk.** The list of the binding's uses of the crates below the front door, in `tests_wasiverse/test_crate_layers.py`, is unchanged; it is the next part.

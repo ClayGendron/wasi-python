@@ -936,3 +936,15 @@ The owner was away and had asked for autonomous work. Each of these is the agent
 - CI's runners use Rust 1.100.0 and this machine's default was 1.97.1. A push on 2026-12-18 went red on one clippy lint the older toolchain does not raise. Every agent now runs `cargo +1.100.0` for clippy and fmt. A `rust-toolchain.toml` that pins what CI uses would hold this for good; it changes which toolchain every cargo call takes, so it waits for the owner.
 - The per-process cap on tool calls left running is gone with the Python tool host; each run or session allows four. A reviewer notes that many runs at once can then leave many threads. The owner may want a process-wide cap in the front door.
 - The account of the night, with every review finding's state and the list of what is open, is `research/2026-12-18-the-night-of-milestones-2-and-3.md`. Read it first.
+
+## Thin Python, its first part: limits (2026-12-18)
+
+The owner, asked on 2026-12-18 what to build next toward the milestone, chose "Thin Python": the Python library sends what its caller set and the Rust front door decides the rest. Specification 235 is its first part, the limits. The Python library sends only the limits its caller named, and the front door fills in each default and settles a turn's limits from its session's.
+
+Defaults the agent took while building it, for the owner to confirm or reverse:
+
+- A session's lifetime now ends a turn's wait on a gate or a tool in every library. Python made this cut itself before; the front door makes it now, so a Rust or Node session with a lifetime stops waiting on a tool there, where it used to wait for the tool to return.
+- A turn's `deadline_s` too large for a duration is refused in every Python session. A session with a lifetime used to cut it to the lifetime first and run the turn.
+- `fuel=None` on `run`, `open_session` and `make_snapshot` is sent as "not named", since the front door's default is also no budget. If that default ever became a number, a way to lift it would be the owner's to add.
+- The binding has one function only the checks call, `native_settled_limits`, which reads back the options the binding builds. It holds that each omitted limit becomes the front door's number at every place the binding reads one.
+- Left in Python, each for a later part: the session's phases and idle timer (a front-door timer is a structural change and waits for the owner), the refusals Python makes from the catalogue it reads, its copies of the front door's argument checks, the 4 GiB ceiling on memory, and the binding's uses of the crates below the front door.
