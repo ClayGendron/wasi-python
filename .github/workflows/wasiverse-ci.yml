@@ -470,8 +470,8 @@ jobs:
           uv run --no-sync ruff check conformance/
           uv run --no-sync ruff format --check conformance/
           uv run --no-sync python conformance/run_conformance.py
-          # The session suite through Rust, Python, Node, and Bun. No JavaScript or Perl program
-          # is built here, and their cases skip by name.
+          # The session suite through Rust, Python, Node, and Bun. Python's cases must run. No
+          # JavaScript or Perl program is built here, and their cases skip by name.
           uv run --no-sync python conformance/sessions.py
           # The set is staged here, so Node's and Bun's refusal of a mount at Python's library
           # runs, and its skip is a failure.

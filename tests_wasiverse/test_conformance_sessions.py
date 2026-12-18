@@ -86,6 +86,22 @@ def test_a_skip_is_said_by_name_and_fails_where_every_case_is_required(
         module.skip("python", module.NO_OPEN_SESSION)
 
 
+def test_a_program_this_tree_did_not_build_is_required_only_where_every_one_is_built(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _sessions()
+    monkeypatch.setenv(module.REQUIRE, "1")
+    monkeypatch.delenv(module.REQUIRE_BUILT, raising=False)
+    # only Python is built in CI, so another program's cases are skipped there by name
+    assert module.skip("js-case", "not built", unbuilt="js") == "js-case"
+    assert "skip js-case: not built" in capsys.readouterr().out
+    with pytest.raises(AssertionError, match="python-case cannot run: not built"):
+        module.skip("python-case", "not built", unbuilt="python")
+    monkeypatch.setenv(module.REQUIRE_BUILT, "1")
+    with pytest.raises(AssertionError, match="js-case cannot run: not built"):
+        module.skip("js-case", "not built", unbuilt="js")
+
+
 def test_node_and_bun_run_the_node_packages_driver_or_say_what_is_absent(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
