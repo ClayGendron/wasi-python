@@ -137,3 +137,45 @@ def run_python(
         assert done.returncode == 0, done.stderr.decode()[-2000:]
         assert server.hits == 0, server.paths
     return done
+
+
+# Runs a page's blocks in order in one process, each block's code read from standard input as a
+# plan, and writes what each printed. A block that binds a new `done`, the name every example
+# gives a run's result, also reports that run's exit status and the end of its standard error.
+BLOCK_DRIVER = r"""
+import contextlib, io, json, sys, traceback
+plan = json.loads(sys.stdin.read())
+results = []
+ns = {}
+for step in plan:
+    if step["fresh"]:
+        ns = {"__name__": "__main__"}
+    out = io.StringIO()
+    error = None
+    before = ns.get("done")
+    try:
+        with contextlib.redirect_stdout(out):
+            exec(compile(step["code"], step["name"], "exec"), ns)
+    except BaseException:
+        error = traceback.format_exc()
+    done = ns.get("done")
+    ran = done is not before and hasattr(done, "exit_code")
+    results.append({
+        "stdout": out.getvalue(),
+        "error": error,
+        "ran": ran,
+        "exit_code": done.exit_code if ran else None,
+        "trapped": done.trapped if ran else None,
+        "stderr": done.stderr[-400:].decode(errors="replace") if ran else "",
+    })
+sys.__stdout__.write(json.dumps(results))
+"""
+
+
+def program_failure(got: dict[str, object]) -> str | None:
+    """Why the run a block made failed inside the sandbox, or `None` when it exited 0 or the
+    block made no run. A block whose page shows no output is held to this, since nothing else
+    would see the program fail."""
+    if not got.get("ran") or (got["exit_code"] == 0 and got["trapped"] is None):
+        return None
+    return f"exit {got['exit_code']}, trapped {got['trapped']!r}: {got['stderr']}"
