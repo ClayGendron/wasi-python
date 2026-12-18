@@ -86,12 +86,6 @@ CLIENTS = {
     "the command": "crates/wasiverse/src/cli",
 }
 STILL_REACHING_PAST: dict[str, dict[str, list[str]]] = {
-    "the Node binding": {
-        "wasiverse_core": [
-            "crates/wasiverse-node/Cargo.toml",
-            "crates/wasiverse-node/src/process.rs",
-        ],
-    },
     "the Python binding": {
         "wasiverse_catalog": [
             "crates/wasiverse-py/Cargo.toml",
