@@ -53,7 +53,7 @@ read /etc/passwd -> FileNotFoundError
 open a URL -> URLError
 ```
 
-After the run, `out/report.txt` is on your machine and `data/sales.csv` is unchanged.
+After the run, `out/report.txt` is on your machine and `data/sales.csv` is unchanged. A program's `chmod` returns without an error and changes nothing, because a program has no call that sets permissions.
 
 A grant's first path is the folder on your machine, its `host_path`. The second is where the program sees it, its `sandbox_path`, which must be absolute. Two grants may not share a `sandbox_path`. A read-only grant may not be the folder of a writable grant, or a folder inside it, because the program could change it through the writable one.
 
