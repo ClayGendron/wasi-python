@@ -1159,6 +1159,17 @@ testCase("a_run_with_no_deadline_named_waits_the_libraries_sixty_seconds", async
   }
 });
 
+testCase("a_snapshots_deadline_is_the_one_its_caller_named", () => {
+  // Making a snapshot waits ten minutes when its caller names no deadline, and exactly what the
+  // caller named otherwise, a session's own minute included.
+  const native = createRequire(import.meta.url)("../wasiverse.node");
+  assert.equal(native.snapshotDeadlineMs({}), 600_000);
+  assert.equal(native.snapshotDeadlineMs({ deadlineMs: undefined }), 600_000);
+  assert.equal(native.snapshotDeadlineMs({ deadlineMs: 60_000 }), 60_000);
+  assert.equal(native.snapshotDeadlineMs({ deadlineMs: 5_000 }), 5_000);
+  assert.equal(native.snapshotDeadlineMs({ deadlineMs: null }), null);
+});
+
 testCase("a_tag_is_decided_after_the_keys_json_drops", async () => {
   const wasm = loadWasm("tool_frames");
   const call = frames({ v: 1, id: 1, op: "call", tool: "give", args: {} });

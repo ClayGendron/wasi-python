@@ -122,7 +122,7 @@ fn lower_session(wv: &crate::Wasiverse, opts: SessionOptions) -> Result<Opened, 
     let judge = wv.judge(python.judge(&opts.grants));
     let staged_bytes = opts.staged_bytes_limit();
     let turn_defaults = TurnDefaults {
-        deadline: opts.deadline,
+        deadline: opts.turn_deadline(),
         output_bytes: opts.output_bytes,
         tools: opts.tools,
         max_tool_calls: opts.max_tool_calls,
@@ -144,7 +144,7 @@ fn lower_session(wv: &crate::Wasiverse, opts: SessionOptions) -> Result<Opened, 
         mounts,
         memory_bytes: opts.memory_bytes,
         default_fuel_limit: opts.fuel_limit,
-        default_deadline: opts.deadline,
+        default_deadline: turn_defaults.deadline,
         default_output: OutputConfig {
             limit_bytes: opts.output_bytes,
             ..OutputConfig::default()

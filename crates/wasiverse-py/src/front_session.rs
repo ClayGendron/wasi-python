@@ -55,7 +55,7 @@ pub(crate) fn session_options(
         local_imports: shared.local_imports,
         results: shared.results,
         memory_bytes: named(d, "memory_bytes", own.memory_bytes)?,
-        deadline: named_seconds(d, "deadline_s", own.deadline)?,
+        deadline: deadline_named(d)?,
         fuel_limit: named(d, "fuel", own.fuel_limit)?,
         output_bytes: named(d, "output_bytes", own.output_bytes)?,
         max_file_calls: named(d, "max_file_calls", own.max_file_calls)?,
@@ -78,9 +78,9 @@ pub(crate) fn session_options(
 /// Write the limits a run's and a session's options hold alike into a dict, under the names
 /// Python sends them by.
 macro_rules! limits_into {
-    ($out:ident, $opts:ident) => {
+    ($out:ident, $opts:ident, $deadline:expr) => {
         $out.set_item("memory_bytes", $opts.memory_bytes)?;
-        $out.set_item("deadline_s", $opts.deadline.map(|d| d.as_secs_f64()))?;
+        $out.set_item("deadline_s", $deadline.map(|d| d.as_secs_f64()))?;
         $out.set_item("fuel", $opts.fuel_limit)?;
         $out.set_item("output_bytes", $opts.output_bytes)?;
         $out.set_item("max_file_calls", $opts.max_file_calls)?;
@@ -94,25 +94,42 @@ macro_rules! limits_into {
 /// The limits the front door is handed for a run, or with `session` for a session, whose caller
 /// named the ones in `options`: read back from the options this binding builds, so a check can
 /// hold that an omitted limit is the front door's own, that `None` lifts it and a value sets it.
+/// With `snapshot`, the deadline is the one making a snapshot from a session's options has.
 #[pyfunction]
-#[pyo3(signature = (options, session=false))]
+#[pyo3(signature = (options, session=false, snapshot=false))]
 pub(crate) fn native_settled_limits<'py>(
     py: Python<'py>,
     options: &Bound<'py, PyDict>,
     session: bool,
+    snapshot: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
-    if session {
+    if session || snapshot {
         let opts = session_options(options, None)?;
-        limits_into!(out, opts);
+        let deadline = if snapshot {
+            opts.snapshot_deadline()
+        } else {
+            opts.turn_deadline()
+        };
+        limits_into!(out, opts, deadline);
         out.set_item("idle_s", opts.idle.map(|d| d.as_secs_f64()))?;
         out.set_item("lifetime_s", opts.lifetime.map(|d| d.as_secs_f64()))?;
         out.set_item("shutdown_s", opts.shutdown.as_secs_f64())?;
     } else {
         let opts = run_options(options, Arc::new(PythonMount { serve: None }))?;
-        limits_into!(out, opts);
+        limits_into!(out, opts, opts.deadline);
     }
     Ok(out)
+}
+
+/// A deadline as the caller left it, for a session or a turn: a key the dict lacks names none,
+/// `None` lifts it, and a value sets it.
+fn deadline_named(d: &Bound<'_, PyDict>) -> PyResult<Option<Option<std::time::Duration>>> {
+    Ok(match turn_limit::<f64>(d, "deadline_s")? {
+        Some(Some(secs)) => Some(Some(crate::front::seconds_of("deadline_s", secs)?)),
+        Some(None) => Some(None),
+        None => None,
+    })
 }
 
 /// A turn's own limit as the caller left it: a key the dict lacks is the session's, `None`
@@ -131,14 +148,9 @@ fn turn_limit<'py, T: FromPyObject<'py>>(
 /// One turn's options: its input, and the limits its caller named. The front door settles each
 /// of the others from the session's.
 fn turn_options(d: &Bound<'_, PyDict>, cancel: CancelHandle) -> PyResult<TurnOptions> {
-    let deadline = match turn_limit::<f64>(d, "deadline_s")? {
-        Some(Some(secs)) => Some(Some(crate::front::seconds_of("deadline_s", secs)?)),
-        Some(None) => Some(None),
-        None => None,
-    };
     Ok(TurnOptions {
         stdin: get(d, "stdin")?.unwrap_or_default(),
-        deadline,
+        deadline: deadline_named(d)?,
         fuel_limit: turn_limit(d, "fuel")?,
         output_bytes: turn_limit(d, "output_bytes")?,
         output_keep: output_keep(d)?,

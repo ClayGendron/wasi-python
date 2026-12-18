@@ -415,8 +415,10 @@ pub struct SessionOptions {
     pub results: crate::results::Results,
     /// Memory limit in bytes; `None` for none.
     pub memory_bytes: Option<usize>,
-    /// Each turn's wall-clock limit; `None` for none.
-    pub deadline: Option<Duration>,
+    /// Each turn's wall-clock limit, and the limit on making a snapshot. `None` names none and
+    /// takes the front door's own: a minute for a turn and ten minutes for a snapshot.
+    /// `Some(None)` lifts it.
+    pub deadline: Option<Option<Duration>>,
     /// Each turn's instruction budget; `None` for none.
     pub fuel_limit: Option<u64>,
     /// Bytes kept of each output stream of a turn; `None` for no limit.
@@ -471,10 +473,27 @@ impl RunOptions {
     }
 }
 
+/// How long making a snapshot may take when its options name no deadline. Importing many
+/// packages takes longer than a turn.
+const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(600);
+
 impl SessionOptions {
     /// The bytes the session's writable mounts may hold together, the default resolved.
     pub fn staged_bytes_limit(&self) -> usize {
         staged_bytes_limit(self.max_staged_bytes, self.memory_bytes)
+    }
+
+    /// Each turn's time limit: the one these options name, or the front door's own, a minute.
+    /// `None` for none.
+    pub fn turn_deadline(&self) -> Option<Duration> {
+        self.deadline
+            .unwrap_or_else(|| Defaults::default().deadline_s.map(Duration::from_secs_f64))
+    }
+
+    /// The time limit on making a snapshot from these options: the one they name, or ten
+    /// minutes. `None` for none.
+    pub fn snapshot_deadline(&self) -> Option<Duration> {
+        self.deadline.unwrap_or(Some(SNAPSHOT_DEADLINE))
     }
 }
 
@@ -491,7 +510,7 @@ impl Default for SessionOptions {
             local_imports: false,
             results: crate::results::Results::Off,
             memory_bytes: d.memory_bytes,
-            deadline: d.deadline_s.map(Duration::from_secs_f64),
+            deadline: None,
             fuel_limit: d.fuel_limit,
             output_bytes: d.output_bytes,
             max_file_calls: d.max_file_calls,
@@ -628,7 +647,7 @@ impl Limits {
         Self {
             memory_bytes: opts.memory_bytes,
             max_open_files: opts.max_open_files,
-            deadline: opts.deadline,
+            deadline: opts.deadline.flatten(),
             idle: opts.idle,
             lifetime: opts.lifetime,
         }
@@ -722,7 +741,9 @@ mod defaults {
     fn a_session_that_names_no_limit_gets_a_runs_and_its_own_bounds() {
         let (d, run) = (SessionOptions::default(), RunOptions::default());
         assert_eq!(d.memory_bytes, run.memory_bytes);
-        assert_eq!(d.deadline, run.deadline);
+        assert_eq!(d.deadline, None);
+        assert_eq!(d.turn_deadline(), run.deadline);
+        assert_eq!(d.snapshot_deadline(), Some(Duration::from_secs(600)));
         assert_eq!(d.fuel_limit, run.fuel_limit);
         assert_eq!(d.output_bytes, run.output_bytes);
         assert_eq!(d.max_file_calls, run.max_file_calls);

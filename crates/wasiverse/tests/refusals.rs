@@ -347,7 +347,7 @@ fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
         ),
         (
             SessionOptions {
-                deadline: Some(Duration::ZERO),
+                deadline: Some(Some(Duration::ZERO)),
                 ..SessionOptions::default()
             },
             positive("deadline"),
@@ -366,7 +366,7 @@ fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
     }
     let lifted = SessionOptions {
         memory_bytes: Some(4 << 30),
-        deadline: None,
+        deadline: Some(None),
         lifetime: None,
         max_open_files: None,
         shutdown: Duration::ZERO,

@@ -38,6 +38,13 @@ pub fn staged_bytes_limit(options: Value) -> Result<f64> {
     options::staged_bytes_limit(&options).map(|n| n as f64)
 }
 
+/// The time making a snapshot with these session options may take, in milliseconds, read back
+/// from the options this binding builds; `null` for no bound.
+#[napi]
+pub fn snapshot_deadline_ms(options: Value) -> Result<Option<f64>> {
+    options::snapshot_deadline_ms(&options)
+}
+
 /// The library's deterministic preset for a seed given as 64 hexadecimal characters.
 #[napi]
 pub fn deterministic(seed_hex: String) -> Result<Value> {

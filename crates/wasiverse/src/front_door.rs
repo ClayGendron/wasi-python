@@ -15,7 +15,7 @@ use crate::snapshot::Snapshot;
 use crate::snapshot::VerifiedFile;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use wasiverse_catalog::ArtifactStore;
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
@@ -603,14 +603,9 @@ impl Stats {
     }
 }
 
-/// How long making a snapshot may take when the caller leaves the deadline at its default.
-const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(600);
-
-/// `opts` with the snapshot's own deadline in place of the session's default one.
+/// `opts` with the deadline that making a snapshot from them has, named or not, in place.
 fn with_snapshot_deadline(mut opts: SessionOptions) -> SessionOptions {
-    if opts.deadline == SessionOptions::default().deadline {
-        opts.deadline = Some(SNAPSHOT_DEADLINE);
-    }
+    opts.deadline = Some(opts.snapshot_deadline());
     opts
 }
 
@@ -674,23 +669,22 @@ mod tests {
 #[cfg(test)]
 mod snapshot_deadline {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn a_snapshot_waits_ten_minutes_unless_the_caller_names_a_deadline() {
         let made = with_snapshot_deadline(SessionOptions::default());
-        assert_eq!(made.deadline, Some(Duration::from_secs(600)));
-        let named = SessionOptions {
-            deadline: Some(Duration::from_secs(5)),
-            ..SessionOptions::default()
-        };
-        assert_eq!(
-            with_snapshot_deadline(named).deadline,
-            Some(Duration::from_secs(5))
-        );
-        let none = SessionOptions {
-            deadline: None,
-            ..SessionOptions::default()
-        };
-        assert_eq!(with_snapshot_deadline(none).deadline, None);
+        assert_eq!(made.deadline, Some(Some(Duration::from_secs(600))));
+        for named in [
+            Some(Duration::from_secs(5)),
+            Some(Duration::from_secs(60)),
+            None,
+        ] {
+            let opts = SessionOptions {
+                deadline: Some(named),
+                ..SessionOptions::default()
+            };
+            assert_eq!(with_snapshot_deadline(opts).deadline, Some(named));
+        }
     }
 }

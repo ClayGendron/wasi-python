@@ -518,7 +518,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 
 `opts.staged_bytes_limit()` gives the limit on staged bytes with its default worked out. `DeterminismConfig::deterministic(seed)` fixes everything at once, with the random source keyed by `seed` and virtual clocks that start on 2026-01-01. Its default changes nothing.
 
-`SessionOptions` has the same fields, apart from `stdin`, `output_keep`, `on_output`, `cancel`, and `entrypoint`, and three of its own, `idle`, `lifetime`, and `shutdown`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. `TurnOptions` has `stdin`, `deadline`, `fuel_limit`, `output_bytes`, `output_keep`, `on_output`, and `cancel`.
+`SessionOptions` has the same fields, apart from `stdin`, `output_keep`, `on_output`, `cancel`, and `entrypoint`, and three of its own, `idle`, `lifetime`, and `shutdown`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. Its `deadline` is an `Option<Option<Duration>>`, as a turn's is. `None` names no deadline and takes the default, which is 60 seconds for each turn and 600 seconds for `make_snapshot`. `Some(None)` lifts it. `TurnOptions` has `stdin`, `deadline`, `fuel_limit`, `output_bytes`, `output_keep`, `on_output`, and `cancel`.
 
 ### Types
 

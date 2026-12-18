@@ -406,6 +406,26 @@ fn make_snapshot_runs_code_in_a_new_session_and_keeps_its_memory() {
 }
 
 #[test]
+fn a_snapshots_deadline_is_the_one_its_caller_named_or_ten_minutes() {
+    // A caller who names the session's own minute gets a minute, not the ten a caller who names
+    // nothing gets; one who lifts the deadline gets none.
+    let minute = Duration::from_secs(60);
+    let named = |deadline| SessionOptions {
+        deadline,
+        ..SessionOptions::default()
+    };
+    let unnamed = SessionOptions::default();
+    assert_eq!(unnamed.snapshot_deadline(), Some(Duration::from_secs(600)));
+    assert_eq!(unnamed.turn_deadline(), Some(minute));
+    assert_eq!(named(Some(Some(minute))).snapshot_deadline(), Some(minute));
+    assert_eq!(named(Some(Some(minute))).turn_deadline(), Some(minute));
+    assert_eq!(named(Some(None)).snapshot_deadline(), None);
+    assert_eq!(named(Some(None)).turn_deadline(), None);
+    let short = Duration::from_secs(5);
+    assert_eq!(named(Some(Some(short))).snapshot_deadline(), Some(short));
+}
+
+#[test]
 fn a_streamed_turn_keeps_the_sessions_output_limit() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());

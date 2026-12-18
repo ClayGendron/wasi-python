@@ -179,6 +179,20 @@ def test_the_binding_gives_the_front_door_each_limit_as_its_caller_left_it(sessi
             assert lifted == {**built_in, name: None}, name
 
 
+def test_a_snapshots_deadline_is_the_one_its_caller_named() -> None:
+    # Making a snapshot waits ten minutes when its caller names no deadline, and exactly what
+    # the caller named otherwise, a session's own minute included.
+    def settled(options: dict[str, object]) -> object:
+        return _native.native_settled_limits(options, snapshot=True)["deadline_s"]
+
+    assert settled({}) == 600.0
+    assert settled({"deadline_s": 60.0}) == 60.0
+    assert settled({"deadline_s": 5.0}) == 5.0
+    assert settled({"deadline_s": None}) is None
+    # A session's turns keep their own minute when none is named.
+    assert _native.native_settled_limits({}, True)["deadline_s"] == 60.0
+
+
 @wasiverse.tools.tool
 def one() -> int:
     """Give one."""

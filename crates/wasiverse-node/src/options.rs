@@ -383,7 +383,7 @@ pub fn session_options(o: &Value) -> napi::Result<SessionOptions> {
         import_path: s.import_path,
         local_imports: s.local_imports,
         memory_bytes: limit_usize(o, "memoryBytes", d.memory_bytes)?,
-        deadline: millis(o, "deadlineMs", d.deadline)?,
+        deadline: deadline_named(o)?,
         fuel_limit: limit(o, "fuelLimit", d.fuel_limit)?,
         output_bytes: limit_usize(o, "outputBytes", d.output_bytes)?,
         max_file_calls: limit(o, "maxFileCalls", d.max_file_calls)?,
@@ -404,16 +404,29 @@ pub fn session_options(o: &Value) -> napi::Result<SessionOptions> {
     })
 }
 
+/// A deadline as the caller left it, for a session or a turn: a field left out names none,
+/// `null` lifts it, and a value sets it.
+fn deadline_named(o: &Value) -> napi::Result<Option<Option<Duration>>> {
+    match o.get("deadlineMs") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(_) => Ok(Some(millis(o, "deadlineMs", None)?)),
+    }
+}
+
+/// The time making a snapshot with these session options may take, in milliseconds; `None`
+/// for no bound.
+pub fn snapshot_deadline_ms(o: &Value) -> napi::Result<Option<f64>> {
+    let opts = session_options(o)?;
+    Ok(opts.snapshot_deadline().map(|d| d.as_secs_f64() * 1000.0))
+}
+
 /// A turn's options: a limit left out is the session's, and `null` lifts it for this turn.
 pub fn turn_options(o: &Value) -> napi::Result<TurnOptions> {
     let lifted = |field: &str| o.get(field).map(|v| v.is_null());
     Ok(TurnOptions {
         stdin: stdin(o)?,
-        deadline: match lifted("deadlineMs") {
-            None => None,
-            Some(true) => Some(None),
-            Some(false) => Some(millis(o, "deadlineMs", None)?),
-        },
+        deadline: deadline_named(o)?,
         fuel_limit: match lifted("fuelLimit") {
             None => None,
             Some(_) => Some(limit(o, "fuelLimit", None)?),
