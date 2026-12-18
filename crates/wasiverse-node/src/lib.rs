@@ -31,6 +31,7 @@ use wasiverse_core::process::{process as core_process, stats as core_stats};
 use wasiverse_core::session::{
     SessionMachine, SessionPhase, TurnStep, TurnStepFinished, TurnStepMachine,
 };
+use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::{CancelHandle, HostReply, HostRequest, Step, StepMachine};
 
 #[napi]
@@ -541,15 +542,10 @@ impl NativeSession {
             ));
         };
         let snap = sess
-            .checkpoint(
-                String::new(),
-                String::new(),
-                "/".to_string(),
-                Vec::new(),
-                Vec::new(),
-                None,
-                String::new(),
-            )
+            .checkpoint(SnapshotProvenance {
+                home: "/".to_string(),
+                ..SnapshotProvenance::default()
+            })
             .map_err(core_err_to_napi)?;
         Ok(Buffer::from(snap.image().to_vec()))
     }

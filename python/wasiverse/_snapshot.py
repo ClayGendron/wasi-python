@@ -52,6 +52,7 @@ def _origin_from_dict(d: dict[str, Any]) -> SnapshotOrigin:
         made_at=str(d["made_at"]),
         kind=str(d.get("kind", "prelude")),
         parent_sha256=d.get("parent_sha256"),
+        program=str(d.get("program", "python")),
     )
 
 
@@ -85,7 +86,16 @@ class Snapshot:
             raise translate_native_error(exc) from None
 
     def check(self, artifacts: Artifacts | None = None) -> None:
-        """Verify that this snapshot matches the active or supplied `Artifacts` set."""
+        """Verify that this snapshot matches the files of the program that made it: for Python
+        the active or supplied `Artifacts` set, for another program its installed session file."""
+        if self._origin.program != "python":
+            if artifacts is not None:
+                raise ValueError(
+                    "artifacts= names a Python set: it is for 'python', "
+                    f"not {self._origin.program!r}"
+                )
+            _runner._check_start_image(self, self._origin.program, None)
+            return
         if artifacts is None:
             found, checked = _artifacts._found_and_checked(True)
             bin_sha, zip_sha = checked.binary, checked.zip
@@ -98,7 +108,7 @@ class Snapshot:
             bin_sha = _artifacts._digest(found.snapshot)
             zip_sha = _artifacts._digest(found.stdlib_zip)
         try:
-            self._native.check(bin_sha, zip_sha, None)
+            self._native.check("python", bin_sha, zip_sha, None)
         except BaseException as exc:
             raise translate_native_error(exc) from None
 
@@ -288,6 +298,7 @@ def _prepare_snapshot_native(
             pre,
             session_cfg,
             prelude,
+            "python",
             bin_sha,
             zip_sha,
             guest_home,

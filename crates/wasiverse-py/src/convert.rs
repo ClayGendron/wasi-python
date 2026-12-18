@@ -861,6 +861,7 @@ pub fn file_record_to_py(py: Python<'_>, rec: FileRecord) -> PyResult<PyObject> 
 
 pub fn origin_to_py(py: Python<'_>, o: &SnapshotOrigin) -> PyResult<PyObject> {
     let d = PyDict::new(py);
+    d.set_item("program", &o.program)?;
     d.set_item("prelude", &o.prelude)?;
     d.set_item("prelude_sha256", &o.prelude_sha256)?;
     d.set_item("prelude_fuel", o.prelude_fuel)?;

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::PoolConfig;
+use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::StoreState;
 use wasiverse_core::wasmtime::InstancePre;
 
@@ -198,6 +199,7 @@ impl NativeEngine {
         pre,
         config,
         prelude_code,
+        program,
         snapshot_sha256,
         stdlib_zip_sha256,
         home,
@@ -214,6 +216,7 @@ impl NativeEngine {
         pre: &NativePreModule,
         config: &Bound<'_, PyDict>,
         prelude_code: String,
+        program: String,
         snapshot_sha256: String,
         stdlib_zip_sha256: String,
         home: String,
@@ -241,12 +244,16 @@ impl NativeEngine {
                     pre_owned,
                     session_cfg,
                     &prelude_code,
-                    snapshot_sha256,
-                    stdlib_zip_sha256,
-                    home,
-                    guest_paths,
-                    env_names,
-                    made_at,
+                    SnapshotProvenance {
+                        program,
+                        binary_sha256: snapshot_sha256,
+                        library_sha256: stdlib_zip_sha256,
+                        home,
+                        guest_paths,
+                        env_names,
+                        parent_sha256: None,
+                        made_at,
+                    },
                     |seq, req| call_py_host_handler(host_callback.as_ref(), seq, req),
                 )
             })

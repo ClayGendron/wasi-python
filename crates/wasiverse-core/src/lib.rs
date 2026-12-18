@@ -35,7 +35,7 @@ use crate::error::CoreError;
 use crate::imports::{validate_imports, wasm_has_start_section};
 use crate::process::process;
 use crate::session::{SessionMachine, prepare_snapshot};
-use crate::snapshot::Snapshot;
+use crate::snapshot::{Snapshot, SnapshotProvenance};
 use crate::step::{HostReply, HostRequest, RunOutput, StepMachine, StoreState, drive_sync};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -309,18 +309,12 @@ impl SandboxEngine {
     }
 
     /// Run a reactor module's `prepare` export once and return a captured `Snapshot`.
-    #[allow(clippy::too_many_arguments)]
     pub fn prepare_snapshot<F>(
         &self,
         pre: InstancePre<StoreState>,
         config: SessionConfig,
         prelude_code: &str,
-        snapshot_sha256: String,
-        stdlib_zip_sha256: String,
-        home: String,
-        guest_paths: Vec<String>,
-        env_names: Vec<String>,
-        made_at: String,
+        provenance: SnapshotProvenance,
         handler: F,
     ) -> Result<Snapshot, CoreError>
     where
@@ -337,12 +331,7 @@ impl SandboxEngine {
             is_start_free,
             config,
             prelude_code,
-            snapshot_sha256,
-            stdlib_zip_sha256,
-            home,
-            guest_paths,
-            env_names,
-            made_at,
+            provenance,
             handler,
         )
     }

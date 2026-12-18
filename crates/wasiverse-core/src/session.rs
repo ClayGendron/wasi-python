@@ -25,9 +25,9 @@
 //! - `shutdown() -> i32` (or `shutdown()`), if exported, runs once at a clean close or a quit,
 //!   bounded by the session's shutdown timeout.
 //! - `checkpoint(i32) -> i32`, and `prepare(ptr, len) -> i32` in [`prepare_snapshot`], make
-//!   starting images. The `SnapshotOrigin` they record binds an image to a Python set: the digest
-//!   of its standard library and the `wasi_python` version. Only a program with snapshots calls
-//!   them, and today that is Python alone.
+//!   starting images. The `SnapshotOrigin` they record names the program, its module, and its
+//!   library, and a start from the image is refused for any other. Only a program whose catalogue
+//!   entry says it has snapshots calls them.
 
 use crate::config::{OutputConfig, SessionConfig};
 use crate::door::DoorState;
@@ -36,7 +36,7 @@ use crate::error::{CoreError, Termination};
 use crate::grants::ActiveGrantGuard;
 use crate::limiter::WasiverseLimiter;
 use crate::process::process;
-use crate::snapshot::{Snapshot, SnapshotOrigin};
+use crate::snapshot::{Snapshot, SnapshotProvenance};
 use crate::step::{
     AwaitStepReply, CancelHandle, HostReply, HostRequest, RunOutput, SETUP_FUEL_BUDGET,
     SharedStepSlot, StepPhase, StoreState, arm_guest_fuel, arm_store_epoch, classify_error,
@@ -48,7 +48,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
-use wasiverse_manifest::sha256_hex;
 use wasiverse_wasi_p1::{FileRecord, WasiConfig, WasiState};
 use wasmtime::{Engine, Instance, InstancePre, Store};
 
@@ -380,17 +379,7 @@ impl SessionMachine {
     /// Refuses if any guest file or directory descriptor remains open (`SnapshotFailed { reason: "open file" }`),
     /// keeps the session open if the module lacks a `checkpoint` export, re-arms a fresh epoch
     /// deadline for the checkpoint call, and guarantees `checkpoint(0)` runs even if capture fails.
-    #[allow(clippy::too_many_arguments)]
-    pub fn checkpoint(
-        &mut self,
-        snapshot_sha256: String,
-        stdlib_zip_sha256: String,
-        home: String,
-        guest_paths: Vec<String>,
-        env_names: Vec<String>,
-        parent_sha256: Option<String>,
-        made_at: String,
-    ) -> Result<Snapshot, CoreError> {
+    pub fn checkpoint(&mut self, provenance: SnapshotProvenance) -> Result<Snapshot, CoreError> {
         process().check_not_forked()?;
         self.check_bounds()?;
         if self.phase != SessionPhase::Open {
@@ -497,23 +486,7 @@ impl SessionMachine {
         self.live = Some(live_back);
         self.last_activity = Instant::now();
         let image = capture_res?;
-        let image_sha256 = sha256_hex(&image);
-        let origin = SnapshotOrigin {
-            prelude: String::new(),
-            prelude_sha256: sha256_hex(b""),
-            prelude_fuel: None,
-            image_bytes: image.len(),
-            image_sha256,
-            home,
-            guest_paths,
-            env_names,
-            snapshot_sha256,
-            stdlib_zip_sha256,
-            wasi_python: env!("CARGO_PKG_VERSION").to_string(),
-            made_at,
-            kind: "checkpoint".to_string(),
-            parent_sha256,
-        };
+        let origin = provenance.checkpoint_origin(&image);
         Snapshot::from_raw(image, origin)
     }
 
@@ -1045,12 +1018,7 @@ pub fn prepare_snapshot<F>(
     is_start_free: bool,
     config: SessionConfig,
     prelude_code: &str,
-    snapshot_sha256: String,
-    stdlib_zip_sha256: String,
-    home: String,
-    guest_paths: Vec<String>,
-    env_names: Vec<String>,
-    made_at: String,
+    provenance: SnapshotProvenance,
     mut host_handler: F,
 ) -> Result<Snapshot, CoreError>
 where
@@ -1276,22 +1244,7 @@ where
         &mut host_handler,
     )?;
 
-    let origin = SnapshotOrigin {
-        prelude: prelude_code.to_string(),
-        prelude_sha256: sha256_hex(prelude_code.as_bytes()),
-        prelude_fuel: Some(used_fuel),
-        image_bytes: image.len(),
-        image_sha256: sha256_hex(&image),
-        home,
-        guest_paths,
-        env_names,
-        snapshot_sha256,
-        stdlib_zip_sha256,
-        wasi_python: env!("CARGO_PKG_VERSION").to_string(),
-        made_at,
-        kind: "prelude".to_string(),
-        parent_sha256: None,
-    };
+    let origin = provenance.prelude_origin(&image, prelude_code, Some(used_fuel));
     Snapshot::from_raw(image, origin)
 }
 

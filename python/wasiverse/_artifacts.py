@@ -541,6 +541,12 @@ def programs_with(flag: str) -> list[str]:
     return sorted(str(p["name"]) for p in _catalog().programs if p.get(flag) is True)
 
 
+def has_snapshots(program: str) -> bool:
+    """Whether the catalogue entry of `program`, a name or an alias, says it has snapshots."""
+    entry = _catalog().by_name.get(program)
+    return entry is not None and entry.get("supports_snapshots") is True
+
+
 def session_program(program: str) -> dict[str, object]:
     """The catalogue entry of a program a session may open, by name or alias. An unknown name, and
     a program whose manifest entry says it has no sessions, are refused by name."""

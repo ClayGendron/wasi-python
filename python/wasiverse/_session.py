@@ -185,31 +185,6 @@ def _session_bounds(p: Mapping[str, Any]) -> tuple[float | None, float | None, f
     return eff_idle, eff_life, eff_shut
 
 
-def _refuse_what_python_alone_has(
-    program: str,
-    *,
-    import_path: tuple[str, ...],
-    results_mode: str | None,
-    artifacts: Artifacts | None,
-    snapshot: object,
-) -> None:
-    """Refuse, before any work, an option only the Python program can honour, for another
-    program: the import path, results and figures, a Python set, and a starting image."""
-    from wasiverse._snapshot import Snapshot
-
-    if import_path:
-        raise ValueError(f"import_path= is for the Python program alone, not {program!r}")
-    if results_mode is not None:
-        raise ValueError(f"results= is for the Python program alone, not {program!r}")
-    if artifacts is not None:
-        raise ValueError(f"artifacts= names a Python set: it is for 'python', not {program!r}")
-    if isinstance(snapshot, Snapshot):
-        raise ValueError(
-            f"{program!r} has no snapshots, so a session of it cannot start from one; "
-            f"programs with snapshots: {', '.join(_artifacts.programs_with('supports_snapshots'))}"
-        )
-
-
 class Session:
     """A sandboxed program kept alive across turns, with no stack held between them.
 
@@ -301,8 +276,9 @@ class Session:
         checked_tools, checked_gate = _runner._check_tools(p["tools"], p["gate"], host)
         results_mode = _results._check_results(p["results"], p["figures"], host, ())
         if not python:
-            _refuse_what_python_alone_has(
+            _runner._refuse_what_python_alone_has(
                 self._argv0,
+                entry="session",
                 import_path=checked_import_path,
                 results_mode=results_mode,
                 artifacts=p["artifacts"],
@@ -348,12 +324,20 @@ class Session:
         dirs = [str(spec.wasm_path.parent)]
         if spec.stdlib_path is not None:
             dirs.append(str(spec.stdlib_path.parent))
+        native_snap = None
+        if isinstance(snapshot, Snapshot):
+            native_snap = _runner._check_start_image(snapshot, self._program, memory_bytes)
         return _SessionTarget(
             wasm_file=spec.wasm_path,
             wasm_sha256=spec.expected_sha256,
             allow_host_door=spec.allow_host_door,
             artifact_dirs=list(dict.fromkeys([*dirs, *_artifacts.best_effort_artifact_dirs()])),
+            stdlib_sha256=(
+                _artifacts._digest(spec.stdlib_path) if spec.stdlib_path is not None else ""
+            ),
             perl_stdlib_zip=spec.stdlib_path if spec.name == "perl" else None,
+            native_snap=native_snap,
+            parent_sha=snapshot.origin.image_sha256 if isinstance(snapshot, Snapshot) else None,
         )
 
     def _python_target(
@@ -381,7 +365,7 @@ class Session:
             bin_sha = checked_bin or _artifacts._digest(found.snapshot)
             zip_sha = checked_zip or _artifacts._digest(found.stdlib_zip)
             try:
-                snapshot._native.check(bin_sha, zip_sha, memory_bytes)
+                snapshot._native.check("python", bin_sha, zip_sha, memory_bytes)
             except BaseException as exc:
                 raise translate_native_error(exc) from None
             native_snap = snapshot._native
@@ -789,18 +773,19 @@ class Session:
         """Capture a `Snapshot` of this live session's memory."""
         from wasiverse._snapshot import Snapshot
 
-        if self._program != "python":
+        if not _artifacts.has_snapshots(self._argv0):
             raise ValueError(
                 f"{self._argv0!r} has no snapshots, so its session cannot be checkpointed; "
                 "programs with snapshots: "
                 f"{', '.join(_artifacts.programs_with('supports_snapshots'))}"
             )
-        if not self._use_snap_bin:
+        if self._program == "python" and not self._use_snap_bin:
             raise ValueError("checkpoint() requires the snapshot binary")
         native = self._claim_turn_slot(require_completed_turn=True)
         made_at = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         try:
             native_snap = native.checkpoint(
+                self._program,
                 self._snapshot_sha,
                 self._stdlib_sha,
                 self._guest_home,

@@ -9,6 +9,7 @@ use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{PoolConfig, RunConfig, SessionConfig};
 use wasiverse_core::epoch::EpochTicker;
 use wasiverse_core::error::{CoreError, Termination};
+use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::HostReply;
 use wasiverse_core::wasi_p1::{MemFs, MountBackend, MountSpec};
 
@@ -194,12 +195,16 @@ fn a_starting_image_takes_no_cwd_and_no_pwd() {
             pre,
             config,
             "",
-            String::new(),
-            String::new(),
-            String::new(),
-            Vec::new(),
-            Vec::new(),
-            String::new(),
+            SnapshotProvenance {
+                program: "python".to_string(),
+                binary_sha256: String::new(),
+                library_sha256: String::new(),
+                home: String::new(),
+                guest_paths: Vec::new(),
+                env_names: Vec::new(),
+                made_at: String::new(),
+                ..SnapshotProvenance::default()
+            },
             |seq, _| HostReply::Slept { seq },
         );
         assert!(

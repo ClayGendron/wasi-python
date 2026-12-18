@@ -18,6 +18,7 @@ use wasiverse_core::grants::{
     GrantJudgeContext, check_snapshot_dir_against_writable_grants, judge_host_grants,
 };
 use wasiverse_core::session::{ShutdownOutcome, TurnConfig};
+use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::{HostReply, HostRequest, Step, StepPhase};
 use wasiverse_core::wasi_p1::{
     FileStat, FileType, FsError, FsReply, FsRequest, MountBackend, MountSpec, OpenedHandle,
@@ -1321,12 +1322,16 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
                 ..SessionConfig::default()
             },
             "import math",
-            "00".repeat(32),
-            "11".repeat(32),
-            "/tmp".to_string(),
-            Vec::new(),
-            Vec::new(),
-            "2026-12-14T00:00:00Z".to_string(),
+            SnapshotProvenance {
+                program: "python".to_string(),
+                binary_sha256: "00".repeat(32),
+                library_sha256: "11".repeat(32),
+                home: "/tmp".to_string(),
+                guest_paths: Vec::new(),
+                env_names: Vec::new(),
+                made_at: "2026-12-14T00:00:00Z".to_string(),
+                ..SnapshotProvenance::default()
+            },
             |seq, _| HostReply::Slept { seq },
         )
         .unwrap_err();
@@ -1402,15 +1407,16 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
     sess.cancel_handle().cancel();
 
     let snap = sess
-        .checkpoint(
-            "00".repeat(32),
-            "11".repeat(32),
-            "/tmp".to_string(),
-            Vec::new(),
-            Vec::new(),
-            None,
-            "2026-12-14T00:00:00Z".to_string(),
-        )
+        .checkpoint(SnapshotProvenance {
+            program: "python".to_string(),
+            binary_sha256: "00".repeat(32),
+            library_sha256: "11".repeat(32),
+            home: "/tmp".to_string(),
+            guest_paths: Vec::new(),
+            env_names: Vec::new(),
+            parent_sha256: None,
+            made_at: "2026-12-14T00:00:00Z".to_string(),
+        })
         .expect("checkpoint must succeed after idle epoch advance and stale cancel");
     assert_eq!(snap.origin().kind, "checkpoint");
     assert!(sess.is_open());
@@ -1468,15 +1474,16 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
         })
         .unwrap();
     let err = sess2
-        .checkpoint(
-            "00".repeat(32),
-            "11".repeat(32),
-            "/tmp".to_string(),
-            Vec::new(),
-            Vec::new(),
-            None,
-            "2026-12-14T00:00:00Z".to_string(),
-        )
+        .checkpoint(SnapshotProvenance {
+            program: "python".to_string(),
+            binary_sha256: "00".repeat(32),
+            library_sha256: "11".repeat(32),
+            home: "/tmp".to_string(),
+            guest_paths: Vec::new(),
+            env_names: Vec::new(),
+            parent_sha256: None,
+            made_at: "2026-12-14T00:00:00Z".to_string(),
+        })
         .unwrap_err();
     assert!(matches!(err, CoreError::MissingExport(ref name) if name == "checkpoint"));
     assert!(sess2.is_open());
@@ -1583,6 +1590,7 @@ fn grant_judge_refuses_nested_ro_inside_rw_and_snapshot_load_rejects_oversize_be
     let snap_path = tmp.path().join("big.snap");
     let raw_image = vec![0u8; 65536 * 4]; // 256 KiB of zeros (compresses to ~300 bytes)
     let origin = wasiverse_core::snapshot::SnapshotOrigin {
+        program: "python".to_string(),
         prelude: String::new(),
         prelude_sha256: "00".repeat(32),
         prelude_fuel: None,

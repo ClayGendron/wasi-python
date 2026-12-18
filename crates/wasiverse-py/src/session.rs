@@ -14,6 +14,7 @@ use pyo3::types::PyDict;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wasiverse_core::session::{SessionMachine, TurnStep, TurnStepFinished, TurnStepMachine};
+use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::CancelHandle;
 
 #[pyclass(name = "NativeTurnFinished", module = "wasiverse._native")]
@@ -244,10 +245,11 @@ impl NativeSession {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (snapshot_sha256, stdlib_zip_sha256, home, guest_paths, env_names, made_at, parent_sha256=None))]
+    #[pyo3(signature = (program, snapshot_sha256, stdlib_zip_sha256, home, guest_paths, env_names, made_at, parent_sha256=None))]
     pub fn checkpoint(
         &self,
         py: Python<'_>,
+        program: String,
         snapshot_sha256: String,
         stdlib_zip_sha256: String,
         home: String,
@@ -258,15 +260,16 @@ impl NativeSession {
     ) -> PyResult<NativeSnapshot> {
         let mut session = self.take_session()?;
         let (session, res) = py.allow_threads(move || {
-            let r = session.checkpoint(
-                snapshot_sha256,
-                stdlib_zip_sha256,
+            let r = session.checkpoint(SnapshotProvenance {
+                program,
+                binary_sha256: snapshot_sha256,
+                library_sha256: stdlib_zip_sha256,
                 home,
                 guest_paths,
                 env_names,
                 parent_sha256,
                 made_at,
-            );
+            });
             (session, r)
         });
         self.put_session(session);

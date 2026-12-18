@@ -49,15 +49,16 @@ impl NativeSnapshot {
         Ok(Self { inner: snap })
     }
 
-    #[pyo3(signature = (snapshot_sha256, stdlib_zip_sha256, memory_limit=None))]
+    #[pyo3(signature = (program, snapshot_sha256, stdlib_zip_sha256, memory_limit=None))]
     pub fn check(
         &self,
+        program: &str,
         snapshot_sha256: &str,
         stdlib_zip_sha256: &str,
         memory_limit: Option<usize>,
     ) -> PyResult<()> {
         self.inner
-            .check(snapshot_sha256, stdlib_zip_sha256, memory_limit)
+            .check(program, snapshot_sha256, stdlib_zip_sha256, memory_limit)
             .map_err(core_err_to_py)
     }
 }
