@@ -688,6 +688,9 @@ jobs:
           # The program cases must also run Python's case on every surface, as in CI.
           WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_PROGRAM_CASES=1 \
             uv run --no-sync python conformance/run_conformance.py
+          # Every session case runs through Rust, Python, Node, and Bun: a skip fails here.
+          WASIVERSE_REQUIRE_PROGRAM_CASES=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
+            uv run --no-sync python conformance/sessions.py
 
   # =========================================================================
   # STAGE 2: Build the host files of every platform (eight hosted rows and the

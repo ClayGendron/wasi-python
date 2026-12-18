@@ -1124,6 +1124,12 @@ testCase("a_session_opens_by_name_and_forks_from_its_snapshot", async () => {
     const made = wv.makeSnapshot("toy", { code: "made;" });
     assert.ok(made instanceof Snapshot);
     assert.equal(made.origin.program, "toy");
+    // A snapshot checks against the store of the front door that made it, and a loaded one
+    // against the default front door's, whose catalogue has no `toy`.
+    made.check();
+    const madeFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-check-")), "m.snap");
+    made.save(madeFile);
+    assert.throws(() => Snapshot.load(madeFile).check(), (err) => err.code === ERROR_CODES.UNKNOWN_PROGRAM);
     const d = wv.openSession("toy", { snapshot: made });
     assert.equal(d.run("six;").stdout.toString(), "made;six;");
     for (const bad of [{}, { code: "x", packages: [] }, null]) {
@@ -1246,6 +1252,78 @@ testCase("a_module_of_the_callers_own_starts_at_the_entry_point_it_names", () =>
   const exitCode = loadWasm("exit_code");
   assert.equal(runWasm(exitCode, ["x"], { entrypoint: "command" }).exitCode, 42);
   assert.equal(runWasm(exitCode, ["x"], { entrypoint: "_start" }).exitCode, 42);
+});
+
+// The host's platform as a catalogue names it, for a precompiled module's pin.
+function hostPlatform() {
+  const os = { darwin: "macos", linux: "linux", win32: "windows" }[process.platform];
+  const arch = { x64: "x86_64", arm64: "aarch64" }[process.arch];
+  return `${os}-${arch}`;
+}
+
+// A catalogue given through the test hook is a catalogue of the caller's own: its download
+// fetches the module and never installs a compiled module into the cache, however it is pinned.
+testCase("a_test_catalogue_never_installs_a_compiled_module", async () => {
+  const http = await import("node:http");
+  const wasm = loadWasm("exit_code");
+  const cwasm = Buffer.from("compiled bytes no engine made");
+  const assets = { "plain.wasm": wasm, [`plain-${hostPlatform()}-portable.cwasm`]: cwasm };
+  const asked = [];
+  const server = http.createServer((req, res) => {
+    const name = req.url.split("/").pop();
+    asked.push(name);
+    if (assets[name]) res.end(assets[name]);
+    else res.writeHead(404).end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-pins-"));
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-pins-cache-"));
+  try {
+    const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
+    const head = CATALOGUE_HEAD.replace(
+      "https://example.invalid",
+      `http://127.0.0.1:${server.address().port}`
+    );
+    const manifest = `${head}
+[[programs]]
+name = "plain"
+aliases = []
+version = "1.0"
+tier = 3
+exec_model = "command"
+description = "a program written for these checks"
+licence = "MIT"
+upstream = "plain 1.0"
+
+[[programs.files]]
+role = "plain"
+asset_name = "plain.wasm"
+local_path = "plain/plain.wasm"
+size_bytes = ${wasm.length}
+sha256 = "${sha(wasm)}"
+
+[[programs.files]]
+role = "cwasm"
+asset_name = "plain-${hostPlatform()}-portable.cwasm"
+local_path = "plain/plain.cwasm"
+size_bytes = ${cwasm.length}
+sha256 = "${sha(cwasm)}"
+platform = "${hostPlatform()}"
+cpu_profile = "portable"
+`;
+    const manifestPath = path.join(dir, "catalog.toml");
+    fs.writeFileSync(manifestPath, manifest);
+    const wv = new Wasiverse({ storeDir: dir, cacheDir: cache, [TEST_CATALOG]: manifestPath });
+    const files = await wv.download(["plain"]);
+    assert.deepEqual(files.map((f) => f.role), ["plain"]);
+    assert.deepEqual(asked, ["plain.wasm"]);
+    const kept = fs.readdirSync(cache, { recursive: true }).map(String);
+    assert.ok(!kept.some((f) => f.endsWith(".cwasm")), kept.join(", "));
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(cache, { recursive: true, force: true });
+  }
 });
 
 testCase("the_package_listing_is_pythons_and_refuses_another_name", () => {
