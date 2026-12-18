@@ -4,6 +4,7 @@
 mod convert;
 mod engine;
 mod front;
+mod front_session;
 mod session;
 mod snapshot;
 mod step;
@@ -282,6 +283,7 @@ fn native_reset_stats_for_test() {
 fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeWasiverse>()?;
     m.add_class::<NativeRun>()?;
+    m.add_class::<front_session::NativeDoorSession>()?;
     m.add_class::<NativeEngine>()?;
     m.add_class::<NativePreModule>()?;
     m.add_class::<NativeCancelHandle>()?;

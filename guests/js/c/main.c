@@ -319,14 +319,22 @@ void wasiverse_js_print_exception(JSContext *ctx) {
     JS_FreeValue(ctx, exc);
 }
 
+/* One rejected promise no handler has taken yet, and its reason's text. */
 typedef struct {
+    JSValue promise;
+    char *msg;
+} Rejection;
+
+/* The promise rejections no handler has taken yet, each with its promise, so a handler added
+ * later takes back that one alone. A run reports them at its end; a session's turn at the end of
+ * each turn, and then forgets them. */
+typedef struct {
+    Rejection *items;
     int count;
-    char *last_msg;
+    int cap;
 } RejectionState;
 
-/* The promise rejections no handler has taken yet, and the message of the last. A run reports
- * them at its end; a session's turn at the end of each turn, and then forgets them. */
-static RejectionState rejections = {0, NULL};
+static RejectionState rejections = {NULL, 0, 0};
 
 /* Set when process.exit is called in a session's turn: the program's own exit function throws an
  * error no JavaScript can catch, to unwind the turn, and the turn ends with this status. A run
@@ -336,24 +344,34 @@ int wasiverse_js_exit_requested = 0;
 static void wasiverse_promise_rejection_tracker(JSContext *ctx, JSValueConst promise,
                                                 JSValueConst reason, bool is_handled,
                                                 void *opaque) {
-    (void)promise;
     RejectionState *st = (RejectionState *)opaque;
     if (!st) return;
-    if (!is_handled) {
-        st->count++;
-        const char *msg = JS_ToCString(ctx, reason);
-        if (msg) {
-            free(st->last_msg);
-            st->last_msg = strdup(msg);
-            JS_FreeCString(ctx, msg);
+    void *key = JS_VALUE_GET_PTR(promise);
+    if (is_handled) {
+        for (int i = 0; i < st->count; i++) {
+            if (JS_VALUE_GET_PTR(st->items[i].promise) == key) {
+                JS_FreeValue(ctx, st->items[i].promise);
+                free(st->items[i].msg);
+                st->items[i] = st->items[st->count - 1];
+                st->count--;
+                break;
+            }
         }
-    } else if (st->count > 0) {
-        st->count--;
-        if (st->count == 0) {
-            free(st->last_msg);
-            st->last_msg = NULL;
-        }
+        return;
     }
+    if (st->count == st->cap) {
+        int cap = st->cap ? st->cap * 2 : 8;
+        Rejection *grown = realloc(st->items, (size_t)cap * sizeof(Rejection));
+        if (grown == NULL) return;
+        st->items = grown;
+        st->cap = cap;
+    }
+    const char *msg = JS_ToCString(ctx, reason);
+    if (msg == NULL) JS_FreeValue(ctx, JS_GetException(ctx));
+    st->items[st->count].promise = JS_DupValue(ctx, promise);
+    st->items[st->count].msg = msg ? strdup(msg) : NULL;
+    st->count++;
+    if (msg) JS_FreeCString(ctx, msg);
 }
 
 /* Runs every pending job, then each timer in the order it falls due, until none is left. Returns
@@ -395,13 +413,16 @@ int wasiverse_js_drain(JSRuntime *rt, JSContext *ctx) {
 }
 
 /* The rejections no handler took, reported as a run reports them at its end: the last one's
- * message on standard error. Returns how many there were, and forgets them. */
-int wasiverse_js_take_rejections(void) {
+ * message on standard error when `report` is set. Returns how many there were, and forgets
+ * them. */
+int wasiverse_js_take_rejections(JSContext *ctx, int report) {
     int count = rejections.count;
-    if (count > 0 && rejections.last_msg)
-        fprintf(stderr, "%s\n", rejections.last_msg);
-    free(rejections.last_msg);
-    rejections.last_msg = NULL;
+    if (report && count > 0 && rejections.items[count - 1].msg)
+        fprintf(stderr, "%s\n", rejections.items[count - 1].msg);
+    for (int i = 0; i < count; i++) {
+        JS_FreeValue(ctx, rejections.items[i].promise);
+        free(rejections.items[i].msg);
+    }
     rejections.count = 0;
     return count;
 }
@@ -459,16 +480,21 @@ int wasiverse_js_start(JSRuntime **rt_out, JSContext **ctx_out, int argc, char *
     return 0;
 }
 
-/* process.exitCode, read when a run or a turn ends; 0 when it is not a number. */
+/* process.exitCode, read when a run or a turn ends from the bootstrap's own record of it, so no
+ * code of the program's runs here; 0 when it is not a number. */
 int32_t wasiverse_js_exit_code(JSContext *ctx) {
     JSValue g = JS_GetGlobalObject(ctx);
-    JSValue proc_obj = JS_GetPropertyStr(ctx, g, "process");
-    JSValue ec = JS_GetPropertyStr(ctx, proc_obj, "exitCode");
+    JSValue fn = JS_GetPropertyStr(ctx, g, "__wasiverse_exit_code");
+    JS_FreeValue(ctx, g);
+    JSValue ec = JS_IsFunction(ctx, fn) ? JS_Call(ctx, fn, JS_UNDEFINED, 0, NULL) : JS_UNDEFINED;
+    JS_FreeValue(ctx, fn);
     int32_t pec = 0;
+    if (JS_IsException(ec)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return 0;
+    }
     if (!JS_IsNumber(ec) || JS_ToInt32(ctx, &pec, ec) != 0) pec = 0;
     JS_FreeValue(ctx, ec);
-    JS_FreeValue(ctx, proc_obj);
-    JS_FreeValue(ctx, g);
     return pec;
 }
 
@@ -512,7 +538,7 @@ int main(int argc, char **argv) {
                 if (JS_IsNumber(res) && JS_ToInt32(ctx, &code, res) == 0) exit_code = code;
                 JS_FreeValue(ctx, res);
                 if (wasiverse_js_drain(rt, ctx) != 0) exit_code = 1;
-                if (wasiverse_js_take_rejections() > 0 && exit_code == 0) exit_code = 1;
+                if (wasiverse_js_take_rejections(ctx, 1) > 0 && exit_code == 0) exit_code = 1;
                 /* Check if async runner / bun:test updated process.exitCode */
                 int32_t pec = wasiverse_js_exit_code(ctx);
                 if (pec != 0) exit_code = pec;
@@ -522,8 +548,15 @@ int main(int argc, char **argv) {
         JS_FreeValue(ctx, run_cli);
     }
 
-    free(rejections.last_msg);
-    rejections.last_msg = NULL;
+    if (ctx) {
+        for (int i = 0; i < rejections.count; i++) {
+            JS_FreeValue(ctx, rejections.items[i].promise);
+            free(rejections.items[i].msg);
+        }
+        rejections.count = 0;
+    }
+    free(rejections.items);
+    rejections.items = NULL;
     if (ctx) JS_FreeContext(ctx);
     if (rt) JS_FreeRuntime(rt);
     return exit_code;

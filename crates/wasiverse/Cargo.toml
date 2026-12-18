@@ -25,6 +25,10 @@ required-features = ["cli"]
 name = "front_door"
 required-features = ["download"]
 
+[[test]]
+name = "real_programs"
+required-features = ["download"]
+
 [[example]]
 name = "first_program"
 required-features = ["download"]

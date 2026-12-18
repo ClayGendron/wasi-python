@@ -4,6 +4,7 @@
 //! operation under a mount it serves, and output as it is written.
 
 use crate::convert::{core_err_to_py, file_record_to_py, host_request_to_py, parse_fs_reply};
+use crate::front_session::{self, NativeDoorSession};
 use crate::snapshot::NativeSnapshot;
 use crate::{
     NativeArtifactsMissing, NativeSessionEnded, NativeSnapshotFailed, NativeSnapshotMismatch,
@@ -83,7 +84,6 @@ pub fn error_to_py(err: Error) -> PyErr {
     }
 }
 
-/// A store and an engine that runs its programs.
 /// A catalogue given as JSON, in the shape of the built-in one, checked as the built-in one is.
 fn parse_catalogue(json: &str) -> PyResult<CatalogManifest> {
     let refused =
@@ -93,6 +93,7 @@ fn parse_catalogue(json: &str) -> PyResult<CatalogManifest> {
     CatalogManifest::from_toml_str(&text).map_err(|e| refused(&e))
 }
 
+/// A store and an engine that runs its programs.
 #[pyclass(name = "NativeWasiverse", module = "wasiverse._native", frozen)]
 pub struct NativeWasiverse {
     inner: Arc<Wasiverse>,
@@ -172,6 +173,24 @@ impl NativeWasiverse {
         Ok(out)
     }
 
+    /// Open a session of the catalogue program `program`. `serve` answers the file operations
+    /// under the caller's mounts that come while the session opens or closes.
+    #[pyo3(signature = (program, options, serve=None))]
+    fn open_session(
+        &self,
+        py: Python<'_>,
+        program: String,
+        options: &Bound<'_, PyDict>,
+        serve: Option<Py<PyAny>>,
+    ) -> PyResult<NativeDoorSession> {
+        let opts = front_session::session_options(options, serve)?;
+        let wv = Arc::clone(&self.inner);
+        let session = py
+            .allow_threads(move || wv.open_session(&program, opts))
+            .map_err(error_to_py)?;
+        Ok(NativeDoorSession::new(session))
+    }
+
     /// Start the catalogue program `program` with `args` after its name, to step by hand.
     fn start(
         &self,
@@ -180,7 +199,7 @@ impl NativeWasiverse {
         args: Vec<String>,
         options: &Bound<'_, PyDict>,
     ) -> PyResult<NativeRun> {
-        let opts = run_options(options)?;
+        let opts = run_options(options, Arc::new(ServedByPython))?;
         let wv = Arc::clone(&self.inner);
         let run = py
             .allow_threads(move || {
@@ -199,7 +218,7 @@ impl NativeWasiverse {
         args: Vec<String>,
         options: &Bound<'_, PyDict>,
     ) -> PyResult<NativeRun> {
-        let opts = run_options(options)?;
+        let opts = run_options(options, Arc::new(ServedByPython))?;
         let wv = Arc::clone(&self.inner);
         let run = py
             .allow_threads(move || {
@@ -305,7 +324,7 @@ fn stream_name(stream: OutputStream) -> &'static str {
     }
 }
 
-fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
+pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
     let d = PyDict::new(py);
     match next {
         Next::Done(done) => {
@@ -350,15 +369,22 @@ pub fn completed_to_py(py: Python<'_>, done: Completed) -> PyResult<PyObject> {
     Ok(d.into_any().unbind())
 }
 
-fn get<'py, T: FromPyObject<'py>>(d: &Bound<'py, PyDict>, key: &str) -> PyResult<Option<T>> {
+pub(crate) fn get<'py, T: FromPyObject<'py>>(
+    d: &Bound<'py, PyDict>,
+    key: &str,
+) -> PyResult<Option<T>> {
     match d.get_item(key)? {
         Some(v) if !v.is_none() => Ok(Some(v.extract()?)),
         _ => Ok(None),
     }
 }
 
-/// The front door's run options from the dict Python's layer builds of its checked arguments.
-fn run_options(d: &Bound<'_, PyDict>) -> PyResult<RunOptions> {
+/// The front door's run options from the dict Python's layer builds of its checked arguments,
+/// each of the caller's mounts served by `provider`.
+pub(crate) fn run_options(
+    d: &Bound<'_, PyDict>,
+    provider: Arc<dyn MountProvider>,
+) -> PyResult<RunOptions> {
     let grants: Vec<(String, String, bool)> = get(d, "grants")?.unwrap_or_default();
     let mounts: Vec<(String, bool)> = get(d, "mounts")?.unwrap_or_default();
     let root = match (get::<bool>(d, "root_private")?, get::<String>(d, "root")?) {
@@ -395,7 +421,7 @@ fn run_options(d: &Bound<'_, PyDict>) -> PyResult<RunOptions> {
             .map(|(sandbox_path, writable)| Mount {
                 sandbox_path,
                 writable,
-                source: MountSource::Provider(Arc::new(ServedByPython)),
+                source: MountSource::Provider(Arc::clone(&provider)),
             })
             .collect(),
         root,

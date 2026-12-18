@@ -391,7 +391,7 @@ def _entries(provider: SyncProvider) -> dict[str, Callable[..., Any]]:
         "run_wasm_async": lambda **kw: asyncio.run(
             wasiverse.run_wasm_async(module, mounts=mounts, **kw)
         ),
-        "Session": lambda **kw: wasiverse.Session("python", mounts=mounts, **kw),
+        "Session": lambda **kw: wasiverse.open_session("python", mounts=mounts, **kw),
     }
 
 
@@ -405,9 +405,9 @@ class _Reached(Exception):
 @pytest.fixture
 def module_work(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Spy on each call that finds the guest's files, compiles a module or loads one: the
-    Python set's lookup, a catalogue run's target, a run's start at the front door, and a stored
-    module's compile. Each records its name and raises, so a run that reaches one cannot go on,
-    whatever ran before it."""
+    Python set's lookup, a catalogue run's target, a run's start or a session's opening at the
+    front door, and a stored module's compile. Each records its name and raises, so a run that
+    reaches one cannot go on, whatever ran before it."""
     from wasiverse import _run, _runner, _wasm_run
 
     reached: list[str] = []
@@ -422,6 +422,7 @@ def module_work(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(_artifacts, "_found_and_checked", spy("python set lookup"))
     monkeypatch.setattr(_runner, "_resolve_run_target", spy("run target"))
     monkeypatch.setattr(_run, "start", spy("front door start"))
+    monkeypatch.setattr(_run, "open_session", spy("front door session"))
     monkeypatch.setattr(_wasm_run, "_prepare_wasm_target", spy("module compile"))
     return reached
 
@@ -501,21 +502,21 @@ def test_a_session_keeps_its_directory_across_turns_and_checkpoints(
     provider = SyncProvider({"/work/data.txt": b"abc", "/work/sub/x": b""})
     mounts = [Mount(provider, "/")]
     where = "import os; print(os.getcwd(), os.environ['PWD'])"
-    with wasiverse.Session("python", mounts=mounts, cwd="/work") as s:
+    with wasiverse.open_session("python", mounts=mounts, cwd="/work") as s:
         assert s.run("print(open('data.txt').read())").stdout == b"abc\n"
         assert provider.calls[0] == ("stat", "/work")
         assert s.run("import os; os.chdir('sub')").exit_code == 0
         assert s.run(where).stdout == b"/work/sub /work\n"
-        image = s.checkpoint()
-    with wasiverse.Session("python", mounts=mounts, snapshot=image) as restored:
+        image = s.snapshot()
+    with wasiverse.open_session("python", mounts=mounts, snapshot=image) as restored:
         assert restored.run("import os; print(os.getcwd())").stdout == b"/work/sub\n"
-    with wasiverse.Session("python", mounts=mounts, snapshot=image, cwd="/") as at_root:
+    with wasiverse.open_session("python", mounts=mounts, snapshot=image, cwd="/") as at_root:
         assert at_root.run("import os; print(os.getcwd())").stdout == b"/\n"
 
 
 def test_a_session_on_a_missing_folder_ends_at_its_first_run(python_from_this_tree: Path) -> None:
     provider = SyncProvider({"/work/data.txt": b"abc"})
-    s = wasiverse.Session("python", mounts=[Mount(provider, "/")], cwd="/nowhere")
+    s = wasiverse.open_session("python", mounts=[Mount(provider, "/")], cwd="/nowhere")
     with pytest.raises(wasiverse.SessionEnded) as caught:
         s.run("open('/work/data.txt').read()")
     reason = "wasiverse: cannot enter working directory /nowhere: No such file or directory"
@@ -531,7 +532,7 @@ def test_a_turn_that_exits_125_is_not_taken_for_the_step(
     artifacts_ready: Path, first: bool
 ) -> None:
     provider = SyncProvider({"/work/data.txt": b"abc"})
-    with wasiverse.Session("python", mounts=[Mount(provider, "/")], cwd="/work") as s:
+    with wasiverse.open_session("python", mounts=[Mount(provider, "/")], cwd="/work") as s:
         if not first:
             assert s.run("1").exit_code == 0
         # The line names another directory in the first turn, and the session's own in a later.

@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from wasiverse import _artifacts, _mounts, _results, _runner
+from wasiverse import _artifacts, _drive, _engine_session, _mounts, _results, _run, _runner
 from wasiverse._process import process, translate_native_error
 from wasiverse._types import (
     _UNSET,
@@ -27,7 +27,6 @@ from wasiverse._types import (
     DEFAULT_SESSION_LIFETIME_S,
     DEFAULT_SESSION_SHUTDOWN_S,
     Artifacts,
-    ArtifactsMissing,
     Completed,
     DeterminismConfig,
     Grant,
@@ -78,7 +77,7 @@ def _finalize_session_resources(
     owner_pid: int,
     native: Any,
     sync_fs_cb: Any,
-    private_root: _runner._PrivateRoot | None,
+    private_root: _runner._PrivateRoot | _DoorRoot | None,
     tool_loop: Any | None,
 ) -> None:
     if os.getpid() != owner_pid:
@@ -94,6 +93,38 @@ def _finalize_session_resources(
             pass
     if private_root is not None:
         private_root.cleanup()
+
+
+def _finalize_door_session(owner_pid: int, native: Any) -> None:
+    """Close a session the caller dropped unclosed; a forked child lets its copy go unrun."""
+    try:
+        if os.getpid() != owner_pid:
+            native.forget()
+        else:
+            native.close()
+    except Exception:
+        pass
+
+
+def _at_front_door(p: Mapping[str, Any], tools: Any, results_mode: str | None) -> bool:
+    """Whether the front door runs the session. Tools and results, a Python set given by its
+    files, and Python's plain file still take the engine directly."""
+    return (
+        tools is None
+        and results_mode is None
+        and p["artifacts"] is None
+        and p["snapshot"] is not False
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class _DoorRoot:
+    """A session's private root that the front door made; it goes with the native session."""
+
+    path: Path
+
+    def cleanup(self) -> None:
+        return None
 
 
 def _noop() -> None:
@@ -120,47 +151,6 @@ class _TurnCancel(threading.Event):
                 super().wait(0.01)
             return True
         return super().wait(timeout) or self._user.is_set()
-
-
-@dataclasses.dataclass(frozen=True)
-class _SessionTarget:
-    """The file a session opens and what its program needs beside it.
-
-    Python's carry its standard library, its version tag and, from a `Snapshot`, the image to
-    start from. Another program's carry its reactor file and the library it mounts, if any."""
-
-    wasm_file: Path
-    wasm_sha256: str | None
-    allow_host_door: bool
-    artifact_dirs: list[str]
-    use_snap_bin: bool = False
-    stdlib_zip: Path | None = None
-    stdlib_sha256: str = ""
-    ver_tag: str | None = None
-    perl_stdlib_zip: Path | None = None
-    native_snap: Any = None
-    parent_sha: str | None = None
-
-
-def _load_session_module(
-    target: _SessionTarget,
-    cache_dir: str | os.PathLike[str] | None | bool,
-    determinism: DeterminismConfig | None,
-) -> tuple[Any, Any]:
-    """The session engine and the session's module, compiled or read from the cache and
-    checked against its digest."""
-    cache_path, disable_cache = _artifacts.resolve_cache_dir(cache_dir)
-    canon_nans = determinism.canonicalize_nans if determinism is not None else False
-    engine = process().session_engine(
-        cache_dir=cache_path, disable_cache=disable_cache, canonicalize_nans=canon_nans
-    )
-    pre = process().load_pre_module(
-        engine,
-        str(target.wasm_file),
-        expected_sha256=target.wasm_sha256,
-        allow_host_door=target.allow_host_door,
-    )
-    return engine, pre
 
 
 def _session_bounds(p: Mapping[str, Any]) -> tuple[float | None, float | None, float]:
@@ -227,8 +217,12 @@ class Session:
         params.pop("self")
         self._init_from_params(params)
 
-    def _init_from_params(self, p: Mapping[str, Any]) -> None:
+    def _init_fields(self) -> None:
+        """The session's state before it opens."""
         self._owner_pid = os.getpid()
+        self._door = False
+        self._tools: tuple[Tool, ...] | None = None
+        self._results_mode: str | None = None
         self._lock = threading.Lock()
         self._phase = _SessionPhase.OPENING
         self._turn_done = threading.Event()
@@ -238,7 +232,7 @@ class Session:
         self._ended_reason: str | None = None
         self._shutdown_outcome: str | None = None
         self._native: Any = None
-        self._private_root: _runner._PrivateRoot | None = None
+        self._private_root: _runner._PrivateRoot | _DoorRoot | None = None
         self._root_finalizer: weakref.finalize[Any, Any] | None = None
         self._tool_bounded: Any = None
         self._tool_loop: Any = None
@@ -248,6 +242,8 @@ class Session:
         self._turn_thread_id: int | None = None
         self._active_turn_cancel: _TurnCancel | None = None
 
+    def _init_from_params(self, p: Mapping[str, Any]) -> None:
+        self._init_fields()
         self._argv0 = _runner._check_program(p["program"], entry="Session")
         entry = _artifacts.session_program(self._argv0)
         self._program = str(entry["name"])
@@ -286,6 +282,17 @@ class Session:
             )
         cl = _runner._check_limits(p)
         eff_idle, eff_life, eff_shut = _session_bounds(p)
+        self._door = _at_front_door(p, checked_tools, results_mode)
+        if self._door:
+            return self._open_at_front_door(
+                _run.Layout(checked_root, checked_grants, checked_mounts),
+                (eff_idle, eff_life, eff_shut),
+                p,
+                env=checked_env,
+                host=host,
+                import_path=checked_import_path,
+                cl=cl,
+            )
         self._init_session_state(
             checked_root=checked_root,
             checked_grants=checked_grants,
@@ -306,88 +313,78 @@ class Session:
             determinism=p["determinism"],
         )
 
-    def _session_target(
+    def _open_at_front_door(
         self,
-        snapshot: bool | Snapshot,
-        artifacts: Artifacts | None,
-        memory_bytes: int | None,
-        tools: tuple[Tool, ...] | None,
-    ) -> _SessionTarget:
-        """Find and verify the file this session opens, before any engine is made."""
+        layout: _run.Layout,
+        bounds: tuple[float | None, float | None, float],
+        p: Mapping[str, Any],
+        *,
+        env: dict[str, str],
+        host: Callable[[bytes], bytes | bytearray | memoryview] | None,
+        import_path: tuple[str, ...],
+        cl: _runner._CheckedLimits,
+    ) -> None:
+        """Open the session at the front door, which finds the program's files, lays out its
+        folders and starts it. Only the caller's mounts and callbacks stay in Python."""
         from wasiverse._snapshot import Snapshot
+
+        snapshot = p["snapshot"]
+        determinism = p["determinism"]
 
         if not isinstance(snapshot, (bool, Snapshot)):
             raise TypeError(f"snapshot must be bool or Snapshot, not {type(snapshot).__name__}")
-        if self._program == "python":
-            return self._python_target(snapshot, artifacts, memory_bytes, tools)
-        spec = _artifacts._resolve_session_file(self._argv0)
-        dirs = [str(spec.wasm_path.parent)]
-        if spec.stdlib_path is not None:
-            dirs.append(str(spec.stdlib_path.parent))
-        native_snap = None
-        if isinstance(snapshot, Snapshot):
-            native_snap = _runner._check_start_image(snapshot, self._program, memory_bytes)
-        return _SessionTarget(
-            wasm_file=spec.wasm_path,
-            wasm_sha256=spec.expected_sha256,
-            allow_host_door=spec.allow_host_door,
-            artifact_dirs=list(dict.fromkeys([*dirs, *_artifacts.best_effort_artifact_dirs()])),
-            stdlib_sha256=(
-                _artifacts._digest(spec.stdlib_path) if spec.stdlib_path is not None else ""
-            ),
-            perl_stdlib_zip=spec.stdlib_path if spec.name == "perl" else None,
-            native_snap=native_snap,
-            parent_sha=snapshot.origin.image_sha256 if isinstance(snapshot, Snapshot) else None,
+        idle, life, shut = bounds
+        opts = _run.options(
+            layout=layout,
+            env=env,
+            cwd=self._cwd,
+            stdin=b"",
+            host=host is not None,
+            on_output=None,
+            output_keep="head",
+            limits=cl,
+            determinism=determinism,
+            import_path=import_path,
+            local_imports=self._local_imports,
+            snapshot=snapshot._native if isinstance(snapshot, Snapshot) else None,
         )
+        opts.update(idle_s=idle, lifetime_s=life, shutdown_s=shut)
+        dispatcher = _run.dispatcher(layout.mounts, cl)
+        door = _run.front_door(p["cache_dir"], determinism, None)
 
-    def _python_target(
-        self,
-        snapshot: bool | Snapshot,
-        artifacts: Artifacts | None,
-        memory_bytes: int | None,
-        tools: tuple[Tool, ...] | None,
-    ) -> _SessionTarget:
-        from wasiverse._snapshot import Snapshot
+        def serve(req: dict[str, Any]) -> dict[str, Any]:
+            return dispatcher.handle_sync(0, req)
 
-        use_snap_bin = True if isinstance(snapshot, Snapshot) else bool(snapshot)
-        if artifacts is not None:
-            if not isinstance(artifacts, Artifacts):
-                raise TypeError(
-                    f"artifacts must be Artifacts or None, not {type(artifacts).__name__}"
-                )
-            found, checked_bin, checked_zip = artifacts, None, None
+        self._dispatcher = dispatcher
+        self._raw_host = host
+        self._metered = cl.fuel is not None
+        self._default_fuel = cl.fuel
+        self._default_deadline = cl.deadline_s
+        self._default_output = cl.output_bytes
+        self._idle_s = idle
+        self._lifetime_s = life
+        self._parent_sha = snapshot.origin.image_sha256 if isinstance(snapshot, Snapshot) else None
+        try:
+            self._native = _run.open_session(door, self._argv0, opts, serve)
+        except BaseException:
+            self._finish_ended_locked("open failed", "skipped")
+            raise
+        root = self._native.private_root()
+        self._private_root = None if root is None else _DoorRoot(Path(root))
+        self._opened_at = process().clock()
+        self._last_activity = self._opened_at
+        self._root_finalizer = weakref.finalize(
+            self, _finalize_door_session, self._owner_pid, self._native
+        )
+        self._transition(_SessionPhase.OPEN)
+        process().register_session(self)
+
+    def _close_native(self, native: Any) -> None:
+        """Close the native session, running the program's own shutdown."""
+        if self._door:
+            native.close()
         else:
-            found, checked = _artifacts._found_and_checked(use_snap_bin)
-            checked_bin, checked_zip = checked.binary, checked.zip
-        native_snap = None
-        parent_sha: str | None = None
-        if isinstance(snapshot, Snapshot):
-            bin_sha = checked_bin or _artifacts._digest(found.snapshot)
-            zip_sha = checked_zip or _artifacts._digest(found.stdlib_zip)
-            try:
-                snapshot._native.check("python", bin_sha, zip_sha, memory_bytes)
-            except BaseException as exc:
-                raise translate_native_error(exc) from None
-            native_snap = snapshot._native
-            parent_sha = snapshot.origin.image_sha256
-        if tools is not None and not _artifacts._has_guest_package(found.manifest):
-            raise ArtifactsMissing(
-                f"{found.manifest} has no guest tools package; tools= requires a set built with it"
-            )
-        if self._local_imports:
-            _artifacts._require_local_imports(found.manifest)
-        return _SessionTarget(
-            wasm_file=found.snapshot if use_snap_bin else found.plain,
-            wasm_sha256=checked_bin,
-            allow_host_door=True,
-            artifact_dirs=[str(found.manifest.parent)],
-            use_snap_bin=use_snap_bin,
-            stdlib_zip=found.stdlib_zip,
-            stdlib_sha256=checked_zip or _artifacts._digest(found.stdlib_zip),
-            ver_tag=_artifacts._version_tag(found.manifest),
-            native_snap=native_snap,
-            parent_sha=parent_sha,
-        )
+            native.close(self._sync_fs_callback)
 
     def _guest_start(
         self, checked_env: dict[str, str], checked_import_path: tuple[str, ...], home: str
@@ -428,8 +425,13 @@ class Session:
     ) -> None:
         from wasiverse._snapshot import Snapshot
 
-        target = self._session_target(snapshot, artifacts, cl.memory_bytes, checked_tools)
-        engine, pre = _load_session_module(target, cache_dir, determinism)
+        target = _engine_session.session_target(
+            self._program,
+            self._argv0,
+            self._local_imports,
+            (snapshot, artifacts, cl.memory_bytes, checked_tools),
+        )
+        engine, pre = _engine_session.load_session_module(target, cache_dir, determinism)
         native_grants, inline_mounts, dispatcher, guest_home, private_root = (
             _runner._prepare_filesystem_layout(
                 root=checked_root,
@@ -656,7 +658,7 @@ class Session:
             native = self._native
         if native is not None:
             try:
-                native.close(self._sync_fs_callback)
+                self._close_native(native)
             except Exception:
                 pass
         with self._lock:
@@ -700,7 +702,7 @@ class Session:
                 self._transition(_SessionPhase.STOPPING)
             else:
                 if require_completed_turn and not self._had_completed_turn:
-                    raise RuntimeError("checkpoint() requires a turn that returned")
+                    raise RuntimeError("snapshot() requires a turn that returned")
                 native = self._native
                 self._transition(_SessionPhase.TURN)
                 self._turn_done.clear()
@@ -708,7 +710,7 @@ class Session:
                 self._active_turn_cancel = turn_cancel
         if expired is not None:
             if native_exp is not None:
-                native_exp.close(self._sync_fs_callback)
+                self._close_native(native_exp)
             with self._lock:
                 self._finish_ended_locked(expired, "skipped")
             raise SessionEnded(expired)
@@ -736,7 +738,7 @@ class Session:
         if need_close:
             outcome: str | None = "skipped"
             try:
-                native.close(self._sync_fs_callback)
+                self._close_native(native)
                 outcome = native.shutdown_outcome() or "finished"
             except Exception:
                 outcome = "skipped"
@@ -769,21 +771,23 @@ class Session:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def checkpoint(self) -> Snapshot:
-        """Capture a `Snapshot` of this live session's memory."""
+    def snapshot(self) -> Snapshot:
+        """Keep this live session's memory as a `Snapshot`, between turns."""
         from wasiverse._snapshot import Snapshot
 
         if not _artifacts.has_snapshots(self._argv0):
             raise ValueError(
-                f"{self._argv0!r} has no snapshots, so its session cannot be checkpointed; "
+                f"{self._argv0!r} has no snapshots, so its session cannot be snapshotted; "
                 "programs with snapshots: "
                 f"{', '.join(_artifacts.programs_with('supports_snapshots'))}"
             )
         if self._program == "python" and not self._use_snap_bin:
-            raise ValueError("checkpoint() requires the snapshot binary")
+            raise ValueError("snapshot() requires the snapshot binary")
         native = self._claim_turn_slot(require_completed_turn=True)
         made_at = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         try:
+            if self._door:
+                return Snapshot(native.snapshot())
             native_snap = native.checkpoint(
                 self._program,
                 self._snapshot_sha,
@@ -1017,11 +1021,102 @@ class Session:
             self._active_turn_cancel = None
             reason = "closed" if self._close_requested else default_reason
         try:
-            native.abort_in_flight_turn(reason)
+            if self._door:
+                native.close()
+            else:
+                native.abort_in_flight_turn(reason)
         except Exception:
             pass
         with self._lock:
             self._finish_ended_locked(reason, "skipped")
+
+    def _door_turn(
+        self,
+        code: str,
+        fuel: int | None,
+        deadline_s: float | None,
+        output_bytes: int | None,
+        stdin: bytes | bytearray | memoryview | None,
+        on_output: Callable[[OutputChunk], object] | None,
+        output_keep: Literal["head", "tail"],
+        cancel: threading.Event | None,
+        asynchronous: bool,
+    ) -> tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None]:
+        """Check a turn's arguments, take the session's turn and begin it at the front door."""
+        checked_code, checked_stdin, checked_on_output, keep, eff_fuel, eff_deadline, eff_out = (
+            self._validate_turn_args(
+                code=code,
+                fuel=fuel,
+                deadline_s=deadline_s,
+                output_bytes=output_bytes,
+                stdin=stdin,
+                on_output=on_output,
+                output_keep=output_keep,
+                cancel=cancel,
+                asynchronous=asynchronous,
+            )
+        )
+        if self._lifetime_s is not None:
+            rem_life = max(0.001, (self._opened_at + self._lifetime_s) - process().clock())
+            eff_deadline = rem_life if eff_deadline is None else min(eff_deadline, rem_life)
+        turn_cancel = _TurnCancel(cancel)
+        native = self._claim_turn_slot(turn_cancel=turn_cancel)
+        self._dispatcher.recorder.reset_turn()
+        feed = checked_on_output if isinstance(checked_on_output, OutputFeed) else None
+        opts = {
+            "stdin": checked_stdin,
+            "fuel": eff_fuel,
+            "deadline_s": eff_deadline,
+            "output_bytes": eff_out,
+            "output_keep": keep,
+            "stream": checked_on_output is not None,
+        }
+        try:
+            if feed is not None:
+                feed._claim()
+            native.start(checked_code.decode("utf-8"), opts)
+        except BaseException as exc:
+            if feed is not None:
+                feed._end()
+            self._release_turn_slot(native, native.ended(), native.shutdown_outcome())
+            self._turn_done.set()
+            raise translate_native_error(exc) from None
+        answers = _drive.Answers(
+            dispatcher=self._dispatcher, host=self._raw_host, on_output=checked_on_output
+        )
+        return native, answers, turn_cancel, feed
+
+    def _door_abort(
+        self, turn: tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None], reason: str
+    ) -> None:
+        native, _, _, feed = turn
+        if feed is not None:
+            feed._end()
+        self._abort_turn_state(native, reason)
+        self._turn_done.set()
+
+    def _door_finish(
+        self,
+        turn: tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None],
+        drive: Callable[[], dict[str, Any]],
+    ) -> Completed:
+        """Drive the turn to its end and give the session back for the next turn."""
+        native, answers, _, feed = turn
+        try:
+            out = drive()
+        except BaseException:
+            self._door_abort(turn, "error")
+            raise
+        if feed is not None:
+            feed._end()
+        ended_now = native.ended()
+        if ended_now is None:
+            self._had_completed_turn = True
+        self._release_turn_slot(native, ended_now, native.shutdown_outcome())
+        self._turn_done.set()
+        if ended_now is not None and ended_now.startswith(_CANNOT_ENTER):
+            raise SessionEnded(ended_now)
+        return _run.completed(out, answers.dispatcher)
 
     def run(
         self,
@@ -1061,6 +1156,11 @@ class Session:
                 fuel_used=None,
                 image_sha256=self._parent_sha,
             )
+        if self._door:
+            turn = self._door_turn(
+                code, fuel, deadline_s, output_bytes, stdin, on_output, output_keep, cancel, False
+            )
+            return self._door_finish(turn, lambda: _drive.drive_sync(*turn[:2], cancel=turn[2]))
         ctx = self._begin_turn(
             code=code,
             fuel=fuel,
@@ -1122,6 +1222,16 @@ class Session:
         )
         if executor is not None:
             await loop.run_in_executor(executor, _noop)
+        if self._door:
+            turn = self._door_turn(
+                code, fuel, deadline_s, output_bytes, stdin, on_output, output_keep, None, True
+            )
+            try:
+                out = await _drive.drive_async(*turn[:2], executor=executor)
+            except BaseException:
+                self._door_abort(turn, "cancelled")
+                raise
+            return self._door_finish(turn, lambda: out)
         ctx = self._begin_turn(
             code=code,
             fuel=fuel,
@@ -1167,6 +1277,8 @@ class Session:
             self._ended_reason = self._ended_reason or "closed"
             self._shutdown_outcome = self._shutdown_outcome or "skipped"
             self._phase = _SessionPhase.ENDED
+            if self._door and self._native is not None:
+                self._native.forget()
             self._native = None
             self._private_root = None
             self._closed_event.set()
@@ -1184,7 +1296,13 @@ class Session:
                     native = None
                 elif self._phase == _SessionPhase.TURN:
                     self._close_requested = True
-                    cancel_h = self._native.cancel_handle() if self._native is not None else None
+                    cancel_h = (
+                        None
+                        if self._native is None
+                        else self._native
+                        if self._door
+                        else self._native.cancel_handle()
+                    )
                     active_cancel = self._active_turn_cancel
                     same_thread = self._turn_thread_id == threading.get_ident()
                     wait_turn = self._turn_done
@@ -1213,10 +1331,77 @@ class Session:
             outcome: str | None = "skipped"
             if native is not None:
                 try:
-                    native.close(self._sync_fs_callback)
+                    self._close_native(native)
                     outcome = native.shutdown_outcome() or "finished"
                 except Exception:
                     outcome = "skipped"
             with self._lock:
                 self._finish_ended_locked("closed", outcome)
             return
+
+
+def open_session(
+    program: str,
+    *,
+    root: str | os.PathLike[str] | bool | None = False,
+    grants: Iterable[Grant] = (),
+    mounts: Iterable[Mount | HandleMount] = (),
+    import_path: Iterable[str] = (),
+    local_imports: bool = False,
+    env: Mapping[str, str] | None = None,
+    cwd: str | None = None,
+    host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
+    snapshot: bool | Snapshot = True,
+    fuel: int | None = None,
+    deadline_s: float | None = _UNSET,
+    memory_bytes: int | None = _UNSET,
+    output_bytes: int | None = _UNSET,
+    cache_dir: str | os.PathLike[str] | None | bool = None,
+    artifacts: Artifacts | None = None,
+    max_file_calls: int | None = _UNSET,
+    tools: Iterable[Tool | Callable[..., Any]] | None = None,
+    gate: Callable[[ToolCall], Any] | None = None,
+    max_tool_calls: int | None = _UNSET,
+    max_host_request_bytes: int | None = _UNSET,
+    max_tool_request_bytes: int | None = _UNSET,
+    max_open_files: int | None = _UNSET,
+    idle_s: float | None = _UNSET,
+    lifetime_s: float | None = _UNSET,
+    shutdown_s: float = _UNSET,
+    results: bool = False,
+    figures: bool = False,
+    determinism: DeterminismConfig | None = None,
+) -> Session:
+    """Open a session of the catalogue program `program`: one interpreter kept alive across
+    turns. It works with `with`, which closes it."""
+    return Session(
+        program,
+        root=root,
+        grants=grants,
+        mounts=mounts,
+        import_path=import_path,
+        local_imports=local_imports,
+        env=env,
+        cwd=cwd,
+        host=host,
+        snapshot=snapshot,
+        fuel=fuel,
+        deadline_s=deadline_s,
+        memory_bytes=memory_bytes,
+        output_bytes=output_bytes,
+        cache_dir=cache_dir,
+        artifacts=artifacts,
+        max_file_calls=max_file_calls,
+        tools=tools,
+        gate=gate,
+        max_tool_calls=max_tool_calls,
+        max_host_request_bytes=max_host_request_bytes,
+        max_tool_request_bytes=max_tool_request_bytes,
+        max_open_files=max_open_files,
+        idle_s=idle_s,
+        lifetime_s=lifetime_s,
+        shutdown_s=shutdown_s,
+        results=results,
+        figures=figures,
+        determinism=determinism,
+    )

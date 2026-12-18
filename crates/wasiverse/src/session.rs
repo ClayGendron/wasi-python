@@ -10,7 +10,9 @@ use crate::options::{SessionOptions, TurnOptions, invalid};
 use crate::program;
 use std::time::Instant;
 use wasiverse_core::config::{OutputConfig, SessionConfig};
-use wasiverse_core::session::{SessionMachine, TurnConfig, TurnStep, TurnStepMachine};
+use wasiverse_core::session::{
+    SessionMachine, ShutdownOutcome, TurnConfig, TurnStep, TurnStepMachine,
+};
 use wasiverse_core::snapshot::{Snapshot, SnapshotProvenance};
 use wasiverse_core::step::HostRequest;
 use wasiverse_manifest::CatalogManifest;
@@ -207,6 +209,23 @@ impl Session {
     /// while it is open.
     pub fn ended(&self) -> Option<&str> {
         self.machine.ended()
+    }
+
+    /// The private folder on the host the session sees as `/`, with `root: Some(Root::Private)`;
+    /// it is removed when the session is dropped.
+    pub fn private_root(&self) -> Option<&std::path::Path> {
+        self._scratch.as_ref().map(Scratch::path)
+    }
+
+    /// How the program's own shutdown went once the session ended: `finished` when it returned,
+    /// `stopped` when it trapped or ran past its bound, `skipped` when it was not run. `None`
+    /// while the session is open.
+    pub fn shutdown_outcome(&self) -> Option<&'static str> {
+        self.machine.shutdown_outcome().map(|o| match o {
+            ShutdownOutcome::Clean => "finished",
+            ShutdownOutcome::Trapped(_) => "stopped",
+            ShutdownOutcome::Skipped => "skipped",
+        })
     }
 
     /// Run `code` as one turn with this turn's input and limits, and wait for it to end,

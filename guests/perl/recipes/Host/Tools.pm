@@ -5,6 +5,7 @@ package Host::Tools;
 #     use Host::Tools;
 #     my $region = Host::Tools->lookup_region(code => 'EMEA');
 #     Host::Tools->help;
+#     Host::Tools->call('help', topic => 'x');    # a tool whose name the package uses itself
 #
 # The first call sends one `list` frame and keeps the answer. Each call then sends one `call`
 # frame with the arguments as a hash and returns the tool's value, decoded from JSON, or dies with
@@ -218,25 +219,42 @@ sub tools {
     return @{ _tools()->{order} };
 }
 
-sub AUTOLOAD {
-    my $name = $AUTOLOAD;
-    $name =~ s/.*:://;
-    return if $name eq 'DESTROY';
+# Calls the tool $name with the arguments that follow, as name => value pairs or one hash
+# reference. It reaches every tool, those whose names this package uses itself among them.
+sub call {
     shift if @_ && !ref $_[0] && defined $_[0] && $_[0] eq __PACKAGE__;
+    my $name = shift;
+    _fail('invalid_arguments', 'call: name the tool first') unless defined $name && !ref $name;
+    return _invoke($name, @_);
+}
+
+sub _invoke {
+    my ($name, @args) = @_;
     my $tools = _tools();
     _fail('unknown_tool', "no tool named $name; this session offers: " . (join(', ', @{ $tools->{order} }) || 'none'))
         unless $tools->{by_name}{$name};
     my $args;
-    if (@_ == 1 && ref $_[0] eq 'HASH') {
-        $args = $_[0];
+    if (@args == 1 && ref $args[0] eq 'HASH') {
+        $args = $args[0];
     }
-    elsif (@_ % 2 == 0) {
-        $args = {@_};
+    elsif (@args % 2 == 0) {
+        $args = {@args};
     }
     else {
         _fail('invalid_arguments', "$name: pass the arguments as name => value pairs");
     }
     return _call($name, $args);
+}
+
+# A tool by its own name. Names this package or Perl uses itself (help, call, tools, bytes, can,
+# isa, DOES, VERSION, import, unimport, DESTROY, AUTOLOAD, and those that begin with an
+# underscore) reach their own subs instead; call them with call.
+sub AUTOLOAD {
+    my $name = $AUTOLOAD;
+    $name =~ s/.*:://;
+    return if $name eq 'DESTROY';
+    shift if @_ && !ref $_[0] && defined $_[0] && $_[0] eq __PACKAGE__;
+    return _invoke($name, @_);
 }
 
 package Host::Tools::Error;

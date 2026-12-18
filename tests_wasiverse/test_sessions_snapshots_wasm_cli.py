@@ -25,7 +25,7 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
     fake_now = [1000.0]
     process().clock = lambda: fake_now[0]
 
-    with wasiverse.Session("python", idle_s=10.0, lifetime_s=60.0) as sess:
+    with wasiverse.open_session("python", idle_s=10.0, lifetime_s=60.0) as sess:
         assert wasiverse.stats()["sessions_open"] >= 1
         t1 = sess.run("x = 21 * 2\nprint(x)\n")
         assert t1.exit_code == 0 and t1.stdout.strip() == b"42"
@@ -36,7 +36,7 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
         t2 = asyncio.run(_async_turn())
         assert t2.exit_code == 0 and t2.stdout.strip() == b"50"
 
-        ckpt = sess.checkpoint()
+        ckpt = sess.snapshot()
         assert ckpt.origin.kind == "checkpoint"
         snap_path = tmp_path / "ckpt.wpsnap"
         ckpt.save(snap_path)
@@ -52,7 +52,7 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
         # Open FD blocks checkpoint with SnapshotFailed.
         sess.run("_f = open('/usr/local/lib/python315.zip', 'rb')\n")
         with pytest.raises(wasiverse.SnapshotFailed):
-            sess.checkpoint()
+            sess.snapshot()
         sess.run("_f.close()\n")
 
         # Advance injectable clock past idle_s (10s) and reap with zero wall-clock sleeps!
@@ -70,7 +70,7 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
         await asyncio.sleep(0)
         return n * 2
 
-    s2 = wasiverse.Session("python", tools=[double])
+    s2 = wasiverse.open_session("python", tools=[double])
     try:
 
         async def _tool_turn() -> wasiverse.Completed:
@@ -257,7 +257,7 @@ def test_typed_exception_translation_for_snapshot_mismatch_and_missing_artifacts
     with pytest.raises(wasiverse.SnapshotMismatch):
         wasiverse.run("python", ["-c", "print(M)"], snapshot=snap, memory_bytes=1024 * 1024)
     with pytest.raises(wasiverse.SnapshotMismatch):
-        wasiverse.Session("python", snapshot=snap, memory_bytes=1024 * 1024)
+        wasiverse.open_session("python", snapshot=snap, memory_bytes=1024 * 1024)
 
     eng = process().run_engine(cache_dir=None, disable_cache=True)
     with pytest.raises(wasiverse.ArtifactsMissing):
@@ -280,7 +280,7 @@ def test_session_mid_turn_close_waits_for_turn_before_releasing_root(
         release_cb.wait(5.0)
         return b"ok"
 
-    sess = wasiverse.Session("python", root=True, host=_host)
+    sess = wasiverse.open_session("python", root=True, host=_host)
     priv_path = sess._private_root.path if sess._private_root is not None else None
     assert priv_path is not None and priv_path.is_dir()
 
@@ -335,7 +335,7 @@ def test_session_abandoned_tool_limit_holds_across_turns(artifacts_ready: Path) 
         return "done"
 
     try:
-        with wasiverse.Session(
+        with wasiverse.open_session(
             "python", tools=[stuck], idle_s=None, lifetime_s=None, deadline_s=None
         ) as sess:
             for _ in range(4):

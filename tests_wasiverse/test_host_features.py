@@ -100,7 +100,8 @@ def set_without_local_imports(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture
 def loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record each module the process loads for a run, and let the load go on. A run through
-    the front door has loaded its module once it has started; a refusal starts nothing."""
+    the front door has loaded its module once it has started, and a session once it is open; a
+    refusal starts nothing."""
     from wasiverse import _run
     from wasiverse._process import process
 
@@ -118,8 +119,16 @@ def loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         seen.append("front door start")
         return run
 
+    real_open = _run.open_session
+
+    def opened(*args: Any) -> Any:
+        session = real_open(*args)
+        seen.append("front door session")
+        return session
+
     monkeypatch.setattr(proc, "load_pre_module", spy)
     monkeypatch.setattr(_run, "start", started)
+    monkeypatch.setattr(_run, "open_session", opened)
     return seen
 
 
@@ -128,7 +137,7 @@ def _entries(provider: SyncProvider) -> dict[str, Callable[..., Any]]:
     code = "print(open('/work/data.txt').read().strip())"
 
     def session(**kw: Any) -> Any:
-        with wasiverse.Session("python", mounts=mounts, **kw) as s:
+        with wasiverse.open_session("python", mounts=mounts, **kw) as s:
             return s.run(code)
 
     return {

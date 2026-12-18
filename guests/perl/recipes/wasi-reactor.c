@@ -40,6 +40,8 @@
 #define main wasi_perl_command_main
 #include "perlmain.c"
 #undef main
+/* The layer interface: walking a handle's layers to empty their buffers. */
+#include "perliol.h"
 
 #if PERL_REVISION != 5 || PERL_VERSION != 42 || PERL_SUBVERSION != 3
 #error "wasi-reactor.c wraps perl.c's parse order as it is in 5.42.3; read it again for this Perl"
@@ -526,19 +528,33 @@ static int start_interpreter(void)
     return status;
 }
 
-/* A turn's standard input is its own: whatever the last turn's buffer still held is dropped, and
- * end of file is cleared, so the next read takes this turn's bytes from their start. <> on
- * standard input is reset the same way. */
+/* The bytes every buffered layer of `f` still holds, from the top layer down, dropped. */
+static void drop_buffered(PerlIO *f)
+{
+    for (; PerlIOValid(f); f = PerlIONext(f)) {
+        if (!PerlIO_fast_gets(f))
+            continue;
+        SSize_t left = PerlIO_get_cnt(f);
+        if (left > 0)
+            PerlIO_set_ptrcnt(f, PerlIO_get_ptr(f) + left, 0);
+    }
+}
+
+/* A turn's standard input is its own. STDIN goes back to its default layers, so a layer a turn
+ * pushed (an :encoding, say) takes nothing it decoded into the next turn, and every layer's
+ * buffer is emptied. End of file is cleared, so the next read takes this turn's bytes from their
+ * start. <> on standard input is reset the same way. Run at both ends of a turn, so a snapshot
+ * between turns holds none of the last turn's input. */
 static void fresh_stdin(void)
 {
     PerlIO *in = PerlIO_stdin();
     if (in != NULL) {
-        if (PerlIO_fast_gets(in)) {
-            SSize_t left = PerlIO_get_cnt(in);
-            if (left > 0)
-                PerlIO_set_ptrcnt(in, PerlIO_get_ptr(in) + left, 0);
-        }
-        PerlIO_clearerr(in);
+        drop_buffered(in);
+        /* Popping a decoding layer hands what it held back to the layer below, on a layer of its
+         * own pushed on top; the second pass drops that too. */
+        PerlIO_binmode(aTHX_ in, '<', O_BINARY, ":raw");
+        drop_buffered(PerlIO_stdin());
+        PerlIO_clearerr(PerlIO_stdin());
     }
     IO *io = PL_argvgv != NULL && isGV_with_GP(PL_argvgv) ? GvIOp(PL_argvgv) : NULL;
     if (io != NULL && (IoIFP(io) == NULL || IoIFP(io) == in)) {
@@ -597,6 +613,8 @@ static int run_turn(const char *code, size_t len)
     JMPENV_POP;
     SvREFCNT_dec(src);
     FREETMPS;
+    if (status < QUIT)
+        fresh_stdin();
     PerlIO_flush(NULL);
     return status;
 }
@@ -664,13 +682,21 @@ __attribute__((export_name("turn"))) int32_t wasi_perl_turn(int32_t ptr, int32_t
 __attribute__((export_name("turn"))) int32_t wasi_perl_turn(int32_t ptr, int32_t len)
 {
     char *code = (char *)(uintptr_t)(uint32_t)ptr;
-    if (in_turn || shut || run_called || prepare_called || len < 0 || (code == NULL && len > 0)) {
+    if (in_turn || shut || run_called || prepare_called || len < 0) {
         free(code);
         return -1;
     }
     resume_if_restored();
     in_turn = 1;
     int status;
+    if (code == NULL && len > 0) {
+        /* The host had no memory for the turn's code: Perl's own message, and the status its
+         * failed allocation exits with. Nothing else of the turn runs. */
+        static const char no_memory[] = "Out of memory!\n";
+        (void)write(2, no_memory, sizeof no_memory - 1);
+        status = 1;
+        goto done;
+    }
     if (!entered_dir) {
         entered_dir = 1;
         if (wasiverse_start_dir_status() != 0) {

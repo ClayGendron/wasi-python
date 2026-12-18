@@ -23,9 +23,9 @@ DIFFERENCES
     utils is wasiverse-utils, a small multi-call program written in Rust
     for the sandbox; it is not GNU coreutils or BusyBox. Its commands read
     and write only files in folders granted to the run, start no process
-    and open no network connection, and print no help text. The guest
-    catalogue in the wasiverse documentation (docs/wasiverse/guests.md)
-    lists what the sandbox refuses.
+    and open no network connection, and print no help text. The programs
+    page of the wasiverse documentation (docs/wasiverse/programs.md) lists
+    what the sandbox refuses.
 
 EXIT STATUS
     The command's own status. Otherwise:

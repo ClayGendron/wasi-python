@@ -21,25 +21,31 @@ DESCRIPTION
     tools as functions. tools.lookup_region({ code: "EMEA" }) calls one
     and returns its value. tools.help() prints each tool with its
     arguments. A failed call throws a ToolError, or a subclass of it,
-    whose kind names the failure.
+    whose kind names the failure. The object answers some names itself.
+    They are help, call, then, toJSON, and the names every object has,
+    such as toString and valueOf. tools.call(name, args) calls a tool by
+    any name, these among them.
 
     A session keeps one program alive across calls, and each call is a
-    turn. A turn runs as a global script with top-level await, so its
-    let, const, class, and function declarations stay for the next
-    turn. A turn cannot use a static import; await import() loads a
-    module. When a turn's last value is not undefined, it is printed as
-    console.log prints it. Jobs and timers run to the end inside the
-    turn. process.exit(N) ends the turn and the session, and the
-    process's exit handlers run when the session closes. A session can
-    be snapshotted between turns. Each session started from the snapshot
-    has the same state, a new seed for Math.random, and its own
-    arguments, environment, and clock. In Python:
+    turn. A turn runs as a global script with top-level await. Its let,
+    const, class, and function declarations stay for the next turn. A
+    turn cannot use a static import; await import() loads a module. When
+    a turn's last value is not undefined, it is printed as console.log
+    prints it. The turn's jobs and timers run to the end inside the
+    turn. One that throws is printed, the rest still run, and the turn's
+    status is 1. No job or timer is left for the next turn.
+    process.exit(N) ends the turn and the session at once, and nothing
+    more of the turn runs. The process's exit handlers run when the
+    session closes. A session can be snapshotted between turns. Each
+    session started from the snapshot has the same state, a new seed for
+    Math.random, and its own arguments, environment, and clock. It takes
+    TypeScript when it is opened as bun. In Python:
 
-        with wasiverse.Session("js") as s:
+        with wasiverse.open_session("js") as s:
             s.run("let total = 40")
             s.run("total + 2").stdout        # b"42\n"
-            snap = s.checkpoint()
-        with wasiverse.Session("js", snapshot=snap) as again:
+            snap = s.snapshot()
+        with wasiverse.open_session("js", snapshot=snap) as again:
             again.run("total").stdout        # b"40\n"
 
 OPTIONS
@@ -51,24 +57,25 @@ OPTIONS
         Print the runtime's name and version.
 
 DIFFERENCES
-    This runtime is wasiverse-js: QuickJS-ng 0.18.0 with OXC to
-    transpile TypeScript and JSX, SQLite 3.54.1, and a curated set of
-    Node and Bun interfaces. It is not Node.js, V8 or Bun. It runs in a
-    WebAssembly sandbox with one thread. It can read and write only files
-    in folders granted to the run. It refuses processes, threads,
-    sockets and the network: an interface that needs one throws an error
-    that names the sandbox, or is not defined. There is no npm and no
-    node_modules lookup by package name. The guest catalogue in the
-    wasiverse documentation (docs/wasiverse/guests.md) lists the modules
-    it provides and those it refuses.
+    This runtime is wasiverse-js: QuickJS-ng 0.18.0 with OXC to transpile
+    TypeScript and JSX, SQLite 3.54.1, and a curated set of Node and Bun
+    interfaces. It is not Node.js, V8 or Bun. It runs in a WebAssembly
+    sandbox with one thread. It can read and write only files in folders
+    granted to the run. It refuses processes, threads, sockets and the
+    network: an interface that needs one throws an error that names the
+    sandbox, or is not defined. There is no npm and no node_modules
+    lookup by package name. The programs page of the wasiverse
+    documentation (docs/wasiverse/programs.md) lists the modules it
+    provides and those it refuses.
 
 EXIT STATUS
     0   The program finished.
     1   It threw an error that nothing caught, or a file could not be read.
     N   The program called process.exit(N).
-    A turn of a session has the same status: 1 for an error or a
-    rejection nothing handled, process.exitCode when it is set, and 13
-    when its top-level await never settles.
+    A turn of a session ends with the same status. It is 1 for an error
+    or a rejection nothing handled, and process.exitCode when that is
+    set. A top-level await that never settles gives 13 and ends the
+    session.
 
 EXAMPLES
     Run a script file.

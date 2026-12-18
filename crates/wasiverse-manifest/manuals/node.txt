@@ -29,17 +29,17 @@ OPTIONS
     No other Node option is accepted; an unknown one is read as a file.
 
 DIFFERENCES
-    This runtime is wasiverse-js: QuickJS-ng 0.18.0 with OXC to
-    transpile TypeScript and JSX, SQLite 3.54.1, and a curated set of
-    Node and Bun interfaces. It is not Node.js, V8 or Bun. It runs in a
-    WebAssembly sandbox with one thread. It can read and write only files
-    in folders granted to the run. It refuses processes, threads,
-    sockets and the network: an interface that needs one throws an error
-    that names the sandbox, or is not defined. There is no npm and no
-    node_modules lookup by package name. The guest catalogue in the
-    wasiverse documentation (docs/wasiverse/guests.md) lists the modules
-    it provides and those it refuses.
-    os.platform() reports wasi and os.arch() reports wasm32.
+    This runtime is wasiverse-js: QuickJS-ng 0.18.0 with OXC to transpile
+    TypeScript and JSX, SQLite 3.54.1, and a curated set of Node and Bun
+    interfaces. It is not Node.js, V8 or Bun. It runs in a WebAssembly
+    sandbox with one thread. It can read and write only files in folders
+    granted to the run. It refuses processes, threads, sockets and the
+    network: an interface that needs one throws an error that names the
+    sandbox, or is not defined. There is no npm and no node_modules
+    lookup by package name. The programs page of the wasiverse
+    documentation (docs/wasiverse/programs.md) lists the modules it
+    provides and those it refuses. os.platform() reports wasi and
+    os.arch() reports wasm32.
 
 EXIT STATUS
     0   The program finished.

@@ -1,7 +1,7 @@
 """wasiverse: sandboxed WebAssembly runtimes backed by a single Rust Wasmtime core.
 
 Importing this package loads no native WebAssembly engine until execution (`run`, `run_async`,
-`run_wasm`, `run_wasm_async`, `Session`, `make_snapshot`, `Snapshot.load`, or `stats`).
+`run_wasm`, `run_wasm_async`, `open_session`, `make_snapshot`, `Snapshot.load`, or `stats`).
 `catalog()` and `manual()` load the native module to read the compiled-in catalogue, but they
 start no engine and compile nothing.
 """
@@ -18,7 +18,7 @@ from wasiverse._runner import (
     run_wasm_async,
     stats,
 )
-from wasiverse._session import Session
+from wasiverse._session import Session, open_session
 from wasiverse._snapshot import Snapshot, make_package_snapshot, make_snapshot
 from wasiverse._types import (
     Artifacts,
@@ -82,6 +82,7 @@ __all__ = [
     "make_package_snapshot",
     "make_snapshot",
     "manual",
+    "open_session",
     "packages",
     "run",
     "run_async",

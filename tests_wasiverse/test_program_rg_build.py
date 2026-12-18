@@ -38,6 +38,16 @@ def test_the_cargo_build_hides_the_repository_from_git() -> None:
     )
 
 
+def test_the_cargo_build_drops_a_named_git_folder() -> None:
+    """An exported GIT_DIR or GIT_WORK_TREE names the repository outright and overrides the
+    ceiling, so the build drops both."""
+    command = cargo_build_command()
+    for name in ("GIT_DIR", "GIT_WORK_TREE"):
+        assert re.search(rf"(?:env|unset)\b[^\n]*-u {name}\b|\bunset {name}\b", command), (
+            f"rg's cargo build must run without {name}"
+        )
+
+
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 def test_a_ceiling_at_the_work_folder_hides_the_enclosing_commit(tmp_path: Path) -> None:
     """What ripgrep's build step runs, from where cargo runs it: the package's own folder, inside

@@ -196,7 +196,7 @@ def test_an_entry_under_the_folder_that_holds_only_bytecode_still_imports(
         "python", ["-c", code], grants=grants, import_path=entry, cwd="/work", local_imports=True
     )
     assert (on.exit_code, on.stdout) == (0, b"emb from bytecode 42\n"), on.stderr
-    with wasiverse.Session(
+    with wasiverse.open_session(
         "python", grants=grants, import_path=entry, cwd="/work", local_imports=True
     ) as session:
         turn = session.run(code)
@@ -225,11 +225,13 @@ def test_a_session_imports_from_its_folder_and_a_restored_one_keeps_it(
 ) -> None:
     provider = SyncProvider({**LAYOUT, "/other/x": b""})
     mounts = [Mount(provider, "/")]
-    with wasiverse.Session("python", mounts=mounts, cwd="/work", local_imports=True) as s:
+    with wasiverse.open_session("python", mounts=mounts, cwd="/work", local_imports=True) as s:
         assert s.run("import helper; print(helper.double(21))").stdout == b"42\n"
         assert s.run("import os; os.chdir('/other')").exit_code == 0
-        image = s.checkpoint()
-    with wasiverse.Session("python", mounts=mounts, snapshot=image, local_imports=True) as restored:
+        image = s.snapshot()
+    with wasiverse.open_session(
+        "python", mounts=mounts, snapshot=image, local_imports=True
+    ) as restored:
         done = restored.run("import os, sys, pkg.tool; print(os.getcwd(), sys.path[-1])")
         assert (done.exit_code, done.stdout) == (0, b"/other /work\n"), done.stderr
 
@@ -242,7 +244,7 @@ def test_without_cwd_or_for_a_top_level_script_the_path_gains_nothing(
     assert eval(done.stdout) == stdlib  # noqa: S307
     done, _ = _run(["/main.py"], {"/main.py": PATH.encode()}, local_imports=True)
     assert eval(done.stdout) == stdlib  # noqa: S307
-    with wasiverse.Session(
+    with wasiverse.open_session(
         "python", mounts=[Mount(SyncProvider(LAYOUT), "/")], local_imports=True
     ) as s:
         assert eval(s.run(PATH).stdout) == stdlib  # noqa: S307
@@ -277,7 +279,7 @@ def test_the_folder_comes_after_the_import_path_in_every_mode(
         assert done.exit_code == 0, done.stderr
         path, where = done.stdout.splitlines()
         assert (eval(path), where) == (want, b"entry")  # noqa: S307
-    with wasiverse.Session("python", cwd="/work", local_imports=True, **kw) as s:
+    with wasiverse.open_session("python", cwd="/work", local_imports=True, **kw) as s:
         done = s.run(f"{PATH}\nimport random, same; print(same.WHERE)")
         assert done.exit_code == 0, done.stderr
         path, where = done.stdout.splitlines()
@@ -312,7 +314,7 @@ def test_results_and_the_folder_together_keep_the_order_and_the_value(
     assert done.exit_code == 0, done.stderr
     assert done.value is not None
     assert eval(done.value.data["text/plain"]) == [*_stdlib(), "/lib", "/work"]  # noqa: S307
-    with wasiverse.Session("python", cwd="/work", local_imports=True, results=True, **kw) as s:
+    with wasiverse.open_session("python", cwd="/work", local_imports=True, results=True, **kw) as s:
         turn = s.run(code)
         assert turn.value is not None
         assert eval(turn.value.data["text/plain"]) == [*_stdlib(), "/lib", "/work"]  # noqa: S307
@@ -436,14 +438,14 @@ def test_with_the_switch_off_the_hooks_and_bytecode_are_todays(
     mounts = [Mount(SyncProvider(files), "/")]
     assert wasiverse.run("python", ["-c", HOOKS]).stdout == STOCK_HOOKS
     assert wasiverse.run("python", ["-c", ADDED], mounts=mounts).stdout == b"7\n"
-    with wasiverse.Session("python", mounts=mounts) as s:
+    with wasiverse.open_session("python", mounts=mounts) as s:
         assert s.run(HOOKS).stdout == STOCK_HOOKS
         assert s.run(ADDED).stdout == b"7\n"
-    with wasiverse.Session("python", mounts=mounts, cwd="/work", local_imports=True) as s:
+    with wasiverse.open_session("python", mounts=mounts, cwd="/work", local_imports=True) as s:
         assert s.run(HOOKS).stdout != STOCK_HOOKS
         assert s.run("import helper").exit_code == 0
-        image = s.checkpoint()
-    with wasiverse.Session("python", mounts=mounts, snapshot=image) as restored:
+        image = s.snapshot()
+    with wasiverse.open_session("python", mounts=mounts, snapshot=image) as restored:
         assert restored.run(HOOKS).stdout == STOCK_HOOKS
         done = restored.run(f"{PATH}\n{ADDED}")
         path, value = done.stdout.splitlines()
@@ -499,7 +501,7 @@ def test_the_switch_is_checked_before_any_work(artifacts_ready: Path) -> None:
         with pytest.raises(TypeError, match="local_imports must be True or False"):
             wasiverse.run("python", ["-c", "1"], mounts=mounts, local_imports=bad)
         with pytest.raises(TypeError, match="local_imports must be True or False"):
-            wasiverse.Session("python", mounts=mounts, local_imports=bad)
+            wasiverse.open_session("python", mounts=mounts, local_imports=bad)
     for program in ("perl", "jq", "utils"):
         with pytest.raises(ValueError, match="local_imports= is for the Python program"):
             wasiverse.run(program, ["x"], mounts=mounts, local_imports=True)
@@ -533,7 +535,7 @@ def test_a_session_imports_a_module_once_and_reload_reads_it_again(
     python_from_this_tree: Path,
 ) -> None:
     provider = SyncProvider({"/work/value.py": b"V = 'first'\n"})
-    with wasiverse.Session(
+    with wasiverse.open_session(
         "python", mounts=[Mount(provider, "/")], cwd="/work", local_imports=True
     ) as s:
         assert s.run("import value; print(value.V)").stdout == b"first\n"

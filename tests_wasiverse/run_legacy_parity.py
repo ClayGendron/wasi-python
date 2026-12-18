@@ -100,6 +100,9 @@ def packages(artifacts=None):
 class Session(_wasiverse.Session):
     def __init__(self, **kwargs):
         super().__init__("python", **kwargs)
+
+    def checkpoint(self):
+        return self.snapshot()
 """
 _SHA_CACHE: dict[tuple[str, int, int], str] = {}
 

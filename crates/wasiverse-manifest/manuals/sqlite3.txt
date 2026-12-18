@@ -31,8 +31,8 @@ DIFFERENCES
     refuses to run commands: .shell, .system and output pipes fail with
     a message naming the sandbox. It cannot load extensions. There is no
     home folder, so it reads no ~/.sqliterc and says so on standard
-    error. The guest catalogue in the wasiverse documentation
-    (docs/wasiverse/guests.md) has more.
+    error. The programs page of the wasiverse documentation
+    (docs/wasiverse/programs.md) has more.
 
 EXIT STATUS
     0   Every statement ran.
