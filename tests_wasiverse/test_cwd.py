@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse import Grant, Mount, _artifacts
+from wasiverse import Grant, Mount
 
 from tests_wasiverse._fixtures import (
     PYTHON_START_RECIPES,
@@ -403,11 +403,11 @@ class _Reached(Exception):
 
 @pytest.fixture
 def module_work(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Spy on each call that finds the guest's files, compiles a module or loads one: the
-    Python set's lookup, a catalogue run's target, and a run's start (a stored module's
-    compile among them) or a session's opening at the front door. Each records its name and
-    raises, so a run that reaches one cannot go on, whatever ran before it."""
-    from wasiverse import _run, _runner
+    """Spy on each call that finds the guest's files, compiles a module or loads one: a run's
+    start at the front door (a stored module's compile among them), a session's opening and a
+    snapshot's making. Each records its name and raises, so a run that reaches one cannot go
+    on, whatever ran before it."""
+    from wasiverse import _run
 
     reached: list[str] = []
 
@@ -418,8 +418,6 @@ def module_work(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
         return called
 
-    monkeypatch.setattr(_artifacts, "_found_and_checked", spy("python set lookup"))
-    monkeypatch.setattr(_runner, "_resolve_run_target", spy("run target"))
     monkeypatch.setattr(_run, "start", spy("front door start"))
     monkeypatch.setattr(_run, "open_session", spy("front door session"))
     monkeypatch.setattr(_run, "make_snapshot", spy("front door snapshot"))

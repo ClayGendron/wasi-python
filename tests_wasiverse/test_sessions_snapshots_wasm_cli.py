@@ -88,6 +88,17 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
         s2.close()
 
 
+def test_a_turn_sets_fuel_in_a_session_opened_without_it(artifacts_ready: Path) -> None:
+    """A session opened with no fuel limit takes one for a turn: the turn that loops forever
+    stops out of fuel, and a turn before it with no limit runs to its end."""
+    with wasiverse.open_session("python") as sess:
+        first = sess.run("print(sum(range(10)))\n")
+        assert (first.exit_code, first.stdout) == (0, b"45\n")
+        stopped = sess.run("while True:\n    pass\n", fuel=1_000_000)
+        assert stopped.trapped == "out of fuel"
+        assert stopped.fuel_used is None or stopped.fuel_used <= 1_000_000
+
+
 def test_make_snapshot_from_code_and_from_packages(artifacts_ready: Path, tmp_path: Path) -> None:
     snap = wasiverse.make_snapshot("python", "PRELUDE_N = 77\n")
     assert snap.origin.kind == "prelude"
@@ -259,11 +270,10 @@ def test_typed_exception_translation_for_snapshot_mismatch_and_missing_artifacts
     with pytest.raises(wasiverse.SnapshotMismatch):
         wasiverse.open_session("python", snapshot=snap, memory_bytes=1024 * 1024)
 
-    eng = process().run_engine(cache_dir=None, disable_cache=True)
+    empty = tmp_path / "empty-store"
+    empty.mkdir()
     with pytest.raises(wasiverse.NotInstalled):
-        process().load_pre_module(
-            eng, str(tmp_path / "does-not-exist.wasm"), expected_sha256=None, allow_host_door=False
-        )
+        wasiverse.Wasiverse(store=str(empty)).run("python", ["-c", "pass"])
 
 
 def test_session_mid_turn_close_waits_for_turn_before_releasing_root(

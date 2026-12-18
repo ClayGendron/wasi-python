@@ -298,7 +298,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `determinism` | A `DeterminismConfig` that seeds random bytes and fixes clocks | none |
 | `cancel` | A `threading.Event` that stops the run when set, in `run` | none |
 
-`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_s`, `lifetime_s`, and `shutdown_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. A turn, `session.run(code, ...)`, takes `stdin`, `deadline_s`, `fuel`, `output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn can set `fuel` only in a session opened with `fuel=`. In any other session it raises `ValueError`.
+`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_s`, `lifetime_s`, and `shutdown_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. A turn, `session.run(code, ...)`, takes `stdin`, `deadline_s`, `fuel`, `output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `fuel` in any session, one opened without a fuel limit too.
 
 ### Types
 

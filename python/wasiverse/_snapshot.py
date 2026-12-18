@@ -11,7 +11,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, NamedTuple
 
-from wasiverse import _runner
+from wasiverse import _validate
 from wasiverse._process import process, translate_native_error
 from wasiverse._types import (
     _UNSET,
@@ -62,7 +62,7 @@ class Snapshot:
 
     def save(self, path: str | os.PathLike[str]) -> None:
         """Save this snapshot atomically to `path` (`0600`) after checking grant overlap."""
-        target = _runner._check_host_path("path", path)
+        target = _validate._check_host_path("path", path)
         try:
             self._native.save(target)
         except BaseException as exc:
@@ -71,7 +71,7 @@ class Snapshot:
     @classmethod
     def load(cls, path: str | os.PathLike[str]) -> Snapshot:
         """Load and verify a `.wpsnap` snapshot file from `path`."""
-        target = _runner._check_host_path("path", path)
+        target = _validate._check_host_path("path", path)
         native = process().load_native()
         try:
             return cls(native.NativeSnapshot.load(target))
@@ -99,23 +99,23 @@ class _SnapshotArgs(NamedTuple):
     import_path: tuple[str, ...]
     env: dict[str, str]
     host: Callable[[bytes], bytes | bytearray | memoryview] | None
-    limits: _runner._CheckedLimits
+    limits: _validate._CheckedLimits
 
 
 def _check_snapshot_args(p: Mapping[str, Any]) -> _SnapshotArgs:
-    checked_root = _runner._check_root(p["root"])
-    checked_grants = _runner._check_grants(p["grants"])
-    checked_mounts = _runner._check_mounts(p["mounts"], checked_grants, checked_root)
-    checked_import_path = _runner._check_import_path(
+    checked_root = _validate._check_root(p["root"])
+    checked_grants = _validate._check_grants(p["grants"])
+    checked_mounts = _validate._check_mounts(p["mounts"], checked_grants, checked_root)
+    checked_import_path = _validate._check_import_path(
         p["import_path"], checked_grants, checked_mounts, root=checked_root
     )
-    checked_env = _runner._check_env(p["env"])
+    checked_env = _validate._check_env(p["env"])
     # An image carries no directory of a call: `cwd` is not taken here, and `PWD` is refused.
-    _runner._check_cwd(
+    _validate._check_cwd(
         None, checked_env, checked_grants, checked_mounts, checked_root, reserve_stdlib=True
     )
-    host = _runner._check_sync_host(p["host"])
-    cl = _runner._check_limits(p)
+    host = _validate._check_sync_host(p["host"])
+    cl = _validate._check_limits(p)
     return _SnapshotArgs(
         checked_root, checked_grants, checked_mounts, checked_import_path, checked_env, host, cl
     )
@@ -195,7 +195,7 @@ def _make_snapshot(p: Mapping[str, Any]) -> Snapshot:
     from wasiverse import _run
 
     program, packages = p["program"], p["packages"]
-    _runner._check_program(program, entry="make_snapshot")
+    _validate._check_program(program, entry="make_snapshot")
     checked_code, wanted = _check_snapshot_source(p["code"], packages)
     checked = _check_snapshot_args(p)
     opts = _run.options(

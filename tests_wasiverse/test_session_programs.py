@@ -119,8 +119,10 @@ def toy_beside_python(
     return _install_toy(monkeypatch, tmp_path, snapshots=True, beside_python=True)
 
 
-def _open_count() -> tuple[int, int]:
-    return wasiverse.stats()["sessions_open"], len(process()._session_engines)
+def _open_count() -> tuple[int, int, int]:
+    """Sessions open, modules compiled and modules loaded: a refusal moves none of them."""
+    stats = wasiverse.stats()
+    return stats["sessions_open"], stats["compiled"], stats["loaded"]
 
 
 def test_a_session_takes_the_program_first(artifacts_ready: Path) -> None:

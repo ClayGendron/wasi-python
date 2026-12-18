@@ -2,25 +2,19 @@
 //! PyO3 stable-ABI (`abi3-py311`) native extension module `wasiverse._native`.
 
 mod convert;
-mod engine;
 mod front;
 mod front_session;
 mod front_tools;
-mod session;
 mod snapshot;
-mod step;
 
-use engine::{NativeEngine, NativePreModule};
 use front::{NativeRun, NativeWasiverse};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use session::{NativeSession, NativeTurnFinished, NativeTurnStepMachine};
 use snapshot::NativeSnapshot;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use step::{NativeCancelHandle, NativeStepMachine};
 use wasiverse_core::process::{Warning, process, set_warning_sink, stats};
 
 create_exception!(wasiverse._native, NativeArtifactsMissing, PyRuntimeError);
@@ -113,6 +107,12 @@ fn catalog_err_to_core(e: wasiverse_catalog::CatalogError) -> wasiverse_core::er
 #[pyfunction]
 fn native_default_artifacts_dir() -> Option<String> {
     wasiverse_core::platform::default_artifacts_dir().map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Return the host-platform default folder of compiled modules, if computable.
+#[pyfunction]
+fn native_default_cache_dir() -> Option<String> {
+    wasiverse_core::platform::default_cache_dir().map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Download and SHA-256 verify pinned catalog program assets (and matching platform `.cwasm`
@@ -288,13 +288,6 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeWasiverse>()?;
     m.add_class::<NativeRun>()?;
     m.add_class::<front_session::NativeDoorSession>()?;
-    m.add_class::<NativeEngine>()?;
-    m.add_class::<NativePreModule>()?;
-    m.add_class::<NativeCancelHandle>()?;
-    m.add_class::<NativeStepMachine>()?;
-    m.add_class::<NativeSession>()?;
-    m.add_class::<NativeTurnStepMachine>()?;
-    m.add_class::<NativeTurnFinished>()?;
     m.add_class::<NativeSnapshot>()?;
     m.add(
         "NativeArtifactsMissing",
@@ -320,6 +313,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_catalog_manifest_toml, m)?)?;
     m.add_function(wrap_pyfunction!(native_manual_text, m)?)?;
     m.add_function(wrap_pyfunction!(native_default_artifacts_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(native_default_cache_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;
     m.add_function(wrap_pyfunction!(native_check_cwd, m)?)?;
     m.add_function(wrap_pyfunction!(native_reset_stats_for_test, m)?)?;
