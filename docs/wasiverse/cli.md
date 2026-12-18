@@ -146,7 +146,7 @@ wasiverse packages python --json
 
 ## The Store
 
-The store is the folder where downloaded programs are kept. The command, Python, Node, Bun, and Rust share one store. A program one of them downloaded is found by the others with no request. `WASIVERSE_ARTIFACTS` or `--dir` names another one.
+The store is the folder where downloaded programs are kept. The command, Python, Node, Bun, and Rust share one store. A program one of them downloaded is found by the others with no request. `WASIVERSE_ARTIFACTS` or `--dir` names another one. [Running in Production](production.md) covers where to put it on a server.
 
 ## In One Line
 
