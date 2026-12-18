@@ -238,6 +238,8 @@ Code in the Python, JavaScript, and Perl programs can call tools. Each calls the
 
 In JavaScript, a call is synchronous and returns the tool's value. A failure throws a `ToolError` with a `.kind`, and a call the gate refuses throws `ToolDenied`. Both come from `wasiverse:host`. In Perl, a call returns the value, such as a hash reference, and a failure dies with a `Host::Tools::Error` object that has `->kind` and `->message`.
 
+The tools object answers a few names itself. `tools.help()` and `Host::Tools->help` list the tools, even when one of them is named `help`. In JavaScript the object keeps `help`, `call`, `then`, `toJSON`, and the names every object has. In Perl the package keeps `help`, `call`, and its other subs, which `manual("perl")` lists. To call a tool by one of these names, use `tools.call("help", { topic: "x" })` in JavaScript or `Host::Tools->call("help", topic => "x")` in Perl. `call` takes any tool name.
+
 Python, Node, Bun, and Rust can each offer tools, in their own style. The [Python](python.md), [Node and Bun](node.md), and [Rust](rust.md) pages show how.
 
 ## In One Line
