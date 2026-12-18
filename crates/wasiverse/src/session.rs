@@ -106,6 +106,9 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
     let judge = wv.judge(python.judge(&opts.grants));
     crate::options::check_tools(&opts.tools, opts.gate.as_ref(), opts.host.as_ref())?;
     crate::results::check(opts.results, opts.host.is_some())?;
+    if opts.idle.is_some_and(|idle| idle.is_zero()) {
+        return Err(invalid("idle must be positive, or None for no bound"));
+    }
     let staged_bytes = opts.staged_bytes_limit();
     let turn_defaults = TurnDefaults {
         deadline: opts.deadline,

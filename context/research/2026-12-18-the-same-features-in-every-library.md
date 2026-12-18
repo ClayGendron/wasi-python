@@ -59,7 +59,7 @@ Each cell is the name, and the check that holds it where one exists. "absent" me
 | Output as it comes | `on_output` | `onOutput(chunk)` with `stream`, `data`, `cut` (`5391556f`) | `on_output` | absent |
 | A zip mount | absent | absent | `MountSource::Zip` | absent |
 | A stat's kind | `Stat(kind=)`, `"file"` or `"dir"` | `PathStat.kind`, the same values | `FileStat.file_type` (an engine type) | absent |
-| Errno type | `Errno`, 21 names, `EOPNOTSUPP` read as `ENOTSUP` | `Errno`, the same 21 and the same alias; any other is `EIO` | `Errno` | absent |
+| Errno type | `Errno`, 21 names, `EOPNOTSUPP` read as `ENOTSUP` | `Errno`, the same 21 with `EBADF` and `ELOOP`, which Node's own adapter and file calls give, and the same alias; any other is `EIO` | `Errno` | absent |
 | Unknown option keys | refused | refused by name | a type error | refused |
 | The program's environment | `env=` | `env` | `env` | `--env KEY=VALUE`, repeatable; nothing of the command's own (`950aacf5`) |
 | A module's entry point | `entrypoint=` | `entrypoint` | `entrypoint` | `--entrypoint` (`950aacf5`) |
@@ -89,6 +89,11 @@ Each cell is the name, and the check that holds it where one exists. "absent" me
 - Python's `_tool_host.py` is deleted (`7d40fea6`), so the front door's tool messages are the only ones.
 
 **Node, built after the first draft of this memo.** `download(names, { fromDir })`, `stats().toolThreadsRunning`, `PROTOCOL`, and `allowHostDoor` (`fdf694a5`). A stat's `kind`, as Python names it (`fdf694a5`). `onOutput` in place of `onStdout` and `onStderr`, which are refused by their old names (`5391556f`). `Errno` with Python's closed set, and unknown option keys refused by name.
+
+**Open, not fixed tonight.**
+- A session past its idle bound reads differently by order. `close()` first gives `closed` as the reason, and reading `endedReason` first (a touch) gives `idle`. The bound is applied at the next use of either kind, and which use comes first is the caller's. One rule should name the reason, likely `idle` whenever the bound had passed.
+- Rust and Node refuse an idle bound of zero. Python's `idle_s=0` should be refused the same way, which is the Python agent's change.
+- A Node close during a step ends the session as `error`, `cancelled`, or `closed`, by whichever comes first of the step's own end, the interrupt, and the close. The check accepts the three and names why.
 
 **Node, left.** A zip mount. Python has none either, so it is a gap in both, against Rust's `MountSource::Zip`.
 
