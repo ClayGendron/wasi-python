@@ -24,7 +24,6 @@ use wasiverse::{
     FsReply, FsRequest, Grant, Mount, MountProvider, MountSource, Next, OnOutput, OutputKeep,
     OutputStream, RawHost, Root, Run, RunOptions, SnapshotFrom, Wasiverse, WasiverseOptions,
 };
-use wasiverse_catalog::CatalogError;
 use wasiverse_core::step::HostRequest;
 use wasiverse_manifest::CatalogManifest;
 
@@ -63,16 +62,7 @@ pub fn error_to_py(err: Error) -> PyErr {
                 }
             })
         }
-        // An error of the store's own reading a program's files is the program not installed,
-        // and an error of the host's file system is the host's: the code calls both RUNTIME.
-        (_, Error::Store(e))
-            if matches!(
-                wasiverse::internal::store_error(&e),
-                CatalogError::Artifact(_)
-            ) =>
-        {
-            NativeArtifactsMissing::new_err(message)
-        }
+        // An error of the host's file system is the host's own, which Python names OSError.
         (_, Error::Io(_)) => pyo3::exceptions::PyOSError::new_err(message),
         (_, Error::Engine(e)) => core_err_to_py(e.into_core()),
         ("NOT_INSTALLED", _) => NativeArtifactsMissing::new_err(message),

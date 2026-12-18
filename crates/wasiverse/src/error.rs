@@ -75,6 +75,9 @@ impl Error {
                 step: PrepareStep::Verify | PrepareStep::Guest,
                 ..
             } => "NOT_INSTALLED",
+            Error::Store(StoreError(wasiverse_catalog::CatalogError::Artifact(_))) => {
+                "NOT_INSTALLED"
+            }
             Error::NotSupported { .. } => "NOT_SUPPORTED",
             Error::SessionEnded { .. } => "SESSION_ENDED",
             Error::SnapshotMismatch { .. } => "SNAPSHOT_MISMATCH",
@@ -454,5 +457,11 @@ mod code_tests {
             "RUNTIME"
         );
         assert_eq!(prepare(PrepareStep::Reserved).code(), "INVALID_GRANT");
+    }
+
+    #[test]
+    fn a_store_whose_files_are_missing_or_wrong_is_not_installed() {
+        let artifact = wasiverse_catalog::CatalogError::Artifact("SHA-256 mismatch".to_string());
+        assert_eq!(Error::Store(StoreError(artifact)).code(), "NOT_INSTALLED");
     }
 }
