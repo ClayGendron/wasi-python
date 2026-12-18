@@ -1,6 +1,6 @@
 # 237: The front door refuses a bad call before any work
 
-- **Status:** drafted 2026-12-18 as the third part of the owner's choice of "Thin Python", its Rust half; not built.
+- **Status:** landed 2026-12-18 on `wasiverse-build` at `b8c584b`; drafted the same day as the third part of the owner's choice of "Thin Python", its Rust half; the review is `../reviews/237-the-front-door-refuses-a-bad-call-before-any-work-pr-2026-12-18.md`.
 - **Owner:** Clay Gendron
 - **Kind:** refusals of the front door crate `wasiverse`, some new and some moved earlier, with their tests in Rust and in Node. No Python file changes, because the Python library still makes its own refusals first (238 deletes them). A Python caller sees one change: a `deadline_s` or `lifetime_s`, of a run, a session or a turn, so small it rounds to zero nanoseconds is refused as zero. A Node or Rust caller sees new refusals. Not structural by `AGENTS.md`: no `unsafe`, no `tokio` or `wasmtime-wasi` added to `wasiverse-core` or `wasiverse-wasi-p1`, no `pyo3` or `napi` in `wasiverse-core`, no global state added. No guest, artifact set or build recipe changes.
 - **Depends on:** 236.
@@ -90,4 +90,30 @@ None open for this half. The owner chose "Refusals and checks" on 2026-12-18 (`.
 
 ## Landing notes
 
-Not built.
+Built 2026-12-18 by a sub-agent (Claude Opus) of https://claude.ai/code/session_01ThzDEVT2VLeoUvT233humh, which wrote this specification, read the diff and made the review's three code fixes; landed by direct commit to `wasiverse-build`. No pull request, no news file and no CHANGELOG line, by the owner's ruling of 2026-12-16 for this work.
+
+- **Commit.** `b8c584b`, the build and the review round's fixes in one. The review read it as `899114f`, the same tree; only the trailer was rewritten, to name the builder's model beside the session's.
+- **The order of the pure refusals** (Decision 2), as the doc comment on `refuse_program_call` in `crates/wasiverse/src/lower.rs` gives it:
+  1. a name the catalogue does not hold;
+  2. what the program lacks: sessions, for a session; snapshots, for a snapshot of it or a start from one;
+  3. the options only Python takes, and Python's own flags among the arguments (the `import_path` rules among them);
+  4. tools and the gate, then results beside a raw host;
+  5. limits: memory of zero, memory above 4 GiB, open files of zero, a deadline of zero, an idle time of zero, a lifetime of zero; then snapshot code above 16 MiB;
+  6. a NUL in an argument;
+  7. env: a key with a NUL, a key that is empty or holds `=`, a key that starts `_PYTHON_`, a value with a NUL;
+  8. the root's path, then each grant (absolute, not `/`, no bad part, not a duplicate, a host path that is not empty), then each mount (absolute, no bad part, a zip that is not writable, not `/` beside a root, not at a grant's path, not a duplicate);
+  9. the working directory: its spelling, `PWD` in env, and what serves it;
+  10. for Python, a grant, a mount or a working directory at or under `/usr/local/lib`.
+
+  A run then refuses `entrypoint` and `allow_host_door`, which are a module's alone. A module of the caller's own takes steps 4 to 9 after its own four refusals. `make_snapshot` from packages checks the listing and the package names, then steps 1 to 10, then reads the packages. A turn checks its own deadline. After all of these come the refusals that need the store (local imports the set does not name, a zip a mount names, a program that is not installed) and the grant judge.
+- **The new words.** `grants[0]: sandbox_path must be absolute, got 'lib'`; `grants[0]: '/' is reserved for root`; `grants[0]: invalid path '/a/../b'` and the same for `mounts[0]`; `grants[1]: '/data' is already granted by grants[0]`; `mounts[1]: '/data' is already granted by grants[0]`; `mounts[0]: a mount at '/' serves the whole file system and cannot be combined with a root`; `grants[0]: the host path is empty` and `root: the path is empty`; `invalid env key 'A=B'`; `env key '_PYTHON_X' is reserved: a name that begins with _PYTHON_ steers CPython's start`; `env: a key must not contain a NUL character`; `env['A'] must not contain a NUL character`; `args[1] must not contain a NUL character`; `memory_bytes must be positive, or None for no bound` and the same for `max_open_files`, `deadline` and `lifetime`; `memory_bytes cannot exceed 4 GiB (4294967296)`; `code must be at most 16,777,216 bytes as UTF-8`. The two empty host paths are the invalid-grant error, as the grant judge's refusal of them was. The rest are the invalid-argument error.
+- **Seen failing first.** Each test of `crates/wasiverse/tests/refusals.rs` was run before its code. The calls were accepted, or failed as "WASI setup error: Exist" or "Perm", or as a failure to compile, or answered "not installed", or read a mount's zip first. The check of a module-only option after an unknown name answered INVALID before the review's fix.
+- **No work, how it is held.** The tests call the front door over a store that holds no file of the program (the built-in catalogue over an empty folder; a stand-in catalogue whose `quiet` and `bare` have no file) and over bytes that are not WebAssembly, where any later step answers "not installed" or fails to compile. No test reads the process's counters, which every test of the binary shares. The reviewer read them through the wheel across refused calls against an installed Python: `loaded` and `compiled` did not move.
+- **The review.** `../reviews/237-the-front-door-refuses-a-bad-call-before-any-work-pr-2026-12-18.md`, by a fresh sub-agent on Claude Opus. No High, no Medium, seven Lows: three fixed in code (the two module-only refusals moved after the name, the empty root path given the invalid-grant code, the session limit rows run against a program with no file in the store), four written in here and in the Kind line.
+- **What a Python caller sees.** One thing: seconds so small they round to zero nanoseconds (`deadline_s=1e-12`, `lifetime_s=1e-12`, of a run, a session or a turn) are refused as zero, where the run used to stop at its deadline at once.
+- **What a Node or Rust caller sees.** The new refusals above. The early check of a working directory does not count Python's home, `/tmp/.home-wasiverse`, as serving one. The late check does, so a Node or Rust caller can no longer start in it; Python never could.
+- **What a user of the command sees.** The `wasiverse` command refuses a grant at `/`, which it accepted before, and it has no flag for a root. It also refuses an env key that starts `_PYTHON_` and the other path rules.
+- **Two refusals changed places among themselves.** The `import_path` rules now come before the refusal of local imports a set does not name, which reads the store. A session of a program without sessions is refused for that before its tools, results and idle time are checked.
+- **Runs on this machine** (Linux, Rust 1.100.0, a wheel and a Node addon built from the tree): `cargo test --workspace` 270 passed, 3 ignored; clippy and fmt clean; the published crates check under Rust 1.97.0; `tests_wasiverse` 814 passed and 289 skipped with no test changed, the counts of 236 with the addon in the tree; the conformance runner (33 cases through Rust, Python, Node and Bun; Python's programs) and the session suite (16 case runs, 13 skipped for programs not built here) pass; the Node and Bun test files pass (`node_bun` 38 of 38); `ruff`, `mypy --strict python/wasiverse` and `tests/lint` are green; the page tests 119 passed, 23 skipped.
+- **Not run here.** Windows, macOS, the `js` and `perl` programs (not built on this machine), the tests of the crate marked ignored.
+- **Not done.** No conformance case was added: the Rust and Node drivers count a call as refused only on the invalid-grant code, and the new path refusals are invalid arguments. 238 changes the drivers and adds two cases. `docs/wasiverse/node.md`'s table of limits does not give the 4 GiB ceiling.

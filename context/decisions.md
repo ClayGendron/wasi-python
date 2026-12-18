@@ -952,3 +952,19 @@ Defaults the agent took while building it, for the owner to confirm or reverse:
 ## Thin Python, its second part: the binding names the front door alone (2026-12-18)
 
 **The owner's ruling, 2026-12-18: the types a mount provider answers with are public.** Asked whether `FileStat`, `DirPage` and the other parts of `FsReply` and `FsRequest` stay hidden in `wasiverse::internal` or become public names of the Rust crate before 0.1.0, the owner answered "make them public". A Rust caller's `MountProvider` answers with `FsReply`, and without these names it needed a second dependency on the system-call crate. Specification 236 builds it. Their fields are part of what the crate promises from 0.1.0 on.
+
+## Thin Python, its third part: refusals and checks (2026-12-18)
+
+The owner, asked on 2026-12-18 what to build after the first two parts, chose "Refusals and checks": Python's own refusals and its copies of the argument checks move into the Rust front door. It is built in two halves. Specification 237 is the Rust half: the front door refuses everything Python refuses, and before any work. Specification 238 is the Python half: Python's refusals are deleted.
+
+An inventory before the build found more that a Python caller would see than the order of two refusals, so the owner was asked three questions on 2026-12-18, and answered each with the recommended choice:
+
+- **`ValueError`.** A gate without tools, tools beside a raw host, and results beside a raw host raise `ValueError` from Python, as the front door calls each an invalid argument. They raised `TypeError`. The Python tests that hold `TypeError` for them are rewritten, with the reason in 238.
+- **The front door's words.** Where Python's message and the front door's differ, the front door's stands, for Python, Node, and Rust alike. About a dozen messages change for a Python caller (for one, `idle_s must be > 0; got 0.0` becomes `idle must be positive, or None for no bound`).
+- **The narrower rules.** `/usr/local/lib` is reserved for the Python program alone, so `make_snapshot` of `js` or `perl` may be granted a path under it. The argv flag `-Xhost-results` is refused for the Python program alone. Python refused both for every program.
+
+Defaults the agent took in 237, for the owner to confirm or reverse:
+
+- A Node or Rust caller meets refusals it did not meet before: a grant whose sandbox path is not absolute, is `/`, or has an empty, `.` or `..` part; two grants at one sandbox path; a mount at a grant's path or at `/` beside a root; an env key that is empty, holds `=` or starts `_PYTHON_`; a NUL in an argument or in env; `memory_bytes` of zero or above 4 GiB; `max_open_files`, a `deadline` or a `lifetime` of zero; snapshot code above 16 MiB. The `wasiverse` command meets them too.
+- `_PYTHON_` env keys are refused for every program and for a module of the caller's own, as Python refused them: those names steer CPython's start, and a caller's module may be a CPython.
+- A zero `deadline` or `lifetime` is refused where it used to trap the run at once.
