@@ -1,6 +1,6 @@
 # Install
 
-wasiverse is a library for Python, Node, Bun, and Rust, and a command, `wasiverse`. Every library installs the command too. Pick the route your project already uses.
+wasiverse is a library for Python, Node, Bun, and Rust, and a command, `wasiverse`. Pick the route your project already uses. The Python wheel puts the command on your path. The npm package installs it in your project, where `npx wasiverse` runs it. A Rust project that adds the crate gets no command on its path, and `cargo install wasiverse` puts one there.
 
 ```sh
 pip install wasiverse
@@ -8,7 +8,7 @@ npm install wasiverse
 cargo add wasiverse
 ```
 
-Installing wasiverse does not install its programs. A program is downloaded on its own, once, and checked against the SHA-256 its release pins. [The First Run](#the-first-run) below shows how.
+Installing wasiverse does not install its programs. A program is downloaded on its own, once, and checked against its pins. A pin is a file's SHA-256 digest, written into the package when it is released. [The First Run](#the-first-run) below shows how.
 
 ## Platforms
 
@@ -49,7 +49,7 @@ Under Bun, run the command with `bunx --bun wasiverse`. Without `--bun`, Bun han
 cargo install wasiverse
 ```
 
-This builds the command from source with Rust 1.97 or later. `cargo binstall wasiverse` downloads the release's prebuilt archive instead. binstall checks no attestation. To check one by hand, follow the steps under [Release Archives](#release-archives).
+This builds the command from source with Rust 1.97 or later. `cargo binstall wasiverse` downloads the release's prebuilt archive instead. binstall checks no attestation, the signed record GitHub keeps of which build made each release file. To check one by hand, follow the steps under [Release Archives](#release-archives).
 
 As a library, add `wasiverse` to `Cargo.toml` with `default-features = false` to leave out the command. [Rust](rust.md) is its guide.
 
@@ -84,18 +84,20 @@ Each release's script installs that release. For another version, use that relea
 In a pipe, options follow `sh -s --`. PowerShell takes them through a script block.
 
 ```sh
-curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.sh | sh -s -- --to ~/bin
+base=https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0
+curl -LsSf "$base/install.sh" | sh -s -- --to ~/bin
 ```
 
 ```powershell
-$url = "https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.ps1"
-& ([scriptblock]::Create((irm $url))) -Version <v>
+$base = "https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0"
+& ([scriptblock]::Create((irm "$base/install.ps1"))) -Version <v>
 ```
 
 To check the script before you run it, download it and verify its attestation.
 
 ```sh
-curl -LsSfO https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/install.sh
+base=https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0
+curl -LsSfO "$base/install.sh"
 gh attestation verify install.sh --repo ClayGendron/wasiverse
 sh install.sh
 ```
@@ -111,7 +113,8 @@ Each release attaches three package manifests. Each names that release's archive
 Scoop installs from the manifest's address.
 
 ```powershell
-scoop install https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0/wasiverse.json
+$base = "https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-v0.1.0"
+scoop install "$base/wasiverse.json"
 ```
 
 ## Release Archives
@@ -160,7 +163,7 @@ In Termux, the release archive for `aarch64-linux-android` or `x86_64-linux-andr
 
 ## The First Run
 
-A program's files are not part of any package. The command fetches a program the first time it runs it, checks each file against the SHA-256 the release pins, and keeps it in the store for later runs.
+A program's files are not part of any package. The command fetches a program the first time it runs it, checks each file against its pin, and keeps it for later runs in the store, the folder where wasiverse keeps programs.
 
 ```text
 $ wasiverse run jq -n '[1,2]|add'
@@ -179,10 +182,10 @@ wasiverse.download("jq")
 done = wasiverse.run("jq", ["-n", "[1,2]|add"])
 ```
 
-- `wasiverse download jq python` fetches programs ahead of time. `wasiverse download` alone lists the catalogue.
+- `wasiverse download jq python` fetches programs ahead of time. `wasiverse download` alone lists the catalogue, the list of programs built into each package.
 - `--no-download`, or `WASIVERSE_NO_DOWNLOAD=1`, turns first-run fetching off. A missing program then exits with status 3 and says how to get it.
 - `WASIVERSE_BASE_URL` names a mirror for every download. It must be `https://`, or `http://` on a loopback address.
-- `WASIVERSE_ARTIFACTS` names the store, the folder where programs are kept. The command and every library share it.
+- `WASIVERSE_ARTIFACTS` names another store. The command and every library share one store.
 
 ## Without a Network
 
