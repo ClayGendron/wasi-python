@@ -26,7 +26,7 @@ Three programs, `python`, `js`, and `perl`, keep an interpreter alive across cal
 
 ## Python
 
-`python` is CPython 3.15.2 with its standard library and 90 packages. NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the binary. Use it for data work, calculation, charts, and documents. It starts from a snapshot taken after the interpreter has started, which makes each run begin quickly.
+`python` is CPython 3.15.2 with its standard library and 90 packages. NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the binary. Use it for data work, calculation, charts, and documents. It starts from a snapshot, the program's memory saved after the interpreter has started. Each run begins there and skips the start-up work.
 
 It differs from CPython on your machine in four ways.
 
@@ -90,9 +90,11 @@ It is not GNU sed. `-i` takes an optional suffix as GNU sed's does, and GNU exte
 
 ## The Working Directory
 
-A run's `cwd` reaches the program as `PWD`. Every program in the catalogue enters that folder before anything else, with one file call that checks the folder. A `cwd` of `/` costs none. A folder the program cannot enter ends the run with exit status 125 and the line `wasiverse: cannot enter working directory <path>: <reason>`. No program loads code from that folder as it starts.
+A program on your machine starts in a working directory that the operating system keeps for it. WASI keeps none. A WebAssembly program knows only the folders it was given, and it tracks its own working directory itself. wasiverse cannot set it from outside. It passes the run's `cwd` in the `PWD` variable instead, and each program in the catalogue changes into that folder before anything else.
 
-A module you run with `run_wasm` gets `PWD` and nothing more. It starts in that folder only if it reads `PWD` and changes to it itself, as the catalogue's programs do.
+That step costs one file call, which checks the folder. A `cwd` of `/` costs none. A folder the program cannot enter ends the run with exit status 125 and the line `wasiverse: cannot enter working directory <path>: <reason>`. No program loads code from that folder as it starts.
+
+A module is one `.wasm` file. A module of your own, run with `run_wasm`, gets `PWD` and nothing more. It starts in that folder only if it reads `PWD` and changes to it itself, as the catalogue's programs do.
 
 ## Files Beside a Program
 
@@ -107,11 +109,24 @@ A program loads the files beside it by its own language's rule, through any gran
 | `perl` | `use FindBin; use lib $FindBin::Bin; use Helper;` | `/work/Helper.pm` |
 | `jq -f` | `import "helper" as h {search: "./"};` | `/work/helper.jq` |
 
-**JavaScript.** A name that begins with `./`, `../`, or `/`, or is `.` or `..` alone, is a path. It resolves from the file that holds it, and code given with `-e` resolves from the working directory. A name with no extension tries `.ts`, `.tsx`, `.js`, `.mjs`, `.cjs`, and `.json`, then `index.ts` and `index.js` in a folder of that name. A name that ends in `/`, and `.` or `..` alone, tries only the folder's index files. A name that matches two of these files is refused. Name the file with its extension instead. A `.js` name does not load a `.ts` file. Any other name that is not a built-in module is refused with `Cannot find module`. An imported `.json` file is parsed as data, with or without `with { type: "json" }`, and a leading byte-order mark is dropped first.
+**JavaScript.** A relative import works as it does in Node. It resolves from the file that holds it. A bare name such as `lodash` fails with `Cannot find module`, because there is no npm and no `node_modules` to look in. Only the built-in modules answer to a bare name. The rules in full:
+
+- A name that begins with `./`, `../`, or `/`, or is `.` or `..` alone, is a path.
+- Code given with `-e` resolves from the working directory.
+- A name with no extension tries `.ts`, `.tsx`, `.js`, `.mjs`, `.cjs`, and `.json`, then `index.ts` and `index.js` in a folder of that name.
+- A name that ends in `/`, and `.` or `..` alone, tries only the folder's index files.
+- A name that matches two of these files is refused. Name the file with its extension instead.
+- A `.js` name does not load a `.ts` file.
+- An imported `.json` file is parsed as data, with or without `with { type: "json" }`, and a leading byte-order mark is dropped first.
 
 **Perl.** `-I <folder>`, `PERL5LIB`, and `use lib` with a path name a folder. `-I.`, `use lib '.'`, `require "./x.pl"`, and `do "./x.pl"` mean the working directory, and they need `cwd`.
 
-**jq.** The `search` key resolves from the file that holds the import, or from the working directory in a filter given on the command line. `-L <folder>` adds a folder that every import searches after its `search` key. A path such as `"./helper"` with no `search` key is looked for in those folders, not beside the file. With no `-L`, jq also looks in `$HOME/.jq`, or, with no `HOME`, in a folder named `~/.jq` under the working directory. Pass `-L` or the `search` key to be sure which folder it reads.
+**jq.** jq looks for a module only in the folders it is told to search. An import's `search` key names one, and `-L` names more. Without either, jq falls back to a folder under `HOME`. Pass `-L` or the `search` key to be sure which folder it reads. The rules in full:
+
+- The `search` key resolves from the file that holds the import, or from the working directory in a filter given on the command line.
+- `-L <folder>` adds a folder that every import searches after its `search` key.
+- A path such as `"./helper"` with no `search` key is looked for in those folders, not beside the file.
+- With no `-L`, jq also looks in `$HOME/.jq`, or, with no `HOME`, in a folder named `~/.jq` under the working directory.
 
 ## Manuals
 
@@ -131,7 +146,7 @@ The `$` line is a shell command, and a leading `printf '...' |` gives the standa
 
 ## Compiled Ahead of Time
 
-Each release compiles every program to native code for six platforms, Linux, macOS, and Windows, each on x86-64 and aarch64. The compiled modules are pinned in the catalogue beside the programs. On those platforms, a download includes the compiled module, and the first run compiles nothing. On another platform, `wasiverse download --compile` compiles a program once and keeps the result in a private cache.
+Each release compiles every program to native code for eight platforms, Linux, macOS, Windows, and Android, each on x86-64 and aarch64. The compiled modules are pinned in the catalogue beside the programs. On those platforms, a download includes the compiled module, and the first run compiles nothing. On another platform, which only the Rust crate and `cargo install` reach, the first run compiles the program and keeps the result in a private cache. `wasiverse download --compile` does that work at download time instead.
 
 ## In One Line
 
