@@ -90,6 +90,53 @@ impl Value {
     }
 }
 
+/// What indexing finds where there is nothing: a missing key, a position past the end, or a
+/// value that is not an object or an array.
+static NULL: Value = Value::Null;
+
+impl std::ops::Index<&str> for Value {
+    type Output = Value;
+
+    /// The value at `key` of an object, or `Null` when there is none, as `serde_json` indexes.
+    fn index(&self, key: &str) -> &Value {
+        self.get(key).unwrap_or(&NULL)
+    }
+}
+
+impl std::ops::Index<usize> for Value {
+    type Output = Value;
+
+    /// The item at `position` of an array, or `Null` when there is none, as `serde_json` indexes.
+    fn index(&self, position: usize) -> &Value {
+        match self {
+            Value::Array(items) => items.get(position).unwrap_or(&NULL),
+            _ => &NULL,
+        }
+    }
+}
+
+impl From<Value> for serde_json::Value {
+    /// The value as `serde_json` holds it. Bytes become `{"$bytes": "<base64>"}`, as the protocol
+    /// writes them, an integer wider than 64 bits becomes the nearest float, a float with no JSON
+    /// spelling becomes `null`, and an object's keys take `serde_json`'s order.
+    fn from(value: Value) -> Self {
+        let number = |f: f64| serde_json::Number::from_f64(f).map_or(Self::Null, Self::Number);
+        match value {
+            Value::Null => Self::Null,
+            Value::Bool(b) => Self::Bool(b),
+            Value::Int(i) => Self::from(i),
+            Value::BigInt(digits) => digits.parse().map_or(Self::Null, number),
+            Value::Float(f) => number(f),
+            Value::String(s) => Self::String(s),
+            Value::Bytes(b) => serde_json::json!({ "$bytes": base64_encode(&b) }),
+            Value::Array(items) => Self::Array(items.into_iter().map(Self::from).collect()),
+            Value::Object(pairs) => {
+                Self::Object(pairs.into_iter().map(|(k, v)| (k, Self::from(v))).collect())
+            }
+        }
+    }
+}
+
 impl From<serde_json::Value> for Value {
     /// A `serde_json` value, whose objects hold their keys in name order.
     fn from(v: serde_json::Value) -> Self {

@@ -21,7 +21,14 @@ import pytest
 
 from tests_wasiverse._fixtures import REPO_ROOT
 from tests_wasiverse.first_examples import missing_files
-from tests_wasiverse.page_examples import code_with_output, fingerprint, masked, run_python
+from tests_wasiverse.page_examples import (
+    BLOCK_DRIVER,
+    code_with_output,
+    fingerprint,
+    masked,
+    program_failure,
+    run_python,
+)
 
 DOCS = REPO_ROOT / "docs" / "wasiverse"
 
@@ -90,25 +97,6 @@ GIVEN: dict[str, dict[str, str]] = {
     "python.md": {"data/sales.csv": "region,amount\neast,165\nwest,80\n", "out/.keep": ""},
 }
 
-DRIVER = r"""
-import contextlib, io, json, sys, traceback
-plan = json.loads(sys.stdin.read())
-results = []
-ns = {}
-for step in plan:
-    if step["fresh"]:
-        ns = {"__name__": "__main__"}
-    out = io.StringIO()
-    error = None
-    try:
-        with contextlib.redirect_stdout(out):
-            exec(compile(step["code"], step["name"], "exec"), ns)
-    except BaseException:
-        error = traceback.format_exc()
-    results.append({"stdout": out.getvalue(), "error": error})
-sys.__stdout__.write(json.dumps(results))
-"""
-
 
 def page_blocks(page: str) -> list[tuple[str, str | None]]:
     return code_with_output((DOCS / page).read_text(encoding="utf-8"), "python")
@@ -146,7 +134,7 @@ def run_page(page: str, tmp_path: Path) -> list[dict[str, str | None]]:
         )
         if why is None
     ]
-    done = run_python(tmp_path, PROGRAMS[page], DRIVER, json.dumps(plan).encode(), work)
+    done = run_python(tmp_path, PROGRAMS[page], BLOCK_DRIVER, json.dumps(plan).encode(), work)
     return json.loads(done.stdout)
 
 
@@ -165,3 +153,5 @@ def test_each_block_prints_what_the_page_says(page: str, tmp_path: Path) -> None
         assert got["error"] is None, f"{page} block {i + 1}:\n{got['error']}"
         if output is not None:
             assert masked(str(got["stdout"])) == masked(output), f"{page} block {i + 1}"
+        else:
+            assert program_failure(got) is None, f"{page} block {i + 1}: {program_failure(got)}"

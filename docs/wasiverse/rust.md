@@ -114,12 +114,12 @@ Some(0) None
 
 ## Tools
 
-A tool is a function of your application that code in the program can call by name. `wasiverse::tools::Tool::new` describes one, with its name, a description, the JSON Schema of its arguments, and a closure. It returns an error for a name or a schema it cannot take. The closure takes and returns a `wasiverse::tools::Value`, which converts from a `serde_json::Value`. Pass tools in `RunOptions::tools`.
+A tool is a function of your application that code in the program can call by name. `Tool::new` describes one, with its name, a description, the JSON Schema of its arguments, and a closure. It returns an error for a name or a schema it cannot take. The closure takes and returns a `wasiverse::tools::Value`. It indexes as a `serde_json::Value` does, with `Null` for a missing key, and converts to and from one. Pass tools in `RunOptions::tools`.
 
 ```rust
 use serde_json::json;
-use wasiverse::tools::{Tool, Value};
-use wasiverse::{RunOptions, Wasiverse};
+use wasiverse::tools::Value;
+use wasiverse::{RunOptions, Tool, Wasiverse};
 
 const CODE: &str = r#"
 from host import tools
@@ -145,7 +145,7 @@ fn main() -> Result<(), wasiverse::Error> {
     // the program sees the name, the description, and the schema
     let about = "List the invoices of a region.";
     let list_invoices = Tool::new("list_invoices", about, schema, move |args: Value| {
-        let region = args.get("region").and_then(Value::as_str).unwrap_or_default();
+        let region = args["region"].as_str().unwrap_or_default();
         let rows = invoices.as_array().into_iter().flatten();
         let found: Vec<_> = rows.filter(|row| row["region"] == region).collect();
         Ok(Value::from(json!(found)))
@@ -166,23 +166,29 @@ wasiverse checks every call's arguments against the schema before the closure ru
 
 ## Sessions and Snapshots
 
-`open_session` opens a session, one interpreter kept alive across turns. `session.run(code, TurnOptions)` runs a turn. `session.snapshot()` saves the session's memory, and `SessionOptions { snapshot, .. }` starts a new session from it. A session closes when you call `close()` or drop it.
+`open_session` opens a session, one interpreter kept alive across turns. `session.run(code, TurnOptions)` runs a turn. `session.snapshot()` saves the session's memory, and `SessionOptions { snapshot, .. }` starts a new session from it. `snapshot.save(path)` writes a snapshot to a file, and `Snapshot::load(path)` reads it back. A session closes when you call `close()` or drop it.
 
 ```rust
-use wasiverse::{SessionOptions, TurnOptions, Wasiverse};
+use std::path::Path;
+use std::time::Duration;
+
+use wasiverse::{SessionOptions, Snapshot, TurnOptions, Wasiverse};
 
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
-    // load once, then start each session from the snapshot
+    // load once, keep the snapshot in a file, then start each session from it
     let mut base = wv.open_session("python", SessionOptions::default())?;
     let setup = "import pandas as pd\nsales = pd.Series({'east': 165, 'west': 80})";
     base.run(setup, TurnOptions::default())?;
-    let snapshot = base.snapshot()?;
+    base.snapshot()?.save(Path::new("sales.snapshot"))?;
     base.close();
 
+    let snapshot = Snapshot::load(Path::new("sales.snapshot"))?;
     let fork = SessionOptions { snapshot: Some(snapshot), ..SessionOptions::default() };
     let mut session = wv.open_session("python", fork)?;
-    let done = session.run("sales.sum()", TurnOptions::default())?;
+    // this turn's own time limit
+    let turn = TurnOptions::default().deadline(Duration::from_secs(5));
+    let done = session.run("sales.sum()", turn)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())
 }
@@ -194,9 +200,9 @@ np.int64(245)
 
 A Python turn prints the value of its last expression, as the Python prompt does.
 
-`snapshot.save(path)` writes a snapshot to a file, and `Snapshot::load(path)` reads it back. `wv.make_snapshot(program, from, SessionOptions)` runs code in a new session and returns its snapshot in one call. `from` is the code as a `&str`, or a `SnapshotFrom` that names Python packages to import.
+`wv.make_snapshot(program, from, SessionOptions)` runs code in a new session and returns its snapshot in one call. `from` is the code as a `&str`, or a `SnapshotFrom` that names Python packages to import.
 
-A session ends when you close it, after `idle` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended()` gives the reason. A session whose working folder cannot be entered opens, and its first turn returns `Error::SessionEnded`. In `TurnOptions`, a limit left `None` is the session's, and `Some(None)` lifts it for that turn. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended()` gives the reason. A session whose working folder cannot be entered opens, and its first turn returns `Error::SessionEnded`. In `TurnOptions`, a limit left unset is the session's. `TurnOptions::default().deadline(d)` gives one turn its own time limit, and `.no_deadline()` lifts it for that turn. `fuel_limit` and `output_bytes` have the same pair. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
 
 ## Errors
 
@@ -214,6 +220,7 @@ A session ends when you close it, after `idle` with no turn (15 minutes by defau
 | `Error::Prepare` | A program in the store could not be prepared to run |
 | `Error::Store` | The store could not find, fetch, or check a program's files |
 | `Error::Engine` | The engine could not start a module, set a limit, or read a file |
+| `Error::Io` | A file of your own code could not be read or written, through `?` on a `std::io::Error` |
 
 `Error` is marked `#[non_exhaustive]`, and a `match` on it needs a last arm for the rest. Its message is a sentence. A `main` that returns it prints the message and the variant's name.
 
@@ -284,4 +291,5 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `Program` | `name`, `aliases`, `version`, `licence`, `description`, `installed`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, and `imports` |
 | `Stats` | The process's counters, such as `compiled`, `loaded`, and `sessions_open` |
-| `tools::Tool`, `tools::Gate`, `tools::Value` | A tool, the gate, and the values a tool takes and returns |
+| `Tool`, `Gate`, `ToolCall`, `ToolRecord`, `ToolOutcome` | A tool, the gate, what the gate sees, and the record of a run's calls |
+| `tools::Value` | A value a tool takes or returns |

@@ -232,3 +232,57 @@ for label, grants in cases.items():
         "nested read-only folders runs",
         "read-only store runs",
     ]
+
+
+def test_mode_times_and_size_on_the_host_stay_as_they_were_under_a_read_only_grant(
+    tmp_path: Path,
+) -> None:
+    granted = tmp_path / "work" / "g"
+    (granted / "d").mkdir(parents=True)
+    (granted / "a.txt").write_text("hello world")
+    os.chmod(granted / "a.txt", 0o644)
+    os.utime(granted / "a.txt", (1_000_000_000, 1_000_000_000))
+
+    def state() -> list[tuple[int, int, int]]:
+        found = [os.stat(p) for p in (granted, granted / "a.txt", granted / "d")]
+        return [(s.st_mode, s.st_size, s.st_mtime_ns) for s in found]
+
+    before = state()
+    # WASI has no call that sets a mode, so chmod returns and changes nothing
+    script = r'''
+code = """
+import os
+def attempt(label, change):
+    try:
+        change()
+        print(label, "returned")
+    except OSError as error:
+        print(label, type(error).__name__)
+fd = os.open("/g/a.txt", os.O_RDONLY)
+for label, change in [
+    ("chmod", lambda: os.chmod("/g/a.txt", 0o777)),
+    ("chmod folder", lambda: os.chmod("/g/d", 0o777)),
+    ("utime", lambda: os.utime("/g/a.txt", (0, 0))),
+    ("utime now", lambda: os.utime("/g/a.txt")),
+    ("utime folder", lambda: os.utime("/g/d", (0, 0))),
+    ("utime by descriptor", lambda: os.utime(fd, (0, 0))),
+    ("truncate", lambda: os.truncate("/g/a.txt", 0)),
+    ("truncate by descriptor", lambda: os.ftruncate(fd, 0)),
+]:
+    attempt(label, change)
+"""
+done = wasiverse.run("python", ["-c", code], grants=[Grant("g", "/g")])
+print(done.stdout.decode(), end="")
+'''
+    assert run(tmp_path, ("python",), script) == [
+        "chmod returned",
+        "chmod folder returned",
+        "utime PermissionError",
+        "utime now PermissionError",
+        "utime folder PermissionError",
+        "utime by descriptor PermissionError",
+        "truncate PermissionError",
+        "truncate by descriptor PermissionError",
+    ]
+    assert state() == before
+    assert (granted / "a.txt").read_text() == "hello world"

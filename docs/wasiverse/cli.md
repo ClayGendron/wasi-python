@@ -22,7 +22,7 @@ The first time you run a program, the command downloads it, checks every file ag
 | `manual` | Prints a program's manual |
 | `packages` | Lists the packages a program carries. Only `python` has a listing |
 | `compile` | Compiles a program to native code ahead of time |
-| `verify` | Checks every downloaded file against its pin |
+| `verify` | Checks downloaded programs against their pins |
 
 `wasiverse --help` and `wasiverse <subcommand> --help` print help on standard output. A usage error prints it on standard error and exits 2. `wasiverse --version` prints the version, the build's platform, and the catalogue's release.
 
@@ -54,6 +54,8 @@ Standard input is passed to the program when it is a pipe or a file.
 | `--virtual-clock` | Gives the program a clock that only it moves |
 | `--no-download` | Runs only a program already downloaded |
 | `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalogue program |
+| `--dir <path>` | Runs from another store. `WASIVERSE_ARTIFACTS` does the same |
+| `--cache-dir <path>` | Keeps compiled modules in another folder. `WASIVERSE_CACHE` does the same |
 | `--json` | Prints one JSON object with the output and the counters |
 
 A program that is not downloaded is fetched first. The command prints one line on standard error before the first request and one when the files are checked. With `--no-download`, or `WASIVERSE_NO_DOWNLOAD=1`, a missing program exits 3 and says how to get it.
@@ -62,11 +64,11 @@ When the command cannot write the program's output, it says so and exits 1. A cl
 
 ### Exit Status
 
-The command exits with the program's own exit status. A program stopped at a limit, or one that could not enter its working folder, exits 125, and one line on standard error says why.
+The command exits with the program's own exit status. A program stopped at a limit, or one that could not enter its working folder, exits 125, and one line on standard error says why, such as `wasiverse: guest trapped (out of fuel)`. A grant the command cannot open, or a `--cwd` that no grant serves, is refused before the program starts, with exit status 1.
 
 ### JSON Output
 
-`--json` prints the run as one object. `stdout` and `stderr` hold the program's output, and `trapped` says why the program was stopped, or is `null`. `fuel_used` and `peak_memory_bytes` measure the run, and `stats` holds the process's counters.
+`--json` prints the run as one object. `stdout` and `stderr` hold the program's output, and `trapped` says why the program was stopped, or is `null`. `fuel_used` and `peak_memory_bytes` measure the run, and `stats` holds the process's counters. This run is a first one, which compiles jq and writes it to the cache. A later run loads it from the cache instead, and its `stats` says so.
 
 ```sh
 # the run and its counters as one object
@@ -76,7 +78,7 @@ wasiverse run --json jq -n '[1,2]|add'
 ```text
 {
   "exit_code": 0,
-  "fuel_used": 4551080,
+  "fuel_used": 4550500,
   "peak_memory_bytes": 1716736,
   "program": "jq",
   "stats": {
@@ -86,7 +88,7 @@ wasiverse run --json jq -n '[1,2]|add'
     "snapshots_made": 0,
     "snapshots_restored": 0,
     "tool_threads_running": 0,
-    "written": 0
+    "written": 1
   },
   "stderr": "",
   "stdout": "3\n",
@@ -136,7 +138,7 @@ wasiverse packages python --json
 
 `wasiverse compile --program <name>` compiles a downloaded program into the cache. With `--target <triple>` and `--out <path>`, it compiles a WebAssembly file for another platform.
 
-`wasiverse verify` checks every downloaded file against the catalogue's SHA-256 digests. It exits non-zero on any missing or changed byte.
+`wasiverse verify --all` checks every program in the catalogue against its SHA-256 digests, and `--programs jq,python` checks the ones named. A program that is not downloaded counts as missing. It prints one line per program and exits non-zero on any missing or changed byte. With neither option, it exits 2.
 
 ## The Store
 
