@@ -1,14 +1,17 @@
 #![forbid(unsafe_code)]
-//! The front door's loop on modules written for these checks: a run stepped by hand on one thread
-//! and answered on another, the same run answered from callbacks, output streamed as written, a
-//! mount the caller serves, a cancelled run, and a session's turn stepped by hand.
+//! The front door's loop and options on modules written for these checks: a run stepped by hand on
+//! one thread and answered on another, the same run answered from callbacks, output streamed as
+//! written, memory, zip and provider mounts, a private or a given root, determinism, a cancelled
+//! run, and Python's own options refused before anything starts. A session's turns, stepped by
+//! hand and cancelled, are checked beside the other session checks.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use wasiverse::{
-    Answer, CancelHandle, Errno, Event, FsError, FsReply, FsRequest, Mount, MountProvider,
-    MountSource, Next, OnOutput, OutputChunk, OutputStream, RawHost, Run, RunOptions, Wasiverse,
+    Answer, CancelHandle, DeterminismConfig, Errno, Event, FsError, FsReply, FsRequest, Grant,
+    Mount, MountProvider, MountSource, Next, OnOutput, OutputChunk, OutputStream, RawHost, Root,
+    Run, RunOptions, Wasiverse,
 };
 use wasiverse_catalog::ArtifactStore;
 use wasiverse_core::SandboxEngine;
@@ -285,4 +288,193 @@ fn import_path_and_snapshots_are_refused_for_a_module_of_the_callers_own() {
         .run_wasm(&fixture("exit_code.wat"), &["exit"], opts)
         .unwrap_err();
     assert!(matches!(refused, wasiverse::Error::Invalid { .. }));
+}
+
+#[test]
+fn two_mounts_the_caller_serves_at_one_path_are_refused() {
+    let wv = front_door();
+    let at_work = || Mount {
+        sandbox_path: "/work".to_string(),
+        writable: false,
+        source: MountSource::Provider(Arc::new(OneFile)),
+    };
+    let opts = RunOptions {
+        mounts: vec![at_work(), at_work()],
+        ..RunOptions::default()
+    };
+    let refused = wv
+        .run_wasm(&fixture("exit_code.wat"), &["exit"], opts)
+        .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "mounts[1]: '/work' is already mounted by mounts[0]"
+    );
+}
+
+/// The private roots this process has made and not yet removed.
+fn private_roots() -> Vec<PathBuf> {
+    let prefix = format!("wasiverse-root-{}-", std::process::id());
+    std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.path())
+        .collect()
+}
+
+#[test]
+fn a_private_root_is_private_and_removed_when_the_run_ends_or_fails_to_start() {
+    let wv = front_door();
+    let opts = RunOptions {
+        root: Some(Root::Private),
+        ..RunOptions::default()
+    };
+    let run = wv
+        .start_wasm(&fixture("exit_code.wat"), &["exit"], opts)
+        .unwrap();
+    let made = private_roots();
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert!(made[0].join("tmp").is_dir());
+    assert!(made[0].join("usr/local/lib").is_dir());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&made[0]).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+    run.finish().unwrap();
+    assert!(private_roots().is_empty());
+    let failing = RunOptions {
+        root: Some(Root::Private),
+        grants: vec![Grant::read_only("/no/such/host/folder", "/data")],
+        ..RunOptions::default()
+    };
+    assert!(
+        wv.run_wasm(&fixture("exit_code.wat"), &["exit"], failing)
+            .is_err()
+    );
+    assert!(private_roots().is_empty());
+}
+
+#[test]
+fn a_folder_root_is_the_programs_slash() {
+    let wv = front_door();
+    let folder = tempfile::TempDir::new().unwrap();
+    std::fs::write(folder.path().join("hello.txt"), b"data-from-root").unwrap();
+    let opts = RunOptions {
+        root: Some(Root::Folder(folder.path().to_path_buf())),
+        ..RunOptions::default()
+    };
+    let done = wv
+        .run_wasm(&fixture("fs_roundtrip.wat"), &["fs"], opts)
+        .unwrap();
+    assert!(done.stdout.starts_with(b"data-from-root"), "{done:?}");
+}
+
+#[test]
+fn a_zip_mount_serves_its_files_and_is_read_only() {
+    let wv = front_door();
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("files.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    zip.start_file("hello.txt", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    std::io::Write::write_all(&mut zip, b"data-from-zip").unwrap();
+    zip.finish().unwrap();
+    let mount = |writable| Mount {
+        sandbox_path: "/".to_string(),
+        writable,
+        source: MountSource::Zip(path.clone()),
+    };
+    let opts = RunOptions {
+        mounts: vec![mount(false)],
+        ..RunOptions::default()
+    };
+    let done = wv
+        .run_wasm(&fixture("fs_roundtrip.wat"), &["fs"], opts)
+        .unwrap();
+    assert!(done.stdout.starts_with(b"data-from-zip"), "{done:?}");
+    let writable = RunOptions {
+        mounts: vec![mount(true)],
+        ..RunOptions::default()
+    };
+    assert_eq!(
+        wv.run_wasm(&fixture("fs_roundtrip.wat"), &["fs"], writable)
+            .unwrap_err()
+            .to_string(),
+        "mounts[0]: a zip mount is read-only"
+    );
+}
+
+#[test]
+fn determinism_repeats_a_run_and_the_seed_keys_its_random_bytes() {
+    let wv = front_door();
+    let run = |seed: u8| {
+        let opts = RunOptions {
+            determinism: DeterminismConfig::deterministic([seed; 32]),
+            ..RunOptions::default()
+        };
+        wv.run_wasm(&fixture("determinism.wat"), &["det"], opts)
+            .unwrap()
+            .stdout
+    };
+    let (a, b, c) = (run(1), run(1), run(2));
+    assert_eq!(a.len(), 32);
+    assert_eq!(a, b);
+    assert_ne!(a[..16], c[..16]);
+    assert_eq!(a[16..], c[16..]);
+    let realtime = u64::from_le_bytes(a[16..24].try_into().unwrap());
+    let start = DeterminismConfig::deterministic([0; 32])
+        .realtime_start_ns
+        .unwrap();
+    assert!((start..start + 1_000_000).contains(&realtime), "{realtime}");
+}
+
+#[test]
+fn pythons_own_options_are_checked_before_anything_starts() {
+    let wv = front_door();
+    let refused = |import_path: &[&str], grants: Vec<Grant>, local_imports: bool| {
+        let opts = RunOptions {
+            import_path: import_path.iter().map(|s| s.to_string()).collect(),
+            grants,
+            local_imports,
+            ..RunOptions::default()
+        };
+        wv.run("python", &[], opts).unwrap_err().to_string()
+    };
+    let lib = tempfile::TempDir::new().unwrap();
+    let read_only = || vec![Grant::read_only(lib.path(), "/lib")];
+    assert_eq!(
+        refused(&["lib"], vec![], false),
+        "import_path[0]: must be absolute, got 'lib'"
+    );
+    assert_eq!(
+        refused(&["/lib"], vec![], false),
+        "import_path[0] '/lib': no grant serves it"
+    );
+    assert_eq!(
+        refused(&["/lib"], vec![Grant::writable(lib.path(), "/lib")], false),
+        "import_path[0] '/lib' is served by grants[0], which is writable; \
+         only a read-only grant may serve it"
+    );
+    assert_eq!(
+        refused(&["/lib/a\nb"], read_only(), false),
+        "import_path[0]: a control character cannot be on the import path"
+    );
+    assert_eq!(
+        refused(&["/lib/../etc"], read_only(), false),
+        "import_path[0]: invalid path '/lib/../etc'"
+    );
+    assert!(
+        refused(&[], vec![], true).contains("local_imports"),
+        "local imports need a Python set that names them"
+    );
+    let jq = RunOptions {
+        import_path: vec!["/lib".to_string()],
+        ..RunOptions::default()
+    };
+    assert_eq!(
+        wv.run("jq", &[], jq).unwrap_err().to_string(),
+        "import_path= is for the Python program alone, not 'jq'"
+    );
 }

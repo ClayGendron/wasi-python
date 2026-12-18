@@ -354,7 +354,8 @@ impl Run {
         }
         loop {
             let reply = self.host.take_reply()?;
-            match self.machine.step(reply)? {
+            let step = self.machine.step(reply).inspect_err(|_| self.done = true)?;
+            match step {
                 Step::NeedsHost { seq, request, .. } => {
                     if let Some(event) = self.host.on_request(seq, request) {
                         return Ok(Next::Event(event));
