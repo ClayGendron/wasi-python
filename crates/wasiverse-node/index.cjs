@@ -27,6 +27,9 @@ const DEFAULT_DEADLINE_MS = 60000;
 
 let cachedNative = null;
 let nativeDir = null;
+// A catalogue file a check of this package names for every front door made after it, the
+// default one included, through the same key on the module; never set otherwise.
+let testCatalogPath = null;
 
 function loadNative() {
   if (cachedNative) return cachedNative;
@@ -579,7 +582,7 @@ class Wasiverse {
           cacheDir: o.cacheDir,
           disableCache: Boolean(o.disableCache),
           pooling: Boolean(o.pooling),
-          catalogPath: o[TEST_CATALOG],
+          catalogPath: o[TEST_CATALOG] ?? testCatalogPath,
           protected: protectedDirs,
         })
     );
@@ -731,3 +734,11 @@ module.exports = {
   manual: (name) => front().manual(name),
   stats: () => front().stats(),
 };
+
+Object.defineProperty(module.exports, TEST_CATALOG, {
+  set(path) {
+    testCatalogPath = path;
+    defaultWasiverse = null;
+  },
+  enumerable: false,
+});

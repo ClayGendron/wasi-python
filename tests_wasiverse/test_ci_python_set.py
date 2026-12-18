@@ -713,3 +713,9 @@ def test_the_conformance_job_runs_the_session_suite_through_every_library() -> N
     assert lines.index(sessions[0]) > lines.index(
         "uv run --no-sync python conformance/run_conformance.py"
     )
+
+
+def test_the_conformance_job_runs_the_node_pages_examples() -> None:
+    steps = _steps(_ci().get("conformance", []))
+    lines = [line.strip() for line in "\n".join(s_run(s) for s in steps).splitlines()]
+    assert any("tests_wasiverse/test_node_page.py" in line for line in lines)

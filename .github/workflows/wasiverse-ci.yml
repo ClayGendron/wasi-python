@@ -482,6 +482,9 @@ jobs:
           # under Node and under Bun it must print what the README says, and a missing set fails it.
           WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
             uv run --no-sync pytest tests_wasiverse/test_packaging.py -q -k node_readmes
+          # Every example on the Node page runs under Node and Bun where its programs are here.
+          WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
+            uv run --no-sync pytest tests_wasiverse/test_node_page.py -q
 
   guests:
     name: Guest build and license verification
