@@ -20,6 +20,7 @@ use wasiverse_core::config::{Entrypoint, OutputConfig, PoolConfig, RunConfig};
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_core::snapshot::Snapshot;
 use wasiverse_manifest::CatalogManifest;
+use wasiverse_wasi_p1::FileRecord;
 
 /// A store of downloaded programs and an engine that runs them.
 ///
@@ -35,6 +36,9 @@ use wasiverse_manifest::CatalogManifest;
 pub struct Wasiverse {
     store: ArtifactStore,
     engine: SandboxEngine,
+    /// Whether a catalogue other than the built-in one may put compiled modules in the engine's
+    /// cache, which the caller has said is a folder of its own.
+    unattested_cache: bool,
 }
 
 /// How a run or a turn ended and what it wrote.
@@ -54,6 +58,8 @@ pub struct Completed {
     pub truncated: Vec<OutputStream>,
     /// The hash of the snapshot the run or the session started from, or `None`.
     pub image_sha256: Option<String>,
+    /// The file calls the run made under its mounts, the faults, and the writes refused.
+    pub files: FileRecord,
 }
 
 /// One catalogue program, with the same fields in every library.
@@ -102,7 +108,33 @@ impl Wasiverse {
 
     /// A front door over a store and an engine made by the caller.
     pub fn from_parts(store: ArtifactStore, engine: SandboxEngine) -> Self {
-        Self { store, engine }
+        Self {
+            store,
+            engine,
+            unattested_cache: false,
+        }
+    }
+
+    /// Let a catalogue other than the built-in one put the compiled modules it pins into the
+    /// engine's cache, for tests. The cache must be a folder of the caller's own, apart from
+    /// every default cache; without this, a download with such a catalogue compiles nothing
+    /// ahead.
+    pub fn allow_unattested_test_manifest(&mut self) -> Result<(), Error> {
+        let Some(dir) = self.engine.module_cache().cache_dir() else {
+            return Err(crate::options::invalid(
+                "allow_unattested_test_manifest needs an engine with a cache folder of its own",
+            ));
+        };
+        wasiverse_core::grants::check_unattested_cache_dir(dir)?;
+        self.unattested_cache = true;
+        Ok(())
+    }
+
+    /// Whether a download may install compiled modules: the built-in catalogue's always, another
+    /// catalogue's only when the caller allowed it for a cache of its own.
+    pub(crate) fn installs_precompiled(&self) -> bool {
+        let attested = CatalogManifest::embedded().is_ok_and(|m| &m == self.store.manifest());
+        attested || self.unattested_cache
     }
 
     pub fn store(&self) -> &ArtifactStore {
@@ -134,13 +166,16 @@ impl Wasiverse {
             }
         }
         let cache = crate::store::EngineCache(self.engine.module_cache());
+        let cache = self.installs_precompiled().then_some(&cache);
         let profile = self.engine.pool_config().cpu_profile.clone();
         let mut files = Vec::new();
         for name in &canonical {
-            files.extend(
-                self.store
-                    .download_program(name, None, Some(&cache), &profile)?,
-            );
+            files.extend(self.store.download_program(
+                name,
+                None,
+                cache.map(|c| c as _),
+                &profile,
+            )?);
         }
         Ok(files)
     }
@@ -249,9 +284,9 @@ impl Wasiverse {
         program::catalog(&self.store)
     }
 
-    /// The manual of any name the built-in catalogue answers to, whether or not it is installed.
-    pub fn manual(name: &str) -> Option<&'static str> {
-        CatalogManifest::embedded().ok()?.manual(name)
+    /// The manual of any name the catalogue answers to, whether or not it is installed.
+    pub fn manual(&self, name: &str) -> Option<&'static str> {
+        self.store.manifest().manual(name)
     }
 
     /// The process's counters, shared by every `Wasiverse` in it.
@@ -353,5 +388,39 @@ impl Started {
             self.callbacks,
             self.scratch,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn front_door(manifest: CatalogManifest, cache_dir: Option<&std::path::Path>) -> Wasiverse {
+        let store = tempfile::TempDir::new().unwrap();
+        let cache = CacheConfig {
+            dir: cache_dir.map(|d| d.to_path_buf()),
+            ..CacheConfig::default()
+        };
+        let engine = SandboxEngine::new(PoolConfig::on_demand(), cache).unwrap();
+        Wasiverse::from_parts(
+            ArtifactStore::new(store.path().to_path_buf(), manifest),
+            engine,
+        )
+    }
+
+    #[test]
+    fn only_the_built_in_catalogue_installs_compiled_modules_unless_the_caller_allows_it() {
+        let embedded = CatalogManifest::embedded().unwrap();
+        assert!(front_door(embedded.clone(), None).installs_precompiled());
+        let mut other = embedded;
+        other.release_tag = "v0.0.0-test".to_string();
+        let cache = tempfile::TempDir::new().unwrap();
+        let mut wv = front_door(other.clone(), Some(cache.path()));
+        assert!(!wv.installs_precompiled());
+        wv.allow_unattested_test_manifest().unwrap();
+        assert!(wv.installs_precompiled());
+        let mut no_cache = front_door(other, None);
+        assert!(no_cache.allow_unattested_test_manifest().is_err());
+        assert!(!no_cache.installs_precompiled());
     }
 }

@@ -88,10 +88,12 @@ fn the_catalogue_lists_every_program_by_tier_with_its_fields() {
 
 #[test]
 fn a_manual_is_found_by_any_name_the_program_answers_to() {
-    let jq = Wasiverse::manual("jq").unwrap();
-    assert_eq!(Wasiverse::manual("jaq"), Some(jq));
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let jq = wv.manual("jq").unwrap();
+    assert_eq!(wv.manual("jaq"), Some(jq));
     assert!(jq.starts_with("NAME\n"));
-    assert_eq!(Wasiverse::manual("nosuch"), None);
+    assert_eq!(wv.manual("nosuch"), None);
 }
 
 #[test]

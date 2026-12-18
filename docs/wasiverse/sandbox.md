@@ -1,0 +1,215 @@
+# The Sandbox
+
+A program in wasiverse starts with nothing. It has no files, no network, and no way to start another program. You give it the folders it may use, and you set the limits it stops at. This page covers each of those, and what a program sees when it reaches one.
+
+The examples are in Python. Node, Bun, and Rust take the same grants and limits under their own names, listed in the table at the end of this page. [How It Works](how-it-works.md) explains why the sandbox holds.
+
+## Grants
+
+A grant gives a program one folder from your machine, at a path you choose inside the sandbox. The folder is read-only unless you make it writable.
+
+The program has its own file tree, and the grants are the only folders in it. A path that no grant holds does not exist for the program. It is not hidden or refused. It is simply not there.
+
+This program tries five things. It reads and writes in two granted folders, reads a file from your machine that it was not given, and opens a web address.
+
+```python
+from pathlib import Path
+
+from wasiverse import Grant, run
+
+# make one folder to read from and one to write to
+Path("data").mkdir(exist_ok=True)
+Path("data/sales.csv").write_text("region,amount\neast,120\n")
+Path("out").mkdir(exist_ok=True)
+
+code = """
+import urllib.request
+
+def attempt(label, action):
+    try:
+        action()
+        print(label, "-> allowed")
+    except OSError as error:
+        print(label, "->", type(error).__name__)
+
+attempt("read /data", lambda: open("/data/sales.csv").read())
+attempt("write /data", lambda: open("/data/sales.csv", "w"))
+attempt("write /out", lambda: open("/out/report.txt", "w").write("done"))
+attempt("read /etc/passwd", lambda: open("/etc/passwd").read())
+attempt("open a URL", lambda: urllib.request.urlopen("https://example.com"))
+"""
+
+# data is read-only, out is writable
+grants = [Grant("data", "/data"), Grant("out", "/out", writable=True)]
+done = run("python", ["-c", code], grants=grants)
+print(done.stdout.decode(), end="")
+```
+
+```text
+read /data -> allowed
+write /data -> PermissionError
+write /out -> allowed
+read /etc/passwd -> FileNotFoundError
+open a URL -> URLError
+```
+
+After the run, `out/report.txt` is on your machine and `data/sales.csv` is unchanged.
+
+A grant's first path is the folder on your machine, its `host_path`. The second is where the program sees it, its `sandbox_path`, which must be absolute. Two grants may not overlap.
+
+A link inside a granted folder cannot lead out of it. A link that points outside the folder, or to an absolute path, is refused, and so is a path whose `..` would climb above the grant.
+
+## The Working Directory
+
+A program starts at `/` unless you name another folder with `cwd`. The folder must be one that a grant serves. The program reads it as `PWD`, and every program in the catalogue enters it before anything else. A relative name such as `sales.csv` is then read there.
+
+```python
+# read sales.csv from /data without naming the folder
+done = run("python", ["-c", "print(open('sales.csv').read())"],
+           grants=[Grant("data", "/data")], cwd="/data")
+```
+
+A folder that does not exist ends the run with exit status 125 and one line on standard error that names the folder.
+
+## Mounts
+
+A mount is a folder whose files come from your code instead of your disk. You write a provider, an object that answers the program's file calls, and the program sees its answers as files. A mount can serve records from a database as files, or keep what a program writes in memory for you to read after the run. The [Python](python.md) page lists the calls a provider answers.
+
+## The Network
+
+No program can reach the network. WASI's socket calls are answered "not supported", and no option turns them on. Starting a process and starting a thread are refused the same way.
+
+```python
+import wasiverse
+
+code = """
+import socket, subprocess, threading
+
+def attempt(label, action):
+    try:
+        action()
+        print(label, "-> allowed")
+    except Exception as error:
+        print(label, "->", type(error).__name__ + ":", error)
+
+attempt("open a socket", lambda: socket.socket())
+attempt("start a process", lambda: subprocess.run(["ls"]))
+attempt("start a thread", lambda: threading.Thread(target=print).start())
+"""
+
+done = wasiverse.run("python", ["-c", code])
+print(done.stdout.decode(), end="")
+```
+
+```text
+open a socket -> OSError: [Errno 58] Not supported
+start a process -> OSError: [Errno 58] wasi does not support processes.
+start a thread -> RuntimeError: can't start new thread
+```
+
+Each refusal is an ordinary error in the program's own language. The program can catch it and carry on. A program that needs something from the outside world asks for it through a [tool](tools.md), a function of your application that you choose to offer.
+
+## Limits
+
+Every run takes six limits. A limit you leave out takes its default.
+
+| Limit | What it bounds | Default |
+|---|---|---|
+| Time | Seconds on the clock | 60 seconds |
+| Compute | WebAssembly instructions, counted as fuel | none |
+| Memory | The program's memory | 1 GiB |
+| Output | Bytes kept of standard output and of standard error | 16 MiB |
+| File calls | Calls that touch a file or a folder | 10,000 |
+| Open files | Files open at the same time | 1,024 |
+
+A limit stops a program in one of two ways. Time, compute, and file calls stop it where it stands, and the result's `trapped` says which one. Memory and open files make a single request fail, and the program sees an error it can handle. Output never stops a program. Writes past the limit are dropped.
+
+```python
+import wasiverse
+
+MIB = 1024 * 1024
+
+code_spin = "while True: pass"
+done = wasiverse.run("python", ["-c", code_spin], deadline_s=1)
+print("time    ->", done.trapped)
+
+code_heavy = "print(sum(n * n for n in range(10**9)))"
+done = wasiverse.run("python", ["-c", code_heavy], fuel=1_000_000_000)
+print("compute ->", done.trapped)
+
+code_big = "data = bytearray(512 * 1024 * 1024)"
+done = wasiverse.run("python", ["-c", code_big], memory_bytes=128 * MIB)
+print("memory  ->", done.stderr.decode().strip().splitlines()[-1])
+
+code_loud = "print('x' * 10_000_000)"
+done = wasiverse.run("python", ["-c", code_loud], output_bytes=1_000_000)
+print("output  ->", len(done.stdout), "bytes kept of 10,000,001")
+```
+
+```text
+time    -> deadline
+compute -> out of fuel
+memory  -> MemoryError
+output  -> 1000000 bytes kept of 10,000,001
+```
+
+The file limits work the same way. Twenty files opened under a limit of ten fail at the eleventh. A loop of file calls stops at the thousandth.
+
+```python
+from pathlib import Path
+
+import wasiverse
+from wasiverse import Grant
+
+# twenty small files to open
+Path("notes").mkdir(exist_ok=True)
+for n in range(20):
+    Path(f"notes/{n}.txt").write_text("note")
+
+code_open = "files = [open(f'/notes/{n}.txt') for n in range(20)]"
+done = wasiverse.run(
+    "python", ["-c", code_open], grants=[Grant("notes", "/notes")], max_open_files=10
+)
+print("open files ->", done.stderr.decode().strip().splitlines()[-1])
+
+code_calls = "import os\nwhile True: os.stat('/notes')"
+done = wasiverse.run(
+    "python", ["-c", code_calls], grants=[Grant("notes", "/notes")], max_file_calls=1_000
+)
+print("file calls ->", done.trapped)
+```
+
+```text
+open files -> OSError: [Errno 33] No file descriptors available: '/notes/10.txt'
+file calls -> out of file calls
+```
+
+## What a Program Sees
+
+| Limit | In the program | In the result |
+|---|---|---|
+| Time | It stops | `trapped` is `"deadline"`, with no exit code |
+| Compute | It stops | `trapped` is `"out of fuel"`, with no exit code |
+| File calls | It stops | `trapped` is `"out of file calls"`, with no exit code |
+| Memory | An allocation fails, as Python's `MemoryError` | The program's own exit code and message |
+| Open files | Opening a file fails, as `OSError` | The program's own exit code and message |
+| Output | Nothing. Its writes succeed | The output is cut at the limit |
+
+A stopped program has no exit code. Python returns `None`, Node and Bun return `null`, and Rust returns `None`.
+
+## The Same Names in Every Library
+
+| | Python | Node and Bun | Rust | The command |
+|---|---|---|---|---|
+| Time | `deadline_s` | `deadlineMs` | `deadline` | `--deadline-s` |
+| Compute | `fuel` | `fuelLimit` | `fuel_limit` | `--fuel` |
+| Memory | `memory_bytes` | `memoryBytes` | `memory_bytes` | `--memory-mib` |
+| Output | `output_bytes` | `outputBytes` | `output_bytes` | `--output-bytes` |
+| File calls | `max_file_calls` | `maxFileCalls` | `max_file_calls` | `--max-file-calls` |
+| Open files | `max_open_files` | `maxOpenFiles` | `max_open_files` | `--max-open-files` |
+| A folder | `Grant` | `grants` | `Grant` | `--grant`, `--grant-rw` |
+| The working directory | `cwd` | `cwd` | `cwd` | `--cwd` |
+
+## In One Line
+
+A program sees only the folders you grant, never the network, and stops at the limits you set, and each refusal reaches it as an ordinary error or reaches you as the reason it stopped.

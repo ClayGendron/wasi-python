@@ -24,6 +24,7 @@ def _wasiverse_test_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         pass
     monkeypatch.setenv("WASIVERSE_CACHE", str(TEST_CACHE_DIR))
     monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(TEST_ARTIFACTS_DIR))
+    stage_store(TEST_ARTIFACTS_DIR)
 
     from wasiverse._process import process
 
@@ -32,6 +33,48 @@ def _wasiverse_test_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         yield
     finally:
         process().clock = saved_clock
+
+
+# Where a staged file of each program is found: Python's set under build/artifacts by its name
+# there, and every other guest under build/guests by the last part of its store path.
+_STAGED_PYTHON_NAMES = {"python-MANIFEST": "MANIFEST", "python-SHA256SUMS": "SHA256SUMS"}
+
+
+def stage_store(store: Path) -> None:
+    """Put each staged program's files where the store keeps them, `<store>/<tag>/<path>`, so a run
+    finds them by name as it finds a download. A file is linked where the file system allows it,
+    since a copy of Python's set costs hundreds of megabytes, and copied otherwise. A link already
+    in place is left alone and a stale one replaced; a program not built here stays absent."""
+    import tomllib
+
+    catalogue = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text("utf-8"))
+    if not store.is_dir():
+        return
+    for program in catalogue["programs"]:
+        tag = str(program.get("release_tag") or catalogue["release_tag"])
+        for item in program["files"]:
+            if item["role"] == "cwasm":
+                continue
+            local = Path(str(item["local_path"]))
+            if program["name"] == "python":
+                asset = str(item["asset_name"])
+                source = store / _STAGED_PYTHON_NAMES.get(asset, asset)
+            else:
+                source = GUESTS_DIR / local.name
+            target = store / tag / local
+            if not source.is_file():
+                continue
+            if target.exists():
+                if os.path.samefile(source, target):
+                    continue
+                target.unlink()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(source, target)
+            except OSError:
+                import shutil
+
+                shutil.copyfile(source, target)
 
 
 # Set to "1" where the staged Python set is built from this tree and is always there, as in the

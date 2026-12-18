@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import os
 import shutil
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -66,10 +67,14 @@ def _link_or_copy(src: Path, dst: Path) -> None:
 
 @pytest.fixture(scope="module")
 def set_without_local_imports(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A copy of the staged set whose MANIFEST no longer names `local-imports`, its SHA256SUMS
-    made again, so the lookup accepts it. The large files are hard links where the disk allows."""
+    """A store whose Python set is a copy of the staged one with a MANIFEST that no longer names
+    `local-imports`, its SHA256SUMS made again, so the lookup accepts it. The set sits where the
+    store keeps it, under the release; the large files are hard links where the disk allows."""
     staged = require_staged_python_set()
-    doctored = tmp_path_factory.mktemp("set-without-local-imports")
+    store = tmp_path_factory.mktemp("set-without-local-imports")
+    release = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text())["release_tag"]
+    doctored = store / release / "python"
+    doctored.mkdir(parents=True)
     for name in LARGE:
         _link_or_copy(staged / name, doctored / name)
     lines = []
@@ -89,23 +94,32 @@ def set_without_local_imports(tmp_path_factory: pytest.TempPathFactory) -> Path:
             sums.append(f"{digest}  {name}\n")
     (doctored / "SHA256SUMS").write_text("".join(sums), encoding="utf-8")
     assert "local-imports" not in (_manifest_words(doctored / "MANIFEST") or ())
-    return doctored
+    return store
 
 
 @pytest.fixture
 def loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Record each module the process loads for a run, and let the load go on."""
+    """Record each module the process loads for a run, and let the load go on. A run through
+    the front door has loaded its module once it has started; a refusal starts nothing."""
+    from wasiverse import _run
     from wasiverse._process import process
 
     proc = process()
     real = proc.load_pre_module
+    real_start = _run.start
     seen: list[str] = []
 
     def spy(engine: Any, path: str, *args: Any, **kwargs: Any) -> Any:
         seen.append(Path(path).name)
         return real(engine, path, *args, **kwargs)
 
+    def started(call: Any) -> Any:
+        run = real_start(call)
+        seen.append("front door start")
+        return run
+
     monkeypatch.setattr(proc, "load_pre_module", spy)
+    monkeypatch.setattr(_run, "start", started)
     return seen
 
 

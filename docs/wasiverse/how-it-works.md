@@ -1,0 +1,88 @@
+# How It Works
+
+You call `run("python", ["-c", code])`, and a moment later you have the program's output. In between, a full Python interpreter ran code you may never have read, inside your own application's process. It could not read your files, reach the network, or use more than you allowed. This page follows one run from start to end to show why.
+
+## A Program on Your Machine
+
+Start with a program you already know. Python on your laptop is machine code for your processor. It can add numbers and move bytes around in memory on its own. It cannot read a file on its own.
+
+To read a file, a program asks the operating system. The request is a system call, such as "open this path". The operating system checks that your user account may read the file, opens it, and hands back the bytes. Every file, every network connection, and every new process goes through calls like this one.
+
+The operating system checks the user, not the program. Any program you start can read every file you can read, connect to any server, and start other programs. When the code comes from an AI model, that is more than you want to give it.
+
+## WebAssembly
+
+WebAssembly is an instruction format. Like your processor's machine code, it is a list of simple steps, such as "add these two numbers" or "load four bytes from this address". Unlike machine code, no processor runs it directly. It was designed for web browsers, which run code from any website and must keep that code away from everything else on the machine.
+
+A compiler can target WebAssembly the way it targets a processor. Each program in wasiverse is C, C++, or Rust source compiled to one `.wasm` file. Python is CPython's C source compiled together with the native parts of NumPy, pandas, SciPy, and its other packages.
+
+wasiverse runs these files with Wasmtime, a WebAssembly runtime. Wasmtime translates a program into your processor's machine code before it runs, and wasiverse keeps the translation in a cache for the next run. Wasmtime runs inside your application's process. There is no second operating system, no container, and no service to call.
+
+Three rules of WebAssembly do the work of containing a program.
+
+1. **A program has its own memory.** A WebAssembly program sees one block of memory, numbered from zero. Every read and write is checked to fall inside that block. Your application's memory is not in it, and no instruction can name an address outside it.
+2. **A program cannot make a system call.** WebAssembly has no instruction that asks the operating system for anything. On its own, a program can only compute.
+3. **A program reaches out only through imports.** A program lists the functions it needs from outside, its imports. The runtime must supply every one before the program starts. Calling an import is the only way a program can affect anything beyond its own memory.
+
+The third rule is the one that matters most. Whoever supplies the imports decides what the program can do. In wasiverse, that is wasiverse.
+
+## WASI
+
+CPython's C source was written for an operating system. It calls functions such as `open`, `read`, and `clock_gettime`. A WebAssembly program needs imports that stand in for those calls.
+
+WASI, the WebAssembly System Interface, is a standard set of such imports. It names functions for opening files, reading and writing them, reading a clock, and getting random bytes. Every program in wasiverse was compiled against WASI. Where CPython's C code calls `open`, the compiled program calls WASI's `path_open` import instead.
+
+wasiverse supplies every WASI import itself, in its own Rust code. It does not hand them through to your operating system. Each import is a function that decides, call by call, what the program gets.
+
+## Following One File Read
+
+Follow one line of a program. A model writes `open("/data/sales.csv").read()`, and you run it with your `data` folder granted at `/data`. A grant is a folder on your machine that you let one run use, at a path you choose.
+
+1. Python's `open` calls C's `open`. In the compiled program, that is a call to the `path_open` import, with the path written into the program's memory.
+2. The call leaves the program and arrives in wasiverse. wasiverse reads the path out of the program's memory.
+3. wasiverse looks for `/data` among this run's grants. It finds your `data` folder, which it opened before the program started.
+4. It resolves `sales.csv` inside that folder. A `..` or a link that would climb out of the folder is refused.
+5. It counts one file call against the run's limit, opens the file, and gives the program a small number that stands for it, a file descriptor.
+6. Python then calls `read`, which is the `fd_read` import. wasiverse copies the file's bytes into the program's memory.
+
+Now change the path to `/etc/passwd`. At step 3, no grant holds `/etc`. wasiverse answers that there is no such file, and Python raises `FileNotFoundError`. Your `/etc/passwd` was never opened. As far as the program can tell, it does not exist.
+
+Change the call to a write. At step 3, wasiverse finds the grant, sees that it is read-only, and answers that the program has no permission. Python raises `PermissionError`, and your file is unchanged.
+
+Every file call takes this path. The program never touches your disk. It asks wasiverse, and wasiverse answers from the grants you gave.
+
+## The Network
+
+WASI has calls for sending and receiving on a network socket. wasiverse answers each one with "not supported". There is no option that changes the answer.
+
+A program that tries to connect sees an error from its own language. Python's `socket` module raises `OSError`, and `urllib` raises `URLError`. Nothing leaves your machine.
+
+When a program needs data from the network, give it a tool. A tool is a function in your application that the program can call by name. It runs with your code's rules, and you see every call. [Tools](tools.md) explains how.
+
+## Why the Limits Are Exact
+
+wasiverse can stop a program at an exact point, because every resource passes through a place wasiverse controls.
+
+- **Compute.** Wasmtime counts the WebAssembly instructions a program runs. wasiverse calls the count fuel. You set how much fuel a run may use, and the program stops at the instruction that would pass it. Fuel measures work, not time. A fast machine and a slow one stop the same program at the same count.
+- **Time.** A deadline is time on the clock. When it passes, wasiverse interrupts the program, even while it sleeps.
+- **Memory.** A program's memory grows only when it asks for more, with one instruction. wasiverse refuses a request that would pass your limit. The program sees an allocation fail, as it would on a machine that is out of memory.
+- **Output.** A program's output goes to wasiverse, not to a terminal. wasiverse keeps it up to your limit and drops the rest.
+- **Files.** Every file call is an import. wasiverse counts the calls and the files open at once, and refuses past each limit.
+
+A limit holds because it is checked at the only places the resource can be used. A program cannot go around the instruction count, the memory request, or the import call.
+
+## When a Program Fails
+
+A program can fail in two ways. It can exit with an error, as a Python script does when an exception goes uncaught. It can also stop at a trap, a point where WebAssembly refuses to go on, such as reading memory outside its block or running out of fuel.
+
+Either way, the program ends and your call returns a result. The result holds the exit code, the output, and, for a trap, why the program stopped. Your application keeps running.
+
+## Starting Quickly
+
+CPython does a good deal of work before the first line of your code runs. wasiverse does that work once, when the Python program is built, and saves the program's memory as it stands afterward. That saved memory is a snapshot. Each run of Python starts from the snapshot, with the interpreter already up.
+
+You can take snapshots of your own. A session keeps one interpreter alive across calls, and its snapshot lets a new session start with your imports and data already loaded. [Sessions and Snapshots](sessions.md) shows how.
+
+## In One Line
+
+A program in wasiverse is WebAssembly that computes in its own memory and reaches the world only through calls that wasiverse answers, each against your grants and limits.

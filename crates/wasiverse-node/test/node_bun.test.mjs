@@ -842,7 +842,7 @@ testCase("a_program_without_sessions_or_snapshots_is_refused_by_name", () => {
     throwsWith(
       () => quiet.checkpoint(),
       NOT_OFFERED,
-      "'quiet' has no snapshots, so its session cannot be checkpointed; programs with snapshots: toy, twin"
+      "'quiet' has no snapshots, so its session cannot be snapshotted; programs with snapshots: toy, twin"
     );
     assert.equal(quiet.run("two;").stdout.toString(), "one;two;");
     quiet.close();

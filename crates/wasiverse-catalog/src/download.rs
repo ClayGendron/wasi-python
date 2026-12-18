@@ -318,8 +318,8 @@ pub(crate) fn fetch_to_path_with(
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let wire_tmp = temp_path_beside(dest);
-    let out_tmp = temp_path_beside(dest);
+    let wire_tmp = temp_path_beside(dest, TempRole::Wire);
+    let out_tmp = temp_path_beside(dest, TempRole::Out);
     let result: Result<u64, CatalogError> = (|| {
         let mut wire_file = create_new(&wire_tmp)?;
         let (hasher, len) = copy_wire(reader, file, &mut wire_file, progress)?;
@@ -372,13 +372,7 @@ pub(crate) fn remove_stale_temps(dest: &Path, max_age: std::time::Duration) {
         let Some(rest) = file_name.to_str().and_then(|n| n.strip_prefix(&prefix)) else {
             continue;
         };
-        // `<pid>.<seq>`, as `temp_path_beside` names it, and nothing else.
-        let ours = rest.split_once('.').is_some_and(|(pid, seq)| {
-            !pid.is_empty()
-                && !seq.is_empty()
-                && pid.bytes().all(|b| b.is_ascii_digit())
-                && seq.bytes().all(|b| b.is_ascii_digit())
-        });
+        let ours = is_temp_suffix(rest);
         let old = entry
             .metadata()
             .and_then(|m| m.modified())
@@ -398,25 +392,46 @@ fn create_new(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
-/// A name beside `dest` no other download uses: the process, the thread and the time in
-/// nanoseconds. The file is opened with `create_new`, so a name already taken fails rather than
-/// sharing a file.
-fn temp_path_beside(dest: &Path) -> PathBuf {
-    use std::hash::{Hash, Hasher};
-    let mut thread = std::collections::hash_map::DefaultHasher::new();
-    std::thread::current().id().hash(&mut thread);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
+/// Which of a download's two temporary files a name is for: the bytes as they came, or the
+/// unpacked file.
+#[derive(Clone, Copy)]
+enum TempRole {
+    Wire,
+    Out,
+}
+
+/// A name beside `dest` no other download uses: the process, the file's role, and 64 random
+/// bits from a freshly keyed hasher, which draws new keys for each one. The file is opened with
+/// `create_new`, so a name already taken fails rather than sharing a file.
+fn temp_path_beside(dest: &Path, role: TempRole) -> PathBuf {
+    use std::hash::BuildHasher;
+    let random =
+        std::collections::hash_map::RandomState::new().hash_one(std::thread::current().id());
     let name = dest
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("artifact");
+    let role = match role {
+        TempRole::Wire => "wire",
+        TempRole::Out => "out",
+    };
     dest.with_file_name(format!(
-        ".{name}.tmp.{}.{:x}.{nanos:x}",
-        std::process::id(),
-        thread.finish()
+        ".{name}.tmp.{}.{role}.{random:016x}",
+        std::process::id()
     ))
+}
+
+/// Whether `rest`, what follows `.<name>.tmp.`, is a temporary name a download made:
+/// `<pid>.<role>.<random>`, or the older `<pid>.<seq>`.
+fn is_temp_suffix(rest: &str) -> bool {
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let hex = |t: &str| t.len() == 16 && t.bytes().all(|b| b.is_ascii_hexdigit());
+    let parts: Vec<&str> = rest.split('.').collect();
+    match parts.as_slice() {
+        [pid, seq] => digits(pid) && digits(seq),
+        [pid, role, random] => digits(pid) && matches!(*role, "wire" | "out") && hex(random),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -528,13 +543,35 @@ mod tests {
             path
         };
         let day = 24 * 60 * 60;
-        let old = aged(".demo.wasm.tmp.41.7", day + 60);
-        let young = aged(".demo.wasm.tmp.42.8", day - 60);
+        let named = |role: TempRole| {
+            let path = temp_path_beside(&dest, role);
+            path.file_name().unwrap().to_str().unwrap().to_string()
+        };
+        let old = aged(&named(TempRole::Wire), day + 60);
+        let old_out = aged(&named(TempRole::Out), day + 60);
+        let young = aged(&named(TempRole::Wire), day - 60);
+        let older_shape = aged(".demo.wasm.tmp.41.7", day + 60);
         let other = aged(".other.wasm.tmp.41.9", 3 * day);
         let alike = aged(".demo.wasm.tmpfile", 3 * day);
         remove_stale_temps(&dest, STALE_TEMP_AGE);
         assert!(!old.exists(), "a day-old leftover stays");
+        assert!(!old_out.exists(), "a day-old unpacked leftover stays");
+        assert!(!older_shape.exists(), "a leftover of the older name stays");
         assert!(young.exists() && other.exists() && alike.exists());
+    }
+
+    #[test]
+    fn the_two_temporary_names_of_a_download_never_meet() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("demo.wasm");
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..10_000 {
+            let wire = temp_path_beside(&dest, TempRole::Wire);
+            let out = temp_path_beside(&dest, TempRole::Out);
+            assert_ne!(wire, out);
+            assert!(seen.insert(wire), "a wire name came twice");
+            assert!(seen.insert(out), "an unpacked name came twice");
+        }
     }
 
     #[test]

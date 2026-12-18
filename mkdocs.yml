@@ -52,9 +52,18 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Install: install.md
-  - The command: cli.md
-  - Python: python.md
-  - Node and Bun: node.md
-  - Programs: guests.md
-  - Security model: security.md
-  - Tool protocol: tool-protocol.md
+  - Learn:
+      - How It Works: how-it-works.md
+      - The Sandbox: sandbox.md
+      - Programs: programs.md
+      - Python and Its Packages: python-packages.md
+      - Tools: tools.md
+      - Sessions and Snapshots: sessions.md
+  - Libraries:
+      - Python: python.md
+      - Node and Bun: node.md
+      - Rust: rust.md
+      - The Command: cli.md
+  - Reference:
+      - Security Model: security.md
+      - Tool Protocol: tool-protocol.md

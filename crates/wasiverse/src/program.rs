@@ -67,13 +67,15 @@ pub fn resolve(manifest: &CatalogManifest, name: &str) -> Result<ProgramEntry, E
         })
 }
 
-/// Whether every file a run of `entry` reads is in the store. Presence only: a run still checks
-/// each file against its pin. Precompiled modules live in the cache, not the store.
+/// Whether every file a run of `entry` reads is in the store: the file it loads and the program's
+/// library. Presence only: a run still checks each file against its pin. Notices and the other
+/// files a download keeps are not read by a run, and precompiled modules live in the cache.
 pub fn installed(store: &ArtifactStore, entry: &ProgramEntry) -> bool {
-    entry
-        .files
-        .iter()
-        .filter(|f| f.role != "cwasm")
+    let Some(guest) = entry.primary_guest_file() else {
+        return false;
+    };
+    std::iter::once(guest)
+        .chain(entry.file_by_role("stdlib"))
         .all(|f| store.local_path_for(entry, f).exists())
 }
 
@@ -387,8 +389,8 @@ fn prepare_guest(
     Ok((prepared, guest.role, provenance))
 }
 
-/// Verify the program's files in the store without writing, and pick the file to load (a run's
-/// or a session's) and the program's library, if it has one.
+/// Check the files a run or a session of the program reads against their pins, without writing:
+/// the file it loads (a run's or a session's) and the program's library, if it has one.
 fn verified_guest(
     store: &ArtifactStore,
     entry: &ProgramEntry,
@@ -399,26 +401,22 @@ fn verified_guest(
         step,
         reason: reason.to_string(),
     };
-    let verified = store
-        .verify_program_readonly(&entry.name)
-        .map_err(|e| failed(PrepareStep::Verify, &e.to_string()))?;
     let wanted = if for_session {
         session_guest_file(entry)
     } else {
         entry.primary_guest_file()
     };
-    let guest = wanted
-        .and_then(|p| {
-            verified
-                .iter()
-                .find(|f| f.role == p.role && f.sha256 == p.sha256)
-        })
-        .cloned()
-        .ok_or_else(|| match for_session {
-            false => failed(PrepareStep::Guest, "no guest binary"),
-            true => failed(PrepareStep::Guest, "no session file"),
-        })?;
-    let library = verified.into_iter().find(|f| f.role == "stdlib");
+    let wanted = wanted.ok_or_else(|| match for_session {
+        false => failed(PrepareStep::Guest, "no guest binary"),
+        true => failed(PrepareStep::Guest, "no session file"),
+    })?;
+    let verify = |file| {
+        store
+            .verify_file_readonly(entry, file)
+            .map_err(|e| failed(PrepareStep::Verify, &e.to_string()))
+    };
+    let guest = verify(wanted)?;
+    let library = entry.file_by_role("stdlib").map(verify).transpose()?;
     Ok((guest, library))
 }
 

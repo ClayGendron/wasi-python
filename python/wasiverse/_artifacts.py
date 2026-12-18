@@ -7,6 +7,7 @@ fallback, as well as catalog-based multi-program lookup (`program="python"`, `"a
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import tomllib
 from pathlib import Path
@@ -318,6 +319,7 @@ class _Catalog(NamedTuple):
     canonical_names: list[str]
     programs: list[dict[str, object]]
     names: list[str]
+    head: dict[str, object]
 
 
 def _parse_catalog() -> _Catalog:
@@ -340,7 +342,8 @@ def _parse_catalog() -> _Catalog:
                 if isinstance(alias, str) and alias:
                     index[alias] = item
     canonical = sorted(str(p["name"]) for p in programs)
-    return _Catalog(default_tag, index, canonical, programs, sorted(index))
+    head = {k: v for k, v in raw.items() if k != "programs"}
+    return _Catalog(default_tag, index, canonical, programs, sorted(index), head)
 
 
 def _catalog() -> _Catalog:
@@ -381,6 +384,38 @@ def _program_search_roots() -> list[Path]:
             if cand not in roots:
                 roots.append(cand)
     return roots
+
+
+def _files_of(entry: dict[str, object]) -> list[dict[str, object]]:
+    items = entry.get("files", [])
+    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+
+
+def catalogue_override() -> str | None:
+    """The catalogue in force as JSON, when it is not the one built in, else None.
+
+    A file of the catalogue that the search for the program's files finds is named by its
+    absolute path, which the store reads in place of its own folder."""
+    cat = _catalog()
+    if cat is process().catalog(_parse_catalog):
+        return None
+    tag = cat.default_tag
+    programs = []
+    for entry in cat.programs:
+        files = []
+        for item in _files_of(entry):
+            local = str(item.get("local_path", ""))
+            found = _locate_catalog_file(local, str(entry.get("release_tag") or tag))
+            files.append(
+                {
+                    "asset_name": Path(local).name,
+                    "size_bytes": 0,
+                    **item,
+                    "local_path": str(found.resolve()) if found else local,
+                }
+            )
+        programs.append({**entry, "files": files})
+    return json.dumps({**cat.head, "programs": programs}, sort_keys=True, default=str)
 
 
 def _locate_catalog_file(local_path: str, release_tag: str) -> Path | None:
@@ -599,6 +634,10 @@ def catalog() -> tuple[Program, ...]:
     takes no network, opens and hashes no file, and compiles nothing; `run` still verifies digests.
     """
     programs = sorted(_catalog().programs, key=lambda p: (int(str(p["tier"])), str(p["name"])))
+    from wasiverse import _run
+
+    door = _run.front_door(None, None, None)
+    installed = {str(p["name"]): bool(p["installed"]) for p in door.catalog()}
     out: list[Program] = []
     for p in programs:
         name = str(p["name"])
@@ -615,7 +654,7 @@ def catalog() -> tuple[Program, ...]:
                 has_host_door=bool(p.get("has_host_door", False)),
                 supports_sessions=bool(p.get("supports_sessions", False)),
                 supports_snapshots=bool(p.get("supports_snapshots", False)),
-                installed=not default_run_files(name).missing,
+                installed=installed[name],
             )
         )
     return tuple(out)

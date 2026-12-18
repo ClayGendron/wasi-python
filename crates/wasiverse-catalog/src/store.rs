@@ -99,32 +99,41 @@ impl ArtifactStore {
             if file.role == "cwasm" {
                 continue;
             }
-            let path = self.local_path_for(program, file);
-            let f = File::open(&path).map_err(|e| {
-                CatalogError::Artifact(format!(
-                    "missing artifact '{}' at '{}': {e}",
-                    file.asset_name,
-                    path.display()
-                ))
-            })?;
-            let actual = sha256_reader(f, &file.asset_name)?;
-            if actual != file.sha256 {
-                return Err(CatalogError::Artifact(format!(
-                    "SHA-256 mismatch for '{}' at '{}': expected {}, got {actual}",
-                    file.asset_name,
-                    path.display(),
-                    file.sha256
-                )));
-            }
-            verified.push(VerifiedFile {
-                program: program.name.clone(),
-                role: file.role.clone(),
-                path,
-                sha256: actual,
-                size_bytes: file.size_bytes,
-            });
+            verified.push(self.verify_file_readonly(program, file)?);
         }
         Ok(verified)
+    }
+
+    /// Check one file of `program` in the store against its pin, without writing.
+    pub fn verify_file_readonly(
+        &self,
+        program: &ProgramEntry,
+        file: &ArtifactFile,
+    ) -> Result<VerifiedFile, CatalogError> {
+        let path = self.local_path_for(program, file);
+        let f = File::open(&path).map_err(|e| {
+            CatalogError::Artifact(format!(
+                "missing artifact '{}' at '{}': {e}",
+                file.asset_name,
+                path.display()
+            ))
+        })?;
+        let actual = sha256_reader(f, &file.asset_name)?;
+        if actual != file.sha256 {
+            return Err(CatalogError::Artifact(format!(
+                "SHA-256 mismatch for '{}' at '{}': expected {}, got {actual}",
+                file.asset_name,
+                path.display(),
+                file.sha256
+            )));
+        }
+        Ok(VerifiedFile {
+            program: program.name.clone(),
+            role: file.role.clone(),
+            path,
+            sha256: actual,
+            size_bytes: file.size_bytes,
+        })
     }
 
     /// Download and SHA-256 verify all pinned files for `program_name` (including matching platform

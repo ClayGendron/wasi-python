@@ -41,6 +41,9 @@ class _Process:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self._native_mod: Any = None
+        self._front_doors: dict[
+            tuple[str | None, str | None, bool, bool, bool, str | None], Any
+        ] = {}
         self._run_engines: dict[tuple[str | None, bool, bool], _native.NativeEngine] = {}
         self._session_engines: dict[tuple[str | None, bool, bool], _native.NativeEngine] = {}
         self._pre_modules: dict[
@@ -98,6 +101,40 @@ class _Process:
                     thread_name_prefix="wasiverse-worker",
                 )
             return self._executor
+
+    def front_door(
+        self,
+        *,
+        cache_dir: str | None,
+        disable_cache: bool,
+        canonicalize_nans: bool = False,
+        memory_bytes: int | None = DEFAULT_MEMORY_BYTES,
+        catalogue: str | None = None,
+    ) -> Any:
+        """Return the front door over the store `$WASIVERSE_ARTIFACTS` names, else the default
+        one, kept for the process. A run of at most 1 GiB uses a pooled engine; a larger one, or
+        one with no memory limit, an engine that makes each instance on demand. `catalogue`, as
+        JSON, stands in for the built-in catalogue."""
+        native = self.load_native()
+        store = os.environ.get("WASIVERSE_ARTIFACTS") or None
+        pooled = memory_bytes is not None and memory_bytes <= DEFAULT_MEMORY_BYTES
+        key = (store, cache_dir, disable_cache, canonicalize_nans, pooled, catalogue)
+        with self.lock:
+            door = self._front_doors.get(key)
+            if door is None:
+                try:
+                    door = native.NativeWasiverse(
+                        store=store,
+                        cache_dir=cache_dir,
+                        disable_cache=disable_cache,
+                        pooling=pooled,
+                        canonicalize_nans=canonicalize_nans,
+                        catalogue=catalogue,
+                    )
+                except BaseException as exc:
+                    raise translate_native_error(exc) from None
+                self._front_doors[key] = door
+            return door
 
     def run_engine(
         self,
@@ -297,9 +334,10 @@ def _translate_snapshot_failed(exc: BaseException, msg: str) -> SnapshotFailed:
 
 def translate_native_error(exc: BaseException) -> BaseException:
     """Translate `_native` exception classes into public `wasiverse` exception types."""
-    native = _STATE._native_mod
-    if native is None:
+    if _STATE._native_mod is None:
         return exc
+    from wasiverse import _native as native
+
     msg = str(exc)
     if isinstance(exc, native.NativeArtifactsMissing):
         return ArtifactsMissing(msg)

@@ -7,7 +7,7 @@ use crate::options::{Grant, Mount, MountProvider, MountSource, Root, invalid};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use wasiverse_catalog::ArtifactStore;
+use wasiverse_catalog::{ArtifactStore, CatalogError};
 use wasiverse_core::config::HostGrant;
 use wasiverse_manifest::ProgramEntry;
 use wasiverse_wasi_p1::{
@@ -60,6 +60,15 @@ pub(crate) fn mounts(mounts: &[Mount]) -> Result<(Vec<MountSpec>, ProviderTable)
         if !m.sandbox_path.starts_with('/') {
             return Err(invalid(format!(
                 "mounts[{i}]: sandbox_path must be absolute, got '{}'",
+                m.sandbox_path
+            )));
+        }
+        if let Some(j) = mounts[..i]
+            .iter()
+            .position(|o| o.sandbox_path == m.sandbox_path)
+        {
+            return Err(invalid(format!(
+                "mounts[{i}]: '{}' is already mounted by mounts[{j}]",
                 m.sandbox_path
             )));
         }
@@ -121,18 +130,14 @@ impl Scratch {
     }
 }
 
-/// A folder name no other run is using: the process, the thread, the time, and the attempt.
+/// A folder name no other run is using: the process, 64 random bits from a freshly keyed hasher,
+/// and the attempt.
 fn scratch_name(attempt: u32) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut thread = std::collections::hash_map::DefaultHasher::new();
-    std::thread::current().id().hash(&mut thread);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
+    use std::hash::BuildHasher;
+    let random = std::collections::hash_map::RandomState::new().hash_one(attempt);
     format!(
-        "wasiverse-root-{}-{:x}-{nanos:x}-{attempt}",
-        std::process::id(),
-        thread.finish()
+        "wasiverse-root-{}-{random:016x}-{attempt}",
+        std::process::id()
     )
 }
 
@@ -247,6 +252,8 @@ impl PythonOptions<'_> {
     }
 }
 
+/// Refuse local imports for a Python in the store whose start step cannot take them: the store's
+/// files, not the caller's argument, are what fall short.
 fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<(), Error> {
     let named = entry
         .file_by_role("manifest")
@@ -261,10 +268,11 @@ fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<
     if named {
         return Ok(());
     }
-    Err(invalid(
+    Err(Error::Store(CatalogError::Artifact(
         "the Python set's MANIFEST does not name local-imports on its x-host-features line; \
-         local_imports needs a Python set built with it",
-    ))
+         local_imports needs a Python set built with it"
+            .to_string(),
+    )))
 }
 
 fn under(path: &str, folder: &str) -> bool {
@@ -275,10 +283,22 @@ fn check_import_path(entries: &[String], grants: &[Grant], mounts: &[Mount]) -> 
     let mut seen: Vec<&str> = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         let entry = entry.as_str();
+        if entry.chars().any(char::is_control) {
+            return Err(invalid(format!(
+                "import_path[{i}]: a control character cannot be on the import path"
+            )));
+        }
         if !entry.starts_with('/') {
             return Err(invalid(format!(
                 "import_path[{i}]: must be absolute, got '{entry}'"
             )));
+        }
+        if entry.len() > 1
+            && entry[1..]
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(invalid(format!("import_path[{i}]: invalid path '{entry}'")));
         }
         if entry == "/" {
             return Err(invalid(format!(
@@ -291,12 +311,21 @@ fn check_import_path(entries: &[String], grants: &[Grant], mounts: &[Mount]) -> 
             )));
         }
         seen.push(entry);
-        let mount = mounts.iter().position(|m| under(entry, &m.sandbox_path));
+        // The folder that serves the entry is the closest one above it, a grant's or a mount's.
+        let mount = mounts
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| under(entry, &m.sandbox_path))
+            .max_by_key(|(_, m)| m.sandbox_path.len());
         let grant = grants
             .iter()
             .enumerate()
             .filter(|(_, g)| under(entry, &g.sandbox_path))
             .max_by_key(|(_, g)| g.sandbox_path.len());
+        let mount = match (mount, grant) {
+            (Some((_, m)), Some((_, g))) if g.sandbox_path.len() > m.sandbox_path.len() => None,
+            (m, _) => m.map(|(j, _)| j),
+        };
         let refuse = |why: String| invalid(format!("import_path[{i}] '{entry}' {why}"));
         match (mount, grant) {
             (Some(j), _) => {
@@ -342,4 +371,26 @@ pub(crate) fn root_serves_tmp(root: Option<&Root>, grants: &[Grant], mounts: &[M
     root.is_some()
         && !grants.iter().any(|g| under(&g.sandbox_path, "/tmp"))
         && !mounts.iter().any(|m| under(&m.sandbox_path, "/tmp"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_root_serves_tmp_only_when_nothing_else_does() {
+        let mount = |path: &str| Mount {
+            sandbox_path: path.to_string(),
+            writable: true,
+            source: MountSource::Memory(BTreeMap::new()),
+        };
+        let root = Some(&Root::Private);
+        assert!(!root_serves_tmp(None, &[], &[]));
+        assert!(root_serves_tmp(root, &[], &[]));
+        assert!(root_serves_tmp(root, &[], &[mount("/tmpfiles")]));
+        assert!(!root_serves_tmp(root, &[], &[mount("/tmp")]));
+        assert!(!root_serves_tmp(root, &[], &[mount("/tmp/inner")]));
+        let grant = Grant::writable("/somewhere", "/tmp");
+        assert!(!root_serves_tmp(root, &[grant], &[]));
+    }
 }

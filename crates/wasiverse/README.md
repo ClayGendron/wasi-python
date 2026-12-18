@@ -67,7 +67,7 @@ wasiverse = { version = "0.1", default-features = false, features = ["cranelift"
 ## Learn More
 
 - [The documentation](https://claygendron.github.io/wasiverse/) explains how the sandbox works and what each program can do.
-- [Rust](https://claygendron.github.io/wasiverse/) is the guide to this crate, from grants and limits to tools and sessions.
+- [Rust](https://claygendron.github.io/wasiverse/rust/) is the guide to this crate, from grants and limits to tools and sessions.
 - [Install](https://claygendron.github.io/wasiverse/install/) covers every platform and how to check a download.
 - [The command](https://claygendron.github.io/wasiverse/cli/) describes `wasiverse` and its options.
 - [The source](https://github.com/ClayGendron/wasiverse) is on GitHub.
