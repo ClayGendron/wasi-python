@@ -208,7 +208,6 @@ def install_wasi_python_shim() -> None:
     """Bind `wasi_python` and submodules in `sys.modules` directly onto `wasiverse`."""
     import wasiverse
     import wasiverse._process as wv_process
-    import wasiverse._tool_host as wv_tool_host
     import wasiverse.cli as wv_cli
     import wasiverse.tools as wv_tools
 
@@ -223,13 +222,11 @@ def install_wasi_python_shim() -> None:
     shim.cli = wv_cli  # type: ignore[attr-defined]
     shim.runner = shim  # type: ignore[attr-defined]
     shim._process = wv_process  # type: ignore[attr-defined]
-    shim._tool_host = wv_tool_host  # type: ignore[attr-defined]
     sys.modules["wasi_python"] = shim
     sys.modules["wasi_python.tools"] = wv_tools
     sys.modules["wasi_python.cli"] = wv_cli
     sys.modules["wasi_python.runner"] = shim
     sys.modules["wasi_python._process"] = wv_process
-    sys.modules["wasi_python._tool_host"] = wv_tool_host
 
 
 def _write_subprocess_shim_package(parent: Path) -> Path:
@@ -240,7 +237,6 @@ def _write_subprocess_shim_package(parent: Path) -> Path:
         "from wasiverse import *  # noqa: F403\n"
         "from wasiverse import __all__ as __all__\n"
         "from wasiverse import _process as _process\n"
-        "from wasiverse import _tool_host as _tool_host\n"
         "from wasiverse import cli as cli\n"
         "from wasiverse import tools as tools\n"
         "import sys as _sys\n"
@@ -263,10 +259,6 @@ def _write_subprocess_shim_package(parent: Path) -> Path:
     )
     (pkg / "_process.py").write_text(
         "from wasiverse._process import *  # noqa: F403\n",
-        encoding="utf-8",
-    )
-    (pkg / "_tool_host.py").write_text(
-        "from wasiverse._tool_host import *  # noqa: F403\n",
         encoding="utf-8",
     )
     (pkg / "__main__.py").write_text(

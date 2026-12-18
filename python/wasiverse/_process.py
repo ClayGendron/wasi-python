@@ -52,7 +52,6 @@ class _Process:
         self.clock: Callable[[], float] = time.monotonic
         self._catalog: Any = None
         self._tool_threads_running: int = 0
-        self._abandoned_tool_threads: int = 0
         self._warning_installed: bool = False
 
     def load_native(self) -> Any:
@@ -172,15 +171,6 @@ class _Process:
         if native is not None:
             return int(native.native_set_tool_threads_delta(delta))
         return self._tool_threads_running
-
-    def adjust_abandoned_tool_threads(self, delta: int) -> int:
-        with self.lock:
-            self._abandoned_tool_threads = max(0, self._abandoned_tool_threads + delta)
-            return self._abandoned_tool_threads
-
-    def abandoned_tool_threads(self) -> int:
-        with self.lock:
-            return self._abandoned_tool_threads
 
     def shutdown_all(self) -> None:
         self._reaper_stop.set()

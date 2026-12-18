@@ -23,7 +23,6 @@ from wasiverse._types import (
     _check_text,
 )
 
-DEADLINE_S = 600.0
 MAX_CODE_BYTES = 16 * 1024 * 1024
 PACKAGE_LINE = "x-snapshot-package"
 _DISTRIBUTION = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\Z")
@@ -177,7 +176,7 @@ def make_snapshot(
     env: Mapping[str, str] | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
     fuel: int | None = None,
-    deadline_s: float | None = DEADLINE_S,
+    deadline_s: float | None = _UNSET,
     memory_bytes: int | None = _UNSET,
     output_bytes: int | None = _UNSET,
     max_file_calls: int | None = _UNSET,

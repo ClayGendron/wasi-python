@@ -116,6 +116,22 @@ fn native_default_cache_dir() -> Option<String> {
     wasiverse_core::platform::default_cache_dir().map(|p| p.to_string_lossy().into_owned())
 }
 
+/// The bytes a run's writable mounts may hold together, as the front door decides it from the
+/// caller's `max_staged_bytes` and memory limit; Python's served mounts count against it.
+#[pyfunction]
+#[pyo3(signature = (max_staged_bytes=None, memory_bytes=None))]
+fn native_staged_bytes_limit(
+    max_staged_bytes: Option<usize>,
+    memory_bytes: Option<usize>,
+) -> usize {
+    let options = wasiverse::RunOptions {
+        max_staged_bytes,
+        memory_bytes,
+        ..wasiverse::RunOptions::default()
+    };
+    options.staged_bytes_limit()
+}
+
 /// Download and SHA-256 verify pinned catalog program assets (and matching platform `.cwasm`
 /// into the guarded module cache) using `wasiverse_catalog::ArtifactStore`.
 #[pyfunction]
@@ -302,6 +318,7 @@ fn native_reset_stats_for_test() {
 fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeWasiverse>()?;
     m.add_class::<NativeRun>()?;
+    m.add_class::<front_tools::NativeRunningCalls>()?;
     m.add_class::<front_session::NativeDoorSession>()?;
     m.add_class::<NativeSnapshot>()?;
     m.add(
@@ -330,6 +347,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_manual_text, m)?)?;
     m.add_function(wrap_pyfunction!(native_default_artifacts_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_default_cache_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(native_staged_bytes_limit, m)?)?;
     m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;
     m.add_function(wrap_pyfunction!(native_check_cwd, m)?)?;
     m.add_function(wrap_pyfunction!(native_reset_stats_for_test, m)?)?;

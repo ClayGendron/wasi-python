@@ -8,7 +8,6 @@ meanwhile, and then drives the run on the loop.
 
 from __future__ import annotations
 
-import asyncio
 import concurrent.futures
 import os
 import threading
@@ -147,6 +146,7 @@ def wasm_call(
         limits=call.limits,
         determinism=call.determinism,
         tools=tools,
+        gate=gate is not None,
     )
     opts["entrypoint"] = call.entrypoint
     opts["allow_host_door"] = call.allow_host_door
@@ -156,8 +156,6 @@ def wasm_call(
             tools,
             gate,
             cancel=p.get("cancel"),
-            deadline_s=call.limits.deadline_s,
-            loop=asyncio.get_running_loop() if asynchronous else None,
         )
     answers = _drive.Answers(
         dispatcher=_run.dispatcher(call.mounts, call.limits),

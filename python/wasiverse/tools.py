@@ -26,10 +26,9 @@ on every host; they change only with `PROTOCOL` (the documentation's *Tool proto
 https://claygendron.github.io/wasiverse/tool-protocol/).
 """
 
-# The tool protocol in three modules, importing one way. `_tool_schema` holds the schema rules:
-# what a tool's schema may say, how one is derived from a signature, and how a value is checked.
-# This module holds the public surface, which imports them. `_tool_host` holds the host side of
-# a call, the frames, the work, the tool loop, the bound and the frame host, which imports both.
+# The front door reads each frame, checks each call and keeps the record. `_tool_schema` derives
+# a tool's schema from its signature; this module holds the public surface; `_door_tools` runs the
+# caller's gate and tool for each call the front door hands out.
 
 from __future__ import annotations
 
