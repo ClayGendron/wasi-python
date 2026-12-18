@@ -1,6 +1,6 @@
 # 236: The Python binding names the front door alone
 
-- **Status:** drafted 2026-12-18 on `wasiverse-build`, the second part of the owner's choice of that day ("Thin Python").
+- **Status:** landed 2026-12-18 on `wasiverse-build` at `2f812d5`; drafted the same day as the second part of the owner's choice of "Thin Python"; the review is `../reviews/236-the-python-binding-names-the-front-door-alone-pr-2026-12-18.md`.
 - **Owner:** Clay Gendron
 - **Kind:** the inside of the binding crate `wasiverse-py`, additions to `wasiverse::internal`, the module the front door keeps for its own bindings, and ten type names added to the Rust crate's public surface (Decision 3). No Python name, signature, exception type or message changes. Not structural by `AGENTS.md`: no `unsafe`, no `tokio` or `wasmtime-wasi` added to `wasiverse-core` or `wasiverse-wasi-p1`, no `pyo3` in `wasiverse-core`, no global state added. No guest, artifact set or build recipe changes.
 - **Depends on:** 235.
@@ -62,4 +62,11 @@ None open. Asked on 2026-12-18 whether the parts of `FsReply` stay in `wasiverse
 
 ## Landing notes
 
-To be written when the change lands.
+Built 2026-12-18 by a sub-agent (Claude) of https://claude.ai/code/session_01ThzDEVT2VLeoUvT233humh, which wrote this specification and read the diff; landed by direct commit to `wasiverse-build`. No pull request, no news file and no CHANGELOG line, by the owner's ruling of 2026-12-16 for this work.
+
+- **Commit.** `2f812d5`, the build and the first review round's fixes in one.
+- **The review.** `../reviews/236-the-python-binding-names-the-front-door-alone-pr-2026-12-18.md`, by a fresh sub-agent on Claude Opus, two rounds, "Lands" on `2f812d5` with five Lows, each fixed. It carries criterion 3's table: every engine error the binding can meet, with its Python exception and its words before and after, every row equal. The builder's probe ran 57 cases against the wheel before and the wheel after and the two outputs were the same bytes.
+- **Not reached from Python.** A setting the engine refuses and a full pool: no call from Python was found that raises either, so those two rows rest on reading and on the Rust tests of the two kinds.
+- **Runs on this machine** (Linux, Rust 1.100.0, a wheel built from the tree): `tests_wasiverse` 779 passed and 324 skipped with no Node addon in the tree, the counts and the skips of 235; 814 passed and 289 skipped with the addon built. `cargo test --workspace` 259 passed; clippy and fmt clean; the published crates check under Rust 1.97.0; both conformance suites and the Node and Bun test files pass.
+- **Not run here.** Windows, macOS, the glibc 2.28 wheel build, the TypeScript check.
+- **Left as it is.** `examples/embedder_check` still names the system-call crate in its own `Cargo.toml`. `wasiverse::Snapshot`'s `load`, `save` and `check` still answer a Rust caller with the engine's error type, which the crate does not name; the binding turns it into the front door's error.
