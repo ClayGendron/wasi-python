@@ -113,7 +113,7 @@ def _run_gets_past_lookup(name: str) -> bool:
     """True unless `run` raises `ArtifactsMissing` naming a file it did not find."""
     argv = ["-c", "pass"] if name == "python" else []
     try:
-        wasiverse.run(argv, program=name)
+        wasiverse.run(name, argv)
     except wasiverse.ArtifactsMissing as exc:
         return "not found" not in str(exc)
     return True
@@ -205,7 +205,7 @@ def test_installed_is_true_exactly_when_a_default_run_finds_its_files(
             if label == "every needed file, wrong bytes":
                 assert installed[name] is True
                 with pytest.raises(wasiverse.ArtifactsMissing):
-                    wasiverse.run(["-c", "pass"] if name == "python" else [], program=name)
+                    wasiverse.run(name, ["-c", "pass"] if name == "python" else [])
 
 
 class _NativeSpy:
@@ -243,7 +243,7 @@ def test_the_catalogue_is_parsed_once_across_runs_catalog_and_manual_calls(
     for i in range(100):
         wasiverse.manual(names[i % len(names)])
         with pytest.raises(wasiverse.ArtifactsMissing):
-            wasiverse.run(["-c", "pass"] if i % 2 else [], program="python" if i % 2 else "rev")
+            wasiverse.run("python" if i % 2 else "rev", ["-c", "pass"] if i % 2 else [])
         wasiverse.catalog()
     assert parses["n"] == 1
 

@@ -50,7 +50,7 @@ PYTHON_RUN = """
 import sys, wasiverse
 argv = sys.argv[2:]
 grant = wasiverse.Grant(sys.argv[1], "{guest}")
-done = wasiverse.run(argv[1:], program=argv[0], grants=[grant])
+done = wasiverse.run(argv[0], argv[1:], grants=[grant])
 sys.stdout.buffer.write(done.stdout)
 sys.stderr.buffer.write(done.stderr)
 sys.stdout.flush()

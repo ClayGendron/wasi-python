@@ -12,8 +12,15 @@ from wasiverse._mounts import _READ_METHODS as _MOUNT_READ_METHODS
 from wasiverse._mounts import _WRITE_METHODS as _MOUNT_WRITE_METHODS
 from wasiverse._types import (
     _UNSET,
+    DEFAULT_DEADLINE_S,
+    DEFAULT_FILE_CALLS,
+    DEFAULT_HOST_REQUEST_BYTES,
+    DEFAULT_MEMORY_BYTES,
+    DEFAULT_OPEN_FILES,
+    DEFAULT_OUTPUT_BYTES,
+    DEFAULT_TOOL_CALLS,
+    DEFAULT_TOOL_REQUEST_BYTES,
     MAX_MEMORY_BYTES,
-    Defaults,
     DeterminismConfig,
     Grant,
     HandleMount,
@@ -298,6 +305,20 @@ def _check_stdin(stdin: Any) -> bytes:
     return bytes(stdin)
 
 
+def _check_program(program: Any, *, entry: str) -> str:
+    """The program's name, the first argument of `run` and `run_async`. A list in its place is
+    an argv given without the name, so the message shows the order the call takes."""
+    if isinstance(program, str) and program:
+        return program
+    shown = 'run("python", ["-c", "pass"])'
+    if entry == "run_async":
+        shown = 'await run_async("python", ["-c", "pass"])'
+    got = "an empty str" if isinstance(program, str) else type(program).__name__
+    raise TypeError(
+        f"{entry}() takes the program name first and its arguments second, as in {shown}; got {got}"
+    )
+
+
 def _check_argv(argv: Any) -> tuple[str, ...]:
     if isinstance(argv, (str, bytes, bytearray)) or not isinstance(argv, Iterable):
         raise TypeError(f"argv must be an iterable of str, not {type(argv).__name__}")
@@ -427,7 +448,9 @@ class _CheckedLimits:
     open_files: int | None
 
 
-def _check_limits(p: Mapping[str, Any], lim: Defaults) -> _CheckedLimits:
+def _check_limits(p: Mapping[str, Any]) -> _CheckedLimits:
+    """The call's limits: each one it names, checked, and the built-in value for each it omits."""
+
     def _opt_int(key: str, default: int | None, *, allow_zero: bool = True) -> int | None:
         val = p.get(key, _UNSET)
         return default if val is _UNSET else _check_positive_int(key, val, allow_zero=allow_zero)
@@ -436,7 +459,7 @@ def _check_limits(p: Mapping[str, Any], lim: Defaults) -> _CheckedLimits:
         val = p.get(key, _UNSET)
         return default if val is _UNSET else _check_positive_float(key, val)
 
-    eff_mem = _opt_int("memory_bytes", lim.memory_bytes, allow_zero=False)
+    eff_mem = _opt_int("memory_bytes", DEFAULT_MEMORY_BYTES, allow_zero=False)
     if eff_mem is not None and eff_mem > MAX_MEMORY_BYTES:
         raise ValueError(f"memory_bytes cannot exceed 4 GiB ({MAX_MEMORY_BYTES})")
     det = p.get("determinism")
@@ -444,14 +467,14 @@ def _check_limits(p: Mapping[str, Any], lim: Defaults) -> _CheckedLimits:
         raise TypeError(f"determinism must be DeterminismConfig or None, not {type(det).__name__}")
     return _CheckedLimits(
         fuel=_check_positive_int("fuel", p.get("fuel"), allow_zero=True),
-        deadline_s=_opt_float("deadline_s", lim.deadline_s),
+        deadline_s=_opt_float("deadline_s", DEFAULT_DEADLINE_S),
         memory_bytes=eff_mem,
-        output_bytes=_opt_int("output_bytes", lim.output_bytes),
-        file_calls=_opt_int("max_file_calls", lim.file_calls),
-        tool_calls=_opt_int("max_tool_calls", lim.tool_calls),
-        host_request_bytes=_opt_int("max_host_request_bytes", lim.host_request_bytes),
-        tool_request_bytes=_opt_int("max_tool_request_bytes", lim.tool_request_bytes),
-        open_files=_opt_int("max_open_files", lim.open_files, allow_zero=False),
+        output_bytes=_opt_int("output_bytes", DEFAULT_OUTPUT_BYTES),
+        file_calls=_opt_int("max_file_calls", DEFAULT_FILE_CALLS),
+        tool_calls=_opt_int("max_tool_calls", DEFAULT_TOOL_CALLS),
+        host_request_bytes=_opt_int("max_host_request_bytes", DEFAULT_HOST_REQUEST_BYTES),
+        tool_request_bytes=_opt_int("max_tool_request_bytes", DEFAULT_TOOL_REQUEST_BYTES),
+        open_files=_opt_int("max_open_files", DEFAULT_OPEN_FILES, allow_zero=False),
     )
 
 

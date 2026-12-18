@@ -169,7 +169,7 @@ def _start(
             grants=[*grants, *_library_grants(tmp)],
             **kwargs,
         )
-    return wasiverse.run(list(argv), program=v.read.program, grants=grants, **kwargs)
+    return wasiverse.run(v.read.program, list(argv), grants=grants, **kwargs)
 
 
 def _needs_the_step(v: Variant) -> None:
@@ -235,7 +235,7 @@ def test_the_read_works_under_a_grant_and_under_a_root(v: Variant, catalogue: Pa
 
 def test_a_cwd_inside_a_fresh_root_serves_a_relative_name(python_from_this_tree: Path) -> None:
     code = "open('/tmp/d.txt', 'w').write('abc'); print(open('d.txt').read())"
-    done = wasiverse.run(["-c", code], root=True, cwd="/tmp")
+    done = wasiverse.run("python", ["-c", code], root=True, cwd="/tmp")
     assert (done.exit_code, done.stdout) == (0, b"abc\n"), done.stderr
 
 
@@ -327,10 +327,10 @@ def test_cwd_unset_reads_from_root_with_no_step(v: Variant, catalogue: Path) -> 
 
 def test_python_sees_no_pwd_without_cwd_and_pwd_with_it(python_from_this_tree: Path) -> None:
     code = "import os; print(os.environ.get('PWD'), os.getcwd())"
-    assert wasiverse.run(["-c", code]).stdout == b"None /\n"
-    assert wasiverse.run(["-c", code], cwd="/").stdout == b"/ /\n"
+    assert wasiverse.run("python", ["-c", code]).stdout == b"None /\n"
+    assert wasiverse.run("python", ["-c", code], cwd="/").stdout == b"/ /\n"
     provider = SyncProvider({"/work/x": b""})
-    entered = wasiverse.run(["-c", code], mounts=[Mount(provider, "/")], cwd="/work")
+    entered = wasiverse.run("python", ["-c", code], mounts=[Mount(provider, "/")], cwd="/work")
     assert entered.stdout == b"/work /work\n"
 
 
@@ -383,9 +383,9 @@ def _entries(provider: SyncProvider) -> dict[str, Callable[..., Any]]:
     module = with_nonce(cat_module())
     mounts = [Mount(provider, "/")]
     return {
-        "run": lambda **kw: wasiverse.run(["-c", "1"], mounts=mounts, **kw),
+        "run": lambda **kw: wasiverse.run("python", ["-c", "1"], mounts=mounts, **kw),
         "run_async": lambda **kw: asyncio.run(
-            wasiverse.run_async(["-c", "1"], mounts=mounts, **kw)
+            wasiverse.run_async("python", ["-c", "1"], mounts=mounts, **kw)
         ),
         "run_wasm": lambda **kw: wasiverse.run_wasm(module, mounts=mounts, **kw),
         "run_wasm_async": lambda **kw: asyncio.run(
@@ -462,7 +462,7 @@ def test_the_counters_do_see_a_stored_module_compiled() -> None:
 
 def test_the_reserved_runtime_path_is_refused_for_python() -> None:
     with pytest.raises(ValueError, match="reserved for the runtime"):
-        wasiverse.run(["-c", "1"], root=True, cwd="/usr/local/lib")
+        wasiverse.run("python", ["-c", "1"], root=True, cwd="/usr/local/lib")
 
 
 MAKERS = {

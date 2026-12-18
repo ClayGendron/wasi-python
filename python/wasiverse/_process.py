@@ -1,7 +1,7 @@
 """Single owner of Python-side process state, locks, engines, executors, sessions, and fork hooks.
 
 Documented lock acquisition order (never acquire out of order):
-1. `_process.lock` (defaults, engine map, executor, live session weakset)
+1. `_process.lock` (engine map, executor, live session weakset)
 2. Core locks inside `wasiverse._native` (`live_dirs -> cache -> ticker`)
 
 Warning callbacks from `wasiverse-core` are dispatched after core releases all internal locks and
@@ -21,26 +21,18 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from wasiverse._types import (
-    DEFAULT_DEADLINE_S,
     DEFAULT_MEMORY_BYTES,
-    DEFAULT_OUTPUT_BYTES,
     ArtifactsMissing,
     Completed,
-    Defaults,
     SessionEnded,
     SnapshotFailed,
     SnapshotMismatch,
+    _default_async_workers,
 )
 
 if TYPE_CHECKING:
     from wasiverse import _native
     from wasiverse._session import Session
-
-_DEFAULT_LIMITS = Defaults(
-    memory_bytes=DEFAULT_MEMORY_BYTES,
-    deadline_s=DEFAULT_DEADLINE_S,
-    output_bytes=DEFAULT_OUTPUT_BYTES,
-)
 
 
 class _Process:
@@ -48,7 +40,6 @@ class _Process:
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
-        self.defaults: Defaults = _DEFAULT_LIMITS
         self._native_mod: Any = None
         self._run_engines: dict[tuple[str | None, bool, bool], _native.NativeEngine] = {}
         self._session_engines: dict[tuple[str | None, bool, bool], _native.NativeEngine] = {}
@@ -56,8 +47,6 @@ class _Process:
             tuple[int, str, bool], tuple[tuple[int, int, int, int, int], _native.NativePreModule]
         ] = {}
         self._executor: concurrent.futures.ThreadPoolExecutor | None = None
-        self._executor_workers: int = 0
-        self._retired_executors: list[concurrent.futures.ThreadPoolExecutor] = []
         self._sessions: weakref.WeakSet[Session] = weakref.WeakSet()
         self._reaper_stop = threading.Event()
         self._reaper_thread: threading.Thread | None = None
@@ -99,34 +88,15 @@ class _Process:
         with self.lock:
             self._catalog = None
 
-    def get_defaults(self) -> Defaults:
-        with self.lock:
-            return self.defaults
-
-    def set_defaults(self, new: Defaults) -> Defaults:
-        if not isinstance(new, Defaults):
-            raise TypeError(f"set_defaults takes a Defaults; got {type(new).__name__}")
-        with self.lock:
-            old = self.defaults
-            self.defaults = new
-            if self._executor is not None and self._executor_workers != new.async_workers:
-                self._retired_executors.append(self._executor)
-                self._executor = None
-                self._executor_workers = 0
-        return old
-
     def get_executor(self) -> concurrent.futures.ThreadPoolExecutor:
-        """Return the process-owned bounded worker pool sized to `defaults().async_workers`."""
+        """Return the process-owned worker pool of the async entries that are given no
+        `executor=`: the CPU count's workers, at most 8, made at the first use."""
         with self.lock:
-            want = self.defaults.async_workers
-            if self._executor is None or self._executor_workers != want:
-                if self._executor is not None:
-                    self._retired_executors.append(self._executor)
+            if self._executor is None:
                 self._executor = concurrent.futures.ThreadPoolExecutor(
-                    max_workers=want,
+                    max_workers=_default_async_workers(),
                     thread_name_prefix="wasiverse-worker",
                 )
-                self._executor_workers = want
             return self._executor
 
     def run_engine(
@@ -273,12 +243,8 @@ class _Process:
         with self.lock:
             sessions = list(self._sessions)
             self._sessions.clear()
-            executors = list(self._retired_executors)
-            self._retired_executors.clear()
-            if self._executor is not None:
-                executors.append(self._executor)
-                self._executor = None
-                self._executor_workers = 0
+            executors = [] if self._executor is None else [self._executor]
+            self._executor = None
             native = self._native_mod
         for s in sessions:
             try:

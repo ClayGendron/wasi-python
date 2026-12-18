@@ -1,6 +1,7 @@
 """Python package listing read from the stdlib zip's `.dist-info` folders on the host.
 
-Adapted from `wasi_python._packages` so `packages()` starts no guest and loads no native engine.
+Adapted from `wasi_python._packages` so `packages("python")` starts no guest and loads no
+native engine.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ _LINE_BREAKER = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 @dataclass(frozen=True, slots=True)
 class Package:
-    """One Python package in the artifact set, as `packages()` lists it."""
+    """One Python package in the artifact set, as `packages("python")` lists it."""
 
     name: str
     version: str
@@ -34,8 +35,17 @@ class Package:
         return f"{self.name} {self.version} (import {', '.join(self.imports)})"
 
 
-def packages(artifacts: Artifacts | None = None) -> tuple[Package, ...]:
-    """List every Python package bundled in the artifact set without starting a guest."""
+# The one program whose files carry a package listing: Python's standard-library zip.
+LISTED = "python"
+
+
+def packages(program: str, artifacts: Artifacts | None = None) -> tuple[Package, ...]:
+    """List every package the program `program` carries, without starting a guest.
+
+    Only Python has a package listing: its packages are read from the standard-library zip of
+    its artifact set. Any other catalogue name raises `ValueError`, and so does an unknown one.
+    """
+    _check_listed(program)
     if artifacts is None:
         artifacts = _artifacts.artifacts()
     elif not isinstance(artifacts, Artifacts):
@@ -63,6 +73,22 @@ def packages(artifacts: Artifacts | None = None) -> tuple[Package, ...]:
     if os.path.samestat(opened, named):
         cache[(resolved, *_artifacts._stamp(named))] = found
     return found
+
+
+def _check_listed(program: object) -> None:
+    """Refuse, before any file is read, a program that is not a name, is not in the catalogue,
+    or keeps no package listing."""
+    if not isinstance(program, str):
+        raise TypeError(
+            f'packages() takes a program name, as in packages("{LISTED}"); '
+            f"got {type(program).__name__}"
+        )
+    cat = _artifacts._catalog()
+    entry = cat.by_name.get(program)
+    if entry is None:
+        raise ValueError(f"unknown name {program!r}; known names: {', '.join(cat.names)}")
+    if entry["name"] != LISTED:
+        raise ValueError(f"{program!r} has no package listing; only {LISTED!r} has one today")
 
 
 def _read_zip(zf: ZipFile, path: os.PathLike[str]) -> tuple[Package, ...]:

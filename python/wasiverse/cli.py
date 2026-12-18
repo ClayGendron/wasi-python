@@ -173,7 +173,7 @@ def _packages_main(args: list[str]) -> int:
     except SystemExit as e:
         return int(e.code or 0)
     try:
-        found = _packages.packages()
+        found = _packages.packages("python")
     except Exception as e:
         if ns.json:
             _write({"error": str(e), "kind": type(e).__name__})
@@ -220,7 +220,6 @@ def _run_main(args: list[str]) -> int:
         root = True
 
     kwargs: dict[str, Any] = {
-        "program": ns.program,
         "root": root,
         "grants": grants,
         "import_path": ns.import_path,
@@ -249,7 +248,7 @@ def _run_main(args: list[str]) -> int:
         kwargs["on_output"] = _emit
 
     try:
-        done = _runner.run(guest_argv, **kwargs)
+        done = _runner.run(ns.program, guest_argv, **kwargs)
     except KeyboardInterrupt:
         return 130
     except Exception as e:

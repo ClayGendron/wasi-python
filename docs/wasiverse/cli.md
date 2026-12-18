@@ -28,10 +28,11 @@ wasiverse manual sha256sum
 
 ### `wasiverse packages`
 
-Lists the packages in the Python runtime's standard library zip, one per line with its version and the names it imports as. Pass `--json` for machine-readable output.
+Lists the packages a program carries, one per line with its version and the names it imports as. Only `python` (or its alias `python3`) has a package listing today, read from its standard library zip. Any other catalogue name exits 2 with one line that says so, and an unknown name lists every name. With no program named, the command prints its usage on standard error and exits 2. Pass `--json` for machine-readable output.
 
 ```bash
-wasiverse packages
+wasiverse packages python
+wasiverse packages python --json
 ```
 
 ### `wasiverse download`

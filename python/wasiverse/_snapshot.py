@@ -140,7 +140,7 @@ def _check_snapshot_args(p: Mapping[str, Any]) -> _SnapshotArgs:
         None, checked_env, checked_grants, checked_mounts, checked_root, reserve_stdlib=True
     )
     host = _runner._check_sync_host(p["host"])
-    cl = _runner._check_limits(p, _runner.defaults())
+    cl = _runner._check_limits(p)
     return _SnapshotArgs(
         checked_root, checked_grants, checked_mounts, checked_import_path, checked_env, host, cl
     )
@@ -365,7 +365,7 @@ def _select_package_imports(found: Artifacts, packages: list[str] | None) -> lis
     if not available:
         from wasiverse import _packages
 
-        for pkg in _packages.packages(found):
+        for pkg in _packages.packages("python", found):
             if pkg.imports:
                 available[_normalize_dist(pkg.name)] = pkg.imports
     if not available:

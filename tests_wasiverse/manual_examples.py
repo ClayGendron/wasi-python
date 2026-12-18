@@ -266,8 +266,8 @@ def run_example(ex: Example, guest: _Guest | None) -> tuple[int | None, bytes, s
     }
     if guest is None:
         done = wasiverse.run(
+            ex.argv[0],
             list(ex.argv[1:]),
-            program=ex.argv[0],
             grants=grants,  # type: ignore[arg-type]
             **common,  # type: ignore[arg-type]
         )

@@ -275,7 +275,9 @@ def test_a_reused_output_feed_is_refused_before_any_work(
             return wasiverse.run_wasm_async(
                 spin_module(), fuel=1_000, root=True, on_output=feed, executor=pool
             )
-        return wasiverse.run_async(["-c", "pass"], root=True, on_output=feed, executor=pool)
+        return wasiverse.run_async(
+            "python", ["-c", "pass"], root=True, on_output=feed, executor=pool
+        )
 
     async def _twice() -> tuple[list[Path], int]:
         await _call()
@@ -344,7 +346,7 @@ def test_the_sync_calls_refuse_an_async_read_before_any_work(
 
     monkeypatch.setattr(_runner, "_resolve_run_target", counted_resolve)
     with pytest.raises(TypeError, match=r"mounts\[0\].*'read'.*run_async"):
-        wasiverse.run(["-c", "pass"], mounts=[Mount(provider, "/data")])
+        wasiverse.run("python", ["-c", "pass"], mounts=[Mount(provider, "/data")])
     assert resolved == []
     assert provider.calls == []
 

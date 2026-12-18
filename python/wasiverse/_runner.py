@@ -1,9 +1,9 @@
 """Core sync/async execution engine driving `wasiverse._native` step machines.
 
-Implements `run`, `run_async`, `run_wasm`, `run_wasm_async`, `stats`, `defaults`, and
-`set_defaults` with full argument checking, host-door routing (`host=` / `tools=` / `results=` /
-`figures=`), streaming `OutputChunk` / `OutputFeed` delivery, `cancel` / `Ctrl-C` /
-`asyncio.CancelledError` draining, and virtual mount dispatch (`Mount` / `HandleMount`).
+Implements `run`, `run_async`, `run_wasm`, `run_wasm_async` and `stats` with full argument
+checking, host-door routing (`host=` / `tools=` / `results=` / `figures=`), streaming
+`OutputChunk` / `OutputFeed` delivery, `cancel` / `Ctrl-C` / `asyncio.CancelledError` draining,
+and virtual mount dispatch (`Mount` / `HandleMount`).
 """
 
 from __future__ import annotations
@@ -32,7 +32,6 @@ from wasiverse._types import (
     Artifacts,
     ArtifactsMissing,
     Completed,
-    Defaults,
     DeterminismConfig,
     Display,
     FileRecord,
@@ -82,6 +81,9 @@ from wasiverse._validate import (
     _check_output_keep as _check_output_keep,
 )
 from wasiverse._validate import (
+    _check_program as _check_program,
+)
+from wasiverse._validate import (
     _check_root as _check_root,
 )
 from wasiverse._validate import (
@@ -119,16 +121,6 @@ MPL_DATA_INNER = "matplotlib/mpl-data.zip"
 MPL_DATA_GUEST_SUFFIX = "matplotlib/mpl-data"
 BASE_ENV = {"TMPDIR": "/tmp", "PYTHONTZPATH": ""}
 _CANCEL_POLL_S = 0.01
-
-
-def defaults() -> Defaults:
-    """Return the process-wide `Defaults` read by calls that omit explicit limits."""
-    return process().get_defaults()
-
-
-def set_defaults(new: Defaults) -> Defaults:
-    """Replace the process-wide `Defaults` and return the previous value."""
-    return process().set_defaults(new)
 
 
 def stats() -> dict[str, int]:
@@ -981,10 +973,8 @@ def _validate_and_prepare_run(
     asynchronous: bool,
     loop: asyncio.AbstractEventLoop | None,
 ) -> dict[str, Any]:
+    program = _check_program(p["program"], entry="run_async" if asynchronous else "run")
     checked_argv = _check_argv(p["argv"])
-    program = p["program"]
-    if not isinstance(program, str) or not program:
-        raise TypeError("program must be a non-empty str")
     is_python = program in ("python", "python3")
     local = _check_local_imports(p["local_imports"], python=is_python, argv=checked_argv)
     checked_root = _check_root(p["root"])
@@ -1006,7 +996,7 @@ def _validate_and_prepare_run(
     results_mode = _results._check_results(p["results"], p["figures"], host, checked_argv)
     checked_on_output = _check_on_output(p["on_output"], asynchronous=asynchronous)
     checked_keep = _check_output_keep(p["output_keep"])
-    cl = _check_limits(p, defaults())
+    cl = _check_limits(p)
     det: DeterminismConfig | None = p["determinism"]
     with _ending_feed_on_failure(_claim_output_feed(checked_on_output)):
         target = _resolve_run_target(
@@ -1268,9 +1258,9 @@ async def _run_async_impl(
 
 
 def run(
-    argv: Iterable[str],
+    program: str,
+    argv: Iterable[str] = (),
     *,
-    program: str = "python",
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
     mounts: Iterable[Mount | HandleMount] = (),
@@ -1301,14 +1291,15 @@ def run(
     figures: bool = False,
     determinism: DeterminismConfig | None = None,
 ) -> Completed:
-    """Run one sandboxed program synchronously and return its `Completed` result."""
+    """Run the program named `program` with `argv` in a sandbox, synchronously, and return its
+    `Completed` result."""
     return _run_sync_impl(locals())
 
 
 async def run_async(
-    argv: Iterable[str],
+    program: str,
+    argv: Iterable[str] = (),
     *,
-    program: str = "python",
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
     mounts: Iterable[Mount | HandleMount] = (),
@@ -1339,7 +1330,8 @@ async def run_async(
     figures: bool = False,
     determinism: DeterminismConfig | None = None,
 ) -> Completed:
-    """Run one sandboxed program asynchronously without holding worker threads across awaits."""
+    """Run the program named `program` with `argv` in a sandbox, asynchronously, without holding
+    worker threads across awaits."""
     params = dict(locals())
     exec_arg = params.pop("executor")
     return await _run_async_impl(params, exec_arg)

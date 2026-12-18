@@ -21,6 +21,9 @@ from wasiverse import _artifacts, _mounts, _results, _runner
 from wasiverse._process import process, translate_native_error
 from wasiverse._types import (
     _UNSET,
+    DEFAULT_SESSION_IDLE_S,
+    DEFAULT_SESSION_LIFETIME_S,
+    DEFAULT_SESSION_SHUTDOWN_S,
     Artifacts,
     ArtifactsMissing,
     Completed,
@@ -177,7 +180,6 @@ class Session:
         self._turn_thread_id: int | None = None
         self._active_turn_cancel: _TurnCancel | None = None
 
-        lim = _runner.defaults()
         self._local_imports = _runner._check_local_imports(p["local_imports"], python=True, argv=())
         checked_root = _runner._check_root(p["root"])
         checked_grants = _runner._check_grants(p["grants"])
@@ -192,19 +194,19 @@ class Session:
         host = _runner._check_sync_host(p["host"])
         checked_tools, checked_gate = _runner._check_tools(p["tools"], p["gate"], host)
         results_mode = _results._check_results(p["results"], p["figures"], host, ())
-        cl = _runner._check_limits(p, lim)
+        cl = _runner._check_limits(p)
         eff_idle = (
-            lim.session_idle_s
+            DEFAULT_SESSION_IDLE_S
             if p["idle_s"] is _UNSET
             else _check_positive_float("idle_s", p["idle_s"])
         )
         eff_life = (
-            lim.session_lifetime_s
+            DEFAULT_SESSION_LIFETIME_S
             if p["lifetime_s"] is _UNSET
             else _check_positive_float("lifetime_s", p["lifetime_s"])
         )
         eff_shut = (
-            lim.session_shutdown_s
+            DEFAULT_SESSION_SHUTDOWN_S
             if p["shutdown_s"] is _UNSET
             else _check_positive_float(
                 "shutdown_s", p["shutdown_s"], allow_none=False, allow_zero=True

@@ -76,7 +76,6 @@ def _check_wasm_call(p: Mapping[str, Any], *, asynchronous: bool) -> _WasmCall:
     is claimed, so a reused one is refused here too. Only two mistakes are left for the work that
     follows: a path that does not exist, and an entrypoint the module does not export.
     """
-    from wasiverse import _runner
 
     argv = _check_argv(p["argv"])
     entrypoint = _check_entrypoint(p["entrypoint"])
@@ -105,7 +104,7 @@ def _check_wasm_call(p: Mapping[str, Any], *, asynchronous: bool) -> _WasmCall:
         host=_check_sync_host(p["host"]),
         on_output=_check_on_output(p["on_output"], asynchronous=asynchronous),
         output_keep=_check_output_keep(p["output_keep"]),
-        limits=_check_limits(p, _runner.defaults()),
+        limits=_check_limits(p),
         determinism=p["determinism"],
     )
     _claim_output_feed(call.on_output)

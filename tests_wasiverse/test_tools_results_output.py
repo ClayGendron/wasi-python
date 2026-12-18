@@ -23,6 +23,7 @@ def test_raw_host_door_and_pre_copy_cap(artifacts_ready: Path) -> None:
         return req.upper()
 
     done = wasiverse.run(
+        "python",
         [
             "-c",
             "import _host\n"
@@ -40,6 +41,37 @@ def test_raw_host_door_and_pre_copy_cap(artifacts_ready: Path) -> None:
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
     assert done.stdout.strip() == b"door-ok"
     assert seen == [b"hello"]
+
+
+def test_each_entry_limits_raw_host_requests_given_on_the_call(artifacts_ready: Path) -> None:
+    """`max_host_request_bytes` given on the call, or on the session for its turns, refuses a
+    longer request before the host sees it, whether it is an int or has `__index__`."""
+
+    class Index:
+        def __index__(self) -> int:
+            return 3
+
+    code = (
+        "import _host\n"
+        "try:\n    _host.call(b'abcd')\nexcept OSError:\n    print('refused')\n"
+        "print(_host.call(b'abc').decode())"
+    )
+    seen: list[bytes] = []
+
+    def echo(frame: bytes) -> bytes:
+        seen.append(frame)
+        return frame
+
+    once = wasiverse.run("python", ["-c", code], host=echo, max_host_request_bytes=Index())  # type: ignore[arg-type]
+    awaited = asyncio.run(
+        wasiverse.run_async("python", ["-c", code], host=echo, max_host_request_bytes=3)
+    )
+    with wasiverse.Session(host=echo, max_host_request_bytes=Index()) as session:  # type: ignore[arg-type]
+        turn = session.run(code)
+        next_turn = asyncio.run(session.run_async(code))
+    for done in (once, awaited, turn, next_turn):
+        assert (done.exit_code, done.stdout, done.trapped) == (0, b"refused\nabc\n", None), done
+    assert seen == [b"abc"] * 4
 
 
 def test_tools_protocol_gate_stubs_budget_and_async_tools(artifacts_ready: Path) -> None:
@@ -61,6 +93,7 @@ def test_tools_protocol_gate_stubs_budget_and_async_tools(artifacts_ready: Path)
         return True
 
     done = wasiverse.run(
+        "python",
         [
             "-c",
             "from host import tools\n"
@@ -97,6 +130,7 @@ def test_tools_protocol_gate_stubs_budget_and_async_tools(artifacts_ready: Path)
             return call.arguments["who"] != "forbidden"
 
         res = await wasiverse.run_async(
+            "python",
             ["-c", "from host import tools; print(tools.greet_async(who='wasiverse'))"],
             tools=[greet_async],
             gate=_async_gate,
@@ -131,6 +165,7 @@ def test_sync_tool_timeout_tracks_abandoned_in_stats(artifacts_ready: Path) -> N
 
     try:
         done = wasiverse.run(
+            "python",
             [
                 "-c",
                 "from host import tools\n"
@@ -168,6 +203,7 @@ def test_async_gate_with_sync_tool_runs_sync_tool_off_event_loop(artifacts_ready
             return call.arguments["val"] > 0
 
         res = await wasiverse.run_async(
+            "python",
             ["-c", "from host import tools; print(tools.sync_worker(val=21))"],
             tools=[sync_worker],
             gate=_async_gate,
@@ -183,6 +219,7 @@ def test_async_gate_with_sync_tool_runs_sync_tool_off_event_loop(artifacts_ready
 def test_on_output_streaming_cut_and_output_feed(artifacts_ready: Path) -> None:
     chunks: list[wasiverse.OutputChunk] = []
     done = wasiverse.run(
+        "python",
         [
             "-c",
             "import sys\n"
@@ -203,20 +240,21 @@ def test_on_output_streaming_cut_and_output_feed(artifacts_ready: Path) -> None:
     async def _feed_test() -> None:
         feed = wasiverse.OutputFeed()
         task = asyncio.create_task(
-            wasiverse.run_async(["-c", "print('line1'); print('line2')"], on_output=feed)
+            wasiverse.run_async("python", ["-c", "print('line1'); print('line2')"], on_output=feed)
         )
         got = [chunk async for chunk in feed.follow(task)]
         res = await task
         assert res.exit_code == 0
         assert b"".join(c.data for c in got) == b"line1\nline2\n"
         with pytest.raises(TypeError, match="one call"):
-            await wasiverse.run_async(["-c", "print(1)"], on_output=feed)
+            await wasiverse.run_async("python", ["-c", "print(1)"], on_output=feed)
 
     asyncio.run(_feed_test())
 
 
 def test_results_and_figures_capture_with_live_stream_offsets(artifacts_ready: Path) -> None:
     done = wasiverse.run(
+        "python",
         [
             "-c",
             "import sys\nprint('before')\ndisplay({'k': 1})\nprint('after')\n40 + 2\n",
@@ -232,6 +270,7 @@ def test_results_and_figures_capture_with_live_stream_offsets(artifacts_ready: P
 
     # Figures mode captures matplotlib plots as image/png bytes (matplotlib needs writable root).
     fig_done = wasiverse.run(
+        "python",
         [
             "-c",
             "import matplotlib.pyplot as plt\n"

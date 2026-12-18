@@ -26,6 +26,8 @@ Downloaded files are verified against the SHA-256 digests embedded in the wheel'
 
 `wasiverse.manual(name)` returns the manual of any name the catalogue answers to, programs and aliases alike, as a `str`. It works whether or not the program is installed. An unknown name raises `ValueError` listing every name.
 
+`wasiverse.packages("python")` returns the packages the Python program carries, as a tuple of `Package` with `name`, `version`, and `imports`. It reads them from the standard library zip and starts no guest. Only `python` and its alias `python3` have a package listing today. Any other catalogue name raises `ValueError`, and so does an unknown name.
+
 ```python
 import wasiverse
 
@@ -35,17 +37,17 @@ print(wasiverse.manual("jq"))
 
 ## One-shot execution
 
-`wasiverse.run()` runs a program synchronously and returns a `Completed` object with `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `files`, `tools`, `image_sha256`, `value`, and `displays`.
+`wasiverse.run(program, argv)` runs a program synchronously and returns a `Completed` object with `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `files`, `tools`, `image_sha256`, `value`, and `displays`.
 
 ```python
 import wasiverse
 
-res = wasiverse.run(["-c", "import numpy as np; print(int(np.arange(5).sum()))"])
+res = wasiverse.run("python", ["-c", "import numpy as np; print(int(np.arange(5).sum()))"])
 assert res.exit_code == 0
 assert res.stdout == b"10\n"
 ```
 
-Pass `program=` to run any other downloaded catalog guest (`"awk"`, `"sed"`, `"sqlite3"`, `"rg"`, `"jq"`, `"perl"`, `"js"`, `"utils"`), or call `wasiverse.run_wasm(wasm_bytes, ...)` to execute an arbitrary WebAssembly module inside an in-memory cache without persisting it to disk.
+The first argument names the program. It is `"python"` or any other downloaded catalog guest (`"awk"`, `"sed"`, `"sqlite3"`, `"rg"`, `"jq"`, `"perl"`, `"js"`, `"utils"`). The second is its arguments, a list of strings, and may be left out. Call `wasiverse.run_wasm(wasm_bytes, ...)` to execute an arbitrary WebAssembly module inside an in-memory cache without persisting it to disk.
 
 ## Async execution and streaming output
 
@@ -66,19 +68,26 @@ Guests start with no writable directories and no host paths visible. Use `Grant(
 Pass `cwd=` to name the working directory. It is an absolute guest path that the call's root, a grant or a mount serves, or `/`. The guest gets `PWD` set to it, and every catalogue program enters it before anything else, so a relative name such as `data.csv` is read there. `run`, `run_async`, `run_wasm`, `run_wasm_async` and `Session` take it. A session enters it once, when it opens.
 
 ```python
-res = wasiverse.run(["-c", "print(open('data.csv').read())"], grants=[wasiverse.Grant("./data", "/data")], cwd="/data")
+res = wasiverse.run("python", ["-c", "print(open('data.csv').read())"], grants=[wasiverse.Grant("./data", "/data")], cwd="/data")
 ```
 
 A relative path, a `..` part, a trailing `/`, a folder nothing serves, or `PWD` in `env=` raises `ValueError` before anything runs. A folder that is missing, or a file, ends the run with exit status 125 and one line on standard error: `wasiverse: cannot enter working directory <path>: <reason>`. A session raises `SessionEnded` with that line at its first `run`. With no `cwd`, the environment holds no `PWD`. A fresh instance starts at `/`, and one from an image or a checkpoint starts where its maker left it.
 
-Resource limits are set per call or globally via `set_defaults(Defaults(...))`: `fuel`, `deadline_s`, `memory_bytes`, `output_bytes`, `output_keep`, `max_file_calls`, `max_open_files`, `max_tool_calls`, `max_host_request_bytes`, and `max_tool_request_bytes`.
+Limits are passed on each call. `run` and `run_async` take `fuel`, `deadline_s`, `memory_bytes`, `output_bytes`, `output_keep`, `max_file_calls`, `max_open_files`, `max_tool_calls`, `max_host_request_bytes`, and `max_tool_request_bytes`. `run_wasm`, `run_wasm_async`, and `Session` take the ones that apply to them. A limit you leave out takes its built-in value. Fuel has no limit, the deadline is 60 seconds, memory is 1 GiB, output is 16 MiB, a call may make 10,000 file calls and hold 1,024 files open, a call may make 1,000 tool calls, a host request may be 1 MiB, and a tool request may be 16 MiB. To use the same limits on many calls, keep them in one dictionary.
+
+```python
+limits = {"fuel": 5_000_000_000, "deadline_s": 10, "memory_bytes": 256 << 20}
+res = wasiverse.run("python", ["-c", "print(sum(range(10)))"], **limits)
+```
+
+The async entries share a pool of worker threads, one per CPU and at most 8. Pass `executor=` to run a call on a pool of your own.
 
 ## Imports from the program's folder
 
 Pass `local_imports=True` to let a Python program import the files beside it. `run`, `run_async` and `Session` take it. It is off by default, and with it off the import path is the standard library and `import_path` alone.
 
 ```python
-res = wasiverse.run(["/work/main.py"], mounts=[wasiverse.Mount(store, "/work")], local_imports=True)
+res = wasiverse.run("python", ["/work/main.py"], mounts=[wasiverse.Mount(store, "/work")], local_imports=True)
 ```
 
 The folder is the one that holds the script. A relative script name is read against `cwd`. For `-c`, `-m`, standard input and a session, the folder is the working directory as the call starts. It is fixed then, so a later `os.chdir` does not move it. A session restored from a checkpoint with `local_imports=True` keeps the folder its opening recorded, or, if it was opened without the switch, takes the directory it is in when it is restored. A script that is itself a folder or a zip is already first on the path, as in CPython, and gains no other folder. The folder `/` is never added: a script at the top level, or `-c` with no `cwd`, imports from no folder.

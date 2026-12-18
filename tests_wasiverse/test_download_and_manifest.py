@@ -254,7 +254,7 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
         process()._pre_modules.clear()
 
         assert wasiverse.artifact_dir() == (store_dir / "wasiverse-v0.1.0" / "python").resolve()
-        done = wasiverse.run(["-c", "print(6 * 7)"])
+        done = wasiverse.run("python", ["-c", "print(6 * 7)"])
         assert done.exit_code == 0 and done.trapped is None and done.stdout == b"42\n"
 
         # CLI `wasiverse-py download --programs python --json` also hits the 0-HTTP fast-path.

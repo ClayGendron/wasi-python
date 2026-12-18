@@ -89,8 +89,8 @@ category = "upstream_release_tier"
 reason = "All upstream package test groups plus the two ungrouped meta checks (upstream-meta shard) execute directly on wasiverse in the Stage 2 release workflow."
 
 # ---------------------------------------------------------------------------
-# Unmodified v1.2 and v1.4 files executed directly on wasiverse (491 runnable
-# checks across 8 files + 11 public API surface checks = 502 ported checks).
+# Unmodified v1.2 and v1.4 files executed directly on wasiverse (490 runnable
+# checks across 8 files + 9 public API surface checks = 499 ported checks).
 # ---------------------------------------------------------------------------
 
 [[mappings]]
@@ -135,7 +135,7 @@ targets = [
   "tests_wasiverse/test_sessions_snapshots_wasm_cli.py",
   "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "All 145 runnable embedding, tools, gate, mount, errno, import-path, streaming, and async checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-embedding shard)."
+reason = "All 144 runnable embedding, tools, gate, mount, errno, import-path, streaming, and async checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-embedding shard)."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_public_api.py::"
@@ -143,7 +143,17 @@ category = "ported"
 targets = [
   "tests_wasiverse/test_parity_map.py",
 ]
-reason = "Legacy public.txt checks target the untouched wasi_python surface; the complete wasiverse and wasiverse.tools public surface, callable signatures, Defaults, Errno, stats keys, and CLI contract are locked by tests_wasiverse/test_parity_map.py against tests_wasiverse/public_api.txt."
+reason = "Legacy public.txt checks target the untouched wasi_python surface; the complete wasiverse and wasiverse.tools public surface, callable signatures, Errno, stats keys, and CLI contract are locked by tests_wasiverse/test_parity_map.py against tests_wasiverse/public_api.txt."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_public_api.py::test_set_defaults_changes_what_run_reads"
+category = "legacy_runner_internal"
+reason = "Tests wasi_python's process-wide set_defaults and defaults, which wasiverse does not carry: like Node, Bun and Rust, it takes limits on each call. That a call which omits a limit gets the built-in one is verified by tests_wasiverse/test_runner_and_limits.py::test_a_call_that_omits_a_limit_gets_the_built_in_one, and that the names are gone by test_limits_are_given_on_each_call_and_nothing_changes_them_for_the_process."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_public_api.py::test_the_pool_takes_the_newest_size"
+category = "legacy_runner_internal"
+reason = "Resizes the shared async worker pool through wasi_python's set_defaults, which wasiverse does not carry: the pool keeps its built-in size, and a caller who wants another passes executor=, verified by tests_wasiverse/test_runner_and_limits.py::test_run_async_concurrency_executor_and_cancelled_error_draining."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_results.py::"
@@ -532,7 +542,12 @@ reason = "Inspects legacy wasmtime-py internal Python callback tables; wasiverse
 [[mappings]]
 node = "tests/checks/test_v1_4_embedding.py::test_a_limit_given_as_another_integer_type_works"
 category = "legacy_runner_internal"
-reason = "Monkeypatches legacy runner.DEFAULTS module global after testing __index__ limits; __index__ integer limit handling is verified by test_each_entry_limits_raw_host_requests."
+reason = "Monkeypatches legacy runner.DEFAULTS module global after testing __index__ limits; __index__ integer limit handling is verified by tests_wasiverse/test_tools_results_output.py::test_each_entry_limits_raw_host_requests_given_on_the_call."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_embedding.py::test_each_entry_limits_raw_host_requests"
+category = "legacy_runner_internal"
+reason = "Sets the host request limit through wasi_python's process-wide set_defaults, which wasiverse does not carry: like Node, Bun and Rust, it takes limits on each call. The same limit given on run, run_async and a Session, as an int and as an __index__ value, is verified by tests_wasiverse/test_tools_results_output.py::test_each_entry_limits_raw_host_requests_given_on_the_call."
 
 [[mappings]]
 node = "tests/checks/test_v1_4_embedding.py::test_async_calls_do_not_block_the_loop"

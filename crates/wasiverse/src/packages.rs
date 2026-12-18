@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
-//! `wasiverse packages`: list the Python packages of the Python set, read from the `.dist-info`
-//! folders of its standard-library zip, without starting a guest.
+//! `wasiverse packages <program>`: list the packages a program carries without starting a guest.
+//! Only Python has a listing: its packages are read from the `.dist-info` folders of its
+//! standard-library zip.
 
 use crate::args::{load_manifest, next_val, resolve_store_dir};
 use crate::output::{self, errln, outln};
@@ -9,7 +10,11 @@ use std::io::Read;
 use std::path::PathBuf;
 use wasiverse_core::artifacts::ArtifactStore;
 
-const USAGE: &str = "Usage: wasiverse packages [--json] [--dir <path>] [--manifest <path>]";
+const USAGE: &str =
+    "Usage: wasiverse packages <program> [--json] [--dir <path>] [--manifest <path>]";
+
+/// The one program whose files carry a package listing.
+const LISTED: &str = "python";
 
 /// The most bytes one `.dist-info` member may hold.
 const MEMBER_BYTES: u64 = 1 << 20;
@@ -25,6 +30,7 @@ pub fn cmd_packages(args: &[String]) -> u8 {
     let mut json_mode = false;
     let mut dir: Option<PathBuf> = None;
     let mut manifest_path: Option<PathBuf> = None;
+    let mut program: Option<&str> = None;
     let mut idx = 0;
     while idx < args.len() {
         let parsed = match args[idx].as_str() {
@@ -36,6 +42,13 @@ pub fn cmd_packages(args: &[String]) -> u8 {
             "--dir" => next_val(args, &mut idx, "--dir").map(|v| dir = Some(PathBuf::from(v))),
             "--manifest" => next_val(args, &mut idx, "--manifest")
                 .map(|v| manifest_path = Some(PathBuf::from(v))),
+            word if !word.starts_with('-') && program.is_none() => {
+                program = Some(word);
+                Ok(())
+            }
+            word if !word.starts_with('-') => {
+                Err(format!("unexpected argument '{word}' for packages"))
+            }
             other => Err(format!("unknown option '{other}' for packages")),
         };
         if let Err(e) = parsed {
@@ -44,7 +57,11 @@ pub fn cmd_packages(args: &[String]) -> u8 {
         }
         idx += 1;
     }
-    let found = match load_and_list(dir, manifest_path) {
+    let Some(program) = program else {
+        errln!("{USAGE}");
+        return 2;
+    };
+    let found = match load_and_list(program, dir, manifest_path) {
         Ok(found) => found,
         Err((code, message)) => {
             errln!("error: {message}");
@@ -72,10 +89,12 @@ pub fn cmd_packages(args: &[String]) -> u8 {
 }
 
 fn load_and_list(
+    program: &str,
     dir: Option<PathBuf>,
     manifest_path: Option<PathBuf>,
 ) -> Result<Vec<Package>, (u8, String)> {
     let (manifest, _) = load_manifest(manifest_path.as_deref()).map_err(|e| (1, e))?;
+    check_listed(&manifest, program).map_err(|e| (2, e))?;
     let store = ArtifactStore::new(
         resolve_store_dir(dir.as_deref()).map_err(|e| (1, e))?,
         manifest,
@@ -95,6 +114,27 @@ fn load_and_list(
     let mut zip = zip::ZipArchive::new(file)
         .map_err(|e| (1, format!("{} cannot be read ({e})", stdlib.path.display())))?;
     list_packages(&mut zip).map_err(|e| (1, format!("{}: {e}", stdlib.path.display())))
+}
+
+/// Refuse a name the catalogue does not hold, and a program that keeps no package listing.
+fn check_listed(
+    manifest: &wasiverse_manifest::CatalogManifest,
+    program: &str,
+) -> Result<(), String> {
+    let names = manifest.alias_map();
+    match names.get(program) {
+        None => {
+            let known: Vec<&str> = names.keys().copied().collect();
+            Err(format!(
+                "unknown name '{program}'; known names: {}",
+                known.join(", ")
+            ))
+        }
+        Some(&canonical) if canonical != LISTED => Err(format!(
+            "'{program}' has no package listing; only '{LISTED}' has one today"
+        )),
+        Some(_) => Ok(()),
+    }
 }
 
 fn list_packages<R: Read + std::io::Seek>(

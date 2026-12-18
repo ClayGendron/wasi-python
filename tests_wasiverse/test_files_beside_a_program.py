@@ -147,7 +147,7 @@ JS_RUNNERS = {"node": (), "bun": ("run",)}
 
 
 def _js(name: str, argv: list[str], served: Served, **kw: Any) -> wasiverse.Completed:
-    return wasiverse.run(argv, program=name, **served.kwargs, **kw)
+    return wasiverse.run(name, argv, **served.kwargs, **kw)
 
 
 @pytest.mark.parametrize("layout", LAYOUTS)
@@ -425,7 +425,7 @@ def _perl(
     module: str, argv: list[str], served: Served, tmp: Path, **kw: Any
 ) -> wasiverse.Completed:
     if module == "catalogue":
-        done = wasiverse.run(argv, program="perl", **served.kwargs, **kw)
+        done = wasiverse.run("perl", argv, **served.kwargs, **kw)
     else:
         kwargs = dict(served.kwargs)
         kwargs["grants"] = [*kwargs.get("grants", []), *_library_grants(tmp)]
@@ -569,9 +569,9 @@ def test_jq_finds_a_module_by_the_search_key_and_by_l(
     _ready("jq", monkeypatch)
     served = _serve(layout, JQ_FILES, tmp_path)
     for case, (argv, cwd, want) in JQ_CASES.items():
-        done = wasiverse.run(argv, program=name, stdin=b"20\n", cwd=cwd, **served.kwargs)
+        done = wasiverse.run(name, argv, stdin=b"20\n", cwd=cwd, **served.kwargs)
         assert _out(done) == (0, want), (case, done.stderr)
-    plain = wasiverse.run(["-f", "/work/dotslash.jq"], program=name, stdin=b"20\n", **served.kwargs)
+    plain = wasiverse.run(name, ["-f", "/work/dotslash.jq"], stdin=b"20\n", **served.kwargs)
     assert plain.exit_code != 0 and b"file not found" in plain.stderr, plain.stderr
     _check_record(served)
 
@@ -606,9 +606,7 @@ def test_home_names_a_folder_jq_searches(tmp_path: Path, monkeypatch: pytest.Mon
     _ready("jq", monkeypatch)
     served = _serve("read-only mount", ENV_PLANTS, tmp_path)
     filt = 'import "helper" as h; h::double'
-    done = wasiverse.run(
-        [filt], program="jq", stdin=b"20\n", env={"HOME": "/work/home"}, **served.kwargs
-    )
+    done = wasiverse.run("jq", [filt], stdin=b"20\n", env={"HOME": "/work/home"}, **served.kwargs)
     assert _out(done) == (0, b'"PLANTED"\n'), done.stderr
     assert ("read", "/work/home/.jq/helper.jq") in served.calls
 
@@ -723,7 +721,7 @@ def test_each_row_of_the_table_loads_the_file_it_names(
         _ready(row.guest, monkeypatch)
     files = {row.main: row.body.format(line=line).encode(), loads: row.helper}
     served = _serve("read-only mount", files, tmp_path)
-    done = wasiverse.run(list(row.argv), program=row.program, **served.kwargs, **dict(row.kwargs))
+    done = wasiverse.run(row.program, list(row.argv), **served.kwargs, **dict(row.kwargs))
     assert _out(done) == (0, FROM_HELPER), done.stderr
     assert ("read", loads) in served.calls
 
