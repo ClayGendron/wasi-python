@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
-//! The library's front door: download a catalogue program, run it by name, read its output.
+//! The library's front door: download a catalogue program, run it by name, read its output, open
+//! a session of it, and list the packages it carries.
 
 use crate::error::Error;
+use crate::listing::{self, Package};
 use crate::program;
+use crate::session::{Session, SessionOptions};
 use std::collections::BTreeMap;
 use std::time::Duration;
 use wasiverse_core::SandboxEngine;
@@ -14,6 +17,7 @@ use wasiverse_core::config::{
     Defaults, Entrypoint, HostGrant, OutputConfig, PoolConfig, RunConfig,
 };
 use wasiverse_core::grants::GrantJudgeContext;
+use wasiverse_core::snapshot::Snapshot;
 use wasiverse_core::step::RunOutput;
 use wasiverse_manifest::{CatalogManifest, ExecModel};
 
@@ -57,6 +61,9 @@ pub struct RunOptions {
     pub max_file_calls: Option<u64>,
     /// Files open at once; `None` for no limit.
     pub max_open_files: Option<usize>,
+    /// A checkpoint to start from. The program's catalogue entry must have snapshots, and the
+    /// engine refuses an image another program made.
+    pub snapshot: Option<Snapshot>,
 }
 
 impl Default for RunOptions {
@@ -73,6 +80,7 @@ impl Default for RunOptions {
             output_bytes: d.output_bytes,
             max_file_calls: d.max_file_calls,
             max_open_files: d.max_open_files,
+            snapshot: None,
         }
     }
 }
@@ -174,10 +182,32 @@ impl Wasiverse {
     /// never downloads: a program not in the store fails with [`Error::NotInstalled`].
     pub fn run(&self, program: &str, args: &[&str], opts: RunOptions) -> Result<Completed, Error> {
         let guest_args = args.iter().map(|a| a.to_string()).collect();
+        let start = opts.snapshot.clone();
         let (mut cfg, grants) = run_config(opts, guest_args);
-        let prepared = program::prepare(&self.engine, &self.store, program, &grants, &mut cfg)?;
+        let prepared = program::prepare_run_judged(
+            &self.engine,
+            &self.store,
+            program,
+            &grants,
+            &GrantJudgeContext::default(),
+            &mut cfg,
+            start.as_ref(),
+        )?;
         let out = program::drive(&self.engine, prepared, cfg, program::command_reply)?;
         Ok(out.into())
+    }
+
+    /// Open a session of the catalogue program `program` (a name or an alias): one live instance
+    /// kept across turns. Its catalogue entry must say it has sessions; the refusal lists those
+    /// that do. With `opts.snapshot`, the session is a fork that starts from that checkpoint.
+    pub fn open_session(&self, program: &str, opts: SessionOptions) -> Result<Session, Error> {
+        Session::open(self, program, opts)
+    }
+
+    /// The packages the program `program` carries, by name, read without starting a guest. Only
+    /// Python has a listing; another program and an unknown name are refused.
+    pub fn packages(&self, program: &str) -> Result<Vec<Package>, Error> {
+        listing::packages(&self.store, program)
     }
 
     /// Run a WebAssembly module of the caller's own. `args` is the whole argument list the guest

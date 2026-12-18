@@ -6,14 +6,18 @@
 //! or compiles its guest against the pin, judges the grants, mounts the program's own library and
 //! sets the entry point and the guest's first argument. [`drive`] runs what it prepared, answering
 //! a sleep itself and passing every other request to the caller. Neither ever downloads.
+//! [`prepare_session_judged`] does the same for a session, and either takes a starting image,
+//! which the engine checks names the same program and files.
 
 use crate::Program;
-use crate::error::{Error, PrepareStep};
+use crate::error::{Error, PrepareStep, SnapshotUse};
+use std::collections::BTreeMap;
 use std::time::Instant;
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::artifacts::{ArtifactStore, VerifiedFile};
-use wasiverse_core::config::{Entrypoint, HostGrant, RunConfig};
+use wasiverse_core::config::{Entrypoint, HostGrant, RunConfig, SessionConfig};
 use wasiverse_core::grants::{ActiveGrantGuard, GrantJudgeContext};
+use wasiverse_core::snapshot::{Snapshot, SnapshotProvenance};
 use wasiverse_core::step::{HostReply, HostRequest, RunOutput, Step, StoreState, sleep_bounded};
 use wasiverse_core::wasmtime::InstancePre;
 use wasiverse_manifest::{CatalogManifest, ExecModel, ProgramEntry};
@@ -23,6 +27,9 @@ use wasiverse_wasi_p1::{
 
 /// The first argument a Python run's guest sees: the path its interpreter expects to live at.
 const PYTHON_ARGV0: &str = "/usr/local/bin/python.wasm";
+
+/// Python's home when no starting image names one: an empty, read-only folder.
+const PYTHON_HOME: &str = "/tmp/.home-wasiverse";
 
 /// A catalogue program ready to run: its catalogue entry, its module bound to the sandbox's
 /// imports, and the guard that keeps its writable grants registered. The guard must live until
@@ -130,7 +137,162 @@ pub fn prepare_judged(
     judge: &GrantJudgeContext,
     cfg: &mut RunConfig,
 ) -> Result<PreparedProgram, Error> {
+    prepare_run_judged(engine, store, name, grants, judge, cfg, None)
+}
+
+/// Prepare the catalogue program `name` for a run, as [`prepare_judged`] does, from the starting
+/// image `start` when one is given. A run from an image enters the file a session of the program
+/// opens, at its `run` export; the engine refuses an image another program made, by name.
+///
+/// Serves the crate's own command and bindings; it may change in any release.
+#[doc(hidden)]
+pub fn prepare_run_judged(
+    engine: &SandboxEngine,
+    store: &ArtifactStore,
+    name: &str,
+    grants: &[HostGrant],
+    judge: &GrantJudgeContext,
+    cfg: &mut RunConfig,
+    start: Option<&Snapshot>,
+) -> Result<PreparedProgram, Error> {
+    let mut parts = GuestParts {
+        args: &mut cfg.args,
+        env: &mut cfg.env,
+        mounts: &mut cfg.mounts,
+        cwd: cfg.cwd.as_deref(),
+        memory_bytes: cfg.memory_bytes,
+    };
+    let use_ = start.map(|_| SnapshotUse::StartRun);
+    let (prepared, guest_role, _) =
+        prepare_guest(engine, store, name, grants, judge, &mut parts, start, use_)?;
+    cfg.entrypoint = if start.is_some() {
+        Entrypoint::ReactorRun
+    } else {
+        select_entrypoint(prepared.entry.exec_model, &guest_role)
+    };
+    if let Some(image) = start {
+        cfg.snapshot_image = Some(image.image().to_vec());
+    }
+    Ok(prepared)
+}
+
+/// A catalogue program ready to open as a session: what [`PreparedProgram`] holds, and what a
+/// checkpoint of the session records about where it came from.
+pub struct PreparedSession {
+    pub program: PreparedProgram,
+    /// The program, its module and library, its home, and the start it was given; a checkpoint
+    /// fills in the time it was taken.
+    pub provenance: SnapshotProvenance,
+}
+
+/// Prepare the catalogue program `name` (a name or an alias) for a session, from the starting
+/// image `start` when one is given.
+///
+/// The program's catalogue entry must say it has sessions, and, for a start from an image, that
+/// it has snapshots; either is refused by name. The session opens Python's snapshot binary, or
+/// another program's reactor file. `cfg.args` holds nothing on the way in: the guest's first
+/// argument is set here, as a run of the program sets it.
+///
+/// Serves the crate's own command and bindings; it may change in any release.
+#[doc(hidden)]
+pub fn prepare_session_judged(
+    engine: &SandboxEngine,
+    store: &ArtifactStore,
+    name: &str,
+    grants: &[HostGrant],
+    judge: &GrantJudgeContext,
+    cfg: &mut SessionConfig,
+    start: Option<&Snapshot>,
+) -> Result<PreparedSession, Error> {
     let entry = resolve(store.manifest(), name)?;
+    if !entry.supports_sessions {
+        return Err(Error::NoSessions {
+            program: name.to_string(),
+            with_sessions: programs_with(store.manifest(), |e| e.supports_sessions),
+        });
+    }
+    let mut parts = GuestParts {
+        args: &mut cfg.args,
+        env: &mut cfg.env,
+        mounts: &mut cfg.mounts,
+        cwd: cfg.cwd.as_deref(),
+        memory_bytes: cfg.memory_bytes,
+    };
+    let use_ = Some(SnapshotUse::StartSession);
+    let (prepared, _, provenance) =
+        prepare_guest(engine, store, name, grants, judge, &mut parts, start, use_)?;
+    if let Some(image) = start {
+        cfg.snapshot_image = Some(image.image().to_vec());
+    }
+    Ok(PreparedSession {
+        program: prepared,
+        provenance,
+    })
+}
+
+/// Every catalogue program whose entry `has` says yes to, by name.
+pub fn programs_with(
+    manifest: &CatalogManifest,
+    has: impl Fn(&ProgramEntry) -> bool,
+) -> Vec<String> {
+    let mut names: Vec<String> = manifest
+        .programs
+        .iter()
+        .filter(|e| has(e))
+        .map(|e| e.name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The refusal of a checkpoint, a session start or a run start from an image, for a program whose
+/// catalogue entry has no snapshots; `None` when it has them.
+pub fn snapshot_refusal(
+    manifest: &CatalogManifest,
+    name: &str,
+    use_: SnapshotUse,
+) -> Option<Error> {
+    let entry = manifest.resolve_program(name)?;
+    (!entry.supports_snapshots).then(|| Error::NoSnapshots {
+        program: name.to_string(),
+        with_snapshots: programs_with(manifest, |e| e.supports_snapshots),
+        use_,
+    })
+}
+
+/// The parts of a run's or a session's configuration that preparing a guest fills in.
+struct GuestParts<'a> {
+    args: &'a mut Vec<String>,
+    env: &'a mut BTreeMap<String, String>,
+    mounts: &'a mut Vec<MountSpec>,
+    cwd: Option<&'a str>,
+    memory_bytes: Option<usize>,
+}
+
+/// Resolve, verify, load and mount a catalogue program, for a run (`use_` is `None`) or for a
+/// session or a start from an image. Returns the prepared program, the role of the file it
+/// loaded, and what a checkpoint would record about it.
+#[allow(clippy::too_many_arguments)]
+fn prepare_guest(
+    engine: &SandboxEngine,
+    store: &ArtifactStore,
+    name: &str,
+    grants: &[HostGrant],
+    judge: &GrantJudgeContext,
+    parts: &mut GuestParts<'_>,
+    start: Option<&Snapshot>,
+    use_: Option<SnapshotUse>,
+) -> Result<(PreparedProgram, String, SnapshotProvenance), Error> {
+    let entry = resolve(store.manifest(), name)?;
+    if start.is_some()
+        && let Some(refused) = snapshot_refusal(
+            store.manifest(),
+            name,
+            use_.unwrap_or(SnapshotUse::StartRun),
+        )
+    {
+        return Err(refused);
+    }
     if !installed(store, &entry) {
         return Err(Error::NotInstalled {
             program: entry.name.clone(),
@@ -141,17 +303,19 @@ pub fn prepare_judged(
         step,
         reason,
     };
-    let verified = store
-        .verify_program_readonly(&entry.name)
-        .map_err(|e| failed(PrepareStep::Verify, e.to_string()))?;
-    let guest = entry
-        .primary_guest_file()
-        .and_then(|p| {
-            verified
-                .iter()
-                .find(|f| f.role == p.role && f.sha256 == p.sha256)
-        })
-        .ok_or_else(|| failed(PrepareStep::Guest, "no guest binary".to_string()))?;
+    let (guest, library) = verified_guest(store, &entry, use_.is_some())?;
+    let library_sha256 = library
+        .as_ref()
+        .map(|f| f.sha256.clone())
+        .unwrap_or_default();
+    if let Some(image) = start {
+        image.check(
+            &entry.name,
+            &guest.sha256,
+            &library_sha256,
+            parts.memory_bytes,
+        )?;
+    }
     let (module, _) = engine
         .load_or_compile_wasm_file(&guest.path, Some(&guest.sha256))
         .map_err(|e| failed(PrepareStep::Load(guest.path.clone()), e.to_string()))?;
@@ -161,26 +325,95 @@ pub fn prepare_judged(
     let mut judge = judge.clone();
     judge.artifacts_dirs.push(store.root().to_path_buf());
     let (grant_mounts, grant_guard) = engine.prepare_host_grants(grants, &judge)?;
-    cfg.entrypoint = select_entrypoint(entry.exec_model, &guest.role);
     let argv0 = if entry.name == "python" {
         PYTHON_ARGV0.to_string()
     } else {
         name.to_string()
     };
-    cfg.args.insert(0, argv0);
+    parts.args.insert(0, argv0);
     if entry.name == "python"
-        && let Some(reason) = python_reserved_refusal(grants, cfg)
+        && let Some(reason) = python_reserved_refusal(grants, parts.mounts, parts.cwd)
     {
         return Err(failed(PrepareStep::Reserved, reason));
     }
-    attach_program_library(&entry, &verified, grants, cfg)
+    let home = start.map_or(PYTHON_HOME, |s| s.origin().home.as_str());
+    attach_program_library(&entry, library.as_ref(), grants, parts, home)
         .map_err(|e| failed(PrepareStep::Library, e))?;
-    cfg.mounts.extend(grant_mounts);
-    Ok(PreparedProgram {
+    parts.mounts.extend(grant_mounts);
+    let provenance = provenance_of(&entry, &guest, library_sha256, parts, start);
+    let prepared = PreparedProgram {
         entry,
         pre,
         grant_guard,
-    })
+    };
+    Ok((prepared, guest.role, provenance))
+}
+
+/// Verify the program's files in the store without writing, and pick the file to load (a run's
+/// or a session's) and the program's library, if it has one.
+fn verified_guest(
+    store: &ArtifactStore,
+    entry: &ProgramEntry,
+    for_session: bool,
+) -> Result<(VerifiedFile, Option<VerifiedFile>), Error> {
+    let failed = |step: PrepareStep, reason: &str| Error::Prepare {
+        program: entry.name.clone(),
+        step,
+        reason: reason.to_string(),
+    };
+    let verified = store
+        .verify_program_readonly(&entry.name)
+        .map_err(|e| failed(PrepareStep::Verify, &e.to_string()))?;
+    let wanted = if for_session {
+        session_guest_file(entry)
+    } else {
+        entry.primary_guest_file()
+    };
+    let guest = wanted
+        .and_then(|p| {
+            verified
+                .iter()
+                .find(|f| f.role == p.role && f.sha256 == p.sha256)
+        })
+        .cloned()
+        .ok_or_else(|| match for_session {
+            false => failed(PrepareStep::Guest, "no guest binary"),
+            true => failed(PrepareStep::Guest, "no session file"),
+        })?;
+    let library = verified.into_iter().find(|f| f.role == "stdlib");
+    Ok((guest, library))
+}
+
+/// The file a session of the program opens: Python's snapshot binary, whose `turn` export runs a
+/// turn, or another program's reactor file.
+fn session_guest_file(entry: &ProgramEntry) -> Option<&wasiverse_manifest::ArtifactFile> {
+    if entry.name == "python" {
+        entry.file_by_role("snapshot")
+    } else {
+        entry.file_by_role("reactor")
+    }
+}
+
+fn provenance_of(
+    entry: &ProgramEntry,
+    guest: &VerifiedFile,
+    library_sha256: String,
+    parts: &GuestParts<'_>,
+    start: Option<&Snapshot>,
+) -> SnapshotProvenance {
+    let mut guest_paths: Vec<String> = parts.mounts.iter().map(|m| m.guest_path.clone()).collect();
+    guest_paths.sort();
+    guest_paths.dedup();
+    SnapshotProvenance {
+        program: entry.name.clone(),
+        binary_sha256: guest.sha256.clone(),
+        library_sha256,
+        home: parts.env.get("HOME").cloned().unwrap_or_default(),
+        guest_paths,
+        env_names: parts.env.keys().cloned().collect(),
+        parent_sha256: start.map(|s| s.origin().image_sha256.clone()),
+        made_at: String::new(),
+    }
 }
 
 /// Run a prepared program to its end. A sleep is answered here, bounded by the run's deadline and
@@ -294,12 +527,16 @@ fn reserved_for_python(guest_path: &str) -> bool {
 
 /// The refusal of a Python run whose grants, mounts or working directory name the folder its
 /// standard library is mounted at; `None` when none does.
-fn python_reserved_refusal(grants: &[HostGrant], cfg: &RunConfig) -> Option<String> {
+fn python_reserved_refusal(
+    grants: &[HostGrant],
+    mounts: &[MountSpec],
+    cwd: Option<&str>,
+) -> Option<String> {
     let named = grants.iter().map(|g| g.guest_path.as_str());
-    let mounted = cfg.mounts.iter().map(|m| m.guest_path.as_str());
+    let mounted = mounts.iter().map(|m| m.guest_path.as_str());
     let bad = named
         .chain(mounted)
-        .chain(cfg.cwd.as_deref())
+        .chain(cwd)
         .find(|p| reserved_for_python(p))?;
     Some(format!(
         "guest path '{bad}' is reserved for the Python runtime (/usr/local/lib)"
@@ -311,16 +548,17 @@ fn python_reserved_refusal(grants: &[HostGrant], cfg: &RunConfig) -> Option<Stri
 /// at `/usr/local` and an empty `/dev/null`. Other programs have none.
 fn attach_program_library(
     entry: &ProgramEntry,
-    verified: &[VerifiedFile],
+    library: Option<&VerifiedFile>,
     grants: &[HostGrant],
-    cfg: &mut RunConfig,
+    parts: &mut GuestParts<'_>,
+    home: &str,
 ) -> Result<(), String> {
-    let Some(stdlib) = verified.iter().find(|f| f.role == "stdlib") else {
+    let Some(stdlib) = library else {
         return Ok(());
     };
     match entry.name.as_str() {
-        "python" => attach_python_library(entry, stdlib, grants, cfg),
-        "perl" => attach_perl_library(stdlib, grants, cfg),
+        "python" => attach_python_library(entry, stdlib, grants, parts, home),
+        "perl" => attach_perl_library(stdlib, grants, parts.mounts),
         _ => Ok(()),
     }
 }
@@ -329,10 +567,11 @@ fn attach_python_library(
     entry: &ProgramEntry,
     stdlib: &VerifiedFile,
     grants: &[HostGrant],
-    cfg: &mut RunConfig,
+    parts: &mut GuestParts<'_>,
+    home: &str,
 ) -> Result<(), String> {
-    let mut parts = entry.version.split('.');
-    let ver_tag = match (parts.next(), parts.next()) {
+    let mut numbers = entry.version.split('.');
+    let ver_tag = match (numbers.next(), numbers.next()) {
         (Some(maj), Some(min)) => format!("{maj}{min}"),
         _ => "315".to_string(),
     };
@@ -345,13 +584,13 @@ fn attach_python_library(
         "/tmp"
     } else {
         let ro_home = MemFs::new(false, 0);
-        cfg.mounts.push(MountSpec::builtin(
-            "/tmp/.home-wasiverse".to_string(),
+        parts.mounts.push(MountSpec::builtin(
+            home.to_string(),
             MountBackend::Inline(ro_home.into_arc()),
         ));
-        "/tmp/.home-wasiverse"
+        home
     };
-    cfg.mounts.push(MountSpec::builtin(
+    parts.mounts.push(MountSpec::builtin(
         "/usr/local/lib".to_string(),
         MountBackend::Inline(lib_fs.into_arc()),
     ));
@@ -359,32 +598,34 @@ fn attach_python_library(
     if let Ok(mpl_fs) =
         ZipFs::from_inner_member_with_budget(&stdlib.path, "matplotlib/mpl-data.zip", shared_budget)
     {
-        cfg.mounts.push(MountSpec::builtin(
+        parts.mounts.push(MountSpec::builtin(
             format!("/usr/local/lib/{zip_name}/matplotlib/mpl-data"),
             MountBackend::Inline(mpl_fs.into_arc()),
         ));
     }
-    cfg.env
+    parts
+        .env
         .entry("HOME".to_string())
         .or_insert_with(|| guest_home.to_string());
-    cfg.env
+    parts
+        .env
         .entry("TMPDIR".to_string())
         .or_insert_with(|| "/tmp".to_string());
-    cfg.env.entry("PYTHONTZPATH".to_string()).or_default();
+    parts.env.entry("PYTHONTZPATH".to_string()).or_default();
     Ok(())
 }
 
 fn attach_perl_library(
     stdlib: &VerifiedFile,
     grants: &[HostGrant],
-    cfg: &mut RunConfig,
+    mounts: &mut Vec<MountSpec>,
 ) -> Result<(), String> {
     let shared_budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
     if !grant_overlaps_mount(grants, "/usr/local") {
         let zip_bytes = std::fs::read(&stdlib.path).map_err(|e| e.to_string())?;
         let perl_fs =
             ZipFs::from_bytes_with_budget(zip_bytes, shared_budget).map_err(|e| e.message)?;
-        cfg.mounts.push(MountSpec::builtin(
+        mounts.push(MountSpec::builtin(
             "/usr/local".to_string(),
             MountBackend::Inline(perl_fs.into_arc()),
         ));
@@ -392,7 +633,7 @@ fn attach_perl_library(
     if !grant_overlaps_mount(grants, "/dev") {
         let dev_fs = MemFs::new(false, 1024);
         dev_fs.add_file_bytes("null", Vec::new());
-        cfg.mounts.push(MountSpec::builtin(
+        mounts.push(MountSpec::builtin(
             "/dev".to_string(),
             MountBackend::Inline(dev_fs.into_arc()),
         ));
@@ -421,7 +662,7 @@ mod tests {
                 MountBackend::Inline(MemFs::new(false, 0).into_arc()),
             ));
         }
-        python_reserved_refusal(grants, &cfg)
+        python_reserved_refusal(grants, &cfg.mounts, cfg.cwd.as_deref())
     }
 
     #[test]

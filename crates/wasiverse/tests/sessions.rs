@@ -1,0 +1,286 @@
+#![forbid(unsafe_code)]
+//! Sessions, checkpoints and forks at the front door, on a store made for each check. The
+//! programs are the session program the checks of every library share
+//! (`crates/wasiverse-node/test/fixtures/session_program.wat`) under three catalogue entries:
+//! `toy` and `twin` have sessions and snapshots, `quiet` has sessions alone, and `plain` has
+//! neither. The package listing is checked on the built-in catalogue.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tempfile::TempDir;
+use wasiverse::core::SandboxEngine;
+use wasiverse::core::artifacts::ArtifactStore;
+use wasiverse::core::cache::CacheConfig;
+use wasiverse::core::config::PoolConfig;
+use wasiverse::{Error, RunOptions, SessionOptions, Snapshot, TurnOptions, Wasiverse};
+use wasiverse_manifest::{CatalogManifest, sha256_hex};
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+}
+
+fn reactor() -> Vec<u8> {
+    let path = repo_root().join("crates/wasiverse-node/test/fixtures/session_program.wat");
+    wat::parse_file(path).unwrap()
+}
+
+fn entry(
+    name: &str,
+    aliases: &str,
+    sessions: bool,
+    snapshots: bool,
+    file: (&str, &[u8]),
+) -> String {
+    let (role, bytes) = file;
+    format!(
+        r#"
+[[programs]]
+name = "{name}"
+aliases = [{aliases}]
+version = "1.0"
+tier = 3
+exec_model = "command"
+description = "a program written for these checks"
+licence = "MIT"
+upstream = "{name} 1.0"
+has_host_door = false
+supports_sessions = {sessions}
+supports_snapshots = {snapshots}
+
+[[programs.files]]
+role = "{role}"
+asset_name = "{name}.wasm"
+local_path = "{name}/{name}.wasm"
+size_bytes = {size}
+sha256 = "{sha}"
+"#,
+        size = bytes.len(),
+        sha = sha256_hex(bytes),
+    )
+}
+
+/// A front door over `store`, whose catalogue holds the four programs and whose folder holds
+/// their files.
+fn front_door(store: &Path) -> Wasiverse {
+    let reactor = reactor();
+    let command =
+        wat::parse_str(r#"(module (memory (export "memory") 1) (func (export "_start")))"#)
+            .unwrap();
+    let mut toml = String::from(
+        "schema_version = 1\nrelease_tag = \"v0.1.0\"\nwasmtime_version = \"51.0\"\n\
+         base_url = \"https://example.invalid\"\n",
+    );
+    toml.push_str(&entry(
+        "toy",
+        "\"toy-alias\"",
+        true,
+        true,
+        ("reactor", &reactor),
+    ));
+    toml.push_str(&entry("twin", "", true, true, ("reactor", &reactor)));
+    toml.push_str(&entry("quiet", "", true, false, ("reactor", &reactor)));
+    toml.push_str(&entry("plain", "", false, false, ("plain", &command)));
+    for (name, bytes) in [
+        ("toy", &reactor),
+        ("twin", &reactor),
+        ("quiet", &reactor),
+        ("plain", &command),
+    ] {
+        let dir = store.join("v0.1.0").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{name}.wasm")), bytes).unwrap();
+    }
+    let manifest = CatalogManifest::from_toml_str(&toml).unwrap();
+    let cache = CacheConfig {
+        dir: None,
+        ..CacheConfig::default()
+    };
+    let engine = SandboxEngine::new(PoolConfig::on_demand(), cache).unwrap();
+    Wasiverse::from_parts(ArtifactStore::new(store.to_path_buf(), manifest), engine)
+}
+
+fn fork_of(image: &Snapshot) -> SessionOptions {
+    SessionOptions {
+        snapshot: Some(image.clone()),
+        ..SessionOptions::default()
+    }
+}
+
+#[test]
+fn a_session_opens_by_name_and_keeps_its_state_across_turns() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
+    assert_eq!(s.program(), "toy");
+    assert_eq!(s.run("one;").unwrap().stdout, b"one;");
+    let with_stdin = TurnOptions {
+        stdin: b"<in>".to_vec(),
+        ..TurnOptions::default()
+    };
+    assert_eq!(
+        s.run_with("two;", with_stdin).unwrap().stdout,
+        b"<in>one;two;"
+    );
+    let exited = s.run("x").unwrap();
+    assert_eq!((exited.exit_code, s.ended()), (Some(3), None));
+    let quit = s.run("q").unwrap();
+    assert_eq!((quit.exit_code, s.ended()), (Some(7), Some("quit")));
+    let Err(Error::SessionEnded { reason }) = s.run("three;") else {
+        panic!("a turn after the session quit must be refused");
+    };
+    assert_eq!(reason, "quit");
+}
+
+#[test]
+fn a_session_gets_its_name_as_given_and_the_callers_environment() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let opts = SessionOptions {
+        env: BTreeMap::from([("K".to_string(), "v".to_string())]),
+        ..SessionOptions::default()
+    };
+    let mut s = wv.open_session("toy-alias", opts).unwrap();
+    assert_eq!(s.run("a").unwrap().stdout, b"toy-alias\0");
+    assert_eq!(s.run("e").unwrap().stdout, b"K=v\0");
+}
+
+#[test]
+fn a_session_ends_on_idle_by_default_and_has_no_lifetime_unless_given() {
+    let opts = SessionOptions::default();
+    assert_eq!(
+        (opts.idle, opts.lifetime, opts.shutdown),
+        (Some(Duration::from_secs(900)), None, Duration::from_secs(5))
+    );
+}
+
+#[test]
+fn a_program_without_sessions_or_snapshots_is_refused_by_name() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let no_sessions = wv
+        .open_session("plain", SessionOptions::default())
+        .err()
+        .unwrap();
+    assert_eq!(
+        no_sessions.to_string(),
+        "'plain' has no sessions; programs with sessions: quiet, toy, twin"
+    );
+    assert!(matches!(
+        wv.open_session("nope", SessionOptions::default()),
+        Err(Error::UnknownProgram { .. })
+    ));
+    let mut quiet = wv.open_session("quiet", SessionOptions::default()).unwrap();
+    quiet.run("one;").unwrap();
+    assert_eq!(
+        quiet.checkpoint().err().unwrap().to_string(),
+        "'quiet' has no snapshots, so its session cannot be checkpointed; \
+         programs with snapshots: toy, twin"
+    );
+    assert_eq!(quiet.run("two;").unwrap().stdout, b"one;two;");
+    let mut toy = wv.open_session("toy", SessionOptions::default()).unwrap();
+    toy.run("one;").unwrap();
+    let image = toy.checkpoint().unwrap();
+    assert_eq!(
+        wv.open_session("quiet", fork_of(&image))
+            .err()
+            .unwrap()
+            .to_string(),
+        "'quiet' has no snapshots, so a session of it cannot start from one; \
+         programs with snapshots: toy, twin"
+    );
+    let from_image = RunOptions {
+        snapshot: Some(image),
+        ..RunOptions::default()
+    };
+    assert_eq!(
+        wv.run("quiet", &[], from_image).err().unwrap().to_string(),
+        "'quiet' has no snapshots, so a run of it cannot start from one; \
+         programs with snapshots: toy, twin"
+    );
+}
+
+#[test]
+fn a_checkpoint_forks_sessions_and_runs_that_start_where_it_was_taken() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let mut base = wv.open_session("toy", SessionOptions::default()).unwrap();
+    base.run("one;").unwrap();
+    let image = base.checkpoint().unwrap();
+    base.run("base;").unwrap();
+    let origin = image.origin();
+    assert_eq!(
+        (origin.program.as_str(), origin.kind.as_str()),
+        ("toy", "checkpoint")
+    );
+    assert_eq!(origin.snapshot_sha256, sha256_hex(&reactor()));
+    assert_eq!(origin.made_at.len(), "2026-12-17T00:00:00Z".len());
+    let mut a = wv.open_session("toy", fork_of(&image)).unwrap();
+    let mut b = wv.open_session("toy-alias", fork_of(&image)).unwrap();
+    assert_eq!(a.run("two;").unwrap().stdout, b"one;two;");
+    assert_eq!(b.run("three;").unwrap().stdout, b"one;three;");
+    let saved = TempDir::new().unwrap();
+    let path = saved.path().join("toy.wpsnap");
+    image.save(&path).unwrap();
+    let loaded = Snapshot::load(&path).unwrap();
+    assert_eq!(loaded.origin(), image.origin());
+    let mut c = wv.open_session("toy", fork_of(&loaded)).unwrap();
+    assert_eq!(c.run("four;").unwrap().stdout, b"one;four;");
+    let from_image = RunOptions {
+        snapshot: Some(loaded),
+        ..RunOptions::default()
+    };
+    let out = wv.run("toy", &[], from_image).unwrap();
+    assert_eq!((out.exit_code, out.stdout), (Some(0), b"one;".to_vec()));
+}
+
+#[test]
+fn one_programs_image_is_refused_by_name_for_another() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let mut toy = wv.open_session("toy", SessionOptions::default()).unwrap();
+    toy.run("one;").unwrap();
+    let image = toy.checkpoint().unwrap();
+    let refused =
+        "snapshot mismatch: this snapshot was made by 'toy', so 'twin' cannot start from it";
+    let by_session = wv.open_session("twin", fork_of(&image)).err().unwrap();
+    assert_eq!(by_session.to_string(), refused);
+    let from_image = RunOptions {
+        snapshot: Some(image),
+        ..RunOptions::default()
+    };
+    assert_eq!(
+        wv.run("twin", &[], from_image).err().unwrap().to_string(),
+        refused
+    );
+}
+
+#[test]
+fn the_package_listing_is_pythons_and_refuses_another_name() {
+    let store = TempDir::new().unwrap();
+    let manifest = CatalogManifest::embedded().unwrap();
+    let engine = SandboxEngine::new(PoolConfig::on_demand(), CacheConfig::default()).unwrap();
+    let wv = Wasiverse::from_parts(
+        ArtifactStore::new(store.path().to_path_buf(), manifest),
+        engine,
+    );
+    assert_eq!(
+        wv.packages("jq").err().unwrap().to_string(),
+        "'jq' has no package listing; only 'python' has one today"
+    );
+    assert_eq!(
+        wv.packages("jaq").err().unwrap().to_string(),
+        "'jaq' has no package listing; only 'python' has one today"
+    );
+    let unknown = wv.packages("nope").err().unwrap().to_string();
+    assert!(
+        unknown.starts_with("unknown name 'nope'; known names: "),
+        "{unknown}"
+    );
+    assert!(matches!(
+        wv.packages("python3"),
+        Err(Error::NotInstalled { ref program }) if program == "python"
+    ));
+}

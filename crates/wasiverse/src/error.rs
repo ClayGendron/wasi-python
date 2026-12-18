@@ -24,8 +24,38 @@ pub enum Error {
         reason: String,
     },
     /// The engine refused or failed: a grant it judged unsafe, a module it could not start, a
-    /// download that did not match its pin.
+    /// download that did not match its pin, a starting image another program made.
     Core(CoreError),
+    /// The program's catalogue entry says it has no sessions; `with_sessions` lists those that do.
+    NoSessions {
+        program: String,
+        with_sessions: Vec<String>,
+    },
+    /// The program's catalogue entry says it has no snapshots, so `use_` cannot be done with it;
+    /// `with_snapshots` lists the programs that have them.
+    NoSnapshots {
+        program: String,
+        with_snapshots: Vec<String>,
+        use_: SnapshotUse,
+    },
+    /// No program or alias of the catalogue has this name; `known` lists every name and alias.
+    UnknownName { name: String, known: Vec<String> },
+    /// The program keeps no package listing; only Python does.
+    NoListing { program: String },
+    /// The session has ended, for the reason given (`closed`, `idle`, `lifetime`, `quit`, ...).
+    SessionEnded { reason: String },
+}
+
+/// What a starting image was wanted for, in [`Error::NoSnapshots`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SnapshotUse {
+    /// A session that starts from an image.
+    StartSession,
+    /// A run that starts from an image.
+    StartRun,
+    /// A checkpoint of a live session.
+    Checkpoint,
 }
 
 /// Which step of [`crate::program::prepare`] failed.
@@ -86,6 +116,44 @@ impl fmt::Display for Error {
                 }
             },
             Self::Core(e) => e.fmt(f),
+            Self::NoSessions {
+                program,
+                with_sessions,
+            } => write!(
+                f,
+                "'{program}' has no sessions; programs with sessions: {}",
+                with_sessions.join(", ")
+            ),
+            Self::NoSnapshots {
+                program,
+                with_snapshots,
+                use_,
+            } => {
+                let what = match use_ {
+                    SnapshotUse::StartSession => "so a session of it cannot start from one",
+                    SnapshotUse::StartRun => "so a run of it cannot start from one",
+                    SnapshotUse::Checkpoint => "so its session cannot be checkpointed",
+                };
+                write!(
+                    f,
+                    "'{program}' has no snapshots, {what}; programs with snapshots: {}",
+                    with_snapshots.join(", ")
+                )
+            }
+            Self::UnknownName { name, known } => {
+                write!(
+                    f,
+                    "unknown name '{name}'; known names: {}",
+                    known.join(", ")
+                )
+            }
+            Self::NoListing { program } => {
+                write!(
+                    f,
+                    "'{program}' has no package listing; only 'python' has one today"
+                )
+            }
+            Self::SessionEnded { reason } => write!(f, "the session has ended: {reason}"),
         }
     }
 }
@@ -97,6 +165,11 @@ impl fmt::Debug for Error {
             Self::UnknownProgram { .. } => "UnknownProgram",
             Self::Prepare { .. } => "Prepare",
             Self::Core(_) => "Core",
+            Self::NoSessions { .. } => "NoSessions",
+            Self::NoSnapshots { .. } => "NoSnapshots",
+            Self::UnknownName { .. } => "UnknownName",
+            Self::NoListing { .. } => "NoListing",
+            Self::SessionEnded { .. } => "SessionEnded",
         };
         write!(f, "{self} [{variant}]")
     }
@@ -113,6 +186,9 @@ impl std::error::Error for Error {
 
 impl From<CoreError> for Error {
     fn from(e: CoreError) -> Self {
-        Self::Core(e)
+        match e {
+            CoreError::SessionEnded { reason } => Self::SessionEnded { reason },
+            other => Self::Core(other),
+        }
     }
 }
