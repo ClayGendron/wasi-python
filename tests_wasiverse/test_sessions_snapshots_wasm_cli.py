@@ -384,6 +384,63 @@ def test_session_abandoned_tool_limit_holds_across_turns(artifacts_ready: Path) 
         release.set()
 
 
+def test_calls_left_running_free_their_places_when_they_end(artifacts_ready: Path) -> None:
+    """Four tool calls time out in a session and are left running. Once their functions finish,
+    the front door hears it, and the next turn's tool call is served."""
+    import threading
+
+    fake_now = [300.0]
+    release = threading.Event()
+    stuck_in = [0]
+    ended = threading.Semaphore(0)
+
+    def _clock() -> float:
+        if stuck_in[0] > 0 and not release.is_set():
+            fake_now[0] += 15.0
+        return fake_now[0]
+
+    process().clock = _clock
+
+    @tool(timeout_s=10.0)
+    def stuck(n: int) -> str:
+        """Block until released when n is zero; answer at once otherwise."""
+        if n == 0:
+            stuck_in[0] += 1
+            try:
+                release.wait(30.0)
+            finally:
+                ended.release()
+        return f"served {n}"
+
+    code = (
+        "from host import tools\n"
+        "try:\n"
+        "    print(tools.stuck(n=N))\n"
+        "except Exception as e:\n"
+        "    print(e)\n"
+    )
+    try:
+        with wasiverse.open_session(
+            "python", tools=[stuck], idle_s=None, lifetime_s=None, deadline_s=None
+        ) as sess:
+            for _ in range(4):
+                r = sess.run(code.replace("N", "0"))
+                assert b"timed out" in r.stdout
+            release.set()
+            for _ in range(4):
+                assert ended.acquire(timeout=30.0)
+            # Each call's thread says the call ended as the thread ends, just after the function.
+            for _ in range(500):
+                if wasiverse.stats()["tool_threads_running"] == 0:
+                    break
+                threading.Event().wait(0.01)
+            served = sess.run(code.replace("N", "7"))
+            assert served.stdout == b"served 7\n", served.stdout
+            assert served.tools is not None and served.tools.outcomes[-1].outcome == "ok"
+    finally:
+        release.set()
+
+
 def test_run_wasm_protects_artifacts_and_validates_memory_and_determinism(
     artifacts_ready: Path,
 ) -> None:

@@ -571,3 +571,41 @@ def test_missing_host_root_overlap_and_atomic_validation(
     raises_both(ValueError, "overlap", minimal_wasm, root=bad_nested)
     assert not bad_nested.exists()
     assert not missing_cache.exists()
+
+
+def test_the_staged_bytes_bound_is_the_front_doors() -> None:
+    """The bytes Python's served mounts may hold together are the number the front door decides:
+    the memory limit when it is smaller than 64 MiB, else 64 MiB."""
+    from wasiverse import _run, _validate
+
+    for memory, bound in ((64 << 10, 64 << 10), (None, 64 << 20), (1 << 30, 64 << 20)):
+        limits = _validate._check_limits({"memory_bytes": memory})
+        assert _run.dispatcher((), limits).recorder.staging_limit == bound
+
+
+def test_a_second_large_file_in_a_served_mount_is_refused(artifacts_ready: Path) -> None:
+    """With the default limits, served mounts hold at most 64 MiB of writes not yet closed: a
+    first file of 40 MiB is kept, and a second one written while the first is open is refused."""
+    prov = _MemProvider()
+    done = wasiverse.run(
+        "python",
+        [
+            "-c",
+            "import errno\n"
+            "block = b'x' * (40 << 20)\n"
+            "one = open('/m/one.bin', 'wb')\n"
+            "one.write(block)\n"
+            "one.flush()\n"
+            "try:\n"
+            "    with open('/m/two.bin', 'wb') as f:\n"
+            "        f.write(block)\n"
+            "    print('kept')\n"
+            "except OSError as e:\n"
+            "    print('refused', errno.errorcode[e.errno])\n"
+            "one.close()\n",
+        ],
+        mounts=[wasiverse.Mount(prov, "/m", writable=True)],
+    )
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    assert done.stdout.startswith(b"refused"), done.stdout
+    assert len(prov.files["/one.bin"]) == 40 << 20

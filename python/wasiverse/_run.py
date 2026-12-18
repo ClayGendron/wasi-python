@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from wasiverse import _artifacts, _door_tools, _drive, _mounts
 from wasiverse._process import process, translate_native_error
 from wasiverse._types import (
-    MAX_MEMORY_BYTES,
     Completed,
     DeterminismConfig,
     Display,
@@ -78,6 +77,7 @@ def options(
     local_imports: bool = False,
     snapshot: Any = None,
     tools: tuple[Tool, ...] | None = None,
+    gate: bool = False,
     results_mode: str | None = None,
 ) -> dict[str, Any]:
     """The front door's options for a run, from the caller's checked arguments."""
@@ -116,6 +116,7 @@ def options(
         },
         "snapshot": snapshot,
         "tools": _door_tools.descriptors(tools),
+        "gate": gate,
         "max_tool_calls": limits.tool_calls,
         "max_tool_request_bytes": limits.tool_request_bytes,
         "results": results_mode,
@@ -164,8 +165,8 @@ def front_door(
 
 def dispatcher(mounts: tuple[Mount, ...], limits: _CheckedLimits) -> _mounts._MountDispatcher:
     """The caller's mounts, ready to answer their file operations."""
-    memory = limits.memory_bytes
-    staging = MAX_MEMORY_BYTES if memory is None else min(memory, MAX_MEMORY_BYTES)
+    native = process().load_native()
+    staging = int(native.native_staged_bytes_limit(None, limits.memory_bytes))
     return _mounts._MountDispatcher(mounts, staging_limit=staging)
 
 
@@ -407,6 +408,7 @@ def front_call(c: CheckedRun, p: Mapping[str, Any], *, asynchronous: bool = Fals
         local_imports=c.local_imports,
         snapshot=snapshot._native if isinstance(snapshot, Snapshot) else None,
         tools=c.tools,
+        gate=c.gate is not None,
         results_mode=c.results_mode,
     )
     tools = None
@@ -415,8 +417,6 @@ def front_call(c: CheckedRun, p: Mapping[str, Any], *, asynchronous: bool = Fals
             c.tools,
             c.gate,
             cancel=p.get("cancel"),
-            deadline_s=c.limits.deadline_s,
-            loop=asyncio.get_running_loop() if asynchronous else None,
         )
     answers = _drive.Answers(
         dispatcher=dispatcher(c.layout.mounts, c.limits),

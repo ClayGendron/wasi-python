@@ -167,11 +167,6 @@ impl NativeWasiverse {
         self.inner.manual(name)
     }
 
-    /// The folder of the store.
-    fn store_root(&self) -> String {
-        self.inner.store_dir().to_string_lossy().into_owned()
-    }
-
     /// Every catalogue program, by tier and then name, and whether the store holds the files a run
     /// of it reads.
     fn catalog(&self, py: Python<'_>) -> PyResult<Vec<PyObject>> {
@@ -302,6 +297,7 @@ impl NativeWasiverse {
 #[pyclass(name = "NativeRun", module = "wasiverse._native", frozen)]
 pub struct NativeRun {
     cancel: CancelHandle,
+    running: wasiverse::tools::RunningCalls,
     inner: Mutex<Option<Run>>,
 }
 
@@ -309,6 +305,7 @@ impl NativeRun {
     fn new(run: Run) -> Self {
         Self {
             cancel: run.cancel_handle(),
+            running: run.running_calls(),
             inner: Mutex::new(Some(run)),
         }
     }
@@ -366,12 +363,62 @@ impl NativeRun {
         self.answer(Answer::File(parse_fs_reply(reply)?))
     }
 
-    /// Answer the call that waits with its tool's value.
-    fn answer_tool(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.answer(front_tools::value_answer(value)?)
+    /// Answer the gate's call: allowed or refused, refused with a `ToolError`'s message, or
+    /// failed closed with a fault.
+    #[pyo3(signature = (allowed, message=None, fault=None))]
+    fn answer_gate(
+        &self,
+        allowed: bool,
+        message: Option<String>,
+        fault: Option<String>,
+    ) -> PyResult<()> {
+        self.answer(front_tools::gate_answer(allowed, message, fault))
     }
 
-    /// Answer the call that waits as Python's tool host ended it.
+    /// Answer the call that waits with its tool's value.
+    fn answer_tool(&self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.answer(front_tools::value_answer(value))
+    }
+
+    /// Answer the call that waits with how its tool failed.
+    #[pyo3(signature = (denied, message=None, fault=None))]
+    fn answer_tool_failed(
+        &self,
+        denied: bool,
+        message: Option<String>,
+        fault: Option<String>,
+    ) -> PyResult<()> {
+        self.answer(front_tools::tool_failed(denied, message, fault))
+    }
+
+    /// The call that waits ran out of time; its gate or tool is left running.
+    fn answer_timeout(&self) -> PyResult<()> {
+        self.answer(Answer::Timeout)
+    }
+
+    /// The call that waits was cancelled; its gate or tool is left running.
+    fn answer_cancelled(&self) -> PyResult<()> {
+        self.answer(Answer::Cancelled)
+    }
+
+    /// The calls this run left running, for Python to say when each ends.
+    fn running_calls(&self) -> front_tools::NativeRunningCalls {
+        front_tools::NativeRunningCalls(self.running.clone())
+    }
+
+    /// How long, in seconds, Python may wait on the gate or the tool the last step handed out;
+    /// `None` when nothing bounds it.
+    fn wait_limit(&self) -> PyResult<Option<f64>> {
+        let slot = self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("the run's lock is poisoned"))?;
+        Ok(front_tools::seconds(
+            slot.as_ref().and_then(Run::wait_limit),
+        ))
+    }
+
+    /// Answer the call that waits as refused before its tool is asked.
     fn answer_ended(
         &self,
         kind: String,
@@ -385,10 +432,6 @@ impl NativeRun {
     /// Stop the run from any thread; it ends with `trapped` set to `"cancelled"`.
     fn cancel(&self) {
         self.cancel.cancel();
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.cancel.is_cancelled()
     }
 
     /// Stop the run and let go of all it holds.
@@ -429,7 +472,11 @@ pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
             d.set_item("data", PyBytes::new(py, &chunk.data))?;
             d.set_item("cut", chunk.cut)?;
         }
-        Next::Event(Event::Tool { call } | Event::Gate { call }) => {
+        Next::Event(Event::Gate { call }) => {
+            d.set_item("kind", "gate")?;
+            front_tools::call_to_py(py, &d, &call)?;
+        }
+        Next::Event(Event::Tool { call }) => {
             d.set_item("kind", "tool")?;
             front_tools::call_to_py(py, &d, &call)?;
         }
@@ -572,9 +619,16 @@ pub(crate) fn run_options(
             .unwrap_or(false)
             .then(|| RawHost::new(|_| None)),
         max_staged_bytes: None,
-        // Python runs the gate itself, with each tool, when the call comes to it.
         tools: front_tools::tools_from_py(get(d, "tools")?)?,
-        gate: None,
+        // A gate Python runs: the front door hands each call to it as an event and never calls
+        // the function here.
+        gate: get::<bool>(d, "gate")?.unwrap_or(false).then(|| {
+            wasiverse::tools::Gate::new(|_| {
+                Err(wasiverse::Error::Invalid {
+                    message: "a Python gate runs in Python".to_string(),
+                })
+            })
+        }),
         max_tool_calls: get(d, "max_tool_calls")?,
         max_tool_request_bytes: get(d, "max_tool_request_bytes")?,
         on_output: get::<bool>(d, "stream")?

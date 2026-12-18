@@ -189,7 +189,6 @@ class Session:
         self._native: Any = None
         self._private_root: _DoorRoot | None = None
         self._root_finalizer: weakref.finalize[Any, Any] | None = None
-        self._tool_bounded: Any = None
         self._tool_loop: Any = None
         self._had_completed_turn: bool = False
         self._turn_thread_id: int | None = None
@@ -281,14 +280,12 @@ class Session:
             local_imports=self._local_imports,
             snapshot=snapshot._native if isinstance(snapshot, Snapshot) else None,
             tools=self._tools,
+            gate=self._gate is not None,
             results_mode=self._results_mode,
         )
         opts.update(idle_s=idle, lifetime_s=life, shutdown_s=shut)
         if self._tools is not None:
-            from wasiverse import _tool_host
-
-            self._tool_bounded = _door_tools.make_bounded(cancel=None, deadline_s=cl.deadline_s)
-            self._tool_loop = _tool_host._ToolLoop(loop=None, count=process().adjust_tool_threads)
+            self._tool_loop = _door_tools._ToolLoop()
         dispatcher = _run.dispatcher(layout.mounts, cl)
         door = _run.front_door(p, determinism, None)
 
@@ -609,10 +606,7 @@ class Session:
                 self._tools,
                 self._gate,
                 cancel=turn_cancel,
-                deadline_s=eff_deadline,
-                loop=asyncio.get_running_loop() if asynchronous else None,
-                shared_bounded=self._tool_bounded,
-                shared_tool_loop=self._tool_loop,
+                tool_loop=self._tool_loop,
             )
         answers = _drive.Answers(
             dispatcher=self._dispatcher,
