@@ -48,7 +48,7 @@ async def _run_async_impl(
 
 def run(
     program: str,
-    argv: Iterable[str] = (),
+    args: Iterable[str] = (),
     *,
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
@@ -78,14 +78,14 @@ def run(
     figures: bool = False,
     determinism: DeterminismConfig | None = None,
 ) -> Completed:
-    """Run the program named `program` with `argv` in a sandbox, synchronously, and return its
+    """Run the program named `program` with `args` in a sandbox, synchronously, and return its
     `Completed` result."""
     return _run_sync_impl(_run.call_params(locals()))
 
 
 async def run_async(
     program: str,
-    argv: Iterable[str] = (),
+    args: Iterable[str] = (),
     *,
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
@@ -115,7 +115,7 @@ async def run_async(
     figures: bool = False,
     determinism: DeterminismConfig | None = None,
 ) -> Completed:
-    """Run the program named `program` with `argv` in a sandbox, asynchronously, without holding
+    """Run the program named `program` with `args` in a sandbox, asynchronously, without holding
     worker threads across awaits."""
     params = _run.call_params(locals())
     exec_arg = params.pop("executor")

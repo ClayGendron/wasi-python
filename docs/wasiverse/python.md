@@ -255,10 +255,10 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | Function | What it does |
 |---|---|
 | `download(programs="python", *, from_dir=None)` | Downloads programs, a name or a list of names, and checks each file. `from_dir` reads the release's files from a folder |
-| `run(program, argv=(), **options)` | Runs a program and returns a `Completed` |
-| `run_async(program, argv=(), *, executor=None, **options)` | The same, without blocking. `executor` is the `concurrent.futures.Executor` that starts the run |
-| `run_wasm(wasm, argv=(), **options)` | Runs a WebAssembly module of your own, from its bytes or a path |
-| `run_wasm_async(wasm, argv=(), **options)` | The same, without blocking |
+| `run(program, args=(), **options)` | Runs a program and returns a `Completed` |
+| `run_async(program, args=(), *, executor=None, **options)` | The same, without blocking. `executor` is the `concurrent.futures.Executor` that starts the run |
+| `run_wasm(wasm, args=(), **options)` | Runs a WebAssembly module of your own, from its bytes or a path |
+| `run_wasm_async(wasm, args=(), **options)` | The same, without blocking |
 | `open_session(program, **options)` | Opens a session |
 | `make_snapshot(program, code=None, packages=None, **options)` | Runs code, or imports the packages named, in a new session and returns its `Snapshot`. Its deadline is 600 seconds by default |
 | `packages(program)` | Lists a program's packages. Only `python` has a listing |

@@ -331,8 +331,8 @@ def _check_program(program: Any, *, entry: str) -> str:
 
 def _check_argv(argv: Any) -> tuple[str, ...]:
     if isinstance(argv, (str, bytes, bytearray)) or not isinstance(argv, Iterable):
-        raise TypeError(f"argv must be an iterable of str, not {type(argv).__name__}")
-    return tuple(_check_text(f"argv[{i}]", a) for i, a in enumerate(argv))
+        raise TypeError(f"args must be an iterable of str, not {type(argv).__name__}")
+    return tuple(_check_text(f"args[{i}]", a) for i, a in enumerate(argv))
 
 
 LOCAL_IMPORTS_FLAG = "-Xhost-local-imports"

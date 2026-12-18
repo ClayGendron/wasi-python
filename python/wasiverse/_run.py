@@ -300,7 +300,7 @@ class CheckedRun:
 
 def check_run(p: Mapping[str, Any], *, asynchronous: bool) -> CheckedRun:
     program = _check_program(p["program"], entry="run_async" if asynchronous else "run")
-    checked_argv = _check_argv(p["argv"])
+    checked_argv = _check_argv(p["args"])
     is_python = program in ("python", "python3")
     local = _check_local_imports(p["local_imports"], python=is_python, argv=checked_argv)
     checked_root = _check_root(p["root"])

@@ -78,7 +78,7 @@ def _check_wasm_call(p: Mapping[str, Any], *, asynchronous: bool) -> _WasmCall:
     follows: a path that does not exist, and an entrypoint the module does not export.
     """
 
-    argv = _check_argv(p["argv"])
+    argv = _check_argv(p["args"])
     entrypoint = _check_entrypoint(p["entrypoint"])
     wasm = _check_wasm_source(p["wasm"])
     allow_host_door = p["allow_host_door"]
@@ -121,7 +121,7 @@ def _load_wasm_bytes(wasm: bytes | str) -> bytes:
 def _start_wasm(door: Any, call: _WasmCall, opts: dict[str, Any]) -> Any:
     """Read the module and start it at the front door, which checks its imports and compiles
     it: the work that grows with the module."""
-    return door.start_wasm(_load_wasm_bytes(call.wasm), list(call.argv) or ["guest.wasm"], opts)
+    return door.start_wasm(_load_wasm_bytes(call.wasm), list(call.argv), opts)
 
 
 def wasm_call(
@@ -184,7 +184,7 @@ async def _run_wasm_async_impl(
 
 def run_wasm(
     wasm: bytes | bytearray | memoryview | str | os.PathLike[str],
-    argv: Iterable[str] = (),
+    args: Iterable[str] = (),
     *,
     entrypoint: str = "command",
     root: str | os.PathLike[str] | bool | None = False,
@@ -214,7 +214,7 @@ def run_wasm(
 
 async def run_wasm_async(
     wasm: bytes | bytearray | memoryview | str | os.PathLike[str],
-    argv: Iterable[str] = (),
+    args: Iterable[str] = (),
     *,
     entrypoint: str = "command",
     root: str | os.PathLike[str] | bool | None = False,
