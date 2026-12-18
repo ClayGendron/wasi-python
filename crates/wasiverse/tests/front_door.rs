@@ -354,3 +354,27 @@ fn the_counters_include_the_tool_threads_running() {
     let stats = front_door(store.path()).stats();
     assert!(stats.tool_threads_running < u64::MAX);
 }
+
+/// A catalogue of the caller's own is read from TOML text or a file, and a catalogue that cannot
+/// be read is a store error that says why, with the reason behind it as its source.
+#[test]
+fn a_catalogue_is_read_from_text_or_a_file_and_says_why_it_cannot_be() {
+    use std::error::Error as _;
+    let folder = TempDir::new().unwrap();
+    let toml = include_str!("../../wasiverse-manifest/artifacts.toml");
+    let path = folder.path().join("catalogue.toml");
+    std::fs::write(&path, toml).unwrap();
+    assert_eq!(
+        Catalogue::from_file(&path).unwrap(),
+        Catalogue::from_toml_str(toml).unwrap()
+    );
+    let Err(Error::Store(e)) = Catalogue::from_toml_str("schema_version = \"one\"") else {
+        panic!("text that is not a catalogue must be refused as a store error");
+    };
+    assert!(e.to_string().contains("schema_version"), "{e}");
+    assert!(e.source().is_some(), "{e}");
+    assert!(matches!(
+        Catalogue::from_file(folder.path().join("absent.toml")),
+        Err(Error::Io(_))
+    ));
+}

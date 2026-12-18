@@ -28,6 +28,7 @@ pub const MAX_SNAPSHOT_IMAGE_BYTES: usize = 4 * 1024 * 1024 * 1024;
 /// library are the same. Some field names are older than the program field and keep their
 /// spelling so that saved files still load; each says what it holds for any program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SnapshotOrigin {
     /// The catalogue name of the program that made the image. A file saved before images named
     /// their program reads as `python`, the one program that made them then.

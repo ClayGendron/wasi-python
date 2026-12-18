@@ -19,7 +19,7 @@ use crate::tools::Value;
 use crate::tools::json::encode;
 
 /// The MIME types a display may carry; `text/plain` it must.
-pub const MIME_TYPES: [&str; 6] = [
+pub(crate) const MIME_TYPES: [&str; 6] = [
     "text/plain",
     "text/html",
     "text/markdown",
@@ -99,11 +99,12 @@ impl Results {
     }
 }
 
-/// Refuse results with a raw host, which takes the door the displays come through.
+/// Refuse results with a raw host, which takes the import the displays come through.
 pub(crate) fn check(results: Results, has_host: bool) -> Result<(), Error> {
     if results.is_on() && has_host {
         return Err(invalid(
-            "results= needs the runner's door, and host= hands the door to your code: pass one",
+            "results and host cannot be used together: the displays come through the import that \
+             host hands to your function; pass one",
         ));
     }
     Ok(())

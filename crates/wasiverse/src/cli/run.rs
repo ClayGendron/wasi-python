@@ -29,14 +29,14 @@ const USAGE: &str = "Usage: wasiverse run [options] <program> [args...]
 
 Runs a catalogue program (a name or an alias); a program not downloaded yet is fetched and
 verified first, unless --no-download or WASIVERSE_NO_DOWNLOAD=1 is given. Every word after the
-program goes to the guest. Standard input is read whole when it is a pipe or a file.
+program goes to the program. Standard input is read whole when it is a pipe or a file.
 
 Options:
     --wasm <path>              Run a .wasm module from a file instead of a catalogue program
     --no-download              Do not fetch a program that is not downloaded
-    --grant <host:guest>       Give the guest a host folder, read-only
-    --grant-rw <host:guest>    Give the guest a host folder it may write
-    --cwd <guest_path>         Start the guest in this folder
+    --grant <host:sandbox>     Give the program a host folder, read-only
+    --grant-rw <host:sandbox>  Give the program a host folder it may write
+    --cwd <sandbox_path>       Start the program in this folder
     --memory-mib <N>           Memory limit, MiB
     --deadline-s <F>           Wall-clock limit, seconds
     --fuel <N>                 Instruction budget
@@ -44,8 +44,8 @@ Options:
     --max-stdin-bytes <N>      Standard input limit, bytes
     --max-file-calls <N>       File-call limit
     --max-open-files <N>       Open-file limit
-    --seed <hex64>             Seed the guest's random numbers
-    --virtual-clock            Give the guest a clock that only it moves
+    --seed <hex64>             Seed the program's random numbers
+    --virtual-clock            Give the program a clock that only it moves
     --dir <path>               The program store ($WASIVERSE_ARTIFACTS)
     --cache-dir <path>         The compiled-module cache ($WASIVERSE_CACHE)
     --system-cache             Use the system-wide compiled-module cache
@@ -109,7 +109,7 @@ fn default_run_opts() -> RunOpts {
 fn parse_grant_spec(spec: &str, writable: bool) -> Result<HostGrant, String> {
     let Some((host, guest)) = spec.rsplit_once(':') else {
         return Err(format!(
-            "invalid grant '{spec}' (expected '<host_dir>:<guest_path>')"
+            "invalid grant '{spec}' (expected '<host_dir>:<sandbox_path>')"
         ));
     };
     if host.is_empty() || !guest.starts_with('/') {
@@ -337,7 +337,7 @@ fn read_bounded_stdin(max_bytes: usize) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-/// The run's options from the command's, with its standard input: no host door, no tools, and
+/// The run's options from the command's, with its standard input: no host import, no tools, and
 /// output taken whole.
 fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
     let mut determinism = DeterminismConfig::default();
@@ -453,9 +453,7 @@ fn report_prepare_error(e: &Error) -> u8 {
             step: PrepareStep::Guest,
             ..
         } => {
-            errln!(
-                "error: program '{program}' has no guest binary; run 'wasiverse download {program}'"
-            );
+            errln!("error: the catalogue names no file to run for '{program}'");
             3
         }
         Error::Prepare {
@@ -560,7 +558,7 @@ fn emit_run_output(opts: &RunOpts, label: &str, out: Completed) -> u8 {
             return code;
         }
         if let Some(reason) = trapped {
-            errln!("wasiverse: guest trapped ({reason})");
+            errln!("wasiverse: the program trapped ({reason})");
         }
     }
     cli_exit

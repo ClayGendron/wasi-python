@@ -422,6 +422,7 @@ pub struct RefusedWrite {
 
 /// Complete accounting record of filesystem calls, faults, and refused writes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FileRecord {
     pub calls: BTreeMap<String, u64>,
     pub faults: Vec<FileFault>,

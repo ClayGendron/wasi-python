@@ -632,26 +632,7 @@ impl Drop for HostSide {
 }
 
 fn mount_of(request: &FsRequest) -> u32 {
-    match request {
-        FsRequest::Open { mount_id, .. }
-        | FsRequest::ReadAt { mount_id, .. }
-        | FsRequest::Write { mount_id, .. }
-        | FsRequest::SetSize { mount_id, .. }
-        | FsRequest::SetFlags { mount_id, .. }
-        | FsRequest::StatHandle { mount_id, .. }
-        | FsRequest::Sync { mount_id, .. }
-        | FsRequest::Close { mount_id, .. }
-        | FsRequest::ReaddirPage { mount_id, .. }
-        | FsRequest::StatPath { mount_id, .. }
-        | FsRequest::Mkdir { mount_id, .. }
-        | FsRequest::Unlink { mount_id, .. }
-        | FsRequest::Rmdir { mount_id, .. }
-        | FsRequest::Rename { mount_id, .. }
-        | FsRequest::SetTimes { mount_id, .. }
-        | FsRequest::Readlink { mount_id, .. }
-        | FsRequest::Symlink { mount_id, .. }
-        | FsRequest::Link { mount_id, .. } => *mount_id,
-    }
+    request.mount_id()
 }
 
 /// A run in progress, made by [`crate::Wasiverse::start`] or [`crate::Wasiverse::start_wasm`].

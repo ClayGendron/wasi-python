@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Tools: functions of the caller's own that a program calls through the tool protocol, one
-//! compact JSON frame each way through the host door.
+//! compact JSON frame each way through the program's host import.
 //!
 //! The protocol is written here once: the frames a run admits and its budgets, the strict parse
 //! of a request, the schema subset its arguments are checked against, the `list` and `call`

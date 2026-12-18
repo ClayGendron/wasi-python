@@ -51,7 +51,7 @@ pub enum Error {
     /// A grant the engine judged unsafe, or a working folder no grant or mount serves.
     InvalidGrant { message: String },
     /// The store could not find, fetch or check a program's files.
-    Store(wasiverse_catalog::CatalogError),
+    Store(StoreError),
     /// The engine failed: a module it could not start, a limit it could not set, a file it could
     /// not read.
     Engine(EngineError),
@@ -152,15 +152,15 @@ pub enum SnapshotUse {
     Snapshot,
 }
 
-/// Which step of [`crate::program::prepare`] failed.
+/// Which step of making a program ready to run failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PrepareStep {
     /// The program's files are in the store, and one does not match its pin.
     Verify,
-    /// The catalogue names no guest binary for the program.
+    /// The catalogue names no file for the program to run.
     Guest,
-    /// The guest binary at this path could not be loaded or compiled.
+    /// The program's file at this path could not be loaded or compiled.
     Load(PathBuf),
     /// The loaded module could not be prepared for a run.
     Module,
@@ -261,7 +261,7 @@ fn prepare_failed(
             "{program} is in the store but does not match its pins ({reason}); \
              run 'wasiverse download {program}' to fetch it again"
         ),
-        PrepareStep::Guest => write!(f, "program '{program}' has no guest binary"),
+        PrepareStep::Guest => write!(f, "the catalogue names no file to run for '{program}'"),
         PrepareStep::Load(path) => write!(f, "loading '{}' failed: {reason}", path.display()),
         PrepareStep::Module => write!(f, "preparing module failed: {reason}"),
         PrepareStep::Library | PrepareStep::Reserved => {
@@ -305,6 +305,7 @@ impl std::error::Error for Error {
 
 /// What the code that was to make a snapshot wrote before the snapshot failed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SnapshotOutput {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -338,7 +339,7 @@ impl From<CoreError> for Error {
             e @ (CoreError::InvalidGrant(_) | CoreError::InvalidCwd(_)) => Self::InvalidGrant {
                 message: e.to_string(),
             },
-            CoreError::Artifact(m) => Self::Store(wasiverse_catalog::CatalogError::Artifact(m)),
+            CoreError::Artifact(m) => wasiverse_catalog::CatalogError::Artifact(m).into(),
             other => Self::Engine(EngineError(other)),
         }
     }
@@ -352,7 +353,24 @@ impl From<std::io::Error> for Error {
 
 impl From<wasiverse_catalog::CatalogError> for Error {
     fn from(e: wasiverse_catalog::CatalogError) -> Self {
-        Self::Store(e)
+        Self::Store(StoreError(e))
+    }
+}
+
+/// What went wrong in the store: a program's file missing, changed, or not fetched, a compiled
+/// module refused, a catalogue that could not be read, or the store's folder.
+#[derive(Debug)]
+pub struct StoreError(pub(crate) wasiverse_catalog::CatalogError);
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
     }
 }
 

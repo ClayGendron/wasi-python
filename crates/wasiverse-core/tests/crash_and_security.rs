@@ -1586,23 +1586,15 @@ fn grant_judge_refuses_nested_ro_inside_rw_and_snapshot_load_rejects_oversize_be
     // Snapshot::load_with_max_bytes must refuse oversized declared image_bytes before decompressing.
     let snap_path = tmp.path().join("big.snap");
     let raw_image = vec![0u8; 65536 * 4]; // 256 KiB of zeros (compresses to ~300 bytes)
-    let origin = wasiverse_core::snapshot::SnapshotOrigin {
+    let origin = wasiverse_core::snapshot::SnapshotProvenance {
         program: "python".to_string(),
-        prelude: String::new(),
-        prelude_sha256: "00".repeat(32),
-        prelude_fuel: None,
-        image_bytes: raw_image.len(),
-        image_sha256: wasiverse_manifest::sha256_hex(&raw_image),
+        binary_sha256: "00".repeat(32),
+        library_sha256: "11".repeat(32),
         home: "/tmp".to_string(),
-        guest_paths: Vec::new(),
-        env_names: Vec::new(),
-        snapshot_sha256: "00".repeat(32),
-        stdlib_zip_sha256: "11".repeat(32),
-        wasi_python: "0.1.0".to_string(),
         made_at: "2026-12-14T00:00:00Z".to_string(),
-        kind: "prelude".to_string(),
-        parent_sha256: None,
-    };
+        ..Default::default()
+    }
+    .prelude_origin(&raw_image, "", None);
     let snap = wasiverse_core::snapshot::Snapshot::from_raw(raw_image, origin).unwrap();
     snap.save(&snap_path).unwrap();
     let err = wasiverse_core::snapshot::Snapshot::load_with_max_bytes(&snap_path, Some(65536))

@@ -137,13 +137,11 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
         max_file_calls: opts.max_file_calls,
         max_open_files: opts.max_open_files,
         host_door_enabled: opts.host.is_some() || serves_tools || first_results.is_some(),
-        max_host_request_bytes: match (&first_results, turn_defaults.tool_host(false)) {
-            (Some(r), t) => r
-                .pre_copy_cap(t.as_ref().map(crate::tools::ToolHost::pre_copy_cap))
-                .or(opts.max_host_request_bytes),
-            (None, Some(t)) => Some(t.pre_copy_cap()),
-            (None, None) => opts.max_host_request_bytes,
-        },
+        max_host_request_bytes: crate::lower::pre_copy_cap(
+            first_results.as_ref(),
+            turn_defaults.tool_host(false).as_ref(),
+            opts.max_host_request_bytes,
+        ),
         yield_oversize_door: serves_tools || first_results.is_some(),
         determinism: opts.determinism.lower(),
         idle_timeout: opts.idle,
@@ -296,16 +294,9 @@ impl Session {
         let results = defaults.result_host(opts.output_bytes.unwrap_or(defaults.output_bytes));
         let running = defaults.running.clone();
         let machine = self.machine.start_turn_step(turn)?;
-        match (&results, &tools) {
-            (Some(r), t) => {
-                if let Some(cap) =
-                    r.pre_copy_cap(t.as_ref().map(crate::tools::ToolHost::pre_copy_cap))
-                {
-                    machine.set_max_host_request_bytes(Some(cap));
-                }
-            }
-            (None, Some(t)) => machine.set_max_host_request_bytes(Some(t.pre_copy_cap())),
-            (None, None) => {}
+        // A turn without results or tools keeps the session's own limit.
+        if let Some(cap) = crate::lower::pre_copy_cap(results.as_ref(), tools.as_ref(), None) {
+            machine.set_max_host_request_bytes(Some(cap));
         }
         let setup = HostSetup {
             deadline_at,

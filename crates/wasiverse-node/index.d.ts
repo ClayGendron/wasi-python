@@ -223,7 +223,7 @@ export interface CommonOptions {
   /** The most bytes the writable mounts hold together, files open included. By default, and
    * with `null`, the smaller of `memoryBytes` and 64 MiB. */
   maxStagedBytes?: number | bigint | null;
-  /** The raw host door: the function answers each frame, or `null` for none. */
+  /** The raw host: the function answers each request the program sends, or `null` for none. */
   host?: (
     frame: Buffer
   ) => Buffer | Uint8Array | string | null | undefined | Promise<Buffer | Uint8Array | string | null | undefined>;

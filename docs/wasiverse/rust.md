@@ -209,7 +209,7 @@ fn main() -> Result<(), wasiverse::Error> {
 
 wasiverse checks every call's arguments against the schema before the closure runs. The closure fails a call with `Err(Error::ToolError { message })` and refuses it with `Err(Error::ToolDenied { message })`. The program reads the message. Any other error reaches the program as "internal error". `Tool::builder(name, about, schema, f).timeout(d).build()?` makes a tool whose calls are answered `timeout` once they run past `d`.
 
-A program may pass a tool's arguments by position, in the order of the schema's properties. `serde_json::json!` sorts an object's keys by name unless serde_json's `preserve_order` feature is on. The examples here call tools by keyword, which does not depend on the order.
+Positional arguments bind in the order the schema lists its properties, the required ones first.
 
 A `Gate`, in `RunOptions::gate`, sees each call first. `Gate::new` makes one from a closure that takes the `ToolCall`, with the tool and its `arguments`. It returns `Ok(true)` to allow the call, `Ok(false)` to refuse it, or `Err(Error::ToolDenied { message })` to refuse it with a reason. The program catches a refusal as `ToolDenied`.
 
@@ -223,7 +223,7 @@ from host import ToolDenied, tools
 
 for amount in [300, 1200]:
     try:
-        print(tools.send_reminder(email="ap@acme.example", amount=amount))
+        print(tools.send_reminder("ap@acme.example", amount))
     except ToolDenied as error:
         print("held", amount, "-", error)
 "#;
@@ -392,7 +392,7 @@ use wasiverse::{RunOptions, Wasiverse, WasiverseOptions};
 fn main() -> Result<(), wasiverse::Error> {
     // keep this application's programs in its own folder
     let options = WasiverseOptions {
-        store_dir: Some("programs".into()),
+        store: Some("programs".into()),
         ..WasiverseOptions::default()
     };
     let wv = Wasiverse::with_options(options)?;
@@ -477,6 +477,9 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `max_tool_calls` | Tool-call limit | 1,000 |
 | `max_tool_request_bytes` | Limit on the bytes of all tool requests in a run | 16 MiB |
 | `results` | `Results::Values` or `Results::Figures`, for the `python` program | `Results::Off` |
+| `host` | A `RawHost`, your function that takes each request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
+| `max_host_request_bytes` | Size limit of one request to `host` | 1 MiB |
+| `max_staged_bytes` | Limit on the bytes the writable mounts hold together | 1 GiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `cancel` | A `CancelHandle` that stops the run | none |
 | `snapshot` | A `Snapshot` to start from | none |
@@ -490,6 +493,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 
 | Type | What it holds |
 |---|---|
+| `Catalogue` | A catalogue of your own for `WasiverseOptions`, read with `Catalogue::from_toml_str` or `Catalogue::from_file` |
 | `Completed` | `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `image_sha256`, `files`, `tools`, `value`, and `displays` |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `sandbox_path`, `writable`, and `source`, a `MountSource` |
@@ -499,5 +503,6 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `Package` | `name`, `version`, and `imports`. Its `Display` is the package as one line |
 | `Stats` | The process's counters, such as `compiled`, `loaded`, and `sessions_open` |
 | `Tool`, `Gate`, `ToolCall`, `ToolRecord`, `ToolOutcome` | A tool, the gate, what the gate sees, and the record of a run's calls |
+| `OutputChunk` | `stream`, `data`, and `cut`, one piece of output that `on_output` receives |
 | `tools::Value` | A value a tool takes or returns |
 | `results::Display`, `results::DisplayData` | A value or a figure a Python program returned, by MIME type |

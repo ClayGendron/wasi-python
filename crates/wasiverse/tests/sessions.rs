@@ -11,7 +11,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use wasiverse::{Cache, WasiverseOptions};
 use wasiverse::{Error, RunOptions, SessionOptions, Snapshot, TurnOptions, Wasiverse};
-use wasiverse_manifest::{CatalogManifest, sha256_hex};
+use wasiverse_manifest::sha256_hex;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -103,7 +103,7 @@ fn front_door(store: &Path) -> Wasiverse {
     }
     Wasiverse::with_options(WasiverseOptions {
         store: Some(store.to_path_buf()),
-        catalogue: Some(CatalogManifest::from_toml_str(&toml).unwrap()),
+        catalogue: Some(wasiverse::Catalogue::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -124,7 +124,7 @@ fn door_front_door(store: &Path) -> Wasiverse {
     std::fs::write(dir.join("doorman.wasm"), &doorman).unwrap();
     Wasiverse::with_options(WasiverseOptions {
         store: Some(store.to_path_buf()),
-        catalogue: Some(CatalogManifest::from_toml_str(&toml).unwrap()),
+        catalogue: Some(wasiverse::Catalogue::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -589,6 +589,102 @@ fn a_private_root_lasts_as_long_as_its_session() {
     assert!(!root.exists());
     let plain = wv.open_session("toy", SessionOptions::default()).unwrap();
     assert!(plain.private_root().is_none());
+}
+
+/// A store holding a `python` entry of a plain module, a standard-library zip with one package,
+/// and the set's MANIFEST, each pinned to the bytes given; the files in `kept` are written.
+fn listing_store(store: &Path, stdlib_on_disk: &[u8], kept: &[&str]) -> Wasiverse {
+    use std::io::Write as _;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file::<_, ()>("demo-1.0.dist-info/METADATA", Default::default())
+        .unwrap();
+    zip.write_all(b"Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n")
+        .unwrap();
+    let stdlib = zip.finish().unwrap().into_inner();
+    let guest = wat::parse_str(r#"(module (memory (export "memory") 1) (func (export "_start")))"#)
+        .unwrap();
+    let files: [(&str, &str, &[u8]); 3] = [
+        ("plain", "python.wasm", &guest),
+        ("stdlib", "python-stdlib.zip", &stdlib),
+        ("manifest", "MANIFEST", b"the set's manifest\n"),
+    ];
+    let mut toml = String::from(
+        "schema_version = 1\nrelease_tag = \"v0.1.0\"\nwasmtime_version = \"51.0\"\n\
+         base_url = \"https://example.invalid\"\n\n[[programs]]\nname = \"python\"\n\
+         aliases = []\ntier = 1\nversion = \"3.15\"\nlicence = \"PSF\"\n\
+         exec_model = \"command\"\ndescription = \"Python\"\n",
+    );
+    for (role, name, bytes) in files {
+        toml.push_str(&format!(
+            "\n[[programs.files]]\nrole = \"{role}\"\nasset_name = \"{name}\"\n\
+             local_path = \"python/{name}\"\nsize_bytes = {}\nsha256 = \"{}\"\n",
+            bytes.len(),
+            sha256_hex(bytes)
+        ));
+        if kept.contains(&name) {
+            let on_disk = if role == "stdlib" {
+                stdlib_on_disk
+            } else {
+                bytes
+            };
+            let on_disk = if on_disk.is_empty() { bytes } else { on_disk };
+            let path = store.join("v0.1.0").join("python").join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, on_disk).unwrap();
+        }
+    }
+    Wasiverse::with_options(WasiverseOptions {
+        store: Some(store.to_path_buf()),
+        catalogue: Some(wasiverse::Catalogue::from_toml_str(&toml).unwrap()),
+        cache: Cache::Off,
+        ..WasiverseOptions::default()
+    })
+    .unwrap()
+}
+
+/// The listing finds the Python set as a run does: the guest and the standard-library zip it
+/// reads. A set without them is not downloaded; a set whose zip changed is in the store and
+/// does not match its pins, as a run says; and a file the listing never reads, such as the
+/// set's MANIFEST, neither blocks it nor is checked.
+#[test]
+fn the_package_listing_finds_the_python_set_as_a_run_does() {
+    let every = ["python.wasm", "python-stdlib.zip", "MANIFEST"];
+    let store = TempDir::new().unwrap();
+    let listed = listing_store(store.path(), b"", &every)
+        .packages("python")
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].to_string(), "demo 1.0");
+
+    let store = TempDir::new().unwrap();
+    let wv = listing_store(store.path(), b"", &["python.wasm", "python-stdlib.zip"]);
+    assert_eq!(
+        wv.packages("python").unwrap().len(),
+        1,
+        "no MANIFEST needed"
+    );
+
+    let store = TempDir::new().unwrap();
+    let wv = listing_store(store.path(), b"", &[]);
+    assert!(matches!(
+        wv.packages("python"),
+        Err(Error::NotInstalled { .. })
+    ));
+
+    let store = TempDir::new().unwrap();
+    let wv = listing_store(store.path(), b"not the zip", &every);
+    let err = wv.packages("python").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Prepare {
+                step: wasiverse::PrepareStep::Verify,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    assert!(err.to_string().contains("does not match its pins"), "{err}");
 }
 
 /// An answer to a session that has ended says so, as a turn would.

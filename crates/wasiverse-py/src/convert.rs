@@ -318,11 +318,10 @@ pub(crate) fn parse_fs_reply(d: &Bound<'_, PyDict>) -> PyResult<Result<FsReply, 
         let errno = Errno::from_u16(err_no).unwrap_or(Errno::Io);
         let is_fault: bool = get_opt(d, "is_fault")?.unwrap_or(false);
         let message: String = get_opt(d, "message")?.unwrap_or_else(|| format!("{errno:?}"));
-        return Ok(Err(FsError {
-            errno,
-            message,
-            is_fault,
-        }));
+        let mut error = FsError::errno(errno);
+        error.message = message;
+        error.is_fault = is_fault;
+        return Ok(Err(error));
     }
     let reply_kind: String = get_opt(d, "reply")?.unwrap_or_else(|| "unit".to_string());
     let rep = match reply_kind.as_str() {
