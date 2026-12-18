@@ -125,6 +125,7 @@ This program fits a curve with SciPy and finds three clusters with scikit-learn.
 ```python
 import wasiverse
 
+# fit a decay curve to noisy data and find three clusters of points
 code = """
 import numpy as np
 from scipy import optimize
@@ -154,6 +155,7 @@ cluster centers: [[1.0, 1.0], [1.0, 5.0], [5.0, 4.8]]
 `wasiverse.packages("python")` lists every Python package with its version and the names it imports as. Put the list in a prompt to tell an agent what it can import.
 
 ```python
+# tell the model which packages it can import
 packages = wasiverse.packages("python")
 prompt = "Python packages you can import:\n" + "\n".join(map(str, packages))
 ```
@@ -171,6 +173,7 @@ from pathlib import Path
 
 from wasiverse import Grant, run
 
+# make one folder to read from and one to write to
 Path("data").mkdir(exist_ok=True)
 Path("data/sales.csv").write_text("region,amount\neast,120\n")
 Path("out").mkdir(exist_ok=True)
@@ -192,6 +195,7 @@ attempt("read /etc/passwd", lambda: open("/etc/passwd").read())
 attempt("open a URL", lambda: urllib.request.urlopen("https://example.com"))
 """
 
+# data is read-only, out is writable
 grants = [Grant("data", "/data"), Grant("out", "/out", writable=True)]
 done = run("python", ["-c", code], grants=grants)
 print(done.stdout.decode(), end="")
@@ -268,6 +272,7 @@ INVOICES = [
 ]
 
 
+# the program sees this function's name, signature, and docstring
 @tool(read_only=True)
 def list_invoices(region: str) -> list[dict]:
     """List the invoices of a region.
@@ -285,6 +290,7 @@ overdue = [row for row in tools.list_invoices("EMEA") if row["overdue"]]
 print(len(overdue), "overdue,", sum(row["amount"] for row in overdue), "owed")
 """
 
+# the program can call only the tools passed here
 done = wasiverse.run("python", ["-c", code], tools=[list_invoices])
 print(done.stdout.decode(), end="")
 ```
@@ -297,18 +303,20 @@ Each argument is checked against the function's signature before the function ru
 
 ## Sessions
 
-A `Session` keeps one Python interpreter across calls. Imports and variables carry over, and a final expression is echoed.
+A `Session` keeps one interpreter alive across calls, so a later turn can use what an earlier turn loaded or defined. Python, JavaScript, and Perl have sessions. The other programs start fresh on every call.
 
 ```python
 import wasiverse
 
+# each string is one turn
 turns = [
     "import pandas as pd",
     "sales = pd.Series({'east': 165, 'west': 80, 'north': 45})",
     "sales.idxmax()",
 ]
 
-with wasiverse.Session() as session:
+# all three turns run in the same interpreter
+with wasiverse.Session("python") as session:
     for code in turns:
         done = session.run(code)
         used = f"{done.fuel_used / 1e6:>7,.1f} million instructions"
@@ -321,9 +329,75 @@ with wasiverse.Session() as session:
     0.6 million instructions 'east'
 ```
 
-The first turn pays for `import pandas`. The later turns use it and cost a small fraction of that.
+The first turn pays for `import pandas`. The later turns use it and cost a small fraction of that. The last turn is a bare expression, and Python echoes its value.
 
-A session ends when you close it, after 15 minutes with no call, or after one hour. Each turn has its own limits.
+### Fork a Session
+
+Load a session once, take a checkpoint, and start any number of sessions from it. Each fork begins with the imports and variables already in memory, and none can change another.
+
+```python
+import wasiverse
+
+setup = """
+import numpy as np
+import pandas as pd
+
+sales = pd.Series({'east': 165, 'west': 80, 'north': 45})
+"""
+
+# load once, then keep the checkpoint
+with wasiverse.Session("python") as base:
+    loaded = base.run(setup)
+    snapshot = base.checkpoint()
+
+print(f"load {loaded.fuel_used / 1e6:>7,.1f} million instructions")
+
+# each fork sets one region to zero and prints the new total
+for region in ["east", "west"]:
+    with wasiverse.Session("python", snapshot=snapshot) as fork:
+        done = fork.run(f"sales['{region}'] = 0\nprint(sales.sum())")
+    used = f"{done.fuel_used / 1e6:>7,.1f} million instructions"
+    print("fork", used, done.stdout.decode().strip())
+```
+
+```text
+load 4,493.7 million instructions
+fork     3.9 million instructions 125
+fork     4.0 million instructions 210
+```
+
+The load runs once. Each fork starts with pandas imported and the full `sales` table, so the second fork prints 210 and does not see the first fork's change. `snapshot.save(path)` writes a checkpoint to disk, and `Snapshot.load(path)` reads it in a later process.
+
+### Other Languages
+
+A session takes the program's name first, as `run` does. This one keeps JavaScript constants between turns.
+
+```python
+import wasiverse
+
+turns = [
+    "const sales = { east: 165, west: 80, north: 45 }",
+    "const total = Object.values(sales).reduce((a, b) => a + b)",
+    "console.log(total)",
+]
+
+# the third turn still has the constants from the first two
+with wasiverse.Session("js") as session:
+    for code in turns:
+        done = session.run(code)
+
+print(done.stdout.decode(), end="")
+```
+
+```text
+290
+```
+
+### When a Session Ends
+
+A session holds its interpreter's memory until it ends. Close it when you are done, or use `with` as above. wasiverse also ends a session that has had no call for 15 minutes, so a forgotten session does not hold memory. A call on an ended session raises `SessionEnded`. `idle_s` changes the 15 minutes, and `lifetime_s` sets a total time, which has no default. Each turn has its own limits.
+
+A checkpoint is not a session and does not end. Keep one for the life of your application and fork a session from it for each conversation. If a conversation's session has ended, fork a new one.
 
 ## Platforms
 
