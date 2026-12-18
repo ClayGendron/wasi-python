@@ -1306,7 +1306,7 @@ async def _run_async_impl(
     loop = asyncio.get_running_loop()
     checked = _run.check_run(params, asynchronous=True)
     if _run.through_front_door(checked, params):
-        return await _run.run_async(_run.front_call(checked, params), executor)
+        return await _run.run_async(_run.front_call(checked, params, asynchronous=True), executor)
     ctx = _validate_and_prepare_run(checked, params, loop=loop)
     return await _drive_async_and_clean_up(ctx, executor)
 

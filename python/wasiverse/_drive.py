@@ -2,7 +2,8 @@
 
 The front door runs the program with Python's lock released and answers what it can alone. It
 hands this loop only what needs the caller's code: a raw request for the `host=` callback, a file
-operation under a mount the caller serves, and output as it is written for `on_output`.
+operation under a mount the caller serves, a tool call for the caller's gate and tool, and output
+as it is written for `on_output`.
 """
 
 from __future__ import annotations
@@ -13,11 +14,14 @@ import signal
 import threading
 import warnings
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from wasiverse import _mounts
 from wasiverse._process import process, translate_native_error
 from wasiverse._types import OutputChunk
+
+if TYPE_CHECKING:
+    from wasiverse._door_tools import DoorTools
 
 _CANCEL_POLL_S = 0.01
 
@@ -31,10 +35,17 @@ class Answers:
         dispatcher: _mounts._MountDispatcher,
         host: Callable[[bytes], bytes | bytearray | memoryview] | None,
         on_output: Callable[[OutputChunk], object] | None,
+        tools: DoorTools | None = None,
     ) -> None:
         self.dispatcher = dispatcher
         self._host = host
         self._on_output = on_output
+        self.tools = tools
+
+    def close(self) -> None:
+        """Stop the call's tools waiting. Never raises."""
+        if self.tools is not None:
+            self.tools.close()
 
     def raw(self, request: bytes) -> bytes | None:
         """The bytes the program reads back, or `None` when the callback fails or gives none."""
@@ -119,6 +130,8 @@ def drive_sync(run: Any, answers: Answers, *, cancel: threading.Event | None) ->
                 run.answer_raw(answers.raw(bytes(event["request"])))
             elif kind == "fs":
                 run.answer_file(answers.dispatcher.handle_sync(0, event["request"]))
+            elif kind == "tool" and answers.tools is not None:
+                answers.tools.answer_sync(run, event)
     finally:
         done_ev.set()
         if watcher is not None:
@@ -177,3 +190,9 @@ async def drive_async(
                 run.cancel()
                 raise
             run.answer_file(reply)
+        elif kind == "tool" and answers.tools is not None:
+            try:
+                await answers.tools.answer_async(run, event)
+            except asyncio.CancelledError:
+                run.cancel()
+                raise

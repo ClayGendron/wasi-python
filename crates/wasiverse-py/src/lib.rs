@@ -5,6 +5,7 @@ mod convert;
 mod engine;
 mod front;
 mod front_session;
+mod front_tools;
 mod session;
 mod snapshot;
 mod step;

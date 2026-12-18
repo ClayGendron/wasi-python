@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
-from wasiverse import _artifacts, _drive, _mounts, _results
+from wasiverse import _artifacts, _door_tools, _drive, _mounts, _results
 from wasiverse._process import process, translate_native_error
 from wasiverse._types import (
     MAX_MEMORY_BYTES,
@@ -73,6 +73,7 @@ def options(
     import_path: tuple[str, ...] = (),
     local_imports: bool = False,
     snapshot: Any = None,
+    tools: tuple[Tool, ...] | None = None,
 ) -> dict[str, Any]:
     """The front door's options for a run, from the caller's checked arguments."""
     det = determinism
@@ -109,6 +110,9 @@ def options(
             "canonicalize_nans": det.canonicalize_nans,
         },
         "snapshot": snapshot,
+        "tools": _door_tools.descriptors(tools),
+        "max_tool_calls": limits.tool_calls,
+        "max_tool_request_bytes": limits.tool_request_bytes,
     }
 
 
@@ -175,6 +179,7 @@ def completed(out: Mapping[str, Any], dispatch: Any) -> Completed:
         fuel_used=out["fuel_used"],
         truncated=tuple(out["truncated"]),
         files=files,
+        tools=_door_tools.record(out.get("tools")),
         image_sha256=out["image_sha256"],
     )
 
@@ -228,6 +233,7 @@ def run_sync(call: Call, cancel: Any) -> Completed:
         out = _drive.drive_sync(run, call.answers, cancel=cancel)
         return completed(out, call.answers.dispatcher)
     finally:
+        call.answers.close()
         run.close()
 
 
@@ -248,6 +254,7 @@ async def run_async(call: Call, executor: concurrent.futures.Executor | None) ->
         out = await _drive.drive_async(run, call.answers, executor=executor)
         return completed(out, call.answers.dispatcher)
     finally:
+        call.answers.close()
         if run is not None:
             run.close()
         if call.feed is not None:
@@ -319,17 +326,12 @@ def check_run(p: Mapping[str, Any], *, asynchronous: bool) -> CheckedRun:
 
 
 def through_front_door(c: CheckedRun, p: Mapping[str, Any]) -> bool:
-    """Whether the front door runs the call. Tools and results, a Python set given by its files,
-    and Python's plain file still take the engine directly."""
-    return (
-        c.tools is None
-        and c.results_mode is None
-        and p["artifacts"] is None
-        and p["snapshot"] is not False
-    )
+    """Whether the front door runs the call. Results, a Python set given by its files, and
+    Python's plain file still take the engine directly."""
+    return c.results_mode is None and p["artifacts"] is None and p["snapshot"] is not False
 
 
-def front_call(c: CheckedRun, p: Mapping[str, Any]) -> Call:
+def front_call(c: CheckedRun, p: Mapping[str, Any], *, asynchronous: bool = False) -> Call:
     """The call as the front door runs it. The name and the options only Python has are refused
     first, with the same words as before any work."""
     from wasiverse import _runner
@@ -363,10 +365,21 @@ def front_call(c: CheckedRun, p: Mapping[str, Any]) -> Call:
         import_path=c.import_path,
         local_imports=c.local_imports,
         snapshot=snapshot._native if isinstance(snapshot, Snapshot) else None,
+        tools=c.tools,
     )
+    tools = None
+    if c.tools is not None:
+        tools = _door_tools.DoorTools(
+            c.tools,
+            c.gate,
+            cancel=p.get("cancel"),
+            deadline_s=c.limits.deadline_s,
+            loop=asyncio.get_running_loop() if asynchronous else None,
+        )
     answers = _drive.Answers(
         dispatcher=dispatcher(c.layout.mounts, c.limits),
         host=c.host,
         on_output=c.on_output,
+        tools=tools,
     )
     return Call(start=lambda: door.start(c.program, list(c.argv), opts), answers=answers, feed=feed)
