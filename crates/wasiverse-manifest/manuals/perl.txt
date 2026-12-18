@@ -13,6 +13,27 @@ DESCRIPTION
     Perl. Host::Door::call(BYTES) sends bytes to the program that started
     the run and returns its answer; it dies when no answer is offered.
 
+    A session keeps one interpreter alive across calls, and each call is
+    a turn. A turn is one piece of code, evaluated in package main as -e
+    CODE is, with strict and warnings off until the turn turns them on.
+    Subs, our and package variables, loaded modules, open handles, and
+    END blocks stay for the next turn. A top-level my variable lasts one
+    turn, and so does a package statement. Use `our` or a package
+    variable to keep a value. A turn prints only what it prints; its last
+    value is not echoed. die ends the turn with the status a run would
+    give, and the session goes on. exit ends the turn and the session,
+    and END blocks and destruction run when the session closes. A session
+    can be snapshotted between turns. Each session started from the
+    snapshot has the same state, new seeds for rand and srand, a new $^T,
+    and its own environment and @ARGV. In Python:
+
+        with wasiverse.Session("perl") as s:
+            s.run("our $total = 40; my $gone = 1;")
+            s.run("print $total + 2").stdout      # b"42"
+            snap = s.checkpoint()
+        with wasiverse.Session("perl", snapshot=snap) as again:
+            again.run("print $total").stdout      # b"40"
+
 OPTIONS
     Perl's own switches, among them:
     -e CODE     Run CODE. Repeat to add lines.
@@ -45,6 +66,8 @@ EXIT STATUS
     0    The program finished.
     255  It died with an error that nothing caught.
     N    The program called exit(N).
+    A turn of a session has the same status. A die gives $! when it is
+    set, else $? >> 8 when that is set, else 255.
 
 EXAMPLES
     Print the second field of each line.

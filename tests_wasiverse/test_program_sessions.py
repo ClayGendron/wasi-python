@@ -1,10 +1,12 @@
-"""Sessions of the JavaScript program, through the Python library, with the program this tree
-builds under `build/guests`.
+"""Sessions of the JavaScript and Perl programs, through the Python library, with the programs this
+tree builds under `build/guests`.
 
 A session keeps one interpreter alive across calls, and each call is a turn. A JavaScript turn is
 a global script with top-level await, so its declarations stay for the next turn, and its last
-value is printed. A session can be snapshotted between turns, and a session started from the
-snapshot has the state in memory, its own random numbers, and its own clock.
+value is printed. A Perl turn is one piece of code evaluated in package `main`: subs, `our` and
+package variables, and open handles stay, and a top-level `my` lasts one turn. Both can be
+snapshotted between turns, and a session started from the snapshot has the state in memory, its
+own random numbers, and its own clock.
 
 Where the guests were just built (`WASIVERSE_REQUIRE_BUILT_GUESTS=1`), the catalogue takes the
 digests of the files there, and a missing file fails the check instead of skipping it."""
@@ -27,6 +29,7 @@ __all__ = ["_wasiverse_test_env"]
 
 FILES = {
     "js": ("js.wasm", "js-reactor.wasm"),
+    "perl": ("perl.wasm", "perl-reactor.wasm", "perl-lib.zip"),
 }
 
 
@@ -37,6 +40,13 @@ def js(monkeypatch: pytest.MonkeyPatch) -> str:
     return "js"
 
 
+@pytest.fixture
+def perl(monkeypatch: pytest.MonkeyPatch) -> str:
+    require_built_guest("perl", FILES["perl"])
+    find_built_guests(monkeypatch)
+    return "perl"
+
+
 def out(done: wasiverse.Completed) -> str:
     return done.stdout.decode("utf-8")
 
@@ -45,9 +55,9 @@ def err(done: wasiverse.Completed) -> str:
     return done.stderr.decode("utf-8")
 
 
-def test_js_says_it_has_sessions_and_snapshots() -> None:
+def test_both_programs_say_they_have_sessions_and_snapshots() -> None:
     by_name = {p.name: p for p in wasiverse.catalog()}
-    for name in ("python", "js"):
+    for name in ("python", "js", "perl"):
         assert by_name[name].supports_sessions and by_name[name].supports_snapshots, name
 
 
@@ -158,3 +168,75 @@ def test_js_snapshot_starts_sessions_that_keep_state_and_draw_apart(js: str) -> 
             ).stdout
             == b"true\n"
         )
+
+
+# Perl
+
+
+def test_perl_subs_and_package_variables_carry_and_my_lasts_one_turn(perl: str) -> None:
+    with wasiverse.Session(perl) as s:
+        assert out(s.run("our $kept = 41; my $gone = 1; sub inc { $_[0] + 1 }")) == ""
+        assert out(s.run("print inc($kept), qq(\\n)")) == "42\n"
+        assert out(s.run("print defined($gone) ? qq(seen\\n) : qq(gone\\n)")) == "gone\n"
+        assert out(s.run("$main::count = 3")) == ""
+        assert out(s.run("print $main::count, qq(\\n)")) == "3\n"
+
+
+def test_perl_a_package_statement_lasts_one_turn(perl: str) -> None:
+    with wasiverse.Session(perl) as s:
+        s.run("package Counter; our $n = 5; sub bump { $n++ }")
+        assert out(s.run("print __PACKAGE__, qq(\\n)")) == "main\n"
+        assert out(s.run("Counter::bump(); print $Counter::n, qq(\\n)")) == "6\n"
+
+
+def test_perl_strict_is_off_by_default_and_a_turn_may_turn_it_on(perl: str) -> None:
+    with wasiverse.Session(perl) as s:
+        assert s.run("$loose = 1; print qq(ok\\n)").exit_code == 0
+        done = s.run("use strict; $undeclared = 1;")
+        assert done.exit_code == 255 and "Global symbol" in err(done)
+        assert s.run("$loose_again = 1").exit_code == 0
+
+
+def test_perl_die_exit_and_end_blocks(perl: str, tmp_path: Path) -> None:
+    with wasiverse.Session(perl, grants=[Grant(str(tmp_path), "/work", writable=True)]) as s:
+        done = s.run("die qq(boom\\n)")
+        assert (done.exit_code, err(done)) == (255, "boom\n")
+        done = s.run("$! = 0; $? = 3 << 8; die qq(three\\n)")
+        assert done.exit_code == 3
+        assert out(s.run("print qq(alive\\n)")) == "alive\n"
+        s.run("END { open my $f, '>', '/work/end' or die; print $f qq(ended\\n); close $f }")
+        done = s.run("exit 7; print qq(not run\\n)")
+        assert (done.exit_code, out(done)) == (7, "")
+        assert s.ended == "quit"
+    assert (tmp_path / "end").read_text() == "ended\n"
+
+
+def test_perl_standard_input_is_the_turns_own(perl: str) -> None:
+    with wasiverse.Session(perl) as s:
+        assert out(s.run("my $l = <STDIN>; print $l", stdin=b"one\nextra\n")) == "one\n"
+        assert out(s.run("my $l = <STDIN>; print $l", stdin=b"two\n")) == "two\n"
+        assert out(s.run("print scalar(<STDIN>) // qq(eof\\n)")) == "eof\n"
+
+
+def test_perl_a_session_on_a_missing_folder_ends_at_its_first_turn(
+    perl: str, tmp_path: Path
+) -> None:
+    s = wasiverse.Session(perl, grants=[Grant(str(tmp_path), "/work")], cwd="/work/nowhere")
+    with pytest.raises(wasiverse.SessionEnded) as caught:
+        s.run("1")
+    assert "wasiverse: cannot enter working directory /work/nowhere" in str(caught.value)
+    s.close()
+
+
+def test_perl_snapshot_starts_sessions_that_keep_state_and_draw_apart(perl: str) -> None:
+    with wasiverse.Session(perl) as s:
+        s.run("our $total = 40; sub add { $total += shift; $total }")
+        image = s.checkpoint()
+        assert out(s.run("print add(1), qq(\\n)")) == "41\n"
+    with wasiverse.Session(perl, snapshot=image) as a, wasiverse.Session(perl, snapshot=image) as b:
+        assert out(a.run("print add(2), qq(\\n)")) == "42\n"
+        assert out(b.run("print $total, qq(\\n)")) == "40\n"
+        ra = out(a.run("print rand(), qq( ), rand(), qq(\\n)"))
+        rb = out(b.run("print rand(), qq( ), rand(), qq(\\n)"))
+        assert ra != rb
+        assert out(a.run("print time() - $^T < 60 ? qq(fresh\\n) : qq(stale\\n)")) == "fresh\n"

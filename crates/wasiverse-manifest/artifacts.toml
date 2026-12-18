@@ -101,12 +101,12 @@ version = "5.42.3"
 licence = "Apache-2.0 AND Artistic-1.0-Perl"
 exec_model = "reactor"
 has_host_door = true
-supports_sessions = false
-supports_snapshots = false
+supports_sessions = true
+supports_snapshots = true
 release_tag = "wasiverse-v0.1.0"
 description = "Perl 5.42.3 with core XS modules, Cpanel::JSON::XS, Text::CSV_XS, MIME::Base64, pure-Perl CPAN, and Host::Door bridge."
 manuals = { "perl" = "perl.txt" }
-manual_sha256 = { "perl.txt" = "b933e7372bea50508f253523980e68b11f1c923aceccc7d68f505269ce632131" }
+manual_sha256 = { "perl.txt" = "f476b1c0a4bb5d9a0b228378171716119e97af29017290bf583295cd38b52357" }
 
 [[programs.files]]
 role = "plain"

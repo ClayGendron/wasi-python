@@ -202,7 +202,7 @@ for rel in ('wasm32-wasi/Config.pm', 'wasm32-wasi/Config_heavy.pl'):
 
     rm -f perl
     make perl "perlmain_objs=$stubs/wasi-reactor.o" "libs=$index/lib-index.o $stubs/start_dir.o $libs" \
-      "CLDFLAGS=$cldflags -mexec-model=reactor $wraps" >/dev/null
+      "CLDFLAGS=$cldflags -mexec-model=reactor -nostartfiles $wraps" >/dev/null
     cp perl "$link/perl-reactor.wasm"
 
     rm -f perl
