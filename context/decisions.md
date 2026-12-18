@@ -982,6 +982,14 @@ The other three need no ruling and are specifications 240 (a snapshot's named de
 
 Defaults the agent took, for the owner to confirm or reverse:
 
-- The legacy parity run maps out four checks that match Python's old words for two refusals, and its floor goes from 489 to 485. The owner's ruling that the front door's words stand is the reason; the front door's words for both are held in `tests_wasiverse`.
+- The legacy parity run is unchanged. The builder of 238 mapped four legacy checks out of it; the review called that a judge weakened, and the front door took the two wordings those checks hold instead (an import path served only by a writable root, and `the whole filesystem`).
 - The process's cap on tool calls left running takes the number the Python tool host had, or 32 if the history does not give one.
 
+Four more rulings the same day, for the idle timer's specification, 244:
+
+- **A turn or a snapshot asked for while a turn runs.** The owner: "Whatever is best, no legacy check needs to be maintained, we are pre-release." The agent took an error of the front door's own, `SessionBusy` with the code `SESSION_BUSY`, since the refusal is about the session's state and not an argument. Python raises a class of that name, a subclass of `RuntimeError`, and Node throws `ERR_WASIVERSE_SESSION_BUSY`.
+- **A snapshot before a session's first turn has returned** is refused by the front door in plain words, the same in every library. A session started from a snapshot may be snapshotted at once.
+- **A session ended by its idle time or its lifetime does not run its program's shutdown**, in any library. Python's timer ran it; the CHANGELOG says it no longer does. `close()` still runs it.
+- **Reading `ended` applies the bounds**, in every library. Rust's `check()` goes.
+
+The owner's wider word, that no legacy check needs to be maintained before the release, was given for this one choice. The agent has not taken it as leave to change the legacy parity run elsewhere; a change to that run stays a change of its own, with its reason.

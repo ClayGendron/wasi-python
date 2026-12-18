@@ -1,6 +1,6 @@
 # 238: Python refuses only what it cannot send
 
-- **Status:** drafted 2026-12-18 as the third part of the owner's choice of "Thin Python", its Python half; not built.
+- **Status:** built 2026-12-18 as the third part of the owner's choice of "Thin Python", its Python half; landed by direct commit to `wasiverse-build` (`4bb5ca2c`, then the review round's `6082a359`).
 - **Owner:** Clay Gendron
 - **Kind:** deletions in the Python library `python/wasiverse/`, one method and one deletion in the binding crate `wasiverse-py`, and rewritten Python tests. A Python caller sees changes, each ruled on by the owner on 2026-12-18 and listed under "What a caller sees". Not structural by `AGENTS.md`: no module-level state, no platform branch, no `unsafe`, nothing added to the crates below the front door. No guest, artifact set or build recipe changes.
 - **Depends on:** 237.
@@ -46,7 +46,8 @@ Ruled by the owner on 2026-12-18 (`../decisions.md`, "Thin Python, its third par
 | a mount or `import_path` entry that is not absolute, or has a bad part | `…: sandbox path must be absolute; got 'a'`, `…: invalid sandbox path '…'` | `…: sandbox_path must be absolute, got 'a'`, `import_path[0]: must be absolute, got 'lib'`, `…: invalid path '…'` |
 | the same for a grant, a grant at `/`, an empty host path | Python's words | the front door's (237's landing notes list them) |
 | two grants or two mounts at one path, a mount at a grant's path | `…: duplicate sandbox path '/a'`, `… collides with a Grant` | `…: '/a' is already granted by grants[0]`, `… is already mounted by mounts[0]` |
-| `import_path` served only by a root | `… is served by root, which is writable; …` | `…: no grant serves it` |
+| a call's `snapshot()` on a program without snapshots, before its first turn or after its end | `NotSupported` | `RuntimeError: snapshot() requires a turn that returned`, or `SessionEnded`: Python's own phase checks come first until they move to the front door |
+| a count or a size of 2^64 or more (`memory_bytes=2**64`) | `ValueError` for `memory_bytes` (the 4 GiB words), `OverflowError` for the others | `ValueError: memory_bytes must be at most 18446744073709551615; got …`, for every count |
 | `/usr/local/lib` for Python | `…: '/usr/local/lib/x' is reserved for the runtime (/usr/local/lib)` | `mounting the library of 'python' failed: sandbox path '/usr/local/lib/x' is reserved for Python's library (/usr/local/lib)` |
 | `/usr/local/lib` in `make_snapshot` of `js` or `perl` | refused | allowed |
 | `-Xhost-results` in the arguments of another program | refused | allowed |
@@ -88,6 +89,8 @@ Rewriting a test is a change to the judge, and each one here has the same reason
 - the tests of the reserved folder's words, of `_PYTHON_` env keys, of a duplicate grant's `ValueError`, and of the 4 GiB ceiling: the front door's words.
 - an empty `entrypoint` in `run_wasm_async`: refused by the front door, on the executor.
 
+The legacy parity run is not changed. The builder first mapped four legacy checks out of it and lowered its floor by four, because two of the front door's messages differed from Python's old ones by a few words. The review called that a judge weakened: the two checks hold much more than those words. So the front door took the words instead, where they were the better ones anyway: an import path that only a writable root serves is refused as served by root (`import_path[0] '/lib' is served by root, which is writable; only a read-only grant may serve it`), where the front door said no grant serves it, and a mount at `/` beside a root serves `the whole filesystem`. The map, the floor and the fast slice are as they were.
+
 ## Acceptance criteria
 
 1. A test reads every `*.py` under `python/wasiverse/` and holds that the names of Decision 2 are gone and that no file compares a program's name to `"python"`. Seen failing first.
@@ -98,7 +101,7 @@ Rewriting a test is a change to the judge, and each one here has the same reason
 6. `tests_wasiverse/public_api.txt` changes by nothing, or only by what Decision 3 adds to a private module.
 7. The conformance runner holds two refusals through Rust, Python, Node and Bun (a grant whose sandbox path is not absolute, and two grants at one path), and both suites pass.
 8. `tests_wasiverse` passes. The landing notes give its counts beside 237's and name every test that changed.
-9. The legacy parity run's map (`tests_wasiverse/parity_map.toml`) names each legacy check that now differs, with its reason.
+9. The legacy parity run's map, its floor and its fast slice are unchanged, and the fast slice passes.
 10. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` under Rust 1.100.0; `ruff check`, `ruff format --check`, `mypy --strict python/wasiverse` and `pytest tests/lint` stay green.
 
 ## The owner's choices
@@ -107,4 +110,24 @@ None open. The three rulings of 2026-12-18 are in `../decisions.md`. Decision 7'
 
 ## Landing notes
 
-Not built.
+Built 2026-12-18 by a sub-agent (Claude Opus) of https://claude.ai/code/session_01ThzDEVT2VLeoUvT233humh, which wrote this specification, read the diff and made the review round's fixes; landed by direct commit to `wasiverse-build`. No pull request, no news file and no CHANGELOG line, by the owner's ruling of 2026-12-16 for this work.
+
+- **Commits.** `4bb5ca2c`, the build. `6082a359`, the review round's fixes in one commit.
+- **What left Python.** `python/wasiverse` is 269 lines shorter. Gone are the rules for the gate, the host, a tool named twice, grants, mounts, `import_path`, the working directory and local imports; the catalogue's checks of sessions and snapshots; the 16 MiB check; the `PWD` check; `refuse_what_python_alone_has`, `is_python`, `canonical_program_name`, `programs_with`, `has_snapshots`, `session_program`. The binding loses `native_check_cwd`, `native_manual_text` and its refusal of an empty download, and gains `manual`, the front door's.
+- **What Python keeps**, because the front door's types cannot hold the value: a wrong type (`TypeError`); a count that is negative or past 64 bits; seconds that are negative, infinite or not a number; `keep` that is not one of its words; a NUL in a grant's or a mount's sandbox path and in the entrypoint's name; an empty path given to `Snapshot.save` or `Snapshot.load`.
+- **The order a caller sees.** A wrong type, then an unknown program, then a bad value. `Session.snapshot()` applies Python's own checks of the session's phase (a turn that returned, a session not ended) before it asks the front door, until those move there.
+- **Seen failing first.** The new file `tests_wasiverse/test_refusals_at_the_front_door.py` and the new manual test ran against the wheel built before the Python change: 42 failed, 9 passed, and `manual` was an `AttributeError`. The review round's checks failed first too: two Rust assertions against the old words, and five Python rows (three counts past 64 bits raised `OverflowError`; two rows held the old words).
+- **Not seen failing first.** The two new conformance cases, `grant_relative_refused` and `grant_twice_refused`. The front door already refused both; the change was to the Rust and Node drivers, which now count the invalid-argument code as a refusal beside the invalid-grant code. A conformance row holds that the call was refused and not why; the words are held by `crates/wasiverse/tests/refusals.rs` and by the new Python file.
+- **Tests changed**, each because the front door now answers where Python did:
+  - `test_catalog_and_manuals`: an unknown manual is `UnknownProgram` with the front door's words and no file opened; the manuals are compared with their files, since `native_manual_text` is gone; one new test holds that `manual` is the front door's answer.
+  - `test_session_programs`: the session row holds `NotSupported` with the exact words through a bad value, since a wrong type is refused first; the two snapshot rows use a real image and a program without snapshots, since the front door reads the snapshot it is given.
+  - `test_cwd`: each bad working directory holds the exact type, the words, an untouched provider and unmoved counters; the reserved path and the `PWD` rows hold the front door's words.
+  - `test_wasm_run_async`: an empty entrypoint is refused inside the call, through the one future.
+  - `test_wasm_run_door`, `test_grants_and_mounts`, `test_sessions_snapshots_wasm_cli`, `test_sandbox_claims`: the front door's exact words in place of Python's.
+  - `test_audit_regressions`: an alias map read from `catalog()` in place of `canonical_program_name`.
+- **The judge.** The legacy parity run's map, floor (489) and fast slice are as 237 left them. The builder had mapped four legacy checks out and lowered the floor to 485; the review called it a judge weakened, and the front door took the two wordings those checks hold instead (Disposition 1 of the review).
+- **A fault found, not caused.** `tests/checks/test_v1_4_embedding.py::test_a_gate_that_allows_late_runs_no_tool[timeout]` hangs: a gate's wait is not bounded by its tool's time (`Run::wait_limit` in `crates/wasiverse/src/drive.rs`). Nothing in this change touches that path; no run of the check before the change was made. Specification 241 fixes it and puts that check in the fast slice.
+- **The review.** `../reviews/238-python-refuses-only-what-it-cannot-send-pr-2026-12-18.md`, by a fresh sub-agent on Claude Opus. Two Mediums (the parity run, a count past 64 bits) and one Low fixed in code or in this file's table; two Lows answered in writing.
+- **Runs on this machine** (Linux, Rust 1.100.0, a wheel and a Node addon built from the tree at `6082a359`): `cargo test --workspace` 270 passed, 3 ignored; clippy and fmt clean; the published crates check under Rust 1.97.0; `tests_wasiverse` 869 passed and 289 skipped, against 237's 814 and 289 (51 rows in the new file, one new manual test, three rows from the review round); the conformance runner (35 cases through Rust, Python, Node and Bun; Python's programs) and the session suite (16 case runs, 13 skipped for programs not built here) pass; the fast slice of the legacy parity run, 46 passed; the Node and Bun test files pass; `ruff`, `mypy --strict python/wasiverse` and `tests/lint` (14) are green. `tests_wasiverse/public_api.txt` is unchanged.
+- **Not run here.** Windows, macOS, the `js` and `perl` programs (not built on this machine), the full legacy parity shards.
+- **CI.** To be read after the push.
