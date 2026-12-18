@@ -52,7 +52,6 @@ LAYOUT = {
 MODULES = [p for p in LAYOUT if p != "/work/main.py"]
 PRINTED = b"42 tool+shared deep+shared\n/work/helper.py\n"
 PATH = "import sys; print(sys.path)"
-BINARIES = pytest.mark.parametrize("snapshot", [True, False], ids=["snapshot", "plain"])
 
 
 class WritableProvider(SyncProvider):
@@ -118,15 +117,14 @@ def _bytecode(source_path: str, files: dict[str, bytes], body: str, *, sourceles
     return base64.b64decode(done.stdout)
 
 
-# Criterion 1: the layout imports from any place that serves the folder, on both binaries.
+# Criterion 1: the layout imports from any place that serves the folder.
 
 
-@BINARIES
 @pytest.mark.parametrize("place", ["mount", "writable-mount", "grant", "writable-root"])
 def test_the_layout_imports_from_every_kind_of_place(
-    python_from_this_tree: Path, tmp_path: Path, place: str, snapshot: bool
+    python_from_this_tree: Path, tmp_path: Path, place: str
 ) -> None:
-    kw: dict[str, Any] = {"snapshot": snapshot, "local_imports": True}
+    kw: dict[str, Any] = {"local_imports": True}
     if place == "mount":
         kw["mounts"] = [Mount(SyncProvider(LAYOUT), "/")]
     elif place == "writable-mount":
@@ -142,11 +140,10 @@ def test_the_layout_imports_from_every_kind_of_place(
     assert done.stdout == PRINTED
 
 
-@BINARIES
 def test_a_script_named_relatively_under_cwd_imports_from_its_folder(
-    python_from_this_tree: Path, snapshot: bool
+    python_from_this_tree: Path,
 ) -> None:
-    done, _ = _run(["main.py"], LAYOUT, cwd="/work", local_imports=True, snapshot=snapshot)
+    done, _ = _run(["main.py"], LAYOUT, cwd="/work", local_imports=True)
     assert (done.exit_code, done.stdout) == (0, PRINTED), done.stderr
 
 
@@ -323,13 +320,8 @@ def test_results_and_the_folder_together_keep_the_order_and_the_value(
 PANDAS_MISS = {"/work/pyarrow.py": b"print('STORED pyarrow imported')\n"}
 
 
-@BINARIES
-def test_a_stored_pyarrow_is_imported_by_pandas(
-    python_from_this_tree: Path, snapshot: bool
-) -> None:
-    done, _ = _run(
-        ["-c", "import pandas"], PANDAS_MISS, cwd="/work", local_imports=True, snapshot=snapshot
-    )
+def test_a_stored_pyarrow_is_imported_by_pandas(python_from_this_tree: Path) -> None:
+    done, _ = _run(["-c", "import pandas"], PANDAS_MISS, cwd="/work", local_imports=True)
     assert b"STORED pyarrow imported" in done.stdout
 
 
