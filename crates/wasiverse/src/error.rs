@@ -68,7 +68,11 @@ impl Error {
     pub fn code(&self) -> &'static str {
         match self {
             Error::UnknownProgram { .. } => "UNKNOWN_PROGRAM",
-            Error::NotInstalled { .. } => "NOT_INSTALLED",
+            Error::NotInstalled { .. }
+            | Error::Prepare {
+                step: PrepareStep::Verify,
+                ..
+            } => "NOT_INSTALLED",
             Error::NotSupported { .. } => "NOT_SUPPORTED",
             Error::SessionEnded { .. } => "SESSION_ENDED",
             Error::SnapshotMismatch { .. } => "SNAPSHOT_MISMATCH",

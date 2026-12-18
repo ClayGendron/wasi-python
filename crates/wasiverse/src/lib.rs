@@ -38,7 +38,9 @@ pub use error::{
 // The fields of two errors, which the command and the bindings read; not a promise.
 #[doc(hidden)]
 pub use error::{KnownNames, PrepareStep};
-pub use front_door::{Cache, Completed, SnapshotFrom, Stats, Wasiverse, WasiverseOptions};
+pub use front_door::{
+    Cache, Completed, DownloadFrom, SnapshotFrom, Stats, Wasiverse, WasiverseOptions,
+};
 pub use listing::Package;
 pub use options::{
     CancelHandle, DeterminismConfig, Entrypoint, Grant, Mount, MountProvider, MountSource,

@@ -42,8 +42,8 @@ Run 'wasiverse <subcommand> --help' for its options.
 }
 
 fn version_line() -> String {
-    let tag = wasiverse_manifest::CatalogManifest::embedded()
-        .map(|m| m.release_tag)
+    let tag = wasiverse::Catalogue::built_in()
+        .map(|c| c.release_tag().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
     format!(
         "wasiverse {} ({}; catalogue {tag})\n",
@@ -83,11 +83,11 @@ fn say_the_first_cache_warning() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     let said = Arc::new(AtomicBool::new(false));
-    wasiverse_core::process::set_warning_sink(Some(Arc::new(move |warning| {
-        if warning.category == "cache" && !said.swap(true, Ordering::Relaxed) {
-            errln!("wasiverse: warning: {}", warning.message);
+    wasiverse::Wasiverse::on_cache_warning(move |message| {
+        if !said.swap(true, Ordering::Relaxed) {
+            errln!("wasiverse: warning: {message}");
         }
-    })));
+    });
 }
 
 fn main() -> ExitCode {

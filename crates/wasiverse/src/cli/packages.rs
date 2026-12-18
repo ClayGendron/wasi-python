@@ -9,8 +9,7 @@ use serde_json::json;
 use std::path::PathBuf;
 use wasiverse::Error;
 use wasiverse::Package;
-use wasiverse::internal::listing;
-use wasiverse_catalog::ArtifactStore;
+use wasiverse::internal::{ArtifactStore, listing};
 
 const USAGE: &str =
     "Usage: wasiverse packages <program> [--json] [--dir <path>] [--manifest <path>]";

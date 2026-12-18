@@ -9,9 +9,7 @@ use serde_json::json;
 
 const VERIFY_USAGE: &str = "Usage: wasiverse verify [--programs <csv> | --all] [--dir <path>] [--cache-dir <path>] [--system-cache] [--cache] [--manifest <path>] [--json]";
 use std::path::PathBuf;
-use wasiverse_catalog::ArtifactStore;
-use wasiverse_core::SandboxEngine;
-use wasiverse_core::config::PoolConfig;
+use wasiverse::internal::{ArtifactStore, PoolConfig, SandboxEngine};
 
 struct VerifyOpts {
     programs: Option<String>,
