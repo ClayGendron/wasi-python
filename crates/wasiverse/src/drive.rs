@@ -13,6 +13,7 @@ use crate::error::Error;
 use crate::front_door::Completed;
 use crate::lower::{ProviderTable, Scratch};
 use crate::options::{CancelHandle, OnOutput, OutputChunk, OutputStream, RawHost, invalid};
+use crate::results::{Kept, ResultHost, Routed};
 use crate::tools::{Bound, Gate, Step as ToolStep, ToolCall, ToolHost, ToolRecord, Value};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -76,6 +77,8 @@ pub enum Answer {
 }
 
 /// What a step came to: an event for the caller, or the end.
+// A run ends once, so the end's size costs nothing a box would save.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Next {
     Event(Event),
@@ -186,6 +189,8 @@ pub(crate) struct HostSide {
     image_sha256: Option<String>,
     cancel: Option<(CancelHandle, u64)>,
     tools: Option<ToolHost>,
+    /// Python's display frames, when results are on.
+    results: Option<ResultHost>,
     /// An event to hand out before the program runs on: a tool the gate allowed.
     next_event: Option<Event>,
     /// The door's new pre-copy cap, for the engine, once the tool budget moved it.
@@ -202,6 +207,7 @@ pub(crate) struct HostSetup {
     pub(crate) image_sha256: Option<String>,
     pub(crate) cancel: Option<CancelHandle>,
     pub(crate) tools: Option<ToolHost>,
+    pub(crate) results: Option<ResultHost>,
     /// The tool calls left running, counted across a session's turns.
     pub(crate) left_running: Arc<AtomicUsize>,
 }
@@ -230,6 +236,7 @@ impl HostSide {
             image_sha256: setup.image_sha256,
             cancel,
             tools: setup.tools,
+            results: setup.results,
             next_event: None,
             door_cap: None,
             left_running: setup.left_running,
@@ -239,6 +246,26 @@ impl HostSide {
     /// The record of the tool frames, when the run serves tools.
     pub(crate) fn tool_record(&self) -> Option<ToolRecord> {
         self.tools.as_ref().map(ToolHost::record)
+    }
+
+    /// The displays kept, when results are on.
+    pub(crate) fn kept(&self) -> Option<Kept> {
+        self.results.as_ref().map(ResultHost::kept)
+    }
+
+    /// The bytes each output stream has written, which a display sent next follows.
+    pub(crate) fn written(&mut self, stdout: u64, stderr: u64) {
+        if let Some(r) = self.results.as_mut() {
+            r.written(stdout, stderr);
+        }
+    }
+
+    /// The door's cap once the displays moved it, which outranks the tools' while results
+    /// share the door.
+    fn results_cap(&mut self) {
+        if let Some(cap) = self.results.as_ref().and_then(ResultHost::pre_copy_cap) {
+            self.door_cap = Some(cap);
+        }
     }
 
     /// The event the last answer made, handed out before the program runs on.
@@ -276,8 +303,9 @@ impl HostSide {
 
     /// A tool frame's step: the reply now, or the event the caller answers.
     fn tool_step(&mut self, seq: u64, step: ToolStep) -> (Option<HostReply>, Option<Event>) {
-        if let Some(tools) = &self.tools {
-            self.door_cap = Some(tools.pre_copy_cap());
+        match (&self.tools, &self.results) {
+            (Some(tools), None) => self.door_cap = Some(tools.pre_copy_cap()),
+            _ => self.results_cap(),
         }
         match step {
             ToolStep::Answer(response) => (
@@ -330,6 +358,37 @@ impl HostSide {
                     broken_pipe: false,
                 };
                 (Some(flushed), chunk.map(Event::Output))
+            }
+            HostRequest::ToolCall { frame } if self.results.is_some() => {
+                let routed = self.results.as_mut().map(|r| r.frame(&frame));
+                match (routed, self.tools.as_mut()) {
+                    (Some(Routed::Tools), Some(tools)) => {
+                        let step = tools.frame(&frame);
+                        self.tool_step(seq, step)
+                    }
+                    (Some(Routed::Answer(response)), _) => {
+                        self.results_cap();
+                        (
+                            Some(HostReply::ToolCall {
+                                seq,
+                                response: Some(response),
+                            }),
+                            None,
+                        )
+                    }
+                    _ => (
+                        Some(HostReply::ToolCall {
+                            seq,
+                            response: None,
+                        }),
+                        None,
+                    ),
+                }
+            }
+            HostRequest::ToolCallOversize { len } if self.results.is_some() => {
+                let response = self.results.as_mut().and_then(|r| r.admit(len));
+                self.results_cap();
+                (Some(HostReply::ToolCall { seq, response }), None)
             }
             HostRequest::ToolCall { frame } => match self.tools.as_mut() {
                 Some(tools) => {
@@ -540,7 +599,15 @@ impl Run {
             }
             let step = self.machine.step(reply).inspect_err(|_| self.done = true)?;
             match step {
-                Step::NeedsHost { seq, request, .. } => {
+                Step::NeedsHost {
+                    seq,
+                    request,
+                    stdout_bytes_written,
+                    stderr_bytes_written,
+                    ..
+                } => {
+                    self.host
+                        .written(stdout_bytes_written, stderr_bytes_written);
                     if let Some(event) = self.host.on_request(seq, request) {
                         return Ok(Next::Event(event));
                     }
@@ -552,6 +619,7 @@ impl Run {
                         out,
                         self.host.image_sha256(),
                         self.host.tool_record(),
+                        self.host.kept(),
                     )));
                 }
             }
@@ -587,7 +655,9 @@ pub(crate) fn completed(
     out: RunOutput,
     image_sha256: Option<String>,
     tools: Option<ToolRecord>,
+    kept: Option<Kept>,
 ) -> Completed {
+    let kept = kept.unwrap_or_default();
     let mut truncated = Vec::new();
     if out.stdout_truncated {
         truncated.push(OutputStream::Stdout);
@@ -604,6 +674,9 @@ pub(crate) fn completed(
         truncated,
         image_sha256,
         tools,
+        value: kept.value,
+        displays: kept.displays,
+        displays_truncated: kept.cut,
         files: out.file_record,
         peak_memory_bytes: out.peak_memory_bytes,
     }

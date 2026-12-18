@@ -24,6 +24,7 @@ pub mod listing;
 mod lower;
 mod options;
 mod program;
+pub mod results;
 mod session;
 mod store;
 pub mod tools;

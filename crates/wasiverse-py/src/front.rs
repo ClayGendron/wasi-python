@@ -13,11 +13,12 @@ use crate::{
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBytes, PyDict, PyList};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use wasiverse::results::{DisplayData, Results};
 use wasiverse::{
     Answer, Cache, CancelHandle, Completed, DeterminismConfig, Errno, Error, Event, FsError,
     FsReply, FsRequest, Grant, Mount, MountProvider, MountSource, Next, OnOutput, OutputKeep,
@@ -444,7 +445,38 @@ pub fn completed_to_py(py: Python<'_>, done: Completed) -> PyResult<PyObject> {
     d.set_item("image_sha256", done.image_sha256)?;
     d.set_item("file_record", file_record_to_py(py, done.files)?)?;
     d.set_item("tools", front_tools::record_to_py(py, done.tools)?)?;
+    d.set_item(
+        "value",
+        done.value.map(|v| display_to_py(py, v)).transpose()?,
+    )?;
+    let displays = done
+        .displays
+        .into_iter()
+        .map(|v| display_to_py(py, v))
+        .collect::<PyResult<Vec<_>>>()?;
+    d.set_item("displays", displays)?;
+    d.set_item("displays_truncated", done.displays_truncated)?;
     Ok(d.into_any().unbind())
+}
+
+/// One display as `(data, truncated, stdout_at, stderr_at)`, its data a list of pairs in the
+/// order sent, each content a str or bytes.
+fn display_to_py(py: Python<'_>, display: wasiverse::results::Display) -> PyResult<PyObject> {
+    let data = PyList::empty(py);
+    for (mime, content) in display.data {
+        let content = match content {
+            DisplayData::Text(t) => t.into_pyobject(py)?.into_any(),
+            DisplayData::Bytes(b) => PyBytes::new(py, &b).into_any(),
+        };
+        data.append((mime, content))?;
+    }
+    let out = (
+        data,
+        display.truncated,
+        display.stdout_at,
+        display.stderr_at,
+    );
+    Ok(out.into_pyobject(py)?.into_any().unbind())
 }
 
 pub(crate) fn get<'py, T: FromPyObject<'py>>(
@@ -487,8 +519,14 @@ pub(crate) fn run_options(
         Some("reactor") => wasiverse::Entrypoint::Reactor,
         Some(name) => wasiverse::Entrypoint::Export(name.to_string()),
     };
+    let results = match get::<String>(d, "results")?.as_deref() {
+        Some("figures") => Results::Figures,
+        Some("results") => Results::Values,
+        _ => Results::Off,
+    };
     Ok(RunOptions {
         entrypoint,
+        results,
         allow_host_door: get(d, "allow_host_door")?.unwrap_or(false),
         env: get::<BTreeMap<String, String>>(d, "env")?.unwrap_or_default(),
         stdin: get(d, "stdin")?.unwrap_or_default(),

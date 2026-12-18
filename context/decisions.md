@@ -889,3 +889,20 @@ The owner was away and had asked for autonomous work. Each of these is the agent
 - The Python agent and the docs agent share the main tree, each committing only its own paths, because the session could not make a third worktree without the owner's word.
 - The release workflow gained two things the owner has not seen (commit `3323629e`). Stage 1 now runs the session checks on the programs it builds. A lane that skips Stage 1 now refuses committed pins that the named release did not publish, and for that the `build-runners` job gained the read-only permission `attestations: read`. That step will fail on the committed manifest until a release build's pins are committed, which is its purpose. The owner confirms or removes it before the first release.
 - A session whose working folder cannot be entered raises `SessionEnded` at its first turn in every library, as Python does and as specification 222 says. Rust and Node returned a result with exit 125. A one-shot run keeps returning 125 with the line.
+- Results and figures (`Completed.value`, `displays`, the `results` and `figures` options) move into the Rust front door, so Node and Rust can offer them and Python keeps no copy. The design memo listed them as Python's own.
+- An empty tools list means no tool protocol, in every library. The old Python library turned the protocol on for an empty list. A program that asks for tools then gets an import error, and the result carries no tool record.
+- Node keeps `snapshot.check()` and `Session.runAsync`. Rust checks a snapshot with `wv.check_snapshot(&snapshot)`, because `Snapshot` is the engine's type and a check needs a store.
+- Node's error code `CONCURRENT_STEP` is gone. A second step while one is in flight gives `INVALID`.
+- `Completed.peak_memory_bytes` exists in Rust and is hidden from the documentation. `Completed.image_sha256` keeps its name, though "image" left the glossary. The owner names both.
+- The session suite (`conformance/sessions.py`) runs in CI's `conformance` job for the Python program, and in release Stage 1 for all three with a missing program counted as a failure.
+- One legacy check of the tool byte budget counted host reads inside the old Python runner. It moved out of the active set (`fd4e26a0`) and a wasiverse test holds the same budget from the caller's side (`0beacb25`). The property "a refused frame's body is never copied" is now the front door's to test.
+- Rust's `make_snapshot` takes an enum (code, named packages, or all packages) where Python takes `code=` and `packages=`.
+- A `--manifest` file whose content equals the built-in catalogue is treated as the built-in catalogue, so a first download inside `run` may install a compiled module.
+- The custom store option is `store` in all three libraries, as the approved surface says. Node had built `storeDir` and Rust `store_dir`; both were renamed. Python gains `disable_cache` and `pooling` to match Node.
+- Node streams output through one `onOutput(chunk)`, as Python and Rust do. `onStdout` and `onStderr` are gone.
+- Python's `download` requires its program names, as Node and Rust do. It had defaulted to `python`.
+- `make_snapshot` has a 600 second deadline by default in every library, decided in the front door. Rust and Node had used the session's 60 seconds.
+- The command gains `--env KEY=VALUE` and, for `run --wasm`, `--entrypoint`.
+- Rust's `Snapshot::save` and `Snapshot::load` still return the engine's error type. A wrapper was sized at 150 to 250 lines across about sixty uses and left for after the release.
+- Three things are left to the owner and not built: a `success()` helper on `Completed` (it would have to exist in all three libraries), pooling being off by default in `Wasiverse::new()`, and the name `SnapshotFrom`.
+- Not a default, a note: the README's Sessions example prints a trailing space on its first two lines, because `print(used, "")` puts a space before the empty string. The agent did not edit the README. One fix is `print(used, *done.stdout.decode().split())`.

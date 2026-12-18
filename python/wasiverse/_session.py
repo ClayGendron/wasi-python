@@ -1125,12 +1125,14 @@ class Session:
         turn: tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None],
         drive: Callable[[], dict[str, Any]],
     ) -> Completed:
-        """Drive the turn to its end and give the session back for the next turn."""
+        """Drive the turn to its end and give the session back for the next turn. A session the
+        front door ended keeps the front door's reason, such as the line of a program that could
+        not enter its working folder before the first turn ran."""
         native, answers, _, feed = turn
         try:
             out = drive()
-        except BaseException:
-            self._door_abort(turn, "error")
+        except BaseException as exc:
+            self._door_abort(turn, exc.reason if isinstance(exc, SessionEnded) else "error")
             raise
         answers.close()
         if feed is not None:
@@ -1140,8 +1142,6 @@ class Session:
             self._had_completed_turn = True
         self._release_turn_slot(native, ended_now, native.shutdown_outcome())
         self._turn_done.set()
-        if ended_now is not None and ended_now.startswith(_CANNOT_ENTER):
-            raise SessionEnded(ended_now)
         return _run.completed(out, answers.dispatcher)
 
     def run(

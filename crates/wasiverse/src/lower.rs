@@ -181,11 +181,12 @@ pub(crate) fn root(root: Option<&Root>) -> Result<(Option<HostGrant>, Option<Scr
 pub(crate) struct PythonOptions<'a> {
     pub import_path: &'a [String],
     pub local_imports: bool,
+    pub results: crate::results::Results,
 }
 
 impl PythonOptions<'_> {
     pub(crate) fn is_empty(&self) -> bool {
-        self.import_path.is_empty() && !self.local_imports
+        self.import_path.is_empty() && !self.local_imports && !self.results.is_on()
     }
 
     /// The judge of the grants: no writable grant may reach a host folder an import path entry
@@ -223,8 +224,13 @@ impl PythonOptions<'_> {
                  other programs reach the files beside them by their own rules",
             ));
         }
+        let option = if self.import_path.is_empty() {
+            "results="
+        } else {
+            "import_path="
+        };
         Err(invalid(format!(
-            "import_path= is for the Python program alone, not '{}'",
+            "{option} is for the Python program alone, not '{}'",
             entry.name
         )))
     }
@@ -246,14 +252,15 @@ impl PythonOptions<'_> {
                 "argv may not begin with {LOCAL_IMPORTS_FLAG}: pass local_imports= instead"
             )));
         }
+        crate::results::check_args(argv)?;
         if self.local_imports {
             require_local_imports(store, entry)?;
         }
         check_import_path(self.import_path, grants, mounts)
     }
 
-    /// The arguments a run's Python takes before the caller's: the import path's start line and
-    /// the local-imports flag.
+    /// The arguments a run's Python takes before the caller's: the import path's start line, the
+    /// results flag and the local-imports flag.
     pub(crate) fn run_args(&self) -> Vec<String> {
         let mut args = Vec::new();
         if !self.import_path.is_empty() {
@@ -271,15 +278,21 @@ impl PythonOptions<'_> {
                 quoted.join(", ")
             ));
         }
+        args.extend(self.results.flag().map(str::to_string));
         if self.local_imports {
             args.push(LOCAL_IMPORTS_FLAG.to_string());
         }
         args
     }
 
-    /// The arguments a session's Python opens with: the flag, then the import path's folders.
+    /// The arguments a session's Python opens with: the flags, then the import path's folders.
     pub(crate) fn session_args(&self) -> Vec<String> {
-        let mut args = Vec::new();
+        let mut args: Vec<String> = self
+            .results
+            .flag()
+            .map(str::to_string)
+            .into_iter()
+            .collect();
         if self.local_imports {
             args.push(LOCAL_IMPORTS_FLAG.to_string());
         }
@@ -426,6 +439,7 @@ mod tests {
         let python = PythonOptions {
             import_path: &import_path,
             local_imports: false,
+            results: crate::results::Results::Off,
         };
         let judge = python.judge(&grants);
         assert_eq!(

@@ -27,6 +27,9 @@ const DEFAULT_DEADLINE_MS = 60000;
 
 let cachedNative = null;
 let nativeDir = null;
+// A catalogue file a check of this package names for every front door made after it, the
+// default one included, through the same key on the module; never set otherwise.
+let testCatalogPath = null;
 
 function loadNative() {
   if (cachedNative) return cachedNative;
@@ -458,11 +461,20 @@ function checkSignal(signal) {
 
 // A session's memory, kept to start a session or a run of the same program from.
 class Snapshot {
-  constructor(nativeSnapshot) {
+  constructor(nativeSnapshot, maker = null) {
     if (!nativeSnapshot || typeof nativeSnapshot.save !== "function") {
       throw invalid("a Snapshot comes from makeSnapshot(), a session, or Snapshot.load()");
     }
     this._native = nativeSnapshot;
+    this._maker = maker;
+  }
+
+  // Check that the program that made the snapshot is in the store with the same files, so a
+  // session or a run can start from it: the store of the front door that made it, or the
+  // default front door's for a snapshot loaded from a file.
+  check() {
+    const wv = this._maker ?? front();
+    rethrow(() => wv._native.checkSnapshot(this._native));
   }
 
   static load(file) {
@@ -485,9 +497,10 @@ class Snapshot {
 
 // One live instance of a catalogue program, kept across turns.
 class Session {
-  constructor(nativeSession, handlers) {
+  constructor(nativeSession, handlers, maker) {
     this._native = nativeSession;
     this._handlers = handlers;
+    this._maker = maker;
   }
 
   get program() {
@@ -523,7 +536,7 @@ class Session {
   }
 
   snapshot() {
-    return new Snapshot(rethrow(() => this._native.snapshot()));
+    return new Snapshot(rethrow(() => this._native.snapshot()), this._maker);
   }
 
   close() {
@@ -569,7 +582,7 @@ class Wasiverse {
           cacheDir: o.cacheDir,
           disableCache: Boolean(o.disableCache),
           pooling: Boolean(o.pooling),
-          catalogPath: o[TEST_CATALOG],
+          catalogPath: o[TEST_CATALOG] ?? testCatalogPath,
           protected: protectedDirs,
         })
     );
@@ -648,7 +661,7 @@ class Wasiverse {
     const { image, rest } = takeSnapshot(options);
     const { native, handlers } = prepareOptions(rest, "session");
     const session = rethrow(() => this._native.openSession(program, native, image));
-    return new Session(session, handlers);
+    return new Session(session, handlers, this);
   }
 
   // A snapshot of `program` made from `{ code }`, or from `{ packages }`: the names to import,
@@ -663,7 +676,10 @@ class Wasiverse {
     if (from.packages !== undefined) what.packages = from.packages;
     const { image, rest } = takeSnapshot(options);
     const { native } = prepareOptions(rest, "session");
-    return new Snapshot(rethrow(() => this._native.makeSnapshot(program, what, native, image)));
+    return new Snapshot(
+      rethrow(() => this._native.makeSnapshot(program, what, native, image)),
+      this
+    );
   }
 
   // The packages a program carries, read without starting it. Only Python has a listing.
@@ -718,3 +734,11 @@ module.exports = {
   manual: (name) => front().manual(name),
   stats: () => front().stats(),
 };
+
+Object.defineProperty(module.exports, TEST_CATALOG, {
+  set(path) {
+    testCatalogPath = path;
+    defaultWasiverse = null;
+  },
+  enumerable: false,
+});

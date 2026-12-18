@@ -470,6 +470,9 @@ jobs:
           uv run --no-sync ruff check conformance/
           uv run --no-sync ruff format --check conformance/
           uv run --no-sync python conformance/run_conformance.py
+          # The session suite through Rust, Python, Node, and Bun. No JavaScript or Perl program
+          # is built here, and their cases skip by name.
+          uv run --no-sync python conformance/sessions.py
           # The set is staged here, so Node's and Bun's refusal of a mount at Python's library
           # runs, and its skip is a failure.
           WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 node --test crates/wasiverse-node/test/programs.test.mjs
@@ -479,6 +482,9 @@ jobs:
           # under Node and under Bun it must print what the README says, and a missing set fails it.
           WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
             uv run --no-sync pytest tests_wasiverse/test_packaging.py -q -k node_readmes
+          # Every example on the Node page runs under Node and Bun where its programs are here.
+          WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
+            uv run --no-sync pytest tests_wasiverse/test_node_page.py -q
 
   guests:
     name: Guest build and license verification
