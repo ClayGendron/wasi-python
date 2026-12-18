@@ -155,7 +155,7 @@ impl From<String> for SnapshotFrom {
 }
 
 /// The process's counters: modules compiled, loaded from the cache and written to it, snapshots
-/// made and started from, and sessions open now.
+/// made and started from, sessions open now, and the tool calls running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Stats {
@@ -167,6 +167,10 @@ pub struct Stats {
     pub sessions_open: u64,
     /// Threads running a tool call now, Python's and the front door's alike.
     pub tool_threads_running: u64,
+    /// Tool calls answered without waiting for them, as timed out or cancelled, that have not
+    /// ended yet, across every run and session. While 64 are running, every run's next call is
+    /// refused as timed out.
+    pub tool_calls_left_running: u64,
 }
 
 impl Wasiverse {
@@ -599,6 +603,7 @@ impl Stats {
             snapshots_restored: s.snapshots_restored,
             sessions_open: s.sessions_open,
             tool_threads_running: s.tool_threads_running,
+            tool_calls_left_running: s.tool_calls_left_running,
         }
     }
 }

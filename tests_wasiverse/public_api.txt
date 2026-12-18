@@ -92,6 +92,7 @@ stats_keys:
   sessions_open
   snapshots_made
   snapshots_restored
+  tool_calls_left_running
   tool_threads_running
   written
 module wasiverse.tools

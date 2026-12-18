@@ -376,7 +376,7 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `packages(program)` | Lists a program's packages. Only `python` has a listing |
 | `catalog()` | Lists every program |
 | `manual(name)` | Returns a program's manual, or `null` for an unknown name |
-| `stats()` | Returns the process's counters, `toolThreadsRunning` among them |
+| `stats()` | Returns the process's counters, `toolThreadsRunning` and `toolCallsLeftRunning` among them |
 
 ### Options of a Run
 

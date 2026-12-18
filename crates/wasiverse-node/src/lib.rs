@@ -255,6 +255,7 @@ impl NativeWasiverse {
             "snapshotsRestored": s.snapshots_restored,
             "sessionsOpen": s.sessions_open,
             "toolThreadsRunning": s.tool_threads_running,
+            "toolCallsLeftRunning": s.tool_calls_left_running,
         })
     }
 }

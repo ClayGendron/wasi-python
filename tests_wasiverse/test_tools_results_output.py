@@ -188,6 +188,49 @@ def test_sync_tool_timeout_tracks_abandoned_in_stats(artifacts_ready: Path) -> N
         release.set()
 
 
+def test_the_process_counts_the_tool_calls_it_left_running(artifacts_ready: Path) -> None:
+    """A call answered as timed out is counted as left running across the process until its
+    function returns, beside the per-run count."""
+    from wasiverse._process import process
+
+    fake_now = [100.0]
+    release = threading.Event()
+    entered = threading.Event()
+
+    def _clock() -> float:
+        if entered.is_set():
+            fake_now[0] += 15.0
+        return fake_now[0]
+
+    process().clock = _clock
+
+    @tool(timeout_s=10.0)
+    def held() -> str:
+        """Signal entry so the clock passes the limit, then wait until released."""
+        entered.set()
+        release.wait(30.0)
+        return "late"
+
+    before = wasiverse.stats()["tool_calls_left_running"]
+    try:
+        done = wasiverse.run(
+            "python",
+            ["-c", "from host import tools\ntry:\n    tools.held()\nexcept Exception:\n    pass\n"],
+            tools=[held],
+            deadline_s=None,
+        )
+        assert done.tools is not None and done.tools.abandoned == 1
+        assert wasiverse.stats()["tool_calls_left_running"] == before + 1
+    finally:
+        release.set()
+    # The call's thread says the call ended as the thread ends, just after the function.
+    for _ in range(3000):
+        if wasiverse.stats()["tool_calls_left_running"] == before:
+            break
+        threading.Event().wait(0.01)
+    assert wasiverse.stats()["tool_calls_left_running"] == before
+
+
 def test_async_gate_with_sync_tool_runs_sync_tool_off_event_loop(artifacts_ready: Path) -> None:
     async def _run() -> None:
         loop_tid = threading.get_ident()

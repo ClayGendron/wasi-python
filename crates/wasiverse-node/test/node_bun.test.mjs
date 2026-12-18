@@ -583,6 +583,7 @@ testCase("typed_error_codes_and_a_protected_cache", async () => {
     "sessionsOpen",
     "snapshotsMade",
     "snapshotsRestored",
+    "toolCallsLeftRunning",
     "toolThreadsRunning",
     "written",
   ]);
@@ -986,6 +987,28 @@ testCase("a_tool_past_its_time_limit_is_answered_timeout_in_an_async_run", async
   assert.equal(done.tools.outcomes[0].outcome, "timeout");
   assert.equal(done.tools.outcomes[0].abandoned, true);
   assert.equal(done.tools.abandoned, 1);
+});
+
+testCase("the_process_counts_the_tool_calls_it_left_running", async () => {
+  let release;
+  const held = tool({
+    name: "held",
+    description: "Answers once released.",
+    inputSchema: EMPTY,
+    timeoutMs: 20,
+    fn: () => new Promise((resolve) => (release = resolve)),
+  });
+  const before = stats().toolCallsLeftRunning;
+  const stdin = frames({ v: 1, id: 1, op: "call", tool: "held", args: {} });
+  const done = await runWasmAsync(loadWasm("tool_frames"), ["frames"], { stdin, tools: [held] });
+  assert.equal(done.tools.abandoned, 1);
+  assert.equal(stats().toolCallsLeftRunning, before + 1);
+  release("late");
+  // The call is said to have ended once its promise settles, a few turns of the loop later.
+  for (let i = 0; i < 1000 && stats().toolCallsLeftRunning !== before; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(stats().toolCallsLeftRunning, before);
 });
 
 testCase("tool_specs_are_checked_where_they_are_made", () => {

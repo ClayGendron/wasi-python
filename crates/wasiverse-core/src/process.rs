@@ -36,6 +36,8 @@ pub struct StatsSnapshot {
     pub snapshots_restored: u64,
     pub sessions_open: u64,
     pub tool_threads_running: u64,
+    /// Tool calls answered without waiting for them that have not ended yet.
+    pub tool_calls_left_running: u64,
 }
 
 /// Atomic process-wide counters.
@@ -48,6 +50,7 @@ pub struct AtomicStats {
     pub snapshots_restored: AtomicU64,
     pub sessions_open: AtomicU64,
     pub tool_threads_running: AtomicU64,
+    pub tool_calls_left_running: AtomicU64,
 }
 
 impl AtomicStats {
@@ -60,6 +63,26 @@ impl AtomicStats {
             snapshots_restored: self.snapshots_restored.load(Ordering::Relaxed),
             sessions_open: self.sessions_open.load(Ordering::Relaxed),
             tool_threads_running: self.tool_threads_running.load(Ordering::Relaxed),
+            tool_calls_left_running: self.tool_calls_left_running.load(Ordering::Acquire),
+        }
+    }
+
+    /// Count one tool call answered without waiting for it and left running.
+    pub fn add_call_left_running(&self) {
+        self.tool_calls_left_running.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Take `n` ended calls off the count of calls left running, which stops at zero.
+    pub fn take_calls_left_running(&self, n: u64) {
+        // A loop of compare-and-swap holds on every toolchain the crates build with.
+        let counter = &self.tool_calls_left_running;
+        let mut now = counter.load(Ordering::Acquire);
+        while now > 0 {
+            let next = now.saturating_sub(n);
+            match counter.compare_exchange_weak(now, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return,
+                Err(seen) => now = seen,
+            }
         }
     }
 
@@ -71,6 +94,7 @@ impl AtomicStats {
         self.snapshots_restored.store(0, Ordering::Relaxed);
         self.sessions_open.store(0, Ordering::Relaxed);
         self.tool_threads_running.store(0, Ordering::Relaxed);
+        self.tool_calls_left_running.store(0, Ordering::Release);
     }
 }
 

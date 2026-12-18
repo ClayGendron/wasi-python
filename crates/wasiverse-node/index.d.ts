@@ -498,6 +498,8 @@ export interface Stats {
   sessionsOpen: number;
   /** The tool calls whose threads still run, answered or not. */
   toolThreadsRunning: number;
+  /** The tool calls answered as timed out or cancelled that have not ended, across the process. */
+  toolCallsLeftRunning: number;
 }
 
 /** A store of catalogue programs, and the engines that run them and modules of the caller's own. */

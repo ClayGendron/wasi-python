@@ -4,7 +4,9 @@
 //! caller may wait on it. A blocking run's gate and tool run on a thread of their own while the
 //! run's thread waits beside them in slices; a call past its bound is answered and left running,
 //! and a run or a session may leave at most four such calls running before its next call is
-//! refused. A function that panics is answered as an internal error and holds no slot.
+//! refused. The process counts the calls left running by every run and session in it, and while
+//! sixty-four are running, every run's next call is refused the same way. A function that panics
+//! is answered as an internal error and holds no slot.
 
 use super::json::general;
 use crate::error::Error;
@@ -16,6 +18,10 @@ use wasiverse_core::step::CancelHandle as EngineCancel;
 
 /// Calls one run may leave running before its next call is answered `timeout` at once.
 const MAX_ABANDONED: usize = 4;
+/// Calls every run and session of the process may leave running together before any run's next
+/// call is answered `timeout` at once: sixteen runs' worth, so a burst passes and a host notices
+/// long before it degrades.
+const MAX_ABANDONED_IN_PROCESS: u64 = 64;
 /// How long a call waits when nothing else bounds it.
 const WAIT_CEILING: Duration = Duration::from_secs(3600);
 /// A call ends this long before the run's deadline.
@@ -26,35 +32,67 @@ const SLICE: Duration = Duration::from_millis(10);
 /// The tool calls a run, or a session across its turns, answered without waiting for and that
 /// have not ended yet. A caller that answers a call [`crate::Answer::Timeout`],
 /// [`crate::Answer::Cancelled`], or ended and left running, says here when it does end. While
-/// four are running, the next call is refused before its gate or its tool is asked.
+/// four are running, the next call is refused before its gate or its tool is asked. Each call is
+/// counted in the process's count too, until it ends or nothing holds this count any more.
 #[derive(Clone, Debug, Default)]
-pub struct RunningCalls(Arc<AtomicUsize>);
+pub struct RunningCalls(Arc<Counted>);
+
+/// The calls one run or session left running. What is still counted when the last holder lets
+/// go leaves the process's count with it, so a caller that never says a call ended holds no
+/// slot of the process's past its run.
+#[derive(Debug, Default)]
+struct Counted(AtomicUsize);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let left = *self.0.get_mut();
+        if left > 0 {
+            process_stats().take_calls_left_running(left as u64);
+        }
+    }
+}
+
+fn process_stats() -> &'static wasiverse_core::process::AtomicStats {
+    &wasiverse_core::process::process().stats
+}
 
 impl RunningCalls {
     /// The calls left running now.
     pub fn count(&self) -> usize {
-        self.0.load(Ordering::Acquire)
+        self.0.0.load(Ordering::Acquire)
     }
 
     /// Say that one call left running has ended.
     pub fn ended(&self) {
         // Take one away unless none is left, in a loop that holds on every toolchain the crate
         // builds with.
-        let mut now = self.0.load(Ordering::Acquire);
+        let mut now = self.0.0.load(Ordering::Acquire);
         while now > 0 {
             match self
                 .0
+                .0
                 .compare_exchange_weak(now, now - 1, Ordering::AcqRel, Ordering::Acquire)
             {
-                Ok(_) => return,
+                Ok(_) => {
+                    process_stats().take_calls_left_running(1);
+                    return;
+                }
                 Err(seen) => now = seen,
             }
         }
     }
 
     pub(crate) fn left(&self) {
-        self.0.fetch_add(1, Ordering::AcqRel);
+        self.0.0.fetch_add(1, Ordering::AcqRel);
+        process_stats().add_call_left_running();
     }
+}
+
+/// The calls every run and session of the process left running that have not ended.
+pub(crate) fn left_running_in_process() -> u64 {
+    process_stats()
+        .tool_calls_left_running
+        .load(Ordering::Acquire)
 }
 
 /// What bounds a run's tool calls.
@@ -124,6 +162,12 @@ impl Bound {
         }
         if self.running.count() >= MAX_ABANDONED {
             let why = format!("{MAX_ABANDONED} earlier tool calls are still running");
+            return Some(("timeout", format!("{name} timed out: {why}")));
+        }
+        if left_running_in_process() >= MAX_ABANDONED_IN_PROCESS {
+            let why = format!(
+                "{MAX_ABANDONED_IN_PROCESS} earlier tool calls are still running in this process"
+            );
             return Some(("timeout", format!("{name} timed out: {why}")));
         }
         None

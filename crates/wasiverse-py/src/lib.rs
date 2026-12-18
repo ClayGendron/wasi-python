@@ -22,7 +22,7 @@ create_exception!(wasiverse._native, NativeUnknownProgram, PyValueError);
 create_exception!(wasiverse._native, NativeNotSupported, PyValueError);
 create_exception!(wasiverse._native, NativePoolExhausted, PyRuntimeError);
 
-/// The process's counters as they stand, all seven.
+/// The process's counters as they stand, all eight.
 #[pyfunction]
 fn native_stats(py: Python<'_>) -> PyResult<PyObject> {
     let snap = wasiverse::internal::stats();
@@ -34,6 +34,7 @@ fn native_stats(py: Python<'_>) -> PyResult<PyObject> {
     d.set_item("snapshots_restored", snap.snapshots_restored)?;
     d.set_item("sessions_open", snap.sessions_open)?;
     d.set_item("tool_threads_running", snap.tool_threads_running)?;
+    d.set_item("tool_calls_left_running", snap.tool_calls_left_running)?;
     Ok(d.into_any().unbind())
 }
 
