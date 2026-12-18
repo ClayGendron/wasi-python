@@ -229,26 +229,6 @@ def _check_import_path(
     return tuple(entries)
 
 
-def _import_path_protected_dirs(
-    import_path: tuple[str, ...],
-    grants: tuple[Grant, ...],
-) -> list[tuple[str, str]]:
-    out: list[tuple[str, str]] = []
-    for i, entry in enumerate(import_path):
-        best: tuple[int, int, Grant] | None = None
-        for j, g in enumerate(grants):
-            if not g.writable and (
-                entry == g.sandbox_path or entry.startswith(g.sandbox_path + "/")
-            ):
-                if best is None or len(g.sandbox_path) > best[0]:
-                    best = (len(g.sandbox_path), j, g)
-        if best is not None:
-            _, j, g = best
-            label = f"import_path[{i}] {entry!r} (served by grants[{j}], whose folder holds it)"
-            out.append((label, str(g.host_path)))
-    return out
-
-
 def _check_env(env: Any) -> dict[str, str]:
     if env is None:
         return {}
@@ -354,11 +334,6 @@ def _check_local_imports(value: Any, *, python: bool, argv: tuple[str, ...]) -> 
             f"argv may not begin with {LOCAL_IMPORTS_FLAG}: pass local_imports= instead"
         )
     return value
-
-
-def _local_flag(on: bool) -> list[str]:
-    """The guest's argument for `local_imports`, placed with the host's other flags."""
-    return [LOCAL_IMPORTS_FLAG] if on else []
 
 
 def _check_entrypoint(value: Any) -> str:

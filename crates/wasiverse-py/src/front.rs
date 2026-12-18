@@ -140,11 +140,6 @@ impl NativeWasiverse {
             .collect())
     }
 
-    /// The manual of any name the catalogue answers to, or None.
-    fn manual(&self, name: &str) -> Option<&'static str> {
-        self.inner.manual(name)
-    }
-
     /// Every catalogue program, by tier and then name, and whether the store holds the files a run
     /// of it reads.
     fn catalog(&self, py: Python<'_>) -> PyResult<Vec<PyObject>> {

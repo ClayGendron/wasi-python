@@ -90,30 +90,10 @@ fn native_manual_text(file: &str) -> Option<&'static str> {
     wasiverse_manifest::manual_text(file)
 }
 
-/// A store failure as the engine's error, so Python sees the same exception and message as when
-/// the store was part of the engine.
-fn catalog_err_to_core(e: wasiverse_catalog::CatalogError) -> wasiverse_core::error::CoreError {
-    use wasiverse_catalog::CatalogError;
-    use wasiverse_core::error::CoreError;
-    match e {
-        CatalogError::Artifact(m) => CoreError::Artifact(m),
-        CatalogError::Precompiled(m) => CoreError::UnverifiedModule(m),
-        CatalogError::Manifest(m) => CoreError::Manifest(m),
-        CatalogError::Io(io) => CoreError::Io(io),
-        other => CoreError::Artifact(other.to_string()),
-    }
-}
-
-/// Return the host-platform default persistent artifacts directory, if computable.
-#[pyfunction]
-fn native_default_artifacts_dir() -> Option<String> {
-    wasiverse_core::platform::default_artifacts_dir().map(|p| p.to_string_lossy().into_owned())
-}
-
-/// Return the host-platform default folder of compiled modules, if computable.
+/// The front door's default folder of compiled modules, if the platform has one.
 #[pyfunction]
 fn native_default_cache_dir() -> Option<String> {
-    wasiverse_core::platform::default_cache_dir().map(|p| p.to_string_lossy().into_owned())
+    wasiverse::Wasiverse::default_cache_folder().map(|p| p.to_string_lossy().into_owned())
 }
 
 /// The bytes a run's writable mounts may hold together, as the front door decides it from the
@@ -133,7 +113,7 @@ fn native_staged_bytes_limit(
 }
 
 /// Download and SHA-256 verify pinned catalog program assets (and matching platform `.cwasm`
-/// into the guarded module cache) using `wasiverse_catalog::ArtifactStore`.
+/// into the guarded module cache) through the front door's download.
 #[pyfunction]
 #[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, allow_unattested_test_manifest=false, from_dir=None, catalogue=None))]
 #[allow(clippy::too_many_arguments)]
@@ -152,7 +132,6 @@ fn native_download_programs(
 ) -> PyResult<Vec<PyObject>> {
     use std::path::PathBuf;
     use wasiverse::internal::{ArtifactStore, CacheConfig, PoolConfig};
-    use wasiverse_catalog::download::DownloadSource;
     use wasiverse_manifest::CatalogManifest;
 
     if cpu_profile != "portable" && cpu_profile != "native" {
@@ -186,11 +165,7 @@ fn native_download_programs(
 
     let resolved_store = match store_dir {
         Some(d) => PathBuf::from(d),
-        None => wasiverse_core::platform::default_artifacts_dir().ok_or_else(|| {
-            NativeArtifactsMissing::new_err(
-                "cannot find the default store folder; pass store= or set $WASIVERSE_ARTIFACTS",
-            )
-        })?,
+        None => wasiverse::Wasiverse::default_store_folder().map_err(front::error_to_py)?,
     };
 
     let allow_cwasm = if !is_custom_manifest {
@@ -208,77 +183,58 @@ fn native_download_programs(
         true
     };
 
+    // "all" names every program of the catalogue; the front door resolves and checks the rest.
     let mut selected: Vec<String> = Vec::new();
     for item in &programs {
-        if item == "all" {
-            for entry in manifest.programs_by_tier() {
-                if !selected.contains(&entry.name) {
-                    selected.push(entry.name.clone());
-                }
-            }
+        let names: Vec<String> = if item == "all" {
+            manifest
+                .programs_by_tier()
+                .into_iter()
+                .map(|entry| entry.name.clone())
+                .collect()
         } else {
-            let Some(entry) = manifest.resolve_program(item) else {
-                // The words and the class a run gives an unknown name.
-                let mut known: Vec<String> =
-                    manifest.programs.iter().map(|p| p.name.clone()).collect();
-                known.sort();
-                return Err(front::error_to_py(wasiverse::Error::UnknownProgram {
-                    name: item.clone(),
-                    known,
-                    listed: wasiverse::KnownNames::Programs,
-                }));
-            };
-            if !selected.contains(&entry.name) {
-                selected.push(entry.name.clone());
+            vec![item.clone()]
+        };
+        for name in names {
+            if !selected.contains(&name) {
+                selected.push(name);
             }
         }
     }
 
     let profile = cpu_profile.to_string();
-    let verified = py
-        .allow_threads(move || -> Result<Vec<wasiverse_catalog::VerifiedFile>, wasiverse_core::error::CoreError> {
-            // A download that may not install compiled modules opens no cache folder at all.
-            let cache_cfg = CacheConfig {
-                dir: if allow_cwasm {
-                    cache_dir
-                        .map(PathBuf::from)
-                        .or_else(wasiverse_core::platform::default_cache_dir)
-                } else {
-                    None
-                },
-                ..CacheConfig::default()
-            };
-            let mut pool_cfg = PoolConfig::on_demand();
-            pool_cfg.cpu_profile = profile.clone();
-            let store = ArtifactStore::new(resolved_store, manifest);
-            let mut door = wasiverse::internal::from_parts(store, pool_cfg, cache_cfg)
-                .map_err(|e| wasiverse_core::error::CoreError::EngineConfig(e.to_string()))?;
-            // The front door decides whether a download installs compiled modules, as every
-            // download does; a catalogue of the caller's own is let in only where it allowed one.
-            if is_custom_manifest && allow_cwasm {
-                wasiverse::internal::allow_unattested_test_manifest(&mut door)
-                    .map_err(|e| wasiverse_core::error::CoreError::EngineConfig(e.to_string()))?;
-            }
-            let store = wasiverse::internal::store(&door);
-            let mut all_files = Vec::new();
-            let engine_cache = wasiverse::internal::precompiled_cache(&door)
-                .map(wasiverse::internal::EngineCache);
-            for prog in &selected {
-                let cache_ref = engine_cache
-                    .as_ref()
-                    .map(|c| c as &dyn wasiverse_catalog::PrecompiledCache);
-                let source = match from_dir.as_deref() {
-                    Some(dir) => DownloadSource::Folder(std::path::Path::new(dir)),
-                    None => DownloadSource::Url(base_url.as_deref()),
-                };
-                let files = store
-                    .download_program_from(prog, source, cache_ref, &profile, &mut |_, _| {})
-                    .map_err(catalog_err_to_core)?;
-                all_files.extend(files);
-            }
-            Ok(all_files)
-        })
-        .map_err(convert::core_err_to_py)?;
+    let verified = py.allow_threads(move || -> PyResult<Vec<wasiverse::VerifiedFile>> {
+        let engine = |e: wasiverse::Error| PyValueError::new_err(e.to_string());
+        // A download that may not install compiled modules opens no cache folder at all.
+        let cache_cfg = CacheConfig {
+            dir: if allow_cwasm {
+                cache_dir
+                    .map(PathBuf::from)
+                    .or_else(wasiverse::Wasiverse::default_cache_folder)
+            } else {
+                None
+            },
+            ..CacheConfig::default()
+        };
+        let mut pool_cfg = PoolConfig::on_demand();
+        pool_cfg.cpu_profile = profile;
+        let store = ArtifactStore::new(resolved_store, manifest);
+        let mut door =
+            wasiverse::internal::from_parts(store, pool_cfg, cache_cfg).map_err(engine)?;
+        // The front door decides whether a download installs compiled modules, as every
+        // download does; a catalogue of the caller's own is let in only where it allowed one.
+        if is_custom_manifest && allow_cwasm {
+            wasiverse::internal::allow_unattested_test_manifest(&mut door).map_err(engine)?;
+        }
+        let names: Vec<&str> = selected.iter().map(String::as_str).collect();
+        let from = match (from_dir.as_deref(), base_url.as_deref()) {
+            (Some(dir), _) => wasiverse::DownloadFrom::Folder(std::path::Path::new(dir)),
+            (None, Some(url)) => wasiverse::DownloadFrom::Mirror(url),
+            (None, None) => wasiverse::DownloadFrom::Release,
+        };
+        door.download_with(&names, from, &mut |_, _, _| {})
+            .map_err(front::error_to_py)
+    })?;
 
     let mut out = Vec::with_capacity(verified.len());
     for vf in verified {
@@ -346,7 +302,6 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_set_warning_callback, m)?)?;
     m.add_function(wrap_pyfunction!(native_catalog_manifest_toml, m)?)?;
     m.add_function(wrap_pyfunction!(native_manual_text, m)?)?;
-    m.add_function(wrap_pyfunction!(native_default_artifacts_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_default_cache_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_staged_bytes_limit, m)?)?;
     m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;

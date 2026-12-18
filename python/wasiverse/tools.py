@@ -51,17 +51,7 @@ from wasiverse import _tool_schema
 from wasiverse._tool_schema import _Json, _KeySets
 
 PROTOCOL = 1
-_KINDS = (
-    "protocol",
-    "unknown_tool",
-    "invalid_arguments",
-    "denied",
-    "tool_error",
-    "timeout",
-    "cancelled",
-    "too_large",
-    "budget_exceeded",
-)
+
 
 _WRAPPER_DEPTH = 64  # partials, methods and __wrapped__ links walked to find bound keywords
 _PARTIALMETHOD = ("__partialmethod__", "_partialmethod")  # its mark: Python 3.13 on, and before

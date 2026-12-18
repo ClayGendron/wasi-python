@@ -23,7 +23,6 @@ from wasiverse._types import (
 )
 
 MAX_CODE_BYTES = 16 * 1024 * 1024
-PACKAGE_LINE = "x-snapshot-package"
 
 
 def _origin_from_dict(d: dict[str, Any]) -> SnapshotOrigin:
