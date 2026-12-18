@@ -14,6 +14,8 @@ OUT_DIR="$REPO_ROOT/build/guests"
 SDK="$REPO_ROOT/build/tools/wasi-sdk"
 COMMON="$REPO_ROOT/guests/common"
 mkdir -p "$OUT_DIR"
+# The Rust these builds use, the release's, and a stop in one line when it is not installed.
+. "$REPO_ROOT/guests/common/rust.sh"
 
 build_one() {
   local workdir="$1"
