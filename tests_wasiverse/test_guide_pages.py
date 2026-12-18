@@ -68,6 +68,16 @@ PAGES: dict[str, list[tuple[str, str, str | None]]] = {
         ("43fc742c6e74", NEW, None),
         ("19aaaa6ca295", NEW, None),
     ],
+    "production.md": [
+        ("fe026b7f9b7c", NEW, None),
+        ("047459f4dbe2", NEW, None),
+        ("176d3e23eaca", NEW, None),
+        ("fa363d92a0d3", AFTER, None),
+        ("467f3e863508", AFTER, None),
+        ("1b2c89d235c6", AFTER, None),
+        ("9d4cdb1c362e", NEW, None),
+        ("e9effb73af3d", AFTER, None),
+    ],
 }
 
 # The programs each page's blocks run.
@@ -75,6 +85,7 @@ PROGRAMS: dict[str, tuple[str, ...]] = {
     "run-or-session.md": ("python",),
     "agent-loop.md": ("python",),
     "when-a-run-fails.md": ("python", "js", "perl"),
+    "production.md": ("python", "jq"),
 }
 
 
