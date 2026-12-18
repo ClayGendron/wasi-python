@@ -358,6 +358,8 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `snapshot` | A `Snapshot` to start from | none |
 | `determinism` | Seeds random bytes and fixes clocks for repeatable runs | none |
 
+An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALID`.
+
 `null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A `maxStagedBytes` you name is not bounded by `memoryBytes`, since the staged files are held in your process's memory.
 
 `runWasm` also takes `entrypoint`, and `allowHostDoor`, which lets a module that imports the raw callback start with no `host` and no `tools`. `openSession` takes the same options, apart from `stdin` and `onOutput`, and three of its own, `idleMs`, `lifetimeMs`, and `shutdownMs`. The last is the time the program's own shutdown may take at a close, 5,000 by default. A turn, `session.run(code, options)`, takes `stdin`, `deadlineMs`, `fuelLimit`, `outputBytes`, `outputKeep`, `onOutput`, and `signal`. A turn's limit you leave out is the session's.

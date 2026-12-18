@@ -5,6 +5,7 @@ const fs = require("node:fs");
 
 const {
   ERROR_CODES,
+  Errno,
   invalid,
   normalizeError,
   errorMessageOf,
@@ -121,9 +122,34 @@ function deterministic(seed) {
 
 // What a run or a session's options carry to the native layer, and what stays here to answer
 // its events: the caller's functions and the mounts it serves.
+// The options each call takes; any other is refused by name, as Python refuses a keyword it does
+// not know, so a misspelt limit never runs unbounded.
+const COMMON_KEYS = [
+  "env", "cwd", "root", "importPath", "localImports", "grants", "mounts", "memoryBytes",
+  "deadlineMs", "fuelLimit", "outputBytes", "maxFileCalls", "maxOpenFiles",
+  "maxHostRequestBytes", "maxStagedBytes", "maxToolCalls", "maxToolRequestBytes", "host",
+  "tools", "gate", "determinism", "results", "figures",
+];
+const KEYS = {
+  run: new Set([
+    ...COMMON_KEYS, "stdin", "outputKeep", "onOutput", "signal", "snapshot", "entrypoint",
+    "allowHostDoor",
+  ]),
+  session: new Set([...COMMON_KEYS, "snapshot", "idleMs", "lifetimeMs", "shutdownMs"]),
+  turn: new Set(["stdin", "deadlineMs", "fuelLimit", "outputBytes", "outputKeep", "onOutput", "signal"]),
+};
+
+function checkKeys(o, kind) {
+  if (o.onStdout !== undefined || o.onStderr !== undefined) return;
+  for (const key of Object.keys(o)) {
+    if (!KEYS[kind].has(key)) throw invalid(`unknown option '${key}'`);
+  }
+}
+
 function prepareOptions(options, kind) {
   const o = options || {};
   if (typeof o !== "object") throw invalid("options must be an object");
+  checkKeys(o, kind);
   const mounts = prepareMounts(o.mounts);
   const tools = prepareTools(o.tools);
   const handlers = {
@@ -185,6 +211,7 @@ function checkOutput(o) {
 function prepareTurn(options, session) {
   const o = options || {};
   if (typeof o !== "object") throw invalid("options must be an object");
+  checkKeys(o, "turn");
   const onOutput = checkOutput(o);
   const native = {
     stdinB64: o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined,
@@ -779,6 +806,7 @@ const PROTOCOL = 1;
 
 module.exports = {
   PROTOCOL,
+  Errno,
   Wasiverse,
   Session,
   Snapshot,

@@ -3,7 +3,7 @@
 - **Status:** research, 2026-12-18. What each library offers after the parity work, the gaps closed, the gaps left with their reasons, and the questions for the owner.
 - **Owner:** Clay Gendron
 - **Researcher:** an agent (Claude), a sub-agent of the session of 2026-12-18 that ran the night's work on wasiverse; the builder of the `parity` branch.
-- **Read at:** `parity`, commit `dbf2d6f3` (which holds `wasiverse-build` at `28b1273d`).
+- **Read at:** `parity`, from commit `dbf2d6f3` (which holds `wasiverse-build` at `28b1273d`) through the Node and command commits after it, named where they matter.
 
 Labels: **EXECUTED** means a check was run and its result read. **READ** means read in the code at that commit. **INFERRED** means concluded from what was read.
 
@@ -11,7 +11,9 @@ Labels: **EXECUTED** means a check was run and its result read. **READ** means r
 
 The front door, the `wasiverse` crate, now decides most of what used to be decided once per library. It bounds tool calls, defaults the staging limit, holds the one determinism preset, gives each error its code, and ends an idle session at its next touch. Node and Bun now have results and figures. Every library's preset gives the same bytes, and a conformance case holds it.
 
-What is left is either the owner's to decide (four items below), or work sized here and not built tonight. That work is the mount adapter written in each library, a timer for idle sessions, and a list of Node names and options.
+Node now has the library's output callback, errno set, protocol version, counters, folder download, and raw-callback switch, and it refuses an option it does not take. The command names a program's environment and entry point.
+
+What is left is either the owner's to decide (section 8), or work sized here and not built tonight. That work is the mount adapter written in each library, a timer for idle sessions, a zip mount in Node and Python, and the cut of the JavaScript layer.
 
 ## 1. What the front door now decides (EXECUTED)
 
@@ -40,27 +42,27 @@ Each cell is the name, and the check that holds it where one exists. "absent" me
 | Run a program by name | `run` | `run`, `runAsync` | `Wasiverse::run` | `wasiverse run` |
 | Run a module of your own | `run_wasm` | `runWasm` | `run_wasm` | absent |
 | Store option | `store` | `store` | `store` (`6113f6ed`) | `--dir` |
-| Download from a folder | `download(..., from_dir)` | absent | `download_from` (`a_program_downloads_from_a_folder_of_the_releases_files`) | `download --from` |
+| Download from a folder | `download(..., from_dir)` | `download(names, { fromDir })` (`fdf694a5`) | `download_from` (`a_program_downloads_from_a_folder_of_the_releases_files`) | `download --from` |
 | Results and figures | `results=`, `figures=` | `results`, `figures` (`results_are_python_s_and_figures_come_with_them`, sessions `python-results-a-value-and-a-display-cut-to-the-room`) | `results: Results` | absent |
 | A display cut or refused | `"displays"` in `truncated` | `displaysTruncated` | `displays_truncated` | absent |
 | Tools, gate, record | yes | yes | yes | absent |
 | Calls left running, four at most | front door | front door | front door | absent |
-| Tool protocol version | `PROTOCOL` | absent | `tools::PROTOCOL` | absent |
+| Tool protocol version | `PROTOCOL` | `PROTOCOL`, checked against the native one | `tools::PROTOCOL` | absent |
 | Determinism fields | `DeterminismConfig` (its default differs, see section 4) | `determinism` with the library's field names (`deterministic_replay_produces_identical_bytes_and_fuel`) | `DeterminismConfig` | `--seed`, `--virtual-clock`, built from the preset |
 | Determinism preset | `DeterminismConfig.deterministic` (differs, see section 4); `_native.deterministic_preset` | `deterministic(seed)` | `DeterminismConfig::deterministic` | the same preset |
 | Staging limit | per mount `max_bytes` (Python agent's) | `maxStagedBytes` | `max_staged_bytes` | absent |
-| Raw callback for a module of your own | `allow_host_door` on `run_wasm` | absent | `allow_host_door` | absent |
+| Raw callback for a module of your own | `allow_host_door` on `run_wasm` | `allowHostDoor` on `runWasm` | `allow_host_door` | absent |
 | Idle session end | a reaper thread, and at a touch through the binding | at a touch (Node check) | `Session::check`, at a turn | absent |
 | Error code | its own map | `ERR_WASIVERSE_` plus `Error::code()` | `Error::code()` | absent |
 | A failed snapshot's details | parsed from the message (Python agent's) | `err.reason`, `err.completed` with `exitCode` and `trapped`, declared | `SnapshotFailed { reason, output }` | absent |
-| Counters | `stats()` with `tool_threads_running` | `stats()`, no `toolThreadsRunning` | `Stats.tool_threads_running` (`the_counters_include_the_tool_threads_running`) | absent |
-| Output as it comes | `on_output` | `onStdout`, `onStderr` | `on_output` | absent |
+| Counters | `stats()` with `tool_threads_running` | `stats()` with `toolThreadsRunning` | `Stats.tool_threads_running` (`the_counters_include_the_tool_threads_running`) | absent |
+| Output as it comes | `on_output` | `onOutput(chunk)` with `stream`, `data`, `cut` (`5391556f`) | `on_output` | absent |
 | A zip mount | absent | absent | `MountSource::Zip` | absent |
-| A stat's kind | `Stat(kind=)` | `PathStat.fileType` | `kind` | absent |
-| Errno type | `Errno` | absent | `Errno` | absent |
-| Unknown option keys | refused | ignored | a type error | refused |
-| The command's environment | absent | absent | absent | `--env` not built |
-| The command's entry point | absent | absent | absent | `--entrypoint` not built |
+| A stat's kind | `Stat(kind=)`, `"file"` or `"dir"` | `PathStat.kind`, the same values | `FileStat.file_type` (an engine type) | absent |
+| Errno type | `Errno`, 21 names, `EOPNOTSUPP` read as `ENOTSUP` | `Errno`, the same 21 and the same alias; any other is `EIO` | `Errno` | absent |
+| Unknown option keys | refused | refused by name | a type error | refused |
+| The program's environment | `env=` | `env` | `env` | `--env KEY=VALUE`, repeatable; nothing of the command's own (`950aacf5`) |
+| A module's entry point | `entrypoint=` | `entrypoint` | `entrypoint` | `--entrypoint` (`950aacf5`) |
 
 ## 3. Gaps closed on `parity` (EXECUTED)
 
@@ -86,15 +88,21 @@ Each cell is the name, and the check that holds it where one exists. "absent" me
 - A fuel limit on a turn of a session opened without fuel is enforced by the front door. Python's refusal of it is a leftover.
 - Python's `_tool_host.py` is deleted (`7d40fea6`), so the front door's tool messages are the only ones.
 
-**Node, not built tonight.** Each is small. Together they did not fit before the stop.
-- `download(names, { fromDir })`, `stats().toolThreadsRunning`, `PROTOCOL`, `Errno`, and `allowHostDoor`.
-- `onOutput(chunk)` with `{ stream, data, cut }`, replacing `onStdout` and `onStderr`. The owner ruled that both are not kept.
-- A stat's `kind`, replacing `fileType`.
-- A zip mount. Python has none either.
-- Refusing unknown option keys, as Python does.
-- The cut of the JavaScript layer to what must be JavaScript. It is not started. Before: `index.cjs` 744, `lib/errors.cjs` 148, `lib/mounts.cjs` 448, `lib/platform.cjs` 147, `lib/tools.cjs` 140, 1,627 lines in all.
+**Node, built after the first draft of this memo.** `download(names, { fromDir })`, `stats().toolThreadsRunning`, `PROTOCOL`, and `allowHostDoor` (`fdf694a5`). A stat's `kind`, as Python names it (`fdf694a5`). `onOutput` in place of `onStdout` and `onStderr`, which are refused by their old names (`5391556f`). `Errno` with Python's closed set, and unknown option keys refused by name.
 
-**The command, not built tonight.** `--env KEY=VALUE`, repeatable, with nothing from the host's environment unless named, and `--entrypoint`. Both need a check that the host's environment does not reach the program. The lines for `cli.md` go to the agent that owns that page.
+**Node, left.** A zip mount. Python has none either, so it is a gap in both, against Rust's `MountSource::Zip`.
+
+**The command, built.** `--env KEY=VALUE` and `--entrypoint`, with a check that a variable of the command's own environment does not reach the program, and their rows on the command's page.
+
+**The JavaScript cut, not started.** The owner ruled that a half-done cut is worse than none. The layer is now 1,739 lines: `index.cjs` 841, `lib/mounts.cjs` 438, `lib/errors.cjs` 162, `lib/tools.cjs` 151, `lib/platform.cjs` 147. It was 1,627 before tonight. It grew by results, `deterministic`, `Errno`, the key lists, and `onOutput`. The plan, file by file:
+- `index.cjs` keeps the promises, `AbortSignal`, calling the caller's functions (`serveSync`, `serveAsync`, `race`, `driveSync`, `driveAsync`), and the classes that shape results. It loses `checkGrants`, `checkArgs`, `checkName`, `normalizeU64Opt` calls, and the key lists, which the native options reader can hold if it is given the caller's object less its functions. About 150 lines.
+- `lib/errors.cjs` keeps the code-to-class mapping and `addDetail`. `normalizeU64Opt` and `assertNoBigInt` move to native, which reads a `BigInt` passed as text already. About 50 lines.
+- `lib/tools.cjs` keeps `Tool`, `ToolError`, `ToolDenied`, and the wire form, which must see JavaScript values. The schema check is already native. About 10 lines.
+- `lib/mounts.cjs` is the mount adapter, which stays per library for this release (section 5).
+- `lib/platform.cjs` picks the platform package before the native addon can load. It must be JavaScript.
+- The estimate is 200 to 250 lines removed, two to three hours with the checks, and no change to what a caller sees.
+
+**Error codes.** The owner ruled that `Prepare` at the `Verify` and `Guest` steps (a file missing, or one that does not match its pins) gives `NOT_INSTALLED`, and `Prepare` at `Load` stays `RUNTIME`. The Python agent makes that change in `Error::code()`, and Node follows through its one-line map.
 
 **Kept on purpose.** Node's `Symbol.for("wasiverse.testCatalog")`. The Node page's examples call the module's own `run`, which uses the default front door. On a machine whose built programs differ from their pins, the page check must point that default front door at the catalogue pinned to the built files. No public option reaches the default front door, so the key stays. It is a symbol, not enumerable, and not in the types.
 
@@ -122,8 +130,10 @@ Each cell is the name, and the check that holds it where one exists. "absent" me
 | The session's own `/` | `private_root` | absent | `private_root()` |
 | Snapshot check | `snapshot.check()` | `snapshot.check()` | `wv.check_snapshot(&snapshot)` |
 | Staged bytes | `max_bytes` per mount | `maxStagedBytes` | `max_staged_bytes` |
-| Raw callback | `allow_host_door` on `run_wasm` | absent | `allow_host_door` |
+| Raw callback | `allow_host_door` on `run_wasm` | `allowHostDoor` on `runWasm` | `allow_host_door` |
 | Error code | its exception classes | `err.code` | `Error::code()` |
+| Output callback | `on_output` | `onOutput` | `on_output` |
+| File errors from a mount | `Errno` | `Errno` | `Errno` |
 
 **An open naming question for the owner: the mount sources.** The adapter stays per library for this release, but its names are promises.
 - Python: `FileProvider`, `WritableFileProvider`, `HandleFileProvider`, and `Stat`.

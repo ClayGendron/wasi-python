@@ -108,27 +108,40 @@ function assertNoBigInt(value, fieldPath) {
   }
 }
 
+// The errors a mount's code may give a file call, as Python's `Errno` lists them: the name a
+// Node error carries in `code`, and the library's name for it.
+const ERRNO_NAMES = {
+  EACCES: "Acces",
+  EBUSY: "Busy",
+  ECANCELED: "Canceled",
+  EDQUOT: "Dquot",
+  EEXIST: "Exist",
+  EFBIG: "Fbig",
+  EINVAL: "Inval",
+  EIO: "Io",
+  EISDIR: "IsDir",
+  ENAMETOOLONG: "NameTooLong",
+  ENOENT: "NoEnt",
+  ENOSPC: "NoSpc",
+  ENOSYS: "NoSys",
+  ENOTDIR: "NotDir",
+  ENOTEMPTY: "NotEmpty",
+  ENOTSUP: "NotSup",
+  EPERM: "Perm",
+  EROFS: "Rofs",
+  ESTALE: "Stale",
+  ETIMEDOUT: "TimedOut",
+  EXDEV: "Xdev",
+};
+
+// Each errno a mount's code may throw, by its name: `throw Object.assign(new Error(m), { code:
+// Errno.ENOENT })`. Node's own file errors carry the same names.
+const Errno = Object.freeze(Object.fromEntries(Object.keys(ERRNO_NAMES).map((k) => [k, k])));
+
 function mapJsErrno(err) {
-  const code = err && typeof err === "object" ? String(err.code || "").toUpperCase() : "";
-  const map = {
-    ENOENT: "NoEnt",
-    EEXIST: "Exist",
-    EISDIR: "IsDir",
-    ENOTDIR: "NotDir",
-    EACCES: "Acces",
-    EPERM: "Perm",
-    EROFS: "Rofs",
-    EINVAL: "Inval",
-    EBADF: "Badf",
-    EFBIG: "Fbig",
-    ENOTEMPTY: "NotEmpty",
-    ENAMETOOLONG: "NameTooLong",
-    ELOOP: "Loop",
-    ENOSPC: "NoSpc",
-    ENOSYS: "NoSys",
-    ENOTSUP: "NotSup",
-  };
-  return map[code] || "Io";
+  const raw = err && typeof err === "object" ? String(err.code || "").toUpperCase() : "";
+  const code = raw === "EOPNOTSUPP" ? "ENOTSUP" : raw;
+  return ERRNO_NAMES[code] || "Io";
 }
 
 function fsErr(message, code) {
@@ -137,6 +150,7 @@ function fsErr(message, code) {
 
 module.exports = {
   ERROR_CODES,
+  Errno,
   invalid,
   normalizeError,
   errorMessageOf,
