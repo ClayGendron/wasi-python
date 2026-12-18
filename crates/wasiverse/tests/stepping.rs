@@ -457,6 +457,41 @@ fn pythons_own_options_are_checked_before_anything_starts() {
         "import_path[0] '/lib' is served by grants[0], which is writable; \
          only a read-only grant may serve it"
     );
+    let whole = |writable| Mount {
+        sandbox_path: "/".to_string(),
+        writable,
+        source: MountSource::Memory(BTreeMap::new()),
+    };
+    let under_a_mount = RunOptions {
+        import_path: vec!["/lib".to_string()],
+        grants: read_only(),
+        mounts: vec![whole(false)],
+        ..RunOptions::default()
+    };
+    let served = wv
+        .run("python", &[], under_a_mount)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !served.contains("import_path"),
+        "a read-only grant closer than a mount serves the entry: {served}"
+    );
+    let by_the_mount = RunOptions {
+        import_path: vec!["/lib/x".to_string()],
+        mounts: vec![
+            whole(false),
+            Mount {
+                sandbox_path: "/lib".to_string(),
+                ..whole(false)
+            },
+        ],
+        grants: vec![Grant::read_only(lib.path(), "/")],
+        ..RunOptions::default()
+    };
+    assert_eq!(
+        wv.run("python", &[], by_the_mount).unwrap_err().to_string(),
+        "import_path[0] '/lib/x' is served by mounts[1]; only a read-only grant may serve it"
+    );
     assert_eq!(
         refused(&["/lib/a\nb"], read_only(), false),
         "import_path[0]: a control character cannot be on the import path"

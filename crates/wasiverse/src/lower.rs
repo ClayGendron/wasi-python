@@ -308,12 +308,21 @@ fn check_import_path(entries: &[String], grants: &[Grant], mounts: &[Mount]) -> 
             )));
         }
         seen.push(entry);
-        let mount = mounts.iter().position(|m| under(entry, &m.sandbox_path));
+        // The folder that serves the entry is the closest one above it, a grant's or a mount's.
+        let mount = mounts
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| under(entry, &m.sandbox_path))
+            .max_by_key(|(_, m)| m.sandbox_path.len());
         let grant = grants
             .iter()
             .enumerate()
             .filter(|(_, g)| under(entry, &g.sandbox_path))
             .max_by_key(|(_, g)| g.sandbox_path.len());
+        let mount = match (mount, grant) {
+            (Some((_, m)), Some((_, g))) if g.sandbox_path.len() > m.sandbox_path.len() => None,
+            (m, _) => m.map(|(j, _)| j),
+        };
         let refuse = |why: String| invalid(format!("import_path[{i}] '{entry}' {why}"));
         match (mount, grant) {
             (Some(j), _) => {
