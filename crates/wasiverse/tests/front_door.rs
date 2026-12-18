@@ -7,12 +7,12 @@
 
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
-use wasiverse::core::SandboxEngine;
-use wasiverse::core::cache::CacheConfig;
-use wasiverse::core::config::PoolConfig;
-use wasiverse::{Error, ExecModel, RunOptions, Wasiverse};
+use wasiverse::{Error, RunOptions, Wasiverse};
 use wasiverse_catalog::ArtifactStore;
 use wasiverse_catalog::download::DownloadSource;
+use wasiverse_core::SandboxEngine;
+use wasiverse_core::cache::CacheConfig;
+use wasiverse_core::config::PoolConfig;
 use wasiverse_manifest::CatalogManifest;
 
 fn front_door(store: &Path) -> Wasiverse {
@@ -38,7 +38,18 @@ fn the_catalogue_lists_every_program_by_tier_with_its_fields() {
     let programs = wv.catalog();
     let manifest = CatalogManifest::embedded().unwrap();
     assert_eq!(programs.len(), manifest.programs.len());
-    let order: Vec<(u8, String)> = programs.iter().map(|p| (p.tier, p.name.clone())).collect();
+    let tier = |name: &str| {
+        manifest
+            .programs
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap()
+            .tier
+    };
+    let order: Vec<(u8, String)> = programs
+        .iter()
+        .map(|p| (tier(&p.name), p.name.clone()))
+        .collect();
     let mut sorted = order.clone();
     sorted.sort();
     assert_eq!(order, sorted);
@@ -46,35 +57,33 @@ fn the_catalogue_lists_every_program_by_tier_with_its_fields() {
         let entry = manifest.programs.iter().find(|e| e.name == p.name).unwrap();
         let from_entry = (
             &entry.aliases,
-            entry.tier,
             &entry.version,
             &entry.licence,
             &entry.description,
-            entry.exec_model,
-            entry.has_host_door,
             entry.supports_sessions,
             entry.supports_snapshots,
+            entry.has_host_door,
+            entry.name == "python",
         );
         let listed = (
             &p.aliases,
-            p.tier,
             &p.version,
             &p.licence,
             &p.description,
-            p.exec_model,
-            p.has_host_door,
-            p.supports_sessions,
-            p.supports_snapshots,
+            p.sessions,
+            p.snapshots,
+            p.tools,
+            p.packages,
         );
         assert_eq!(listed, from_entry, "{}", p.name);
         assert!(!p.installed, "{}", p.name);
     }
     let jq = programs.iter().find(|p| p.name == "jq").unwrap();
     assert_eq!(jq.aliases, vec!["jaq".to_string()]);
-    assert_eq!(jq.exec_model, ExecModel::Command);
+    assert!(!jq.sessions && !jq.tools && !jq.packages);
     assert!(!jq.installed);
     let python = programs.iter().find(|p| p.name == "python").unwrap();
-    assert!(python.has_host_door && python.supports_sessions);
+    assert!(python.tools && python.sessions && python.snapshots && python.packages);
 }
 
 #[test]
@@ -93,6 +102,7 @@ fn an_unknown_name_and_an_empty_download_are_refused_naming_the_catalogue() {
     let Error::UnknownProgram {
         ref name,
         ref known,
+        ..
     } = err
     else {
         panic!("expected an unknown program, got {err}");

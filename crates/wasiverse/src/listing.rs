@@ -8,7 +8,7 @@ use wasiverse_catalog::ArtifactStore;
 use wasiverse_manifest::CatalogManifest;
 
 /// The one program whose files carry a package listing.
-const LISTED: &str = "python";
+pub(crate) const LISTED: &str = "python";
 
 /// The most bytes one `.dist-info` member may hold.
 const MEMBER_BYTES: u64 = 1 << 20;
@@ -53,12 +53,14 @@ pub fn packages(store: &ArtifactStore, program: &str) -> Result<Vec<Package>, Er
 pub fn check_listed(manifest: &CatalogManifest, program: &str) -> Result<(), Error> {
     let names = manifest.alias_map();
     match names.get(program) {
-        None => Err(Error::UnknownName {
+        None => Err(Error::UnknownProgram {
             name: program.to_string(),
             known: names.keys().map(|k| k.to_string()).collect(),
+            listed: crate::error::KnownNames::NamesAndAliases,
         }),
-        Some(&canonical) if canonical != LISTED => Err(Error::NoListing {
+        Some(&canonical) if canonical != LISTED => Err(Error::NotSupported {
             program: program.to_string(),
+            feature: crate::error::Feature::Packages,
         }),
         Some(_) => Ok(()),
     }

@@ -4,29 +4,37 @@
 //!
 //! [`Wasiverse`] is the front door: [`Wasiverse::download`] fetches a program once and checks it
 //! against its pin, [`Wasiverse::run`] runs it and never downloads, and
-//! [`Wasiverse::open_session`] keeps one alive across turns, to checkpoint and fork. The engine
-//! underneath is [`core`].
+//! [`Wasiverse::open_session`] keeps one alive across turns, to snapshot and start again from.
+//!
+//! A run answers the program from the callbacks its options hold. [`Wasiverse::start`] hands
+//! back the run instead, to step by hand: each [`Event`] it returns is answered with an
+//! [`Answer`], on any thread.
 //!
 //! ```toml
 //! [dependencies]
 //! wasiverse = { version = "0.1", default-features = false, features = ["cranelift", "download"] }
 //! ```
 
+mod drive;
 mod error;
 mod front_door;
 pub mod listing;
+mod lower;
+mod options;
 pub mod program;
 mod session;
 pub mod store;
 
-pub use error::{Error, PrepareStep, SnapshotUse};
-pub use front_door::{Completed, Program, RunOptions, Wasiverse};
+pub use drive::{Answer, Event, Next, Run};
+pub use error::{EngineError, Error, Feature, KnownNames, PrepareStep, SnapshotUse};
+pub use front_door::{Completed, Program, Stats, Wasiverse};
 pub use listing::Package;
-pub use session::{Session, SessionOptions, TurnOptions};
-pub use wasiverse_catalog::VerifiedFile;
-pub use wasiverse_core::config::HostGrant;
+pub use options::{
+    CancelHandle, DeterminismConfig, Grant, Mount, MountProvider, MountSource, OnOutput,
+    OutputChunk, OutputKeep, OutputStream, RawHost, Root, RunOptions, SessionOptions, TurnOptions,
+};
+pub use session::Session;
+pub use wasiverse_catalog::{ArtifactStore, VerifiedFile};
+pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::snapshot::{Snapshot, SnapshotOrigin};
-pub use wasiverse_manifest::ExecModel;
-
-/// The sandbox engine: the step machine, the artifact store, grants, sessions and snapshots.
-pub use wasiverse_core as core;
+pub use wasiverse_wasi_p1::{Errno, FsError, FsReply, FsRequest};

@@ -11,53 +11,118 @@ use wasiverse_core::error::CoreError;
 /// returns this error prints a sentence.
 #[non_exhaustive]
 pub enum Error {
+    /// No program or alias of the catalogue has this name, or no name was given (`name` is
+    /// empty); `known` lists the names `listed` says.
+    UnknownProgram {
+        name: String,
+        known: Vec<String>,
+        listed: KnownNames,
+    },
     /// The program is in the catalogue and not in the store. A library call never downloads:
     /// `wasiverse download <program>`, or [`crate::Wasiverse::download`], fetches it.
     NotInstalled { program: String },
-    /// No program or alias of the catalogue has this name, or no name was given (`name` is
-    /// empty); `known` lists every program.
-    UnknownProgram { name: String, known: Vec<String> },
+    /// The program has no sessions, no snapshots, or no package listing.
+    NotSupported { program: String, feature: Feature },
+    /// The session has ended, for the reason given (`closed`, `idle`, `lifetime`, `quit`, ...).
+    SessionEnded { reason: String },
+    /// A snapshot was given to another program than the one that made it, or to a program whose
+    /// files changed since.
+    SnapshotMismatch { reason: String },
+    /// A snapshot could not be made: a file was left open, or the code that was to make it
+    /// failed. `reason` names which; `stdout` and `stderr` are what the code wrote.
+    SnapshotFailed {
+        reason: String,
+        message: String,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+    },
+    /// A tool failed, with the message the program reads.
+    ToolError { message: String },
+    /// The gate, or the tool itself, refused the call, with the message the program reads.
+    ToolDenied { message: String },
+    /// An argument was wrong: an option out of range, or one the program cannot take.
+    Invalid { message: String },
     /// A step of preparing a program that is in the store failed.
     Prepare {
         program: String,
         step: PrepareStep,
         reason: String,
     },
-    /// The engine refused or failed: a grant it judged unsafe, a module it could not start, a
-    /// download that did not match its pin, a starting image another program made.
-    Core(CoreError),
-    /// The program's catalogue entry says it has no sessions; `with_sessions` lists those that do.
-    NoSessions {
-        program: String,
-        with_sessions: Vec<String>,
-    },
-    /// The program's catalogue entry says it has no snapshots, so `use_` cannot be done with it;
-    /// `with_snapshots` lists the programs that have them.
-    NoSnapshots {
-        program: String,
-        with_snapshots: Vec<String>,
-        use_: SnapshotUse,
-    },
-    /// No program or alias of the catalogue has this name; `known` lists every name and alias.
-    UnknownName { name: String, known: Vec<String> },
-    /// The program keeps no package listing; only Python does.
-    NoListing { program: String },
-    /// The session has ended, for the reason given (`closed`, `idle`, `lifetime`, `quit`, ...).
-    SessionEnded { reason: String },
+    /// A grant the engine judged unsafe, or a working folder no grant or mount serves.
+    InvalidGrant { message: String },
     /// The store could not find, fetch or check a program's files.
     Store(wasiverse_catalog::CatalogError),
+    /// The engine failed: a module it could not start, a limit it could not set, a file it could
+    /// not read.
+    Engine(EngineError),
 }
 
-/// What a starting image was wanted for, in [`Error::NoSnapshots`].
+/// A failure of the engine that runs programs, with its message.
+pub struct EngineError(CoreError);
+
+impl EngineError {
+    /// The engine's own error, for the crate's bindings, which give each kind its own code.
+    ///
+    /// Serves the crate's own command and bindings; it may change in any release.
+    #[doc(hidden)]
+    pub fn into_core(self) -> CoreError {
+        self.0
+    }
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Debug for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for EngineError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// Which names [`Error::UnknownProgram`] lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KnownNames {
+    /// The catalogue's programs, by name.
+    Programs,
+    /// Every name and alias the catalogue answers to.
+    NamesAndAliases,
+}
+
+/// What [`Error::NotSupported`] says the program lacks, with the programs that have it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Feature {
+    /// Sessions; `with` lists the programs that have them.
+    Sessions { with: Vec<String> },
+    /// Snapshots, wanted for `use_`; `with` lists the programs that have them.
+    Snapshots {
+        use_: SnapshotUse,
+        with: Vec<String>,
+    },
+    /// A package listing; only Python keeps one.
+    Packages,
+}
+
+/// What a snapshot was wanted for, in [`Feature::Snapshots`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SnapshotUse {
-    /// A session that starts from an image.
+    /// A session that starts from one.
     StartSession,
-    /// A run that starts from an image.
+    /// A run that starts from one.
     StartRun,
-    /// A checkpoint of a live session.
-    Checkpoint,
+    /// A snapshot of a live session.
+    Snapshot,
 }
 
 /// Which step of [`crate::program::prepare`] failed.
@@ -82,81 +147,97 @@ pub enum PrepareStep {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotInstalled { program } => write!(
-                f,
-                "{program} is not downloaded; run 'wasiverse download {program}' first"
-            ),
-            Self::UnknownProgram { name, known } if name.is_empty() => {
+            Self::UnknownProgram { name, known, .. } if name.is_empty() => {
                 write!(
                     f,
                     "name a program; the catalogue holds {}",
                     known.join(", ")
                 )
             }
-            Self::UnknownProgram { name, known } => write!(
+            Self::UnknownProgram {
+                name,
+                known,
+                listed: KnownNames::Programs,
+            } => write!(
                 f,
                 "unknown program '{name}'; the catalogue holds {}",
                 known.join(", ")
             ),
-            Self::Prepare {
-                program,
-                step,
-                reason,
-            } => match step {
-                PrepareStep::Verify => write!(
-                    f,
-                    "{program} is in the store but does not match its pins ({reason}); \
-                     run 'wasiverse download {program}' to fetch it again"
-                ),
-                PrepareStep::Guest => write!(f, "program '{program}' has no guest binary"),
-                PrepareStep::Load(path) => {
-                    write!(f, "loading '{}' failed: {reason}", path.display())
-                }
-                PrepareStep::Module => write!(f, "preparing module failed: {reason}"),
-                PrepareStep::Library | PrepareStep::Reserved => {
-                    write!(f, "mounting the library of '{program}' failed: {reason}")
-                }
-            },
-            Self::Core(e) => e.fmt(f),
-            Self::NoSessions {
-                program,
-                with_sessions,
-            } => write!(
-                f,
-                "'{program}' has no sessions; programs with sessions: {}",
-                with_sessions.join(", ")
-            ),
-            Self::NoSnapshots {
-                program,
-                with_snapshots,
-                use_,
-            } => {
-                let what = match use_ {
-                    SnapshotUse::StartSession => "so a session of it cannot start from one",
-                    SnapshotUse::StartRun => "so a run of it cannot start from one",
-                    SnapshotUse::Checkpoint => "so its session cannot be checkpointed",
-                };
-                write!(
-                    f,
-                    "'{program}' has no snapshots, {what}; programs with snapshots: {}",
-                    with_snapshots.join(", ")
-                )
-            }
-            Self::UnknownName { name, known } => {
+            Self::UnknownProgram { name, known, .. } => {
                 write!(
                     f,
                     "unknown name '{name}'; known names: {}",
                     known.join(", ")
                 )
             }
-            Self::NoListing { program } => {
-                write!(
-                    f,
-                    "'{program}' has no package listing; only 'python' has one today"
-                )
-            }
+            Self::NotInstalled { program } => write!(
+                f,
+                "{program} is not downloaded; run 'wasiverse download {program}' first"
+            ),
+            Self::NotSupported { program, feature } => not_supported(f, program, feature),
             Self::SessionEnded { reason } => write!(f, "the session has ended: {reason}"),
+            Self::SnapshotMismatch { reason } => write!(f, "snapshot mismatch: {reason}"),
+            Self::SnapshotFailed {
+                reason, message, ..
+            } => write!(f, "snapshot failed ({reason}): {message}"),
+            Self::ToolError { message }
+            | Self::ToolDenied { message }
+            | Self::Invalid { message }
+            | Self::InvalidGrant { message } => f.write_str(message),
+            Self::Engine(e) => e.fmt(f),
+            Self::Prepare {
+                program,
+                step,
+                reason,
+            } => prepare_failed(f, program, step, reason),
             Self::Store(e) => e.fmt(f),
+        }
+    }
+}
+
+fn not_supported(f: &mut fmt::Formatter<'_>, program: &str, feature: &Feature) -> fmt::Result {
+    match feature {
+        Feature::Sessions { with } => write!(
+            f,
+            "'{program}' has no sessions; programs with sessions: {}",
+            with.join(", ")
+        ),
+        Feature::Snapshots { use_, with } => {
+            let what = match use_ {
+                SnapshotUse::StartSession => "so a session of it cannot start from one",
+                SnapshotUse::StartRun => "so a run of it cannot start from one",
+                SnapshotUse::Snapshot => "so its session cannot be checkpointed",
+            };
+            write!(
+                f,
+                "'{program}' has no snapshots, {what}; programs with snapshots: {}",
+                with.join(", ")
+            )
+        }
+        Feature::Packages => write!(
+            f,
+            "'{program}' has no package listing; only 'python' has one today"
+        ),
+    }
+}
+
+fn prepare_failed(
+    f: &mut fmt::Formatter<'_>,
+    program: &str,
+    step: &PrepareStep,
+    reason: &str,
+) -> fmt::Result {
+    match step {
+        PrepareStep::Verify => write!(
+            f,
+            "{program} is in the store but does not match its pins ({reason}); \
+             run 'wasiverse download {program}' to fetch it again"
+        ),
+        PrepareStep::Guest => write!(f, "program '{program}' has no guest binary"),
+        PrepareStep::Load(path) => write!(f, "loading '{}' failed: {reason}", path.display()),
+        PrepareStep::Module => write!(f, "preparing module failed: {reason}"),
+        PrepareStep::Library | PrepareStep::Reserved => {
+            write!(f, "mounting the library of '{program}' failed: {reason}")
         }
     }
 }
@@ -164,16 +245,19 @@ impl fmt::Display for Error {
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let variant = match self {
-            Self::NotInstalled { .. } => "NotInstalled",
             Self::UnknownProgram { .. } => "UnknownProgram",
-            Self::Prepare { .. } => "Prepare",
-            Self::Core(_) => "Core",
-            Self::NoSessions { .. } => "NoSessions",
-            Self::NoSnapshots { .. } => "NoSnapshots",
-            Self::UnknownName { .. } => "UnknownName",
-            Self::NoListing { .. } => "NoListing",
+            Self::NotInstalled { .. } => "NotInstalled",
+            Self::NotSupported { .. } => "NotSupported",
             Self::SessionEnded { .. } => "SessionEnded",
+            Self::SnapshotMismatch { .. } => "SnapshotMismatch",
+            Self::SnapshotFailed { .. } => "SnapshotFailed",
+            Self::ToolError { .. } => "ToolError",
+            Self::ToolDenied { .. } => "ToolDenied",
+            Self::Invalid { .. } => "Invalid",
+            Self::Prepare { .. } => "Prepare",
+            Self::InvalidGrant { .. } => "InvalidGrant",
             Self::Store(_) => "Store",
+            Self::Engine(_) => "Engine",
         };
         write!(f, "{self} [{variant}]")
     }
@@ -182,8 +266,8 @@ impl fmt::Debug for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Core(e) => Some(e),
             Self::Store(e) => Some(e),
+            Self::Engine(e) => Some(e),
             _ => None,
         }
     }
@@ -193,7 +277,28 @@ impl From<CoreError> for Error {
     fn from(e: CoreError) -> Self {
         match e {
             CoreError::SessionEnded { reason } => Self::SessionEnded { reason },
-            other => Self::Core(other),
+            CoreError::SnapshotMismatch(reason) => Self::SnapshotMismatch { reason },
+            CoreError::SnapshotFailed {
+                reason,
+                message,
+                output,
+            } => {
+                let (stdout, stderr) = output.map_or((Vec::new(), Vec::new()), |o| {
+                    let o = *o;
+                    (o.stdout, o.stderr)
+                });
+                Self::SnapshotFailed {
+                    reason,
+                    message,
+                    stdout,
+                    stderr,
+                }
+            }
+            e @ (CoreError::InvalidGrant(_) | CoreError::InvalidCwd(_)) => Self::InvalidGrant {
+                message: e.to_string(),
+            },
+            CoreError::Artifact(m) => Self::Store(wasiverse_catalog::CatalogError::Artifact(m)),
+            other => Self::Engine(EngineError(other)),
         }
     }
 }

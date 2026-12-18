@@ -9,11 +9,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
-use wasiverse::core::SandboxEngine;
-use wasiverse::core::cache::CacheConfig;
-use wasiverse::core::config::PoolConfig;
 use wasiverse::{Error, RunOptions, SessionOptions, Snapshot, TurnOptions, Wasiverse};
 use wasiverse_catalog::ArtifactStore;
+use wasiverse_core::SandboxEngine;
+use wasiverse_core::cache::CacheConfig;
+use wasiverse_core::config::PoolConfig;
 use wasiverse_manifest::{CatalogManifest, sha256_hex};
 
 fn repo_root() -> PathBuf {
@@ -115,20 +115,20 @@ fn a_session_opens_by_name_and_keeps_its_state_across_turns() {
     let wv = front_door(store.path());
     let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
     assert_eq!(s.program(), "toy");
-    assert_eq!(s.run("one;").unwrap().stdout, b"one;");
+    assert_eq!(
+        s.run("one;", TurnOptions::default()).unwrap().stdout,
+        b"one;"
+    );
     let with_stdin = TurnOptions {
         stdin: b"<in>".to_vec(),
         ..TurnOptions::default()
     };
-    assert_eq!(
-        s.run_with("two;", with_stdin).unwrap().stdout,
-        b"<in>one;two;"
-    );
-    let exited = s.run("x").unwrap();
+    assert_eq!(s.run("two;", with_stdin).unwrap().stdout, b"<in>one;two;");
+    let exited = s.run("x", TurnOptions::default()).unwrap();
     assert_eq!((exited.exit_code, s.ended()), (Some(3), None));
-    let quit = s.run("q").unwrap();
+    let quit = s.run("q", TurnOptions::default()).unwrap();
     assert_eq!((quit.exit_code, s.ended()), (Some(7), Some("quit")));
-    let Err(Error::SessionEnded { reason }) = s.run("three;") else {
+    let Err(Error::SessionEnded { reason }) = s.run("three;", TurnOptions::default()) else {
         panic!("a turn after the session quit must be refused");
     };
     assert_eq!(reason, "quit");
@@ -143,8 +143,11 @@ fn a_session_gets_its_name_as_given_and_the_callers_environment() {
         ..SessionOptions::default()
     };
     let mut s = wv.open_session("toy-alias", opts).unwrap();
-    assert_eq!(s.run("a").unwrap().stdout, b"toy-alias\0");
-    assert_eq!(s.run("e").unwrap().stdout, b"K=v\0");
+    assert_eq!(
+        s.run("a", TurnOptions::default()).unwrap().stdout,
+        b"toy-alias\0"
+    );
+    assert_eq!(s.run("e", TurnOptions::default()).unwrap().stdout, b"K=v\0");
 }
 
 #[test]
@@ -173,16 +176,19 @@ fn a_program_without_sessions_or_snapshots_is_refused_by_name() {
         Err(Error::UnknownProgram { .. })
     ));
     let mut quiet = wv.open_session("quiet", SessionOptions::default()).unwrap();
-    quiet.run("one;").unwrap();
+    quiet.run("one;", TurnOptions::default()).unwrap();
     assert_eq!(
-        quiet.checkpoint().err().unwrap().to_string(),
+        quiet.snapshot().err().unwrap().to_string(),
         "'quiet' has no snapshots, so its session cannot be checkpointed; \
          programs with snapshots: toy, twin"
     );
-    assert_eq!(quiet.run("two;").unwrap().stdout, b"one;two;");
+    assert_eq!(
+        quiet.run("two;", TurnOptions::default()).unwrap().stdout,
+        b"one;two;"
+    );
     let mut toy = wv.open_session("toy", SessionOptions::default()).unwrap();
-    toy.run("one;").unwrap();
-    let image = toy.checkpoint().unwrap();
+    toy.run("one;", TurnOptions::default()).unwrap();
+    let image = toy.snapshot().unwrap();
     assert_eq!(
         wv.open_session("quiet", fork_of(&image))
             .err()
@@ -207,9 +213,9 @@ fn a_checkpoint_forks_sessions_and_runs_that_start_where_it_was_taken() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let mut base = wv.open_session("toy", SessionOptions::default()).unwrap();
-    base.run("one;").unwrap();
-    let image = base.checkpoint().unwrap();
-    base.run("base;").unwrap();
+    base.run("one;", TurnOptions::default()).unwrap();
+    let image = base.snapshot().unwrap();
+    base.run("base;", TurnOptions::default()).unwrap();
     let origin = image.origin();
     assert_eq!(
         (origin.program.as_str(), origin.kind.as_str()),
@@ -219,8 +225,14 @@ fn a_checkpoint_forks_sessions_and_runs_that_start_where_it_was_taken() {
     assert_eq!(origin.made_at.len(), "2026-12-17T00:00:00Z".len());
     let mut a = wv.open_session("toy", fork_of(&image)).unwrap();
     let mut b = wv.open_session("toy-alias", fork_of(&image)).unwrap();
-    assert_eq!(a.run("two;").unwrap().stdout, b"one;two;");
-    assert_eq!(b.run("three;").unwrap().stdout, b"one;three;");
+    assert_eq!(
+        a.run("two;", TurnOptions::default()).unwrap().stdout,
+        b"one;two;"
+    );
+    assert_eq!(
+        b.run("three;", TurnOptions::default()).unwrap().stdout,
+        b"one;three;"
+    );
     let saved = TempDir::new().unwrap();
     let path = saved.path().join("toy.wpsnap");
     image.save(&path).unwrap();
@@ -228,7 +240,10 @@ fn a_checkpoint_forks_sessions_and_runs_that_start_where_it_was_taken() {
     assert_eq!(loaded.origin(), image.origin());
     wv.check_snapshot(&loaded).unwrap();
     let mut c = wv.open_session("toy", fork_of(&loaded)).unwrap();
-    assert_eq!(c.run("four;").unwrap().stdout, b"one;four;");
+    assert_eq!(
+        c.run("four;", TurnOptions::default()).unwrap().stdout,
+        b"one;four;"
+    );
     let from_image = RunOptions {
         snapshot: Some(loaded),
         ..RunOptions::default()
@@ -242,8 +257,8 @@ fn one_programs_image_is_refused_by_name_for_another() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let mut toy = wv.open_session("toy", SessionOptions::default()).unwrap();
-    toy.run("one;").unwrap();
-    let image = toy.checkpoint().unwrap();
+    toy.run("one;", TurnOptions::default()).unwrap();
+    let image = toy.snapshot().unwrap();
     let refused =
         "snapshot mismatch: this snapshot was made by 'toy', so 'twin' cannot start from it";
     let by_session = wv.open_session("twin", fork_of(&image)).err().unwrap();
@@ -263,8 +278,8 @@ fn an_image_is_refused_once_its_programs_file_changes() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let mut toy = wv.open_session("toy", SessionOptions::default()).unwrap();
-    toy.run("one;").unwrap();
-    let image = toy.checkpoint().unwrap();
+    toy.run("one;", TurnOptions::default()).unwrap();
+    let image = toy.snapshot().unwrap();
     wv.check_snapshot(&image).unwrap();
     std::fs::write(
         store.path().join("v0.1.0/toy/toy.wasm"),
@@ -307,4 +322,55 @@ fn the_package_listing_is_pythons_and_refuses_another_name() {
         wv.packages("python3"),
         Err(Error::NotInstalled { ref program }) if program == "python"
     ));
+}
+
+#[test]
+fn a_turn_steps_by_hand_streams_its_output_and_records_where_the_session_started() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let streamed = TurnOptions {
+        on_output: Some(wasiverse::OnOutput::new(|_| {})),
+        ..TurnOptions::default()
+    };
+    s.start("one;", streamed).unwrap();
+    assert!(s.start("two;", TurnOptions::default()).is_err());
+    let mut chunks = Vec::new();
+    let done = loop {
+        match s.step().unwrap() {
+            wasiverse::Next::Done(done) => break done,
+            wasiverse::Next::Event(wasiverse::Event::Output(chunk)) => chunks.extend(chunk.data),
+            wasiverse::Next::Event(other) => panic!("unexpected event {other:?}"),
+        }
+    };
+    assert_eq!(done.stdout, b"one;");
+    assert_eq!(chunks, b"one;");
+    assert_eq!(done.image_sha256, None);
+    assert!(s.step().is_err());
+    let image = s.snapshot().unwrap();
+    let mut fork = wv.open_session("toy", fork_of(&image)).unwrap();
+    let again = fork.run("two;", TurnOptions::default()).unwrap();
+    assert_eq!(again.stdout, b"one;two;");
+    assert_eq!(
+        again.image_sha256.as_deref(),
+        Some(image.origin().image_sha256.as_str())
+    );
+}
+
+#[test]
+fn make_snapshot_runs_code_in_a_new_session_and_keeps_its_memory() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let image = wv
+        .make_snapshot("toy", "one;", SessionOptions::default())
+        .unwrap();
+    let mut s = wv.open_session("toy", fork_of(&image)).unwrap();
+    assert_eq!(
+        s.run("two;", TurnOptions::default()).unwrap().stdout,
+        b"one;two;"
+    );
+    let refused = wv
+        .make_snapshot("quiet", "one;", SessionOptions::default())
+        .unwrap_err();
+    assert!(refused.to_string().starts_with("'quiet' has no snapshots"));
 }

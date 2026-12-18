@@ -321,3 +321,18 @@ pub fn write_atomic_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         ))
     }
 }
+
+/// Create one new folder that only the current user may read, write or enter (`0700` on POSIX;
+/// on Windows a folder under the user's own temporary folder inherits its owner-only access).
+/// An existing folder at `path` is an error.
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(path)
+    }
+}

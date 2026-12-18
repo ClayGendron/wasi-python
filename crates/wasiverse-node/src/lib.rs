@@ -563,7 +563,7 @@ impl NativeSession {
         if let Some(refused) = wasiverse::program::snapshot_refusal(
             &program.manifest,
             &program.name,
-            SnapshotUse::Checkpoint,
+            SnapshotUse::Snapshot,
         ) {
             return Err(lib_err_to_napi(refused));
         }
@@ -753,6 +753,7 @@ impl NativeEngine {
             &judge_ctx,
             &mut cfg,
             snapshot.map(|s| s.inner.as_ref()),
+            false,
         )
         .map_err(lib_err_to_napi)?;
         let machine = engine
@@ -824,6 +825,7 @@ impl NativeEngine {
             &judge_ctx,
             &mut cfg,
             snapshot.map(|s| s.inner.as_ref()),
+            false,
         )
         .map_err(lib_err_to_napi)?;
         let sess = engine
