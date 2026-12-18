@@ -44,8 +44,8 @@ DIFFERENCES
     mode and no history. It reads and writes only files in folders
     granted to the run; -i and -o need a writable folder. It starts no
     process and opens no network connection. Output is not coloured
-    unless -C asks. The guest catalogue in the wasiverse documentation
-    (docs/wasiverse/guests.md) has more.
+    unless -C asks. The programs page of the wasiverse documentation
+    (docs/wasiverse/programs.md) has more.
 
 EXIT STATUS
     0   Success.

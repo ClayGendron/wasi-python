@@ -27,8 +27,8 @@ DIFFERENCES
     It reads and writes only files in folders granted to the run. It
     refuses processes: system() returns -1, and command pipes ("cmd" |
     getline, print | "cmd") fail, each with a message on standard error.
-    It opens no network connection. The guest catalogue in the wasiverse
-    documentation (docs/wasiverse/guests.md) has more.
+    It opens no network connection. The programs page of the wasiverse
+    documentation (docs/wasiverse/programs.md) has more.
 
 EXIT STATUS
     0   Success, or the value given to exit.

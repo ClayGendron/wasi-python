@@ -61,12 +61,11 @@ DIFFERENCES
     This is upstream Perl built for WebAssembly, running in a sandbox. It
     can read and write only files in folders granted to the run. It
     refuses processes, signals and timers: a call that needs one dies
-    with an error that names the sandbox. It opens no network
-    connection. It cannot load compiled extensions at run time, so only
-    the XS modules built in are available. It never loads a .pmc file
-    in place of a module's .pm source. The guest catalogue in the
-    wasiverse documentation (docs/wasiverse/guests.md) lists the bundled
-    modules.
+    with an error that names the sandbox. It opens no network connection.
+    It cannot load compiled extensions at run time, so only the XS
+    modules built in are available. It never loads a .pmc file in place
+    of a module's .pm source. The programs page of the wasiverse
+    documentation (docs/wasiverse/programs.md) lists the bundled modules.
 
 EXIT STATUS
     0    The program finished.
