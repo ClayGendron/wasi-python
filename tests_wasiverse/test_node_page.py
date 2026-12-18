@@ -33,6 +33,7 @@ EXAMPLES = {
     "download_then_run": ("jq",),
     "standard_input": ("python",),
     "grants_and_limits": ("python",),
+    "mounts": ("python",),
     "tools": ("python",),
     "results": ("python",),
     "sessions": ("js",),
