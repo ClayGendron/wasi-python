@@ -1929,3 +1929,34 @@ fn pin_of(
         engine_compat_hash: cwasm.engine_compat_hash.as_deref(),
     }
 }
+
+/// A saved image's file begins with wasiverse's own first line. A file another product wrote,
+/// which begins with its own line, is refused by name rather than read as a damaged one.
+#[test]
+fn a_snapshot_file_names_wasiverse_and_another_products_file_is_refused_by_name() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("one.snap");
+    let image = vec![0u8; 65536];
+    let origin = wasiverse_core::snapshot::SnapshotProvenance {
+        program: "python".to_string(),
+        made_at: "2026-12-18T00:00:00Z".to_string(),
+        ..Default::default()
+    }
+    .prelude_origin(&image, "", None);
+    let snap = wasiverse_core::snapshot::Snapshot::from_raw(image, origin).unwrap();
+    snap.save(&path).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    assert!(saved.starts_with(b"wasiverse snapshot\n"));
+    let loaded = wasiverse_core::snapshot::Snapshot::load(&path).unwrap();
+    assert_eq!(loaded.origin().engine_version, env!("CARGO_PKG_VERSION"));
+
+    let mut other = b"wasi-python snapshot\n".to_vec();
+    other.extend_from_slice(&saved[b"wasiverse snapshot\n".len()..]);
+    std::fs::write(&path, other).unwrap();
+    let err = wasiverse_core::snapshot::Snapshot::load(&path).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("is a wasi-python snapshot, not a wasiverse one"),
+        "{err}"
+    );
+}

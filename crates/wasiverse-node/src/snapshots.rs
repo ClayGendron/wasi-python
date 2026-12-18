@@ -44,7 +44,7 @@ impl NativeSnapshot {
             "envNames": o.env_names,
             "snapshotSha256": o.snapshot_sha256,
             "stdlibZipSha256": o.stdlib_zip_sha256,
-            "wasiPython": o.wasi_python,
+            "engineVersion": o.engine_version,
             "madeAt": o.made_at,
             "parentSha256": o.parent_sha256,
         })
