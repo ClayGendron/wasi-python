@@ -13,6 +13,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import re
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -255,7 +256,7 @@ def test_a_program_without_its_session_file_is_refused(toy: Path) -> None:
     before = _open_count()
     with pytest.raises(wasiverse.NotInstalled) as error:
         wasiverse.open_session("toy")
-    assert "missing file 'toy-reactor.wasm'" in str(error.value)
+    assert re.search(r"missing file '[^']*[/\\]toy-reactor\.wasm': ", str(error.value))
     assert str(error.value).endswith("run 'wasiverse download toy' to fetch it again")
     assert _open_count() == before
 

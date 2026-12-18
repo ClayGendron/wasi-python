@@ -620,8 +620,8 @@ fn packages_takes_the_program_and_refuses_one_with_no_listing() {
     }
 }
 
-/// A changed file in the store fails `verify`, and the line names the file it checked, not the
-/// release's compressed asset it came from.
+/// A changed or missing file in the store fails `verify`, and the line names the file it
+/// checked, not the release's compressed asset it came from.
 #[test]
 fn verify_names_the_file_it_checked() {
     let demo = Demo::new();
@@ -653,6 +653,17 @@ fn verify_names_the_file_it_checked() {
         file.display(),
         demo.wasm_sha
     );
+    assert!(err.contains(&named), "{err}");
+    assert!(!err.contains("demo.wasm.zst"), "{err}");
+
+    std::fs::remove_file(&file).unwrap();
+    let out = demo
+        .cmd("verify", &["--programs", "demo"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = text(&out.stderr);
+    let named = format!("missing file '{}': ", file.display());
     assert!(err.contains(&named), "{err}");
     assert!(!err.contains("demo.wasm.zst"), "{err}");
 }
