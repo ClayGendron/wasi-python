@@ -43,6 +43,37 @@ def test_raw_host_door_and_pre_copy_cap(artifacts_ready: Path) -> None:
     assert seen == [b"hello"]
 
 
+def test_each_entry_limits_raw_host_requests_given_on_the_call(artifacts_ready: Path) -> None:
+    """`max_host_request_bytes` given on the call, or on the session for its turns, refuses a
+    longer request before the host sees it, whether it is an int or has `__index__`."""
+
+    class Index:
+        def __index__(self) -> int:
+            return 3
+
+    code = (
+        "import _host\n"
+        "try:\n    _host.call(b'abcd')\nexcept OSError:\n    print('refused')\n"
+        "print(_host.call(b'abc').decode())"
+    )
+    seen: list[bytes] = []
+
+    def echo(frame: bytes) -> bytes:
+        seen.append(frame)
+        return frame
+
+    once = wasiverse.run("python", ["-c", code], host=echo, max_host_request_bytes=Index())  # type: ignore[arg-type]
+    awaited = asyncio.run(
+        wasiverse.run_async("python", ["-c", code], host=echo, max_host_request_bytes=3)
+    )
+    with wasiverse.Session(host=echo, max_host_request_bytes=Index()) as session:  # type: ignore[arg-type]
+        turn = session.run(code)
+        next_turn = asyncio.run(session.run_async(code))
+    for done in (once, awaited, turn, next_turn):
+        assert (done.exit_code, done.stdout, done.trapped) == (0, b"refused\nabc\n", None), done
+    assert seen == [b"abc"] * 4
+
+
 def test_tools_protocol_gate_stubs_budget_and_async_tools(artifacts_ready: Path) -> None:
     assert PROTOCOL == 1
 

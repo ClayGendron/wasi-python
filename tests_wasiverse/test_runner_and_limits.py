@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import dataclasses
 import subprocess
 import sys
 import threading
@@ -12,6 +11,12 @@ from pathlib import Path
 
 import pytest
 import wasiverse
+from wasiverse._types import (
+    DEFAULT_SESSION_IDLE_S,
+    DEFAULT_SESSION_LIFETIME_S,
+    DEFAULT_SESSION_SHUTDOWN_S,
+)
+from wasiverse._validate import _check_limits, _CheckedLimits
 
 from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
 
@@ -89,7 +94,7 @@ def test_packages_with_no_program_names_the_missing_argument() -> None:
         wasiverse.packages()  # type: ignore[call-arg]
 
 
-def test_artifacts_packages_and_defaults_round_trip(artifacts_ready: Path) -> None:
+def test_artifacts_and_packages_round_trip(artifacts_ready: Path) -> None:
     arts = wasiverse.artifacts()
     assert arts.snapshot == artifacts_ready / "python-snapshot.wasm"
     assert arts.stdlib_zip == artifacts_ready / "python-stdlib.zip"
@@ -103,15 +108,63 @@ def test_artifacts_packages_and_defaults_round_trip(artifacts_ready: Path) -> No
     assert wasiverse.packages("python3") == pkgs
     assert wasiverse.packages("python", arts) == pkgs
 
-    old = wasiverse.set_defaults(dataclasses.replace(wasiverse.defaults(), async_workers=2))
-    try:
-        assert wasiverse.defaults().async_workers == 2
-    finally:
-        wasiverse.set_defaults(old)
-    assert wasiverse.defaults() == old
 
-    with pytest.raises(TypeError):
-        wasiverse.set_defaults("not-defaults")  # type: ignore[arg-type]
+def test_limits_are_given_on_each_call_and_nothing_changes_them_for_the_process() -> None:
+    for name in ("set_defaults", "defaults", "Defaults"):
+        assert not hasattr(wasiverse, name), name
+        assert name not in wasiverse.__all__, name
+
+
+def test_a_call_that_omits_a_limit_gets_the_built_in_one() -> None:
+    # Every entry (run, run_async, run_wasm, run_wasm_async, Session and the snapshot makers)
+    # reads its omitted limits through this one check.
+    assert _check_limits({}) == _CheckedLimits(
+        fuel=None,
+        deadline_s=60.0,
+        memory_bytes=1 << 30,
+        output_bytes=16 << 20,
+        file_calls=10_000,
+        tool_calls=1_000,
+        host_request_bytes=1 << 20,
+        tool_request_bytes=16 << 20,
+        open_files=1_024,
+    )
+    given = _check_limits({"deadline_s": 10, "memory_bytes": 256 << 20, "max_open_files": 8})
+    assert (given.deadline_s, given.memory_bytes, given.open_files) == (10, 256 << 20, 8)
+    # A session's own bounds, which no other entry has.
+    assert (DEFAULT_SESSION_IDLE_S, DEFAULT_SESSION_LIFETIME_S, DEFAULT_SESSION_SHUTDOWN_S) == (
+        900.0,
+        3600.0,
+        5.0,
+    )
+
+
+def test_omitted_output_host_request_and_memory_limits_hold_in_a_run(
+    artifacts_ready: Path,
+) -> None:
+    printed = wasiverse.run(
+        "python", ["-c", "import sys; sys.stdout.write('x' * ((16 << 20) + 7))"]
+    )
+    assert len(printed.stdout) == 16 << 20, printed.stderr
+    assert "stdout" in printed.truncated
+    door = wasiverse.run(
+        "python",
+        [
+            "-c",
+            "import _host\n"
+            "assert len(_host.call(b'x' * (1 << 20))) == 1 << 20\n"
+            "try:\n"
+            "    _host.call(b'x' * ((1 << 20) + 1))\n"
+            "except OSError:\n"
+            "    print('refused')\n",
+        ],
+        host=lambda req: req,
+    )
+    assert (door.exit_code, door.stdout) == (0, b"refused\n"), door.stderr
+    fits = wasiverse.run("python", ["-c", "b = bytearray(800 << 20); print(len(b) >> 20)"])
+    assert fits.stdout == b"800\n", fits.stderr
+    over = wasiverse.run("python", ["-c", "b = bytearray(1100 << 20)"])
+    assert over.exit_code != 0 and b"MemoryError" in over.stderr, over.stderr
 
 
 def test_run_basic_stdin_env_and_numpy(artifacts_ready: Path) -> None:

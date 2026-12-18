@@ -12,12 +12,10 @@ from wasiverse._artifacts import artifact_dir, artifacts, catalog, manual
 from wasiverse._download import download
 from wasiverse._packages import Package, packages
 from wasiverse._runner import (
-    defaults,
     run,
     run_async,
     run_wasm,
     run_wasm_async,
-    set_defaults,
     stats,
 )
 from wasiverse._session import Session
@@ -26,7 +24,6 @@ from wasiverse._types import (
     Artifacts,
     ArtifactsMissing,
     Completed,
-    Defaults,
     DeterminismConfig,
     Display,
     Errno,
@@ -55,7 +52,6 @@ __all__ = [
     "Artifacts",
     "ArtifactsMissing",
     "Completed",
-    "Defaults",
     "DeterminismConfig",
     "Display",
     "Errno",
@@ -82,7 +78,6 @@ __all__ = [
     "artifact_dir",
     "artifacts",
     "catalog",
-    "defaults",
     "download",
     "make_package_snapshot",
     "make_snapshot",
@@ -92,6 +87,5 @@ __all__ = [
     "run_async",
     "run_wasm",
     "run_wasm_async",
-    "set_defaults",
     "stats",
 ]

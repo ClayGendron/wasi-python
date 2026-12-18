@@ -1,9 +1,9 @@
 """Core sync/async execution engine driving `wasiverse._native` step machines.
 
-Implements `run`, `run_async`, `run_wasm`, `run_wasm_async`, `stats`, `defaults`, and
-`set_defaults` with full argument checking, host-door routing (`host=` / `tools=` / `results=` /
-`figures=`), streaming `OutputChunk` / `OutputFeed` delivery, `cancel` / `Ctrl-C` /
-`asyncio.CancelledError` draining, and virtual mount dispatch (`Mount` / `HandleMount`).
+Implements `run`, `run_async`, `run_wasm`, `run_wasm_async` and `stats` with full argument
+checking, host-door routing (`host=` / `tools=` / `results=` / `figures=`), streaming
+`OutputChunk` / `OutputFeed` delivery, `cancel` / `Ctrl-C` / `asyncio.CancelledError` draining,
+and virtual mount dispatch (`Mount` / `HandleMount`).
 """
 
 from __future__ import annotations
@@ -32,7 +32,6 @@ from wasiverse._types import (
     Artifacts,
     ArtifactsMissing,
     Completed,
-    Defaults,
     DeterminismConfig,
     Display,
     FileRecord,
@@ -122,16 +121,6 @@ MPL_DATA_INNER = "matplotlib/mpl-data.zip"
 MPL_DATA_GUEST_SUFFIX = "matplotlib/mpl-data"
 BASE_ENV = {"TMPDIR": "/tmp", "PYTHONTZPATH": ""}
 _CANCEL_POLL_S = 0.01
-
-
-def defaults() -> Defaults:
-    """Return the process-wide `Defaults` read by calls that omit explicit limits."""
-    return process().get_defaults()
-
-
-def set_defaults(new: Defaults) -> Defaults:
-    """Replace the process-wide `Defaults` and return the previous value."""
-    return process().set_defaults(new)
 
 
 def stats() -> dict[str, int]:
@@ -1007,7 +996,7 @@ def _validate_and_prepare_run(
     results_mode = _results._check_results(p["results"], p["figures"], host, checked_argv)
     checked_on_output = _check_on_output(p["on_output"], asynchronous=asynchronous)
     checked_keep = _check_output_keep(p["output_keep"])
-    cl = _check_limits(p, defaults())
+    cl = _check_limits(p)
     det: DeterminismConfig | None = p["determinism"]
     with _ending_feed_on_failure(_claim_output_feed(checked_on_output)):
         target = _resolve_run_target(

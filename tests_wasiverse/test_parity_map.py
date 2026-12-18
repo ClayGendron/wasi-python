@@ -216,13 +216,6 @@ def render_public_api_snapshot() -> str:
     for name in sorted(wasiverse.__all__):
         lines.extend(_render_symbol_lines(name, getattr(wasiverse, name)))
 
-    lines.append("defaults:")
-    d = wasiverse.defaults()
-    for field in sorted(dataclasses.fields(d), key=lambda f: f.name):
-        if field.name == "async_workers":
-            continue
-        lines.append(f"  {field.name} = {getattr(d, field.name)}")
-
     lines.append("stats_keys:")
     for k in sorted(wasiverse.stats().keys()):
         lines.append(f"  {k}")

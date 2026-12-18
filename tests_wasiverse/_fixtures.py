@@ -16,7 +16,7 @@ TEST_ARTIFACTS_DIR = REPO_ROOT / "build" / "artifacts"
 
 @pytest.fixture(autouse=True)
 def _wasiverse_test_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Point tests at the pre-warmed local cache and restore defaults/clock after each test."""
+    """Point tests at the pre-warmed local cache and restore the clock after each test."""
     TEST_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(TEST_CACHE_DIR, 0o700)
@@ -25,15 +25,12 @@ def _wasiverse_test_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("WASIVERSE_CACHE", str(TEST_CACHE_DIR))
     monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(TEST_ARTIFACTS_DIR))
 
-    import wasiverse
     from wasiverse._process import process
 
-    saved_defaults = wasiverse.defaults()
     saved_clock = process().clock
     try:
         yield
     finally:
-        wasiverse.set_defaults(saved_defaults)
         process().clock = saved_clock
 
 

@@ -73,7 +73,14 @@ res = wasiverse.run("python", ["-c", "print(open('data.csv').read())"], grants=[
 
 A relative path, a `..` part, a trailing `/`, a folder nothing serves, or `PWD` in `env=` raises `ValueError` before anything runs. A folder that is missing, or a file, ends the run with exit status 125 and one line on standard error: `wasiverse: cannot enter working directory <path>: <reason>`. A session raises `SessionEnded` with that line at its first `run`. With no `cwd`, the environment holds no `PWD`. A fresh instance starts at `/`, and one from an image or a checkpoint starts where its maker left it.
 
-Resource limits are set per call or globally via `set_defaults(Defaults(...))`: `fuel`, `deadline_s`, `memory_bytes`, `output_bytes`, `output_keep`, `max_file_calls`, `max_open_files`, `max_tool_calls`, `max_host_request_bytes`, and `max_tool_request_bytes`.
+Limits are passed on each call. `run` and `run_async` take `fuel`, `deadline_s`, `memory_bytes`, `output_bytes`, `output_keep`, `max_file_calls`, `max_open_files`, `max_tool_calls`, `max_host_request_bytes`, and `max_tool_request_bytes`. `run_wasm`, `run_wasm_async`, and `Session` take the ones that apply to them. A limit you leave out takes its built-in value. Fuel has no limit, the deadline is 60 seconds, memory is 1 GiB, output is 16 MiB, a call may make 10,000 file calls and hold 1,024 files open, a call may make 1,000 tool calls, a host request may be 1 MiB, and a tool request may be 16 MiB. To use the same limits on many calls, keep them in one dictionary.
+
+```python
+limits = {"fuel": 5_000_000_000, "deadline_s": 10, "memory_bytes": 256 << 20}
+res = wasiverse.run("python", ["-c", "print(sum(range(10)))"], **limits)
+```
+
+The async entries share a pool of worker threads, one per CPU and at most 8. Pass `executor=` to run a call on a pool of your own.
 
 ## Imports from the program's folder
 
