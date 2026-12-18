@@ -4,7 +4,7 @@ A run starts a program, runs it to the end, and throws its memory away. That sui
 
 A session keeps one interpreter alive across calls. Each call is a turn, one piece of code run in the session. A turn sees every variable, import, and function that earlier turns left in memory.
 
-Sessions work with `python`, `js`, and `perl`. The other programs start fresh on every run.
+Sessions work with `python`, `js`, and `perl`. The other programs start fresh on every run. [A Run or a Session](run-or-session.md) does one task as runs, as a session, and as copies from a snapshot, and compares what each costs in fuel.
 
 ## Turns
 
@@ -150,6 +150,8 @@ snapshot = wasiverse.make_snapshot("python", setup)
 snapshot.save("sales.snapshot")
 ```
 
+[Running in Production](production.md) covers where to keep snapshots and the store when you deploy.
+
 ## One Session per Conversation
 
 Put the pieces together for an agent that serves many conversations.
@@ -202,6 +204,8 @@ False
 
 Alice's second turn uses `by_region` from her first. Bob's session never sees it. Both started from the same loaded data, which was loaded once.
 
+[Build an Agent Loop](agent-loop.md) adds the model's side. It shows the message sent back after each turn, and what to do when a turn fails.
+
 ## When a Session Ends
 
 A session holds its interpreter's memory until it ends. It ends for one of these reasons.
@@ -232,7 +236,7 @@ except wasiverse.SessionEnded as error:
 the session has ended: idle
 ```
 
-An ended session is gone, with its memory. A snapshot is not. Keep the snapshot, and you can always start again from it.
+An ended session is gone, with its memory. A snapshot is not. Keep the snapshot, and you can always start again from it. [When a Run Fails](when-a-run-fails.md) lists every reason a session ends.
 
 ## In Every Library
 
