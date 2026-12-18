@@ -619,3 +619,40 @@ fn packages_takes_the_program_and_refuses_one_with_no_listing() {
         );
     }
 }
+
+/// A changed file in the store fails `verify`, and the line names the file it checked, not the
+/// release's compressed asset it came from.
+#[test]
+fn verify_names_the_file_it_checked() {
+    let demo = Demo::new();
+    let server = Server::start(demo.routes(), Duration::ZERO);
+    let got = demo
+        .cmd("download", &["demo"])
+        .env("WASIVERSE_BASE_URL", &server.url)
+        .output()
+        .unwrap();
+    assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
+    let file = demo
+        .store()
+        .join("v9.9.9-test")
+        .join("demo")
+        .join("demo.wasm");
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[0] ^= 1;
+    std::fs::write(&file, bytes).unwrap();
+
+    let out = demo
+        .cmd("verify", &["--programs", "demo"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = text(&out.stderr);
+    assert!(err.starts_with("FAIL: program demo: "), "{err}");
+    let named = format!(
+        "SHA-256 mismatch for '{}': expected {}, got ",
+        file.display(),
+        demo.wasm_sha
+    );
+    assert!(err.contains(&named), "{err}");
+    assert!(!err.contains("demo.wasm.zst"), "{err}");
+}

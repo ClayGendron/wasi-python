@@ -121,8 +121,7 @@ impl ArtifactStore {
         let actual = sha256_reader(f, &file.asset_name)?;
         if actual != file.sha256 {
             return Err(CatalogError::Artifact(format!(
-                "SHA-256 mismatch for '{}' at '{}': expected {}, got {actual}",
-                file.asset_name,
+                "SHA-256 mismatch for '{}': expected {}, got {actual}",
                 path.display(),
                 file.sha256
             )));
