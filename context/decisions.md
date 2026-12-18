@@ -968,3 +968,20 @@ Defaults the agent took in 237, for the owner to confirm or reverse:
 - A Node or Rust caller meets refusals it did not meet before: a grant whose sandbox path is not absolute, is `/`, or has an empty, `.` or `..` part; two grants at one sandbox path; a mount at a grant's path or at `/` beside a root; an env key that is empty, holds `=` or starts `_PYTHON_`; a NUL in an argument or in env; `memory_bytes` of zero or above 4 GiB; `max_open_files`, a `deadline` or a `lifetime` of zero; snapshot code above 16 MiB. The `wasiverse` command meets them too.
 - `_PYTHON_` env keys are refused for every program and for a module of the caller's own, as Python refused them: those names steer CPython's start, and a caller's module may be a CPython.
 - A zero `deadline` or `lifetime` is refused where it used to trap the run at once.
+
+## The gaps before 0.1.0 (2026-12-18)
+
+The owner asked on 2026-12-18 for the open High of the structural review and the known faults to be closed in parallel, by agents in worktrees whose work is merged back to `wasiverse-build` locally. Four of them needed a ruling, asked the same day:
+
+- **The Rust crate's snapshot types are its own.** `Snapshot`, `SnapshotOrigin` and `VerifiedFile` become types of `wasiverse`, and a snapshot's `load`, `save` and `check` answer with `wasiverse::Error`. The owner took the recommendation and asked for the reason, which specification 239's Intent gives: a re-exported type is the lower crate's promise, so the engine could not change its own type without breaking the crate callers use.
+- **The origin's fields are renamed** to `snapshot_bytes`, `snapshot_sha256` and `sandbox_paths`, with the matching names in Node (239).
+- **The idle timer is built for 0.1.0**, in the front door, as a structural change reviewed before it is built. Python's timer and session phases go in the same line of work.
+- **A failed download raises `DownloadFailed`**, a new error of the front door with its own code, a `RuntimeError` in Python.
+
+The other three need no ruling and are specifications 240 (a snapshot's named deadline), 241 (a gate's wait, and a session's close during a turn) and 242 (a cap for the process on tool calls left running). 241 also covers a fault the builder of 238 found: a gate is not bounded by its tool's timeout.
+
+Defaults the agent took, for the owner to confirm or reverse:
+
+- The legacy parity run maps out four checks that match Python's old words for two refusals, and its floor goes from 489 to 485. The owner's ruling that the front door's words stand is the reason; the front door's words for both are held in `tests_wasiverse`.
+- The process's cap on tool calls left running takes the number the Python tool host had, or 32 if the history does not give one.
+
