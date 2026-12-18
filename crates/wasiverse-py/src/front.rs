@@ -124,7 +124,7 @@ impl NativeWasiverse {
         };
         let catalogue = catalogue.map(|json| parse_catalogue(&json)).transpose()?;
         let door = Wasiverse::with_options(WasiverseOptions {
-            store_dir: store.map(PathBuf::from),
+            store: store.map(PathBuf::from),
             catalogue,
             cache,
             pooling,

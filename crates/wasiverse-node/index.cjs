@@ -556,7 +556,7 @@ if (typeof Symbol.dispose === "symbol") {
 function checkWasiverseOptions(options) {
   const o = options || {};
   if (typeof o !== "object") throw invalid("options must be an object");
-  for (const key of ["storeDir", "cacheDir"]) {
+  for (const key of ["store", "cacheDir"]) {
     if (o[key] !== undefined && typeof o[key] !== "string") throw invalid(`${key} must be a string`);
   }
   return o;
@@ -578,7 +578,7 @@ class Wasiverse {
     this._native = rethrow(
       () =>
         new native.NativeWasiverse({
-          storeDir: o.storeDir,
+          store: o.store,
           cacheDir: o.cacheDir,
           disableCache: Boolean(o.disableCache),
           pooling: Boolean(o.pooling),

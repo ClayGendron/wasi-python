@@ -28,7 +28,7 @@ fn frames_program() -> Vec<u8> {
 fn front_door() -> Wasiverse {
     let store = tempfile::TempDir::new().unwrap();
     Wasiverse::with_options(WasiverseOptions {
-        store_dir: Some(store.path().to_path_buf()),
+        store: Some(store.path().to_path_buf()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })

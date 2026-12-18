@@ -64,7 +64,7 @@ function loadWasm(name) {
 // A front door over a store of its own, so a check never reads the user's store.
 function freshFront(options = {}) {
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-front-"));
-  return new Wasiverse({ storeDir, disableCache: true, ...options });
+  return new Wasiverse({ store: storeDir, disableCache: true, ...options });
 }
 
 const tests = [];
@@ -176,7 +176,7 @@ testCase("clean_child_process_exit_with_zero_lingering_handles", async () => {
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-child-"));
   const script = `
     import { Wasiverse } from ${JSON.stringify(path.resolve(__dirname, "../index.mjs"))};
-    const wv = new Wasiverse({ storeDir: ${JSON.stringify(storeDir)}, disableCache: true });
+    const wv = new Wasiverse({ store: ${JSON.stringify(storeDir)}, disableCache: true });
     const r = await wv.runWasmAsync(${JSON.stringify(fuelWasmPath)}, ["fuel"]);
     if (r.exitCode !== 0) process.exit(9);
   `;
@@ -483,7 +483,7 @@ testCase("typed_error_codes_and_a_protected_cache", async () => {
 
   const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-cache-"));
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-store-"));
-  const wv = new Wasiverse({ storeDir, cacheDir });
+  const wv = new Wasiverse({ store: storeDir, cacheDir });
   const fuelWasm = loadWasm("fuel_loop");
   for (const hostPath of [cacheDir, storeDir]) {
     assert.throws(
@@ -579,7 +579,7 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
     () => runWasm(fuelWasm, ["fuel"], { grants: [{ hostPath: tmpWasmDir, sandboxPath: 1n }] }),
     () => runWasm(fuelWasm, ["fuel"], { outputKeep: 1n }),
     () => runWasm(fuelWasm, ["fuel"], { entrypoint: 1n }),
-    () => new Wasiverse({ storeDir: 1n }),
+    () => new Wasiverse({ store: 1n }),
   ];
   for (const fn of badCalls) {
     assert.throws(fn, (err) => err instanceof TypeError && err.code === ERROR_CODES.INVALID);
@@ -989,7 +989,7 @@ function doorStore() {
 }
 
 function storeFront({ dir, manifestPath }) {
-  return new Wasiverse({ storeDir: dir, disableCache: true, [TEST_CATALOG]: manifestPath });
+  return new Wasiverse({ store: dir, disableCache: true, [TEST_CATALOG]: manifestPath });
 }
 
 function throwsWith(fn, code, message) {
@@ -1313,7 +1313,7 @@ cpu_profile = "portable"
 `;
     const manifestPath = path.join(dir, "catalog.toml");
     fs.writeFileSync(manifestPath, manifest);
-    const wv = new Wasiverse({ storeDir: dir, cacheDir: cache, [TEST_CATALOG]: manifestPath });
+    const wv = new Wasiverse({ store: dir, cacheDir: cache, [TEST_CATALOG]: manifestPath });
     const files = await wv.download(["plain"]);
     assert.deepEqual(files.map((f) => f.role), ["plain"]);
     assert.deepEqual(asked, ["plain.wasm"]);
@@ -1338,7 +1338,7 @@ testCase("the_package_listing_is_pythons_and_refuses_another_name", () => {
   );
   assert.throws(() => packages(3), (err) => err.code === ERROR_CODES.INVALID);
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-empty-"));
-  const wv = new Wasiverse({ storeDir: empty });
+  const wv = new Wasiverse({ store: empty });
   try {
     assert.throws(() => wv.packages("python3"), (err) => err.code === ERROR_CODES.NOT_INSTALLED);
   } finally {

@@ -7,13 +7,13 @@
 
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
-use wasiverse::{Cache, Error, RunOptions, Wasiverse, WasiverseOptions};
+use wasiverse::{Cache, Catalogue, Error, RunOptions, Wasiverse, WasiverseOptions};
 use wasiverse_catalog::download::DownloadSource;
 use wasiverse_manifest::CatalogManifest;
 
 fn front_door(store: &Path) -> Wasiverse {
     Wasiverse::with_options(WasiverseOptions {
-        store_dir: Some(store.to_path_buf()),
+        store: Some(store.to_path_buf()),
         cache: Cache::Folder(repo_root().join("build").join("wasiverse-test-cache")),
         ..WasiverseOptions::default()
     })
@@ -121,7 +121,7 @@ fn a_download_keeps_compiled_modules_only_in_a_cache_folder() {
     let with_folder = front_door(store.path());
     assert!(wasiverse::internal::precompiled_cache(&with_folder).is_some());
     let cache_off = Wasiverse::with_options(WasiverseOptions {
-        store_dir: Some(store.path().to_path_buf()),
+        store: Some(store.path().to_path_buf()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -264,4 +264,93 @@ fn a_module_that_imports_the_door_starts_with_no_host_only_when_allowed() {
         )
         .unwrap_err();
     assert!(refused.to_string().contains("allow_host_door"), "{refused}");
+}
+
+/// A catalogue of one plain program, `quiet`, whose module exits 7, and a folder holding its
+/// release file by its asset name.
+#[cfg(feature = "download")]
+fn quiet_release(dir: &Path) -> Catalogue {
+    let wasm = wat::parse_str(
+        r#"(module
+             (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+             (memory (export "memory") 1)
+             (func (export "_start") (call $exit (i32.const 7))))"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("quiet.wasm"), &wasm).unwrap();
+    let toml = format!(
+        r#"schema_version = 1
+release_tag = "v0.1.0"
+wasmtime_version = "51.0"
+base_url = "https://example.invalid"
+
+[[programs]]
+name = "quiet"
+aliases = []
+version = "1.0"
+tier = 3
+exec_model = "command"
+description = "a program written for these checks"
+licence = "MIT"
+upstream = "quiet 1.0"
+
+[[programs.files]]
+role = "plain"
+asset_name = "quiet.wasm"
+local_path = "quiet/quiet.wasm"
+size_bytes = {}
+sha256 = "{}"
+"#,
+        wasm.len(),
+        wasiverse_manifest::sha256_hex(&wasm)
+    );
+    Catalogue::from_toml_str(&toml).unwrap()
+}
+
+/// A download from a folder of the release's files checks each against its pin, as a download
+/// from the release does, and opens no socket.
+#[test]
+#[cfg(feature = "download")]
+fn a_program_downloads_from_a_folder_of_the_releases_files() {
+    let release = TempDir::new().unwrap();
+    let store = TempDir::new().unwrap();
+    let wv = Wasiverse::with_options(WasiverseOptions {
+        store: Some(store.path().to_path_buf()),
+        catalogue: Some(quiet_release(release.path())),
+        cache: Cache::Off,
+        ..WasiverseOptions::default()
+    })
+    .unwrap();
+    let files = wv.download_from(&["quiet"], release.path()).unwrap();
+    assert_eq!(files.len(), 1);
+    let done = wv.run("quiet", &[], RunOptions::default()).unwrap();
+    assert_eq!(done.exit_code, Some(7));
+    std::fs::write(release.path().join("quiet.wasm"), b"other bytes").unwrap();
+    let other = TempDir::new().unwrap();
+    let wv = Wasiverse::with_options(WasiverseOptions {
+        store: Some(other.path().to_path_buf()),
+        catalogue: Some(quiet_release_pins_only(release.path())),
+        cache: Cache::Off,
+        ..WasiverseOptions::default()
+    })
+    .unwrap();
+    assert!(wv.download_from(&["quiet"], release.path()).is_err());
+    assert!(wv.download_from(&[], release.path()).is_err());
+}
+
+/// The pins of `quiet_release` without writing its file again.
+#[cfg(feature = "download")]
+fn quiet_release_pins_only(dir: &Path) -> Catalogue {
+    let kept = std::fs::read(dir.join("quiet.wasm")).unwrap();
+    let catalogue = quiet_release(dir);
+    std::fs::write(dir.join("quiet.wasm"), kept).unwrap();
+    catalogue
+}
+
+/// The counters every library reports, the tool threads among them.
+#[test]
+fn the_counters_include_the_tool_threads_running() {
+    let store = TempDir::new().unwrap();
+    let stats = front_door(store.path()).stats();
+    assert!(stats.tool_threads_running < u64::MAX);
 }

@@ -13,7 +13,7 @@ use crate::session::Session;
 use crate::tools::ToolHost;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use wasiverse_catalog::ArtifactStore;
 #[cfg(feature = "download")]
 use wasiverse_catalog::VerifiedFile;
@@ -111,7 +111,7 @@ pub struct Program {
 #[derive(Debug, Clone, Default)]
 pub struct WasiverseOptions {
     /// The store's folder; `None` is `$WASIVERSE_ARTIFACTS`, else the platform's folder.
-    pub store_dir: Option<PathBuf>,
+    pub store: Option<PathBuf>,
     /// A catalogue in place of the built-in one.
     pub catalogue: Option<Catalogue>,
     /// Where compiled modules are kept.
@@ -169,6 +169,8 @@ pub struct Stats {
     pub snapshots_made: u64,
     pub snapshots_restored: u64,
     pub sessions_open: u64,
+    /// Threads running a tool call now, Python's and the front door's alike.
+    pub tool_threads_running: u64,
 }
 
 impl Wasiverse {
@@ -181,7 +183,7 @@ impl Wasiverse {
 
     /// A front door over the store, the catalogue and the cache `opts` name.
     pub fn with_options(opts: WasiverseOptions) -> Result<Self, Error> {
-        let store = match &opts.store_dir {
+        let store = match &opts.store {
             Some(dir) => ArtifactStore::embedded_at(dir.clone())?,
             None => crate::store::default_store()?,
         };
@@ -317,6 +319,33 @@ impl Wasiverse {
     /// An empty list is an error.
     #[cfg(feature = "download")]
     pub fn download(&self, names: &[&str]) -> Result<Vec<VerifiedFile>, Error> {
+        self.download_with(
+            names,
+            wasiverse_catalog::download::DownloadSource::Url(None),
+        )
+    }
+
+    /// Install each named program from `folder`, which holds the release's files by their asset
+    /// names, as [`Wasiverse::download`] installs it from the release: every file is checked
+    /// against its pin, and no socket is opened.
+    #[cfg(feature = "download")]
+    pub fn download_from(
+        &self,
+        names: &[&str],
+        folder: &std::path::Path,
+    ) -> Result<Vec<VerifiedFile>, Error> {
+        self.download_with(
+            names,
+            wasiverse_catalog::download::DownloadSource::Folder(folder),
+        )
+    }
+
+    #[cfg(feature = "download")]
+    fn download_with(
+        &self,
+        names: &[&str],
+        source: wasiverse_catalog::download::DownloadSource<'_>,
+    ) -> Result<Vec<VerifiedFile>, Error> {
         let manifest = self.store.manifest();
         if names.is_empty() {
             return Err(Error::UnknownProgram {
@@ -337,11 +366,12 @@ impl Wasiverse {
         let profile = self.engine.pool_config().cpu_profile.clone();
         let mut files = Vec::new();
         for name in &canonical {
-            files.extend(self.store.download_program(
+            files.extend(self.store.download_program_from(
                 name,
-                None,
+                source,
                 cache.map(|c| c as _),
                 &profile,
+                &mut |_, _| {},
             )?);
         }
         Ok(files)
@@ -448,6 +478,8 @@ impl Wasiverse {
 
     /// Run code in a new session of `program` and keep its memory as a snapshot, for a session
     /// or a run to start from. `from` is the code, or the packages to import: a `&str` is code.
+    /// Its deadline is ten minutes unless `opts` names another, since importing many packages
+    /// takes longer than a turn.
     /// Code that fails is refused with [`Error::SnapshotFailed`]. Packages are Python's alone,
     /// named by distribution; a name its listing lacks that is a Python identifier is imported
     /// as itself.
@@ -457,6 +489,7 @@ impl Wasiverse {
         from: impl Into<SnapshotFrom>,
         opts: SessionOptions,
     ) -> Result<Snapshot, Error> {
+        let opts = with_snapshot_deadline(opts);
         let code = match from.into() {
             SnapshotFrom::Code(code) => code,
             SnapshotFrom::Packages(names) => {
@@ -506,8 +539,20 @@ impl Wasiverse {
             snapshots_made: s.snapshots_made,
             snapshots_restored: s.snapshots_restored,
             sessions_open: s.sessions_open,
+            tool_threads_running: s.tool_threads_running,
         }
     }
+}
+
+/// How long making a snapshot may take when the caller leaves the deadline at its default.
+const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(600);
+
+/// `opts` with the snapshot's own deadline in place of the session's default one.
+fn with_snapshot_deadline(mut opts: SessionOptions) -> SessionOptions {
+    if opts.deadline == SessionOptions::default().deadline {
+        opts.deadline = Some(SNAPSHOT_DEADLINE);
+    }
+    opts
 }
 
 /// A run's options, lowered for the engine, until the module is prepared.
@@ -622,7 +667,7 @@ mod tests {
     fn front_door(manifest: CatalogManifest, cache_dir: Option<&std::path::Path>) -> Wasiverse {
         let store = tempfile::TempDir::new().unwrap();
         Wasiverse::with_options(WasiverseOptions {
-            store_dir: Some(store.path().to_path_buf()),
+            store: Some(store.path().to_path_buf()),
             catalogue: Some(manifest),
             cache: cache_dir.map_or(Cache::Off, |d| Cache::Folder(d.to_path_buf())),
             ..WasiverseOptions::default()
@@ -647,5 +692,29 @@ mod tests {
         let mut no_cache = front_door(other, None);
         assert!(no_cache.allow_unattested_test_manifest().is_err());
         assert!(!no_cache.installs_precompiled());
+    }
+}
+
+#[cfg(test)]
+mod snapshot_deadline {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_waits_ten_minutes_unless_the_caller_names_a_deadline() {
+        let made = with_snapshot_deadline(SessionOptions::default());
+        assert_eq!(made.deadline, Some(Duration::from_secs(600)));
+        let named = SessionOptions {
+            deadline: Some(Duration::from_secs(5)),
+            ..SessionOptions::default()
+        };
+        assert_eq!(
+            with_snapshot_deadline(named).deadline,
+            Some(Duration::from_secs(5))
+        );
+        let none = SessionOptions {
+            deadline: None,
+            ..SessionOptions::default()
+        };
+        assert_eq!(with_snapshot_deadline(none).deadline, None);
     }
 }

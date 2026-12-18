@@ -236,7 +236,7 @@ The functions above use the default store, `$WASIVERSE_ARTIFACTS` or your platfo
 import { Wasiverse } from "wasiverse";
 
 // this application's programs and compiled code, in folders of its own
-const wv = new Wasiverse({ storeDir: "programs", cacheDir: "cache" });
+const wv = new Wasiverse({ store: "programs", cacheDir: "cache" });
 await wv.download(["jq"]);
 const done = await wv.runAsync("jq", ["-n", "[3,4]|add"]);
 process.stdout.write(done.stdout);
@@ -246,7 +246,7 @@ process.stdout.write(done.stdout);
 7
 ```
 
-`new Wasiverse()` takes `storeDir`, `cacheDir`, `disableCache`, and `pooling`. A pooled front door keeps instances ready for many runs at once.
+`new Wasiverse()` takes `store`, `cacheDir`, `disableCache`, and `pooling`. A pooled front door keeps instances ready for many runs at once.
 
 ## Errors
 

@@ -102,7 +102,7 @@ fn front_door(store: &Path) -> Wasiverse {
         std::fs::write(dir.join(format!("{name}.wasm")), bytes).unwrap();
     }
     Wasiverse::with_options(WasiverseOptions {
-        store_dir: Some(store.to_path_buf()),
+        store: Some(store.to_path_buf()),
         catalogue: Some(CatalogManifest::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
@@ -123,7 +123,7 @@ fn door_front_door(store: &Path) -> Wasiverse {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("doorman.wasm"), &doorman).unwrap();
     Wasiverse::with_options(WasiverseOptions {
-        store_dir: Some(store.to_path_buf()),
+        store: Some(store.to_path_buf()),
         catalogue: Some(CatalogManifest::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
@@ -331,7 +331,7 @@ fn an_image_is_refused_once_its_programs_file_changes() {
 fn the_package_listing_is_pythons_and_refuses_another_name() {
     let store = TempDir::new().unwrap();
     let wv = Wasiverse::with_options(WasiverseOptions {
-        store_dir: Some(store.path().to_path_buf()),
+        store: Some(store.path().to_path_buf()),
         ..WasiverseOptions::default()
     })
     .unwrap();

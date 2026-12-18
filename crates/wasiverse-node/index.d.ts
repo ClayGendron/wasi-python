@@ -59,7 +59,7 @@ export declare const ERROR_CODES: Readonly<{
 /** Where a front door keeps programs and compiled modules, and how it makes instances. */
 export interface WasiverseOptions {
   /** The store's folder, in place of `$WASIVERSE_ARTIFACTS` or the platform's folder. */
-  storeDir?: string;
+  store?: string;
   /** Where compiled modules are kept, in place of the default cache. */
   cacheDir?: string;
   /** Keep no compiled modules. */

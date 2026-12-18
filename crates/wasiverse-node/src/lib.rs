@@ -51,7 +51,7 @@ fn front_door_options(o: &Value) -> Result<WasiverseOptions> {
         text(o, "cacheDir").map_or(Cache::Default, |d| Cache::Folder(PathBuf::from(d)))
     };
     Ok(WasiverseOptions {
-        store_dir: text(o, "storeDir").map(PathBuf::from),
+        store: text(o, "store").map(PathBuf::from),
         catalogue,
         cache,
         pooling: o.get("pooling").and_then(Value::as_bool).unwrap_or(false),

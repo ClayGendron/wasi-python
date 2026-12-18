@@ -28,7 +28,7 @@ fn fixture(name: &str) -> Vec<u8> {
 fn front_door() -> Wasiverse {
     let store = tempfile::TempDir::new().unwrap();
     Wasiverse::with_options(WasiverseOptions {
-        store_dir: Some(store.path().to_path_buf()),
+        store: Some(store.path().to_path_buf()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -550,7 +550,7 @@ fn a_writable_grant_may_not_reach_a_folder_the_caller_protects_or_the_store() {
     let store = tempfile::TempDir::new().unwrap();
     let kept = tempfile::TempDir::new().unwrap();
     let wv = Wasiverse::with_options(wasiverse::WasiverseOptions {
-        store_dir: Some(store.path().to_path_buf()),
+        store: Some(store.path().to_path_buf()),
         cache: wasiverse::Cache::Off,
         protected: vec![kept.path().to_path_buf()],
         ..wasiverse::WasiverseOptions::default()
