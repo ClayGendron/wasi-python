@@ -13,7 +13,9 @@ use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use wasiverse::internal::{self, ArtifactStore, PoolConfig};
-use wasiverse::{Completed, DeterminismConfig, Error, Grant, RunOptions, VerifiedFile, Wasiverse};
+use wasiverse::{
+    Completed, DeterminismConfig, Entrypoint, Error, Grant, RunOptions, VerifiedFile, Wasiverse,
+};
 use wasiverse_core::config::{Defaults, HostGrant};
 use wasiverse_core::process::process;
 
@@ -35,6 +37,9 @@ Options:
     --grant <host:sandbox>     Give the program a host folder, read-only
     --grant-rw <host:sandbox>  Give the program a host folder it may write
     --cwd <sandbox_path>       Start the program in this folder
+    --env <KEY=VALUE>          Give the program this variable; repeat for more. The program
+                               sees only the variables named here, none of the command's own
+    --entrypoint <name>        With --wasm, start at this export, or 'command' or 'reactor'
     --memory-mib <N>           Memory limit, MiB
     --deadline-s <F>           Wall-clock limit, seconds
     --fuel <N>                 Instruction budget
@@ -68,6 +73,8 @@ struct RunOpts {
     max_open_files: Option<usize>,
     grants: Vec<HostGrant>,
     cwd: Option<String>,
+    env: std::collections::BTreeMap<String, String>,
+    entrypoint: Option<String>,
     seed: Option<[u8; 32]>,
     virtual_clock: bool,
     json: bool,
@@ -95,6 +102,8 @@ fn default_run_opts() -> RunOpts {
         max_open_files: d.max_open_files,
         grants: Vec::new(),
         cwd: None,
+        env: std::collections::BTreeMap::new(),
+        entrypoint: None,
         seed: None,
         virtual_clock: false,
         json: false,
@@ -252,6 +261,14 @@ fn parse_run_args(args: &[String]) -> Result<RunOpts, String> {
                 opts.grants.push(g);
             }
             "--cwd" => opts.cwd = Some(next_val(args, &mut idx, "--cwd")?),
+            "--env" => {
+                let spec = next_val(args, &mut idx, "--env")?;
+                let Some((key, value)) = spec.split_once('=').filter(|(k, _)| !k.is_empty()) else {
+                    return Err(format!("invalid --env '{spec}' (expected 'KEY=VALUE')"));
+                };
+                opts.env.insert(key.to_string(), value.to_string());
+            }
+            "--entrypoint" => opts.entrypoint = Some(next_val(args, &mut idx, "--entrypoint")?),
             "--seed" => opts.seed = Some(parse_hex_seed(&next_val(args, &mut idx, "--seed")?)?),
             other if other.starts_with('-') && other != "-" => {
                 return Err(format!("unknown option '{other}' for run"));
@@ -366,6 +383,12 @@ fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
             })
             .collect(),
         cwd: opts.cwd.clone(),
+        env: opts.env.clone(),
+        entrypoint: match opts.entrypoint.as_deref() {
+            None | Some("command") => Entrypoint::Command,
+            Some("reactor") => Entrypoint::Reactor,
+            Some(name) => Entrypoint::Export(name.to_string()),
+        },
         memory_bytes: opts.memory_bytes,
         deadline: opts.deadline,
         fuel_limit: opts.fuel_limit,

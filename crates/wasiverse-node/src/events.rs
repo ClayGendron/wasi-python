@@ -123,6 +123,7 @@ fn event_json(event: Event) -> Value {
             "kind": "output",
             "stream": stream_name(chunk.stream),
             "bytesB64": b64_encode(&chunk.data),
+            "cut": chunk.cut,
         }),
         Event::Raw { request } => json!({ "kind": "raw", "requestB64": b64_encode(&request) }),
         Event::File { mount, request } => json!({

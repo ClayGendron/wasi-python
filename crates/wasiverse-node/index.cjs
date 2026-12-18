@@ -5,6 +5,7 @@ const fs = require("node:fs");
 
 const {
   ERROR_CODES,
+  Errno,
   invalid,
   normalizeError,
   errorMessageOf,
@@ -121,16 +122,40 @@ function deterministic(seed) {
 
 // What a run or a session's options carry to the native layer, and what stays here to answer
 // its events: the caller's functions and the mounts it serves.
+// The options each call takes; any other is refused by name, as Python refuses a keyword it does
+// not know, so a misspelt limit never runs unbounded.
+const COMMON_KEYS = [
+  "env", "cwd", "root", "importPath", "localImports", "grants", "mounts", "memoryBytes",
+  "deadlineMs", "fuelLimit", "outputBytes", "maxFileCalls", "maxOpenFiles",
+  "maxHostRequestBytes", "maxStagedBytes", "maxToolCalls", "maxToolRequestBytes", "host",
+  "tools", "gate", "determinism", "results", "figures",
+];
+const KEYS = {
+  run: new Set([
+    ...COMMON_KEYS, "stdin", "outputKeep", "onOutput", "signal", "snapshot", "entrypoint",
+    "allowHostDoor",
+  ]),
+  session: new Set([...COMMON_KEYS, "snapshot", "idleMs", "lifetimeMs", "shutdownMs"]),
+  turn: new Set(["stdin", "deadlineMs", "fuelLimit", "outputBytes", "outputKeep", "onOutput", "signal"]),
+};
+
+function checkKeys(o, kind) {
+  if (o.onStdout !== undefined || o.onStderr !== undefined) return;
+  for (const key of Object.keys(o)) {
+    if (!KEYS[kind].has(key)) throw invalid(`unknown option '${key}'`);
+  }
+}
+
 function prepareOptions(options, kind) {
   const o = options || {};
   if (typeof o !== "object") throw invalid("options must be an object");
+  checkKeys(o, kind);
   const mounts = prepareMounts(o.mounts);
   const tools = prepareTools(o.tools);
   const handlers = {
     host: checkFunction(o.host, "host"),
     gate: checkFunction(o.gate, "gate"),
-    onStdout: checkFunction(o.onStdout, "onStdout"),
-    onStderr: checkFunction(o.onStderr, "onStderr"),
+    onOutput: checkOutput(o),
     tools: tools.byName,
     served: mounts.served,
   };
@@ -166,7 +191,7 @@ function prepareOptions(options, kind) {
   } else {
     native.stdinB64 = o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined;
     native.outputKeep = o.outputKeep;
-    native.streamOutput = Boolean(handlers.onStdout || handlers.onStderr);
+    native.streamOutput = handlers.onOutput !== null;
     native.entrypoint = o.entrypoint;
     native.allowHostDoor = o.allowHostDoor;
   }
@@ -175,21 +200,29 @@ function prepareOptions(options, kind) {
   return { native, handlers };
 }
 
+// The output callback, which receives each piece of output as `{ stream, data, cut }`.
+function checkOutput(o) {
+  if (o.onStdout !== undefined || o.onStderr !== undefined) {
+    throw invalid("output comes to onOutput(chunk), whose chunk.stream says which stream");
+  }
+  return checkFunction(o.onOutput, "onOutput");
+}
+
 function prepareTurn(options, session) {
   const o = options || {};
   if (typeof o !== "object") throw invalid("options must be an object");
-  const onStdout = checkFunction(o.onStdout, "onStdout");
-  const onStderr = checkFunction(o.onStderr, "onStderr");
+  checkKeys(o, "turn");
+  const onOutput = checkOutput(o);
   const native = {
     stdinB64: o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined,
     deadlineMs: o.deadlineMs,
     fuelLimit: normalizeU64Opt(o.fuelLimit, "fuelLimit"),
     outputBytes: normalizeU64Opt(o.outputBytes, "outputBytes"),
     outputKeep: o.outputKeep,
-    streamOutput: Boolean(onStdout || onStderr),
+    streamOutput: onOutput !== null,
   };
   assertNoBigInt(native, "options");
-  const handlers = { ...session, onStdout, onStderr };
+  const handlers = { ...session, onOutput };
   return { native, handlers };
 }
 
@@ -307,8 +340,14 @@ function toolAnswer(value) {
 // Deliver one output chunk; a callback that fails stops the deliveries that follow.
 function outputCallback(ev, handlers) {
   if (handlers.outputFailed) return null;
-  const cb = ev.stream === "stdout" ? handlers.onStdout : handlers.onStderr;
-  return cb ? () => cb(Buffer.from(ev.bytesB64, "base64")) : null;
+  const cb = handlers.onOutput;
+  if (!cb) return null;
+  const chunk = Object.freeze({
+    stream: ev.stream,
+    data: Buffer.from(ev.bytesB64, "base64"),
+    cut: Boolean(ev.cut),
+  });
+  return () => cb(chunk);
 }
 
 // The answer to an event on the JavaScript thread, or null for one that needs none.
@@ -767,6 +806,7 @@ const PROTOCOL = 1;
 
 module.exports = {
   PROTOCOL,
+  Errno,
   Wasiverse,
   Session,
   Snapshot,

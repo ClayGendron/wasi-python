@@ -699,3 +699,49 @@ fn a_run_of_a_changed_program_says_it_does_not_match_its_pins_and_exits_3() {
         "{err}"
     );
 }
+
+/// `--env` gives the program exactly the variables it names, and nothing of the command's own
+/// environment; `--entrypoint` starts a module at the export it names.
+#[test]
+fn env_names_every_variable_the_program_sees_and_entrypoint_names_where_it_starts() {
+    let tmp = TempDir::new().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/fixtures");
+    let env_print = tmp.path().join("env_print.wasm");
+    let wat = std::fs::read_to_string(fixtures.join("env_print.wat")).unwrap();
+    std::fs::write(&env_print, wat::parse_str(wat).unwrap()).unwrap();
+    let out = cmd()
+        .env("WASIVERSE_LEAK_CHECK", "from-the-host")
+        .args(["run", "--env", "A=1", "--env", "B=two=2", "--wasm"])
+        .arg(&env_print)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "A=1\nB=two=2\n");
+    let bad = cmd()
+        .args(["run", "--env", "NOEQUALS", "--wasm"])
+        .arg(&env_print)
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2), "{}", text(&bad.stderr));
+    assert!(text(&bad.stderr).contains("--env"), "{}", text(&bad.stderr));
+
+    let greet = tmp.path().join("greet.wasm");
+    let src = r#"(module
+      (import "wasi_snapshot_preview1" "fd_write"
+        (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 16) "greet\n")
+      (func (export "_start"))
+      (func (export "greet")
+        (i32.store (i32.const 0) (i32.const 16))
+        (i32.store (i32.const 4) (i32.const 6))
+        (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))))"#;
+    std::fs::write(&greet, wat::parse_str(src).unwrap()).unwrap();
+    let out = cmd()
+        .args(["run", "--entrypoint", "greet", "--wasm"])
+        .arg(&greet)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(out.stdout, b"greet\n");
+}

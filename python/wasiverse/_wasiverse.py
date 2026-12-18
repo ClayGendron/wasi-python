@@ -8,7 +8,16 @@ import os
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
-from wasiverse import _artifacts, _download, _packages, _run, _runner, _session, _snapshot
+from wasiverse import (
+    _artifacts,
+    _download,
+    _packages,
+    _run,
+    _runner,
+    _session,
+    _snapshot,
+    _wasm_run,
+)
 from wasiverse._types import Completed, Program
 
 if TYPE_CHECKING:
@@ -72,14 +81,16 @@ class Wasiverse:
         return await _runner._run_async_impl(params, executor)
 
     def run_wasm(self, wasm: Any, args: Iterable[str] = (), **options: Any) -> Completed:
-        """Run a WebAssembly module of the caller's own."""
-        return _runner.run_wasm(wasm, args, **options)
+        """Run a WebAssembly module of the caller's own, with this instance's compiled modules."""
+        return _wasm_run._run_wasm_impl(self._params(_wasm_run.run_wasm, wasm, args, **options))
 
     async def run_wasm_async(
         self, wasm: Any, args: Iterable[str] = (), **options: Any
     ) -> Completed:
         """Run a WebAssembly module of the caller's own, without blocking."""
-        return await _runner.run_wasm_async(wasm, args, **options)
+        params = self._params(_wasm_run.run_wasm_async, wasm, args, **options)
+        executor = params.pop("executor")
+        return await _wasm_run._run_wasm_async_impl(params, executor)
 
     def open_session(self, program: str, **options: Any) -> Session:
         """Open a session of a program from this store."""

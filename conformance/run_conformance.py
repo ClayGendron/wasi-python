@@ -334,6 +334,7 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
                 if det.get("virtual_clock")
                 else None,
                 tick_per_call_ns=int(det.get("tick_per_call_ns", 0)),
+                advance_on_poll_sleep=True,
             )
 
         def _host_cb(frame: bytes, mode: str = door_mode) -> bytes:
@@ -368,7 +369,7 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
             case,
             results,
             wasm_bytes,
-            argv=case.get("args") or [case["id"]],
+            args=case.get("args") or [case["id"]],
             env=case.get("env") or {},
             stdin=base64.b64decode(case["stdin_b64"]) if case.get("stdin_b64") else b"",
             fuel=case.get("fuel_limit"),
