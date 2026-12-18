@@ -63,7 +63,7 @@ sha256 = "{sha}"
 }
 
 /// A front door over `store`, whose catalogue holds the four programs and whose folder holds
-/// their files.
+/// the files their runs read.
 fn front_door(store: &Path) -> Wasiverse {
     let reactor = reactor();
     let command =
@@ -83,6 +83,12 @@ fn front_door(store: &Path) -> Wasiverse {
     toml.push_str(&entry("twin", "", true, true, ("reactor", &reactor)));
     toml.push_str(&entry("quiet", "", true, false, ("reactor", &reactor)));
     toml.push_str(&entry("plain", "", false, false, ("plain", &command)));
+    // Notices a download keeps and a run never reads; the store does not hold them here.
+    toml.push_str(&format!(
+        "\n[[programs.files]]\nrole = \"notices\"\nasset_name = \"plain-notices.zip\"\n\
+         local_path = \"plain/plain-notices.zip\"\nsize_bytes = 3\nsha256 = \"{}\"\n",
+        sha256_hex(b"abc")
+    ));
     for (name, bytes) in [
         ("toy", &reactor),
         ("twin", &reactor),
@@ -440,4 +446,29 @@ fn a_cancelled_turn_stops_and_the_next_turn_runs() {
     let done = s.run("two;", stopped).unwrap();
     assert_eq!(done.trapped.as_deref(), Some("cancelled"));
     assert_eq!(done.stdout, b"");
+}
+
+#[test]
+fn a_program_is_installed_and_runs_with_only_the_files_a_run_reads() {
+    let store = tempfile::TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let plain = wv
+        .catalog()
+        .into_iter()
+        .find(|p| p.name == "plain")
+        .unwrap();
+    assert!(plain.installed);
+    let done = wv.run("plain", &[], RunOptions::default()).unwrap();
+    assert_eq!(done.exit_code, Some(0));
+    std::fs::remove_file(store.path().join("v0.1.0/plain/plain.wasm")).unwrap();
+    let gone = wv
+        .catalog()
+        .into_iter()
+        .find(|p| p.name == "plain")
+        .unwrap();
+    assert!(!gone.installed);
+    assert!(matches!(
+        wv.run("plain", &[], RunOptions::default()),
+        Err(Error::NotInstalled { .. })
+    ));
 }
