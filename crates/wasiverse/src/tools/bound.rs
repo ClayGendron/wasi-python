@@ -5,8 +5,10 @@
 //! run's thread waits beside them in slices; a call past its bound is answered and left running,
 //! and a run or a session may leave at most four such calls running before its next call is
 //! refused. The process counts the calls left running by every run and session in it, and while
-//! sixty-four are running, every run's next call is refused the same way. A function that panics
-//! is answered as an internal error and holds no slot.
+//! sixty-four are running, every run's next call is refused the same way. Both counts are read
+//! as a call starts and grow when one is left running, so a call already started when a count
+//! is reached may still be left running, and the count can pass its bound by the calls in
+//! flight. A function that panics is answered as an internal error and holds no slot.
 
 use super::json::general;
 use crate::error::Error;

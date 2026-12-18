@@ -124,7 +124,8 @@ pub fn adjust_tool_threads(delta: i64) -> u64 {
     }
 }
 
-/// Set every one of the process's counters to zero, for a test that counts from there.
+/// Set the process's counters that only observe to zero, for a test that counts from there.
+/// The tool calls left running stay counted until each ends.
 pub fn reset_stats_for_test() {
     wasiverse_core::process::process().stats.reset();
 }

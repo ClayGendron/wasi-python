@@ -86,6 +86,8 @@ impl AtomicStats {
         }
     }
 
+    /// Zero the counters that only observe. The calls left running are live state that the
+    /// bound on them reads, and each is taken off as it ends, so they are left as they are.
     pub fn reset(&self) {
         self.compiled.store(0, Ordering::Relaxed);
         self.loaded.store(0, Ordering::Relaxed);
@@ -94,7 +96,6 @@ impl AtomicStats {
         self.snapshots_restored.store(0, Ordering::Relaxed);
         self.sessions_open.store(0, Ordering::Relaxed);
         self.tool_threads_running.store(0, Ordering::Relaxed);
-        self.tool_calls_left_running.store(0, Ordering::Release);
     }
 }
 

@@ -169,7 +169,9 @@ pub struct Stats {
     pub tool_threads_running: u64,
     /// Tool calls answered without waiting for them, as timed out or cancelled, that have not
     /// ended yet, across every run and session. While 64 are running, every run's next call is
-    /// refused as timed out.
+    /// refused as timed out. A call already started when the count reaches 64 may still be left
+    /// running, so the count can pass 64 by the calls in flight. A run or session dropped
+    /// without saying its calls ended stops counting them.
     pub tool_calls_left_running: u64,
 }
 

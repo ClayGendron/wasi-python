@@ -211,6 +211,12 @@ def test_the_process_counts_the_tool_calls_it_left_running(artifacts_ready: Path
         release.wait(30.0)
         return "late"
 
+    # A call an earlier test left running takes itself off the count as its thread ends, so
+    # the count is read once no tool thread is running.
+    for _ in range(3000):
+        if wasiverse.stats()["tool_threads_running"] == 0:
+            break
+        threading.Event().wait(0.01)
     before = wasiverse.stats()["tool_calls_left_running"]
     try:
         done = wasiverse.run(

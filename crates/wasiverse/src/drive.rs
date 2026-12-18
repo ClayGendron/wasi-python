@@ -759,8 +759,9 @@ impl Run {
     }
 
     /// How long the caller may wait on the gate or the tool the last step handed out before
-    /// answering [`Answer::Timeout`]: the tool's own limit or the run's deadline, whichever
-    /// comes first. `None` when nothing bounds it.
+    /// answering [`Answer::Timeout`]: what is left of the tool's own limit, which its gate and
+    /// the tool share from the call's start, or the run's deadline, whichever comes first.
+    /// `None` when nothing bounds it.
     pub fn wait_limit(&self) -> Option<Duration> {
         self.host.wait_limit()
     }
