@@ -12,7 +12,6 @@ export type ErrorCode =
   | "ERR_WASIVERSE_DISALLOWED_IMPORT"
   | "ERR_WASIVERSE_POOL_EXHAUSTED"
   | "ERR_WASIVERSE_PROTOCOL"
-  | "ERR_WASIVERSE_CONCURRENT_STEP"
   | "ERR_WASIVERSE_RUNTIME"
   | "ERR_WASIVERSE_UNSUPPORTED_PLATFORM"
   | "ERR_WASIVERSE_NATIVE_PACKAGE_MISSING";
@@ -49,7 +48,6 @@ export declare const ERROR_CODES: Readonly<{
   /** A step or an answer came out of turn. */
   PROTOCOL: "ERR_WASIVERSE_PROTOCOL";
   /** A second step began while one was running. */
-  CONCURRENT_STEP: "ERR_WASIVERSE_CONCURRENT_STEP";
   /** Any other failure of the engine or the store. */
   RUNTIME: "ERR_WASIVERSE_RUNTIME";
   /** This machine's platform has no native package; the message lists the supported ones. */
@@ -409,6 +407,11 @@ export declare class Snapshot {
   readonly image: Buffer;
   /** Save with owner-only permissions, replacing any file at `path` in one step. */
   save(path: string): void;
+  /**
+   * Check that the program that made the snapshot is in the store with the same files: the store
+   * of the front door that made it, or the default front door's for a loaded snapshot.
+   */
+  check(): void;
 }
 
 /** One live instance of a catalogue program, kept across turns. */

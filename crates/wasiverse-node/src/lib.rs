@@ -300,12 +300,7 @@ impl<T: Stepper> Stepped<T> {
         self.in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| ())
-            .map_err(|_| {
-                coded_error(
-                    "ERR_WASIVERSE_CONCURRENT_STEP",
-                    "another step is already in flight",
-                )
-            })
+            .map_err(|_| invalid("another step is already in flight"))
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut T) -> Result<R>) -> Result<R> {

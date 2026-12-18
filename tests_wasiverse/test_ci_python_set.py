@@ -702,3 +702,14 @@ def test_the_conformance_job_runs_nodes_python_refusal_with_its_skip_a_failure()
     script = (REPO_ROOT / NODE_PROGRAMS).read_text(encoding="utf-8")
     assert f'process.env.{REQUIRE_TREE_SET} === "1"' in script
     assert "if (REQUIRE_PYTHON_SET) throw new Error(" in script
+
+
+def test_the_conformance_job_runs_the_session_suite_through_every_library() -> None:
+    steps = _steps(_ci().get("conformance", []))
+    lines = [line.strip() for line in "\n".join(s_run(s) for s in steps).splitlines()]
+    sessions = [line for line in lines if "conformance/sessions.py" in line]
+    # no JavaScript or Perl program is built here, so their cases skip by name
+    assert sessions == ["uv run --no-sync python conformance/sessions.py"]
+    assert lines.index(sessions[0]) > lines.index(
+        "uv run --no-sync python conformance/run_conformance.py"
+    )
