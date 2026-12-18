@@ -667,3 +667,35 @@ fn verify_names_the_file_it_checked() {
     assert!(err.contains(&named), "{err}");
     assert!(!err.contains("demo.wasm.zst"), "{err}");
 }
+
+/// A run of a program whose file in the store changed says so in the library's words and exits
+/// 3, as a program not downloaded does: the store holds no copy it can run.
+#[test]
+fn a_run_of_a_changed_program_says_it_does_not_match_its_pins_and_exits_3() {
+    let demo = Demo::new();
+    let server = Server::start(demo.routes(), Duration::ZERO);
+    let got = demo
+        .cmd("download", &["demo"])
+        .env("WASIVERSE_BASE_URL", &server.url)
+        .output()
+        .unwrap();
+    assert_eq!(got.status.code(), Some(0), "{}", text(&got.stderr));
+    let file = demo
+        .store()
+        .join("v9.9.9-test")
+        .join("demo")
+        .join("demo.wasm");
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[0] ^= 1;
+    std::fs::write(&file, bytes).unwrap();
+    let out = demo
+        .cmd("run", &["--no-download", "demo"])
+        .output()
+        .unwrap();
+    let err = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(
+        err.starts_with("error: demo is in the store but does not match its pins ("),
+        "{err}"
+    );
+}

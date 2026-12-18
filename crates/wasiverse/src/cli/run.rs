@@ -13,9 +13,7 @@ use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use wasiverse::internal::{self, ArtifactStore, PoolConfig};
-use wasiverse::{
-    Completed, DeterminismConfig, Error, Grant, PrepareStep, RunOptions, VerifiedFile, Wasiverse,
-};
+use wasiverse::{Completed, DeterminismConfig, Error, Grant, RunOptions, VerifiedFile, Wasiverse};
 use wasiverse_core::config::{Defaults, HostGrant};
 use wasiverse_core::process::process;
 
@@ -447,42 +445,14 @@ fn run_catalog_program(wv: &Wasiverse, opts: &RunOpts, program_name: &str) -> u8
     }
 }
 
-/// Say why a program could not be prepared, in the command's words, and return its status: 3 when
-/// the store does not hold a usable copy, 1 when the engine refused.
+/// Say why a program could not be prepared, in the library's words, and return its status: 3 when
+/// the store holds no copy it can run, 2 for a name the catalogue lacks, 1 otherwise.
 fn report_prepare_error(e: &Error) -> u8 {
-    match e {
-        Error::Prepare {
-            program,
-            step: PrepareStep::Guest,
-            ..
-        } => {
-            errln!("error: the catalogue names no file to run for '{program}'");
-            3
-        }
-        Error::Prepare {
-            program,
-            step: PrepareStep::Library | PrepareStep::Reserved,
-            reason,
-        } => {
-            errln!("error: mounting stdlib for '{program}': {reason}");
-            1
-        }
-        Error::Prepare {
-            step: PrepareStep::Verify,
-            ..
-        }
-        | Error::NotInstalled { .. } => {
-            errln!("error: {e}");
-            3
-        }
-        Error::UnknownProgram { .. } => {
-            errln!("error: {e}");
-            2
-        }
-        _ => {
-            errln!("error: {e}");
-            1
-        }
+    errln!("error: {e}");
+    match e.code() {
+        "NOT_INSTALLED" => 3,
+        "UNKNOWN_PROGRAM" => 2,
+        _ => 1,
     }
 }
 
