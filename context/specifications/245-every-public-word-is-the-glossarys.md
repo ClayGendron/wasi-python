@@ -1,6 +1,6 @@
 # 245: Every public word is the glossary's
 
-- **Status:** drafted 2026-12-18 from the owner's rulings of that day; not built.
+- **Status:** drafted 2026-12-18 from the owner's rulings of that day; revised the same day to answer its review before build, `../reviews/245-every-public-word-is-the-glossarys-spec-2026-12-18.md` ("Do not build yet", two Highs, both settled below), and to be built as one pass at the owner's word; not built.
 - **Owner:** Clay Gendron
 - **Kind:** the public names and the words a user reads, in the Rust crate, the Python package, the Node package, the command, the conformance cases and the pages. Not structural by `AGENTS.md`: no `unsafe`, no new state, no new dependency, no layer crossed. It changes no program's imports or exports, no artifact set and no build recipe. It is reviewed before it is built all the same, because one wrong row in its tables is repeated in every library.
 - **Depends on:** 239 to 242 (landed). 243 may land beside its first part. 244 is built after it and takes its names (the last section).
@@ -96,6 +96,36 @@ This table is the rule. A public name or a sentence a user reads uses the word i
    - The command's JSON `stats` gains `tool_calls_left_running`.
 9. **The checks of wasi_python keep running through their adapter.** `tests_wasiverse/run_legacy_parity.py` gives those checks a `wasi_python` made of wasiverse. wasi_python's names are its own and do not change. The adapter translates: keyword arguments on the way in, and result fields, exception classes and the `"deadline"` value on the way out. A check that pins a sentence this specification changes moves in `tests_wasiverse/parity_map.toml` with that reason, one row for each. The floor of the full run falls by those rows and by no other.
 10. **A test changed for a new name is a judge change with one reason.** Each part's report lists the tests it changed, and every one says the same thing it said before under the new name. A test whose meaning changes is listed apart, with why.
+
+## How it is built, revised 2026-12-18
+
+The owner read the first plan, four parts built one after another over several hours, and said: "Several hours is not acceptable, develop a plan to get this work done within 1 hour". So the names of parts 1 to 3 are built as **one pass**, and this section holds where it differs from the text below. Where the two differ, this section holds.
+
+- **One pass, four agents, split by files.** One takes every Rust file and the catalog file. One takes the Python package, its tests, the conformance cases, the workflows and the adapter. One takes the Node package and its drivers. One takes the pages and READMEs. They work in one tree from one rename table, which is parts 1 to 3 below with the corrections of this section. The session that wrote this specification builds once, runs every suite once, and sends each failure to the agent that owns the file.
+- **One review of the whole**, by a fresh agent, before the push. The parts' criteria are read as one set.
+- **No state between parts exists**, so the review's first High falls away for the pass: `memory_bytes` is never a limit and a size at once. The limit is renamed first and the origin's field second.
+
+Rows that leave this pass, each to a change of its own:
+
+| Row | Why it waits |
+|---|---|
+| `tool_threads_running` to `tool_calls_running` | The review's second High. Only Python raises the count, and it counts threads, the session's own loop thread among them. A count of calls would be a new count in three libraries. The name is true as it is |
+| `unlink` to `remove`, with `FsRequest::Unlink` | The record's name is also written by hand in the engine's path calls, and the old checks read it. It was a step past the owner's rulings |
+| `--seed` and `--virtual-clock` to `--deterministic` | The two flags together give the preset exactly (READ by the review). Each flag alone is a use the page documents, and the new flag would lose both |
+| Part 4, the words in sentences, and its test of retired words | Messages are pinned by tests in three libraries. A whole-word match cannot tell a retired sense from a kept one ("image" in `image/png`, "call" in "tool call"), so the test needs a rule for each word. Pages take these word changes in this pass: catalog, license, timeout, stopped, downloaded, and "denies" of a gate |
+| The conformance cases' own keys (`guest_path`, `host_door`, `seed_hex`, `virtual_clock`, `trapped_non_null`) and fixture names | A case's vocabulary, read by five drivers. No caller types it |
+| `guest_role` in the catalog file, the hidden `PrepareStep::Guest`, `--allow-unattested-test-manifest`, crate metadata that says "catalogue" or "guest" | Found by the review. None is in the rulings' tables |
+
+Corrections to rows that stay:
+
+- **`WASI_PYTHON_CACHE`.** Python stops using it as its cache. The engine keeps reading it, because it reads it only to keep that folder out of reach of writable grants (the review's fourth finding).
+- **The catalog file has two copies**, `crates/wasiverse-manifest/artifacts.toml` and `manifests/artifacts.toml`. Its parser reads a missing capability key as false. Both copies, the parser, the generator and the expected manifests change together, and a test run shows the built-in catalog's `python` keeps sessions, snapshots and tools (the third finding). No pin depends on those keys (READ by the review).
+- **`"deadline"` becomes `"timeout"` in a failed snapshot's `reason` too.** A tool call's outcome `"timeout"` is that already.
+- **The Rust type `SnapshotOutput` keeps its name** under the field `completed`.
+- **The adapter gets a translation layer**, which it does not have today: keywords in, old field names out, in the adapter's process and in the package it writes for subprocesses. It maps `"timeout"` back to `"deadline"` for stop and end reasons only.
+- **Release-time files are in scope** for the table's names: `guests/verify_all.py`, `release/android_emulator_check.sh`, and `.github/workflows/wasiverse-release.yml`.
+- **Manual pins are written by hand.** The generator copies them and computes nothing.
+- **Criterion 9 is the test of retired names.** Its data file lists the old names that mean one thing wherever they appear. It leaves out an old name that is also a new one (`memory_bytes`) or a kept word (`ended`, `host`, `kind`, `fuel`, `output`).
 
 ## Design
 

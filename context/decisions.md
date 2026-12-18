@@ -1017,3 +1017,8 @@ The agent then surveyed every public name and every word a user reads, and propo
 8. **Names keep `dir`.** `cache_dir`, `from_dir`, and the kind `"dir"` stay, and so do Rust's `Folder` variants. Prose keeps "folder". The agent had recommended `folder` in names.
 
 The proposal's sections 3.1 and 3.2, the renames that follow from rules already made and from one word per concept, were given to the owner with the choices and said to be applied as listed unless the owner objects. The owner answered the choices and objected to none. They are applied with the choices, in one specification, after 239 to 242 are merged.
+
+### The renames are built in one pass (2026-12-18)
+
+Told that the glossary's renames would take several hours as four parts built and reviewed one after another, the owner said: "Several hours is not acceptable, develop a plan to get this work done within 1 hour". So specification 245's names are built as one pass by four agents split by files (Rust, Python, Node, pages) from one rename table, with one build, one full run and one review of the whole before the push. Its review before build said "Do not build yet" on two points, and both were settled in the text before any agent's work was kept: one pass leaves no state between parts, and the rename of `tool_threads_running` was dropped because the count is of threads. Three more rows wait for changes of their own: a provider's `unlink`, the command's `--seed` and `--virtual-clock`, and the sweep of retired words in messages. Specification 244, the idle timer, is not part of the hour.
+

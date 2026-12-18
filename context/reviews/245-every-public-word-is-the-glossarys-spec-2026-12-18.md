@@ -76,18 +76,23 @@ The spec's three steps past the rulings: `lifetime` stays (agree). The catalog f
 Each part can land green in order once Finding 1 is fixed. Parts 1 and 2 both touch `memory_bytes` (Finding 1). Part 1 needs Part 4's test harness (Finding 10). The adapter's layer (Finding 5) grows in every part. In one pass, Findings 1 to 3 decide whether the build ends green.
 
 ## Disposition (filled in by the author)
-1.
-2.
-3.
-4.
-5.
-6.
-7.
-8.
-9.
-10.
-11.
-12.
+
+The specification gained a section, "How it is built, revised 2026-12-18", the same day. The owner asked for the work inside an hour, so parts 1 to 3 are built as one pass.
+
+1. Settled. One pass leaves no state between parts. Criterion 9 is the test of retired names, whose data file leaves out an old name that is also a new one or a kept word.
+2. Settled by deferring the row. `tool_threads_running` keeps its name.
+3. Written in. Both copies of the catalog file, the parser, the generator and the expected manifests change together, with a run that shows `python` keeps its three capabilities.
+4. Taken. The engine keeps its read. Python alone stops using the variable.
+5. Written in, and given to the agent that owns the adapter with the review's counts.
+6. Written in. The three release-time files are in scope. `crates/wasiverse-tools`' `--manifest` is read by the Rust agent and renamed only if it names the catalog file.
+7. Deferred, each named in the new section's table. `Snapshot::check`'s parameters change with the origin's fields.
+8. Taken. Manual pins are written by hand.
+9. Taken. `"deadline"` becomes `"timeout"` in a failed snapshot's reason. `SnapshotOutput` keeps its name.
+10. Taken where it bears on the pass: the old flags are in the rename table, and the command's `stats` gains the count in the pass. `max_host_call_bytes`' doc sentence waits for the pass of words.
+11. Deferred with their rows.
+12. Deferred with part 4. The test of retired words needs a rule for each word.
+
+The reviewer has not read these answers. The built change's review reads the specification as revised.
 
 ## Verdict
 Do not build yet: Findings 1 and 2 must be settled in the text first, by scoping criterion 9 and the retired-names rows, and by deferring or redefining `tool_calls_running`. Findings 3 to 7 are written in before Part 3.
