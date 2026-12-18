@@ -41,7 +41,7 @@ Follow one line of a program. A model writes `open("/data/sales.csv").read()`, a
 1. Python's `open` calls C's `open`. In the compiled program, that is a call to the `path_open` import, with the path written into the program's memory.
 2. The call leaves the program and arrives in wasiverse. wasiverse reads the path out of the program's memory.
 3. wasiverse looks for `/data` among this run's grants. It finds your `data` folder, which it opened before the program started.
-4. It resolves `sales.csv` inside that folder. A `..` or a link that would climb out of the folder is refused.
+4. It resolves `sales.csv` inside that folder. A `..` or a symbolic link that would climb out of the folder is refused, and so is a symbolic link to an absolute path.
 5. It counts one file call against the run's limit, opens the file, and gives the program a small number that stands for it, a file descriptor.
 6. Python then calls `read`, which is the `fd_read` import. wasiverse copies the file's bytes into the program's memory.
 
@@ -63,10 +63,10 @@ When a program needs data from the network, give it a tool. A tool is a function
 
 wasiverse can stop a program at an exact point, because every resource passes through a place wasiverse controls.
 
-- **Compute.** Wasmtime counts the WebAssembly instructions a program runs. wasiverse calls the count fuel. You set how much fuel a run may use, and the program stops at the instruction that would pass it. Fuel measures work, not time. A fast machine and a slow one stop the same program at the same count.
+- **Compute.** Wasmtime counts the WebAssembly instructions a program runs. wasiverse calls the count fuel. You set how much fuel a run may use, and the program stops at the instruction that would pass it. Fuel measures work, not time. A run that reaches the limit stops with exactly that much fuel used, on a fast machine or a slow one. A program that draws random numbers, as Python does for its hash seed, can do slightly different work from one run to the next. Such a run can stop at a slightly different point in the program, and a run that finishes can use slightly different fuel.
 - **Time.** A deadline is time on the clock. When it passes, wasiverse interrupts the program, even while it sleeps.
 - **Memory.** A program's memory grows only when it asks for more, with one instruction. wasiverse refuses a request that would pass your limit. The program sees an allocation fail, as it would on a machine that is out of memory.
-- **Output.** A program's output goes to wasiverse, not to a terminal. wasiverse keeps it up to your limit and drops the rest.
+- **Output.** A program's output goes to wasiverse, not to a terminal. wasiverse keeps it up to your limit, drops the rest, and names the cut stream in the result's `truncated`.
 - **Files.** Every file call is an import. wasiverse counts the calls and the files open at once, and refuses past each limit.
 
 A limit holds because it is checked at the only places the resource can be used. A program cannot go around the instruction count, the memory request, or the import call.
@@ -75,7 +75,7 @@ A limit holds because it is checked at the only places the resource can be used.
 
 A program can fail in two ways. It can exit with an error, as a Python script does when an exception goes uncaught. It can also stop at a trap, a point where WebAssembly refuses to go on, such as reading memory outside its block or running out of fuel.
 
-Either way, the program ends and your call returns a result. The result holds the exit code, the output, and, for a trap, why the program stopped. Your application keeps running.
+Either way, the program ends and your call returns a result. The result holds the exit code, the output, and, for a trap, why the program stopped. A trap has no exit code, and `trapped` holds the reason, such as `"stack overflow"` or ``"wasm `unreachable` instruction executed"``. Your application keeps running, and its next call runs as usual.
 
 ## Starting Quickly
 

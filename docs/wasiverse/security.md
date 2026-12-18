@@ -8,7 +8,7 @@ The guards are enforced in Rust, in wasiverse's engine and its WASI layer, befor
 
 A WebAssembly program can affect the world only by calling its imports, the functions it declares it needs from outside. Before a program starts, wasiverse reads every import it declares. Only two sets are ever supplied.
 
-1. `wasi_snapshot_preview1`, the 46 WASI preview 1 functions, which wasiverse implements itself. The socket calls (`sock_accept`, `sock_recv`, `sock_send`, and `sock_shutdown`) and `proc_raise` always refuse, with `ENOSYS` or `ENOTSUP`.
+1. `wasi_snapshot_preview1`, the 46 WASI preview 1 functions, which wasiverse implements itself. The socket calls (`sock_accept`, `sock_recv`, `sock_send`, and `sock_shutdown`) and `proc_raise` always refuse. They answer `ENOTSUP`, or `EBADF` for a socket call on a descriptor that is not open.
 2. `wasiverse_host::call`, one function that carries tool calls and a raw callback's bytes. It is supplied only when the run asks for it and the program declares it. Its signature is `(i32, i32, i32, i32) -> i32`, and the program must export `host_alloc` for wasiverse to write the answer into.
 
 A program that declares any other import is refused before it starts. No program can reach a function wasiverse did not choose to give it.
@@ -18,9 +18,9 @@ A program that declares any other import is refused before it starts. No program
 A program sees no file of yours unless you grant it.
 
 - **Grants are opened by handle.** A granted folder is opened once, before the run, as a directory handle. Every later path is resolved inside that handle. The walk to the granted folder does not follow a link at its last step.
-- **No link leads out.** A link with an absolute target is refused, in granted folders and in mounts alike. A relative path that would resolve outside a grant is refused. FIFOs, device nodes, and other special files are refused when opened.
+- **No symbolic link leads out.** A symbolic link with an absolute target is refused, in granted folders and in mounts alike. A relative path that would resolve outside a grant is refused. FIFOs, device nodes, and other special files are refused when opened. A hard link is not a path. It is the file itself, and a grant serves it as part of the folder.
 - **Writes to a mount are kept until a clean end.** A writable mount holds a run's changes until the program exits cleanly. A trap, a cancel, or running out of fuel throws the changes away.
-- **No overlap.** Two grants or mounts at the same path, or one inside another, are refused before the run starts. So is a grant of the store, the folder where wasiverse keeps its programs.
+- **No shared path, and no writable way around a read-only grant.** Two grants or mounts at the same sandbox path are refused before the run starts. So is a read-only grant whose folder is the folder of a writable grant or inside it, and a writable grant that reaches the store, the folder where wasiverse keeps its programs, or a compiled-module cache. A read-only grant of the store is allowed.
 
 ## Imports From Stored Files
 
