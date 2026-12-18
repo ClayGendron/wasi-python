@@ -195,4 +195,4 @@ Copy the release's files for a program into a folder on the offline machine, the
 wasiverse download --from ./release-files jq
 ```
 
-In Python, `wasiverse.download("jq", from_dir="./release-files")` does the same.
+In Python, `wasiverse.download("jq", from_dir="./release-files")` does the same. [Running in Production](production.md) covers the store and the cache on a server.
