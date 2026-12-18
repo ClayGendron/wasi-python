@@ -568,6 +568,12 @@ function readWasm(wasm) {
   throw invalid("wasm must be a Buffer, a Uint8Array, or a file's path");
 }
 
+// A package, whose text is the one line the front door gives it, as in
+// `scikit-learn 1.7.2 (import sklearn)`.
+function asPackage({ text, ...pkg }) {
+  return Object.defineProperty(pkg, "toString", { value: () => text });
+}
+
 // A store of catalogue programs, and the engines that run them and modules of the caller's own.
 class Wasiverse {
   constructor(options) {
@@ -685,7 +691,7 @@ class Wasiverse {
   // The packages a program carries, read without starting it. Only Python has a listing.
   packages(program) {
     checkName(program, "packages");
-    return rethrow(() => this._native.packages(program));
+    return rethrow(() => this._native.packages(program)).map(asPackage);
   }
 
   // Every catalogue program, by tier and then name.

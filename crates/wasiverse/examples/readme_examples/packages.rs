@@ -6,5 +6,6 @@ fn main() -> Result<(), wasiverse::Error> {
     let packages = wv.packages("python")?;
     let lines: Vec<String> = packages.iter().map(ToString::to_string).collect();
     let prompt = format!("Python packages you can import:\n{}", lines.join("\n"));
+    println!("{prompt}");
     Ok(())
 }

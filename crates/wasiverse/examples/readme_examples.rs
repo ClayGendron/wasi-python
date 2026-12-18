@@ -11,8 +11,9 @@
 
 use wasiverse::{Catalogue, WasiverseOptions};
 
-const EXAMPLES: [&str; 6] = [
+const EXAMPLES: [&str; 7] = [
     "scientific_stack",
+    "packages",
     "files_and_network",
     "limits",
     "tools",
@@ -35,6 +36,14 @@ fn page_options() -> WasiverseOptions {
 mod scientific_stack {
     use super::page_options;
     include!("readme_examples/scientific_stack.rs");
+    pub fn run() -> Result<(), wasiverse::Error> {
+        main()
+    }
+}
+
+mod packages {
+    use super::page_options;
+    include!("readme_examples/packages.rs");
     pub fn run() -> Result<(), wasiverse::Error> {
         main()
     }
@@ -84,6 +93,7 @@ fn main() -> Result<(), wasiverse::Error> {
     let name = std::env::args().nth(1).unwrap_or_default();
     match name.as_str() {
         "scientific_stack" => scientific_stack::run(),
+        "packages" => packages::run(),
         "files_and_network" => files_and_network::run(),
         "limits" => limits::run(),
         "tools" => tools::run(),

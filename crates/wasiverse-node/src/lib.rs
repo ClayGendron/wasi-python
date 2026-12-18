@@ -170,7 +170,10 @@ impl NativeWasiverse {
         let list = self.inner.packages(&program).map_err(lib_err)?;
         Ok(Value::Array(
             list.into_iter()
-                .map(|p| json!({ "name": p.name, "version": p.version, "imports": p.imports }))
+                .map(|p| {
+                    let text = p.to_string();
+                    json!({ "name": p.name, "version": p.version, "imports": p.imports, "text": text })
+                })
                 .collect(),
         ))
     }

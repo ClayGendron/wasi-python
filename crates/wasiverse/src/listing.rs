@@ -22,6 +22,18 @@ pub struct Package {
     pub imports: Vec<String>,
 }
 
+/// One line of text: the name and version, then the names it imports as when it has any, as in
+/// `scikit-learn 1.7.2 (import sklearn)`. A list of these lines tells a model what it can import.
+impl std::fmt::Display for Package {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.name, self.version)?;
+        if !self.imports.is_empty() {
+            write!(f, " (import {})", self.imports.join(", "))?;
+        }
+        Ok(())
+    }
+}
+
 /// The packages `program` (a name or an alias) carries, by name, read from the store without
 /// writing. An unknown name and a program with no listing are refused before any file is read;
 /// a Python set not in the store is [`Error::NotInstalled`].
