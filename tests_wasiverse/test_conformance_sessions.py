@@ -86,11 +86,23 @@ def test_a_skip_is_said_by_name_and_fails_where_every_case_is_required(
         module.skip("python", module.NO_OPEN_SESSION)
 
 
-def test_node_and_bun_say_they_have_no_session_driver_yet() -> None:
+def test_node_and_bun_run_the_node_packages_driver_or_say_what_is_absent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     module = _sessions()
+    assert module.NODE_DRIVER.is_file()
+    assert set(module.DRIVERS) == set(module.SURFACES)
+    monkeypatch.setattr(module, "ADDON", tmp_path / "wasiverse.node")
     for surface in ("node", "bun"):
-        reason = module.surface_driver(surface)
-        assert reason is not None and "no" in reason and "session driver" in reason
+        assert module.surface_driver(surface) == (
+            f"{surface} or the addon (wasiverse.node) is absent"
+        )
+    (tmp_path / "wasiverse.node").write_bytes(b"")
+    monkeypatch.setattr(module.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setenv("WASIVERSE_BUN", "/opt/bun")
+    assert module.runtime("bun") == "/opt/bun"
+    for surface in ("node", "bun"):
+        assert module.surface_driver(surface) is None
 
 
 def test_a_program_unlike_its_pins_runs_only_with_the_catalogue_pinned_to_it(

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,10 +41,8 @@ from tests_wasiverse.first_examples import MANIFEST, missing_files  # noqa: E402
 SUITE = HERE / "sessions.json"
 REQUIRE = programs.REQUIRE
 SURFACES = ("rust", "python", "node", "bun")
-NO_DRIVER = {
-    "node": "no Node session driver yet; it comes with the Node binding's front door",
-    "bun": "no Bun session driver yet; it comes with the Node binding's front door",
-}
+NODE_DRIVER = HERE / "session_driver.mjs"
+ADDON = REPO_ROOT / "crates" / "wasiverse-node" / "wasiverse.node"
 NO_OPEN_SESSION = "the Python library has no open_session yet"
 
 Rows = dict[str, list[dict[str, Any]]]
@@ -88,8 +87,9 @@ def skip(what: str, reason: str) -> str:
 
 def surface_driver(surface: str) -> str | None:
     """Why `surface` has no session driver here; `None` when it has one."""
-    if surface in NO_DRIVER:
-        return NO_DRIVER[surface]
+    if surface in ("node", "bun"):
+        if shutil.which(runtime(surface)) is None or not ADDON.is_file():
+            return f"{surface} or the addon (wasiverse.node) is absent"
     if surface == "python":
         import wasiverse
 
@@ -225,7 +225,36 @@ def python_rows(ids: list[str], catalogue: Path | None, env: dict[str, str]) -> 
     return {row["id"]: row["steps"] for row in json.loads(done.stdout)["results"]}
 
 
-DRIVERS = {"rust": rust_rows, "python": python_rows}
+def runtime(surface: str) -> str:
+    """The program that runs the Node package's driver: Node, or Bun, which `WASIVERSE_BUN`
+    may name."""
+    if surface == "bun":
+        return os.environ.get("WASIVERSE_BUN") or "bun"
+    return "node"
+
+
+def node_rows(surface: str) -> Any:
+    """The rows of the Node package's driver under Node or Bun."""
+
+    def rows(ids: list[str], catalogue: Path | None, env: dict[str, str]) -> Rows:
+        argv = [str(shutil.which(runtime(surface))), str(NODE_DRIVER), "--suite", str(SUITE)]
+        if catalogue is not None:
+            argv += ["--manifest", str(catalogue)]
+        for case_id in ids:
+            argv += ["--case", case_id]
+        done = subprocess.run(argv, env=env, capture_output=True, text=True, cwd=REPO_ROOT)
+        assert done.returncode == 0, done.stderr
+        return {row["id"]: row["steps"] for row in json.loads(done.stdout)["results"]}
+
+    return rows
+
+
+DRIVERS = {
+    "rust": rust_rows,
+    "python": python_rows,
+    "node": node_rows("node"),
+    "bun": node_rows("bun"),
+}
 
 
 def summary(passed: list[str], pending: list[str], skipped: list[str], pinned: bool) -> str:
