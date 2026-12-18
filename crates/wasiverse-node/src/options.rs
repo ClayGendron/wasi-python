@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use wasiverse::results::Results;
 use wasiverse::tools::{Gate, Tool, Value as ToolValue};
 use wasiverse::{
     DeterminismConfig, Entrypoint, Errno, FsError, FsReply, FsRequest, Grant, Mount, MountProvider,
@@ -38,6 +39,7 @@ struct Shared {
     tools: Vec<Tool>,
     gate: Option<Gate>,
     determinism: DeterminismConfig,
+    results: Results,
 }
 
 fn shared(o: &Value) -> napi::Result<Shared> {
@@ -84,7 +86,26 @@ fn shared(o: &Value) -> napi::Result<Shared> {
         tools,
         gate,
         determinism: determinism(o.get("determinism"))?,
+        results: results(o)?,
     })
+}
+
+/// Python's results: `results: true` for its last value and each `display()`, and `figures: true`
+/// with it for each figure shown too.
+fn results(o: &Value) -> napi::Result<Results> {
+    let flag = |name: &str| match o.get(name) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(invalid(format!("{name} must be true or false"))),
+    };
+    match (flag("results")?, flag("figures")?) {
+        (false, false) => Ok(Results::Off),
+        (true, false) => Ok(Results::Values),
+        (true, true) => Ok(Results::Figures),
+        (false, true) => Err(invalid(
+            "figures without results sends nothing: pass results: true too",
+        )),
+    }
 }
 
 fn strings(o: &Value, field: &str) -> napi::Result<Vec<String>> {
@@ -210,35 +231,53 @@ fn tools(o: &Value) -> napi::Result<Vec<Tool>> {
         .collect()
 }
 
+/// The determinism fields, each as the library's field of the same name; one left out is the
+/// library's default.
 fn determinism(d: Option<&Value>) -> napi::Result<DeterminismConfig> {
+    let d0 = DeterminismConfig::default();
     let Some(d) = d.filter(|d| d.is_object()) else {
-        return Ok(DeterminismConfig::default());
+        return Ok(d0);
     };
-    let flag = |f: &str, default: bool| d.get(f).and_then(Value::as_bool).unwrap_or(default);
-    let mut det = DeterminismConfig {
-        sort_readdir: flag("sortReaddir", true),
-        normalize_filestat: flag("normalizeFilestat", true),
-        canonicalize_nans: flag("canonicalizeNans", false),
-        ..DeterminismConfig::default()
+    let flag = |f: &str, default: bool| match d.get(f) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(invalid(format!("determinism.{f} must be true or false"))),
     };
-    if let Some(hex) = text(d, "seedHex") {
-        det.seed = Some(seed(hex)?);
-    }
-    if flag("virtualClock", false) {
-        let ns = |f: &str, default: u64| match d.get(f).filter(|v| !v.is_null()) {
-            Some(v) => u64_of(v, &format!("determinism.{f}")),
-            None => Ok(default),
-        };
-        det.realtime_start_ns = Some(ns("realtimeStartNs", 1_767_225_600_000_000_000)?);
-        det.monotonic_start_ns = Some(ns("monotonicStartNs", 0)?);
-        det.tick_per_call_ns = ns("tickPerCallNs", 1_000)?;
-        det.advance_on_poll_sleep = true;
-    }
-    Ok(det)
+    let ns = |f: &str| match d.get(f).filter(|v| !v.is_null()) {
+        Some(v) => u64_of(v, &format!("determinism.{f}")).map(Some),
+        None => Ok(None),
+    };
+    Ok(DeterminismConfig {
+        seed: text(d, "seed").map(seed).transpose()?,
+        realtime_start_ns: ns("realtimeStartNs")?,
+        monotonic_start_ns: ns("monotonicStartNs")?,
+        tick_per_call_ns: ns("tickPerCallNs")?.unwrap_or(d0.tick_per_call_ns),
+        advance_on_poll_sleep: flag("advanceOnPollSleep", d0.advance_on_poll_sleep)?,
+        sort_readdir: flag("sortReaddir", d0.sort_readdir)?,
+        normalize_filestat: flag("normalizeFilestat", d0.normalize_filestat)?,
+        canonicalize_nans: flag("canonicalizeNans", d0.canonicalize_nans)?,
+    })
+}
+
+/// The library's deterministic preset for `seed_hex`, as JavaScript's determinism fields; the
+/// clock's values are decimal text, since they pass 2^53.
+pub fn deterministic(seed_hex: &str) -> napi::Result<Value> {
+    let d = DeterminismConfig::deterministic(seed(seed_hex)?);
+    let text_of = |n: Option<u64>| n.map(|n| n.to_string());
+    Ok(serde_json::json!({
+        "seed": seed_hex,
+        "realtimeStartNs": text_of(d.realtime_start_ns),
+        "monotonicStartNs": text_of(d.monotonic_start_ns),
+        "tickPerCallNs": d.tick_per_call_ns.to_string(),
+        "advanceOnPollSleep": d.advance_on_poll_sleep,
+        "sortReaddir": d.sort_readdir,
+        "normalizeFilestat": d.normalize_filestat,
+        "canonicalizeNans": d.canonicalize_nans,
+    }))
 }
 
 fn seed(hex: &str) -> napi::Result<[u8; 32]> {
-    let bad = || invalid("determinism.seedHex must be 64 hexadecimal characters");
+    let bad = || invalid("determinism.seed must be 32 bytes");
     if hex.len() != 64 || !hex.is_ascii() {
         return Err(bad());
     }
@@ -314,6 +353,12 @@ pub fn run_options(o: &Value) -> napi::Result<RunOptions> {
         max_tool_request_bytes: limit_usize(o, "maxToolRequestBytes", d.max_tool_request_bytes)?,
         on_output: streams(o),
         determinism: s.determinism,
+        results: s.results,
+        allow_host_door: match o.get("allowHostDoor") {
+            None | Some(Value::Null) => d.allow_host_door,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(invalid("allowHostDoor must be true or false")),
+        },
         ..d
     })
 }
@@ -351,6 +396,7 @@ pub fn session_options(o: &Value) -> napi::Result<SessionOptions> {
         max_tool_calls: limit(o, "maxToolCalls", d.max_tool_calls)?,
         max_tool_request_bytes: limit_usize(o, "maxToolRequestBytes", d.max_tool_request_bytes)?,
         determinism: s.determinism,
+        results: s.results,
         idle: millis(o, "idleMs", d.idle)?,
         lifetime: millis(o, "lifetimeMs", d.lifetime)?,
         shutdown,

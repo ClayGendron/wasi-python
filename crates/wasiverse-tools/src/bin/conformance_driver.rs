@@ -86,6 +86,8 @@ fn record_row(record: &ToolRecord) -> Value {
 
 #[derive(Deserialize)]
 struct DetSpec {
+    /// The library's deterministic preset, keyed by this seed: the other fields are not read.
+    preset: Option<String>,
     seed_hex: Option<String>,
     #[serde(default)]
     virtual_clock: bool,
@@ -379,6 +381,9 @@ impl MountProvider for SharedMount {
 }
 
 fn determinism(det: &DetSpec) -> DeterminismConfig {
+    if let Some(seed) = &det.preset {
+        return DeterminismConfig::deterministic(parse_seed(seed));
+    }
     let virtual_clock = det.virtual_clock;
     DeterminismConfig {
         seed: det.seed_hex.as_deref().map(parse_seed),

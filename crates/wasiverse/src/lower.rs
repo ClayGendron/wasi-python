@@ -451,7 +451,7 @@ pub(crate) fn pre_copy_cap(
     own: Option<usize>,
 ) -> Option<usize> {
     match (results, tools) {
-        (Some(r), _) => r.pre_copy_cap().or(own),
+        (Some(r), t) => r.pre_copy_cap(t.map(ToolHost::pre_copy_cap)).or(own),
         (None, Some(t)) => Some(t.pre_copy_cap()),
         (None, None) => own,
     }

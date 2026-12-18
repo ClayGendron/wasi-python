@@ -55,6 +55,30 @@
       }
     },
     {
+      "id": "determinism_preset",
+      "fixture": "preset.wat",
+      "args": ["preset"],
+      "determinism": {
+        "preset": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "grants": [
+        {
+          "guest_path": "/data",
+          "writable": false,
+          "files": {
+            "b.txt": "Yg==",
+            "a.txt": "YQ==",
+            "c.txt": "Yw=="
+          }
+        }
+      ],
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stderr_b64": ""
+      }
+    },
+    {
       "id": "fs_roundtrip_and_rofs",
       "fixture": "fs_roundtrip.wat",
       "args": ["fs"],

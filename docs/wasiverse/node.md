@@ -138,6 +138,26 @@ Code in each of the three programs with tools calls them in its own language.
 | `js` | `const { tools } = require("wasiverse:host")`, then `tools.list_invoices({ region: "EMEA" })` |
 | `perl` | `use Host::Tools;`, then `Host::Tools->list_invoices(region => "EMEA")` |
 
+## Results and Figures
+
+`results: true` keeps Python's results in the `Completed`. `value` is the value of the last expression, and `displays` holds what each `display()` showed. Each is a `Display`, whose `data` maps a MIME type to its content. With it, `figures: true` adds a display for each figure shown. An `image/png` is a `Buffer`, and every other type is a string.
+
+```js
+import { run } from "wasiverse";
+
+const code = "display('east')\n165 + 80";
+const done = run("python", ["-c", code], { results: true });
+console.log(done.value.data["text/plain"]);
+console.log(done.displays.map((d) => d.data["text/plain"]));
+```
+
+```text
+245
+[ "'east'" ]
+```
+
+The displays share the room `outputBytes` gives, apart from the output streams. A display that does not fit is cut to the room left, and `displaysTruncated` is then `true`. Only the `python` program takes these options.
+
 ## Sessions and Snapshots
 
 `openSession` opens a session, one interpreter kept alive across turns. A turn is one piece of code run in the session. `session.run(code)` runs a turn, and `await session.runAsync(code)` runs one without blocking. `session.snapshot()` saves the session's memory, and `openSession(program, { snapshot })` starts a new session from it. Call `session.close()` when you are done. `session[Symbol.dispose]()` closes it too.
@@ -297,7 +317,7 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 
 | Function | What it does |
 |---|---|
-| `download(names)` | Downloads programs and checks each file, and resolves to the files |
+| `download(names, { fromDir })` | Downloads programs and checks each file, and resolves to the files. With `fromDir`, it reads a release's files from that folder |
 | `run(program, args, options)` | Runs a program and returns a `Completed` |
 | `runAsync(program, args, options)` | The same, off the JavaScript thread, as a promise |
 | `runWasm(wasm, args, options)` | Runs a module of your own, from its bytes or its path |
@@ -308,7 +328,7 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `packages(program)` | Lists a program's packages. Only `python` has a listing |
 | `catalog()` | Lists every program |
 | `manual(name)` | Returns a program's manual, or `null` for an unknown name |
-| `stats()` | Returns the process's counters |
+| `stats()` | Returns the process's counters, `toolThreadsRunning` among them |
 
 ### Options of a Run
 
@@ -326,7 +346,7 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `outputKeep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
 | `maxFileCalls` | File-call limit | 10,000 |
 | `maxOpenFiles` | Limit on files open at once | 1,024 |
-| `maxStagedBytes` | Bytes the writable mounts hold together | 64 MiB, or `memoryBytes` if smaller |
+| `maxStagedBytes` | Bytes the writable mounts hold together, in your process's memory | 64 MiB, or `memoryBytes` if smaller |
 | `tools` | Tools the program may call | none |
 | `gate` | Your function that sees each tool call first | none |
 | `maxToolCalls` | Tool-call limit | 1,000 |
@@ -338,9 +358,11 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `snapshot` | A `Snapshot` to start from | none |
 | `determinism` | Seeds random bytes and fixes clocks for repeatable runs | none |
 
-`runWasm` also takes `entrypoint`. `openSession` takes the same options, apart from `stdin` and the output callbacks, and three of its own, `idleMs`, `lifetimeMs`, and `shutdownMs`. The last is the time the program's own shutdown may take at a close, 5,000 by default. A turn, `session.run(code, options)`, takes `stdin`, `deadlineMs`, `fuelLimit`, `outputBytes`, `outputKeep`, `onStdout`, `onStderr`, and `signal`. A turn's limit you leave out is the session's.
+`null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A `maxStagedBytes` you name is not bounded by `memoryBytes`, since the staged files are held in your process's memory.
 
-`determinism` takes `seedHex`, `virtualClock`, `realtimeStartNs`, `monotonicStartNs`, `tickPerCallNs`, `sortReaddir`, `normalizeFilestat`, and `canonicalizeNans`.
+`runWasm` also takes `entrypoint`, and `allowHostDoor`, which lets a module that imports the raw callback start with no `host` and no `tools`. `openSession` takes the same options, apart from `stdin` and the output callbacks, and three of its own, `idleMs`, `lifetimeMs`, and `shutdownMs`. The last is the time the program's own shutdown may take at a close, 5,000 by default. A turn, `session.run(code, options)`, takes `stdin`, `deadlineMs`, `fuelLimit`, `outputBytes`, `outputKeep`, `onStdout`, `onStderr`, and `signal`. A turn's limit you leave out is the session's.
+
+`determinism` takes `seed`, `realtimeStartNs`, `monotonicStartNs`, `tickPerCallNs`, `advanceOnPollSleep`, `sortReaddir`, `normalizeFilestat`, and `canonicalizeNans`, the fields Python and Rust name. A field left out changes nothing. `deterministic(seed)` returns them all fixed, the same preset the other libraries give.
 
 ### Mounts
 
@@ -349,7 +371,7 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | Source | What it serves |
 |---|---|
 | `{ files, dirs }` | Files from memory, by path, and empty folders |
-| `{ stat, list, read }` | Files your code serves by path |
+| `{ stat, list, read }` | Files your code serves by path. A stat's `kind` is `"file"` or `"dir"` |
 | `{ handle(request) }` | Every file call, answered by your code |
 
 ### Types

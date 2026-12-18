@@ -4,16 +4,19 @@ const require = createRequire(import.meta.url);
 const api = require("./index.cjs");
 
 export const {
+  PROTOCOL,
   Wasiverse,
   Session,
   Snapshot,
   Completed,
+  Display,
   Mount,
   Tool,
   ToolError,
   ToolDenied,
   ERROR_CODES,
   tool,
+  deterministic,
   download,
   run,
   runAsync,

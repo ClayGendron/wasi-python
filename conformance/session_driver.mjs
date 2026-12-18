@@ -57,16 +57,25 @@ function sessionOptions(c, root, snapshot) {
   if (tools.length > 0) opts.tools = tools;
   if (c.gate) opts.gate = namedGate(c.gate);
   if (snapshot) opts.snapshot = snapshot;
+  if (c.results) {
+    opts.results = true;
+    opts.outputBytes = c.output_bytes;
+  }
   return opts;
 }
 
-function turnRow(done, session) {
+function turnRow(done, session, c) {
   const row = {
     status: done.exitCode,
     stdout: done.stdout.toString("utf8"),
     stderr: done.stderr.toString("utf8"),
   };
   if (done.trapped) row.trapped = done.trapped;
+  if (c.results) {
+    row.value = done.value === null ? null : done.value.data["text/plain"];
+    row.displays = done.displays.map((d) => d.data["text/plain"]);
+    row.cut = done.displaysTruncated;
+  }
   if (session.endedReason !== null) row.ended = session.endedReason;
   return row;
 }
@@ -87,7 +96,7 @@ function runStep(wv, c, root, state, step) {
   const session = state.sessions.get(name);
   if (!session) return { error: "Driver", message: "no such session" };
   if (step.turn !== undefined) {
-    return turnRow(session.run(step.turn, { stdin: step.stdin ?? "" }), session);
+    return turnRow(session.run(step.turn, { stdin: step.stdin ?? "" }), session, c);
   }
   if (step.snapshot !== undefined) {
     state.snapshots.set(step.snapshot, session.snapshot());

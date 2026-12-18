@@ -6,6 +6,7 @@ use crate::convert::{
     MAX_JS_SAFE_INTEGER, b64_decode, b64_encode, coded_error, invalid, js_count, text,
 };
 use serde_json::{Value, json};
+use wasiverse::results::{Display, DisplayData};
 use wasiverse::tools::{ToolCall, ToolRecord, Value as ToolValue};
 use wasiverse::{Answer, Completed, Error, Event, FsError, FsReply, Next, OutputStream};
 
@@ -214,6 +215,24 @@ fn record_json(r: &ToolRecord) -> Value {
 }
 
 /// How a run or a turn ended, for JavaScript.
+/// A display as JavaScript builds its `Display` from: `image/png` as base64.
+fn display_json(d: &Display) -> Value {
+    let data: Vec<Value> = d
+        .data
+        .iter()
+        .map(|(mime, content)| match content {
+            DisplayData::Text(t) => json!([mime, { "text": t }]),
+            DisplayData::Bytes(b) => json!([mime, { "b64": b64_encode(b) }]),
+        })
+        .collect();
+    json!({
+        "data": data,
+        "truncated": d.truncated,
+        "stdoutAt": js_count(d.stdout_at),
+        "stderrAt": js_count(d.stderr_at),
+    })
+}
+
 pub fn completed_json(c: Completed) -> Value {
     let truncated: Vec<&str> = c.truncated.iter().map(|s| stream_name(*s)).collect();
     json!({
@@ -226,5 +245,8 @@ pub fn completed_json(c: Completed) -> Value {
         "imageSha256": c.image_sha256,
         "files": serde_json::to_value(&c.files).unwrap_or(Value::Null),
         "tools": c.tools.as_ref().map(record_json),
+        "value": c.value.as_ref().map(display_json),
+        "displays": c.displays.iter().map(display_json).collect::<Vec<_>>(),
+        "displaysTruncated": c.displays_truncated,
     })
 }

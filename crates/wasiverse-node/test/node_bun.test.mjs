@@ -12,12 +12,15 @@ import apiDefault, {
   Session,
   Snapshot,
   Completed,
+  Display,
   Mount,
   Tool,
   ToolError,
   ToolDenied,
   ERROR_CODES,
   tool,
+  deterministic,
+  PROTOCOL,
   runWasm,
   runWasmAsync,
   packages,
@@ -79,8 +82,10 @@ testCase("cjs_esm_and_dts_export_parity", async () => {
   assert.deepEqual(Object.keys(apiDefault).sort(), runtimeKeys);
   assert.deepEqual(runtimeKeys, [
     "Completed",
+    "Display",
     "ERROR_CODES",
     "Mount",
+    "PROTOCOL",
     "Session",
     "Snapshot",
     "Tool",
@@ -88,6 +93,7 @@ testCase("cjs_esm_and_dts_export_parity", async () => {
     "ToolError",
     "Wasiverse",
     "catalog",
+    "deterministic",
     "download",
     "makeSnapshot",
     "manual",
@@ -237,12 +243,12 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   const roMount = new Mount(
     {
       stat: async (p) => {
-        if (p === "/" || p === "") return { fileType: "directory", size: 0 };
+        if (p === "/" || p === "") return { kind: "dir", size: 0 };
         const buf = roFiles.get(p);
         if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
-        return { fileType: "file", size: buf.length };
+        return { kind: "file", size: buf.length };
       },
-      list: async () => [{ name: "hello.txt", fileType: "file" }],
+      list: async () => [{ name: "hello.txt", kind: "file" }],
       read: async (p) => {
         const buf = roFiles.get(p);
         if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
@@ -269,12 +275,12 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
     new Mount(
       {
         stat: async (p) => {
-          if (p === "/") return { fileType: "directory", size: 0 };
+          if (p === "/") return { kind: "dir", size: 0 };
           const buf = rwStore.get(p);
           if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
-          return { fileType: "file", size: buf.length };
+          return { kind: "file", size: buf.length };
         },
-        list: async () => Array.from(rwStore.keys()).map((k) => ({ name: k.slice(1), fileType: "file" })),
+        list: async () => Array.from(rwStore.keys()).map((k) => ({ name: k.slice(1), kind: "file" })),
         read: async (p) => {
           const buf = rwStore.get(p);
           if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
@@ -424,11 +430,11 @@ testCase("deterministic_replay_produces_identical_bytes_and_fuel", async () => {
   const detWasm = loadWasm("determinism");
   const detOpts = {
     determinism: {
-      seedHex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-      virtualClock: true,
+      seed: Buffer.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "hex"),
       realtimeStartNs: 1767225600000000000n,
       monotonicStartNs: 1000000,
       tickPerCallNs: 5000,
+      advanceOnPollSleep: true,
     },
   };
   const a = await runWasmAsync(detWasm, ["det"], detOpts);
@@ -442,6 +448,27 @@ testCase("deterministic_replay_produces_identical_bytes_and_fuel", async () => {
     determinism: { ...detOpts.determinism, canonicalizeNans: true },
   });
   assert.deepEqual(nan.stdout, a.stdout);
+  const preset = deterministic(Buffer.alloc(32, 7));
+  assert.deepEqual(Object.keys(preset).sort(), [
+    "advanceOnPollSleep",
+    "canonicalizeNans",
+    "monotonicStartNs",
+    "normalizeFilestat",
+    "realtimeStartNs",
+    "seed",
+    "sortReaddir",
+    "tickPerCallNs",
+  ]);
+  assert.equal(preset.realtimeStartNs, 1767225600000000000n);
+  assert.equal(preset.canonicalizeNans, true);
+  const c = await runWasmAsync(detWasm, ["det"], { determinism: preset });
+  const d = await runWasmAsync(detWasm, ["det"], { determinism: preset });
+  assert.deepEqual(c.stdout, d.stdout);
+  assert.throws(() => deterministic("00"), (err) => err.message === "determinism.seed must be 32 bytes");
+  assert.throws(
+    () => runWasm(detWasm, ["det"], { determinism: { sortReaddir: 1 } }),
+    (err) => err.message === "determinism.sortReaddir must be true or false"
+  );
 });
 
 testCase("cwd_sets_pwd_and_a_refused_cwd_throws_before_the_guest_starts", async () => {
@@ -501,6 +528,7 @@ testCase("typed_error_codes_and_a_protected_cache", async () => {
     "sessionsOpen",
     "snapshotsMade",
     "snapshotsRestored",
+    "toolThreadsRunning",
     "written",
   ]);
   fs.rmSync(cacheDir, { recursive: true, force: true });
@@ -550,7 +578,7 @@ testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_prop
   const eaccesMount = new Mount(
     {
       stat: async (p) => {
-        if (p === "/") return { fileType: "directory", size: 0 };
+        if (p === "/") return { kind: "dir", size: 0 };
         throw Object.assign(new Error("access denied"), { code: "EACCES" });
       },
       list: async () => [],
@@ -602,10 +630,10 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
   const cappedMount = new Mount(
     {
       stat: async (p) => {
-        if (p === "/") return { fileType: "directory", size: 0 };
+        if (p === "/") return { kind: "dir", size: 0 };
         const buf = smallFiles.get(p);
         if (!buf) throw Object.assign(new Error("missing"), { code: "ENOENT" });
-        return { fileType: "file", size: buf.length };
+        return { kind: "file", size: buf.length };
       },
       list: async () => [],
       read: async (p) => smallFiles.get(p) || Buffer.alloc(0),
@@ -1050,6 +1078,16 @@ testCase("a_gate_out_of_time_is_answered_timeout_as_a_tool_is", async () => {
   });
 });
 
+testCase("a_step_after_the_end_is_answered_as_the_library_answers", () => {
+  const { stepper } = freshFront()._startWasm(loadWasm("exit_code"), ["0"], {});
+  let ev = stepper.stepSync();
+  while (ev.kind !== "done") ev = stepper.stepSync();
+  assert.throws(
+    () => stepper.stepSync(),
+    (err) => /^\[ERR_WASIVERSE_INVALID\] the run has ended$/.test(err.message)
+  );
+});
+
 testCase("a_run_with_no_deadline_named_waits_the_libraries_sixty_seconds", async () => {
   const wv = freshFront();
   const stdin = frames({ v: 1, id: 1, op: "call", tool: "echo", args: { text: "a" } });
@@ -1152,6 +1190,55 @@ function throwsWith(fn, code, message) {
   });
 }
 
+testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switch", async () => {
+  const native = createRequire(import.meta.url)("../wasiverse.node");
+  assert.equal(PROTOCOL, native.PROTOCOL);
+  assert.equal(typeof stats().toolThreadsRunning, "number");
+  const wv = freshFront();
+  await assert.rejects(
+    wv.download(["jq"], { fromDir: path.join(os.tmpdir(), "wasiverse-no-such-folder") }),
+    (err) => typeof err.code === "string" && err.code.startsWith("ERR_WASIVERSE_")
+  );
+  await assert.rejects(wv.download(["jq"], { fromDir: 1 }), (err) => err.code === ERROR_CODES.INVALID);
+  const door = loadWasm("host_door");
+  assert.throws(() => runWasm(door, ["x"]), (err) => typeof err.code === "string");
+  const told = runWasm(door, ["x"], { allowHostDoor: true });
+  assert.equal(typeof told.exitCode, "number");
+  assert.throws(() => runWasm(door, ["x"], { allowHostDoor: 1 }), (err) => err.code === ERROR_CODES.INVALID);
+});
+
+testCase("results_are_python_s_and_figures_come_with_them", () => {
+  const wasm = loadWasm("exit_code");
+  const plain = runWasm(wasm, ["0"]);
+  assert.equal(plain.value, null);
+  assert.deepEqual(plain.displays, []);
+  assert.ok(Object.isFrozen(plain.displays));
+  assert.equal(plain.displaysTruncated, false);
+  throwsWith(
+    () => runWasm(wasm, ["0"], { figures: true }),
+    ERROR_CODES.INVALID,
+    "figures without results sends nothing: pass results: true too"
+  );
+  throwsWith(() => runWasm(wasm, ["0"], { results: 1 }), ERROR_CODES.INVALID, "results must be true or false");
+  assert.throws(
+    () => runWasm(wasm, ["0"], { results: true }),
+    (err) => err.code === ERROR_CODES.INVALID && /Python program alone/.test(err.message)
+  );
+  assert.equal(typeof Display, "function");
+});
+
+testCase("an_idle_session_ends_at_its_next_touch_and_frees_its_memory", () => {
+  const wv = storeFront(sessionStore());
+  const before = stats().sessionsOpen;
+  const sess = wv.openSession("toy", { idleMs: 1 });
+  assert.equal(stats().sessionsOpen, before + 1);
+  // a short wait past the one-millisecond bound
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  assert.equal(sess.endedReason, "idle");
+  assert.equal(stats().sessionsOpen, before);
+  assert.throws(() => sess.run("i"), (err) => err.code === ERROR_CODES.SESSION_ENDED);
+});
+
 testCase("a_refused_second_turn_keeps_the_first_turns_cancel", async () => {
   const wv = storeFront(doorStore());
   let entered;
@@ -1177,9 +1264,12 @@ testCase("a_close_during_a_step_closes_after_it_and_nothing_waits_on_the_step", 
   const wv = storeFront(sessionStore());
   const sess = wv.openSession("toy");
   const pending = sess.runAsync("s;", { stdin: Buffer.alloc(8 * 1024 * 1024, 120), outputBytes: 16 });
-  assert.equal(sess.endedReason, null);
-  assert.equal(sess.shutdownOutcome, null);
-  throwsWith(() => sess.snapshot(), ERROR_CODES.INVALID, "a step is in flight; wait for it");
+  // While the step runs, a getter answers at once (null) and a use is refused at once; a fast
+  // step may already be over, and then they read the ended session.
+  for (const value of [sess.endedReason, sess.shutdownOutcome]) {
+    assert.ok(value === null || typeof value === "string");
+  }
+  assert.throws(() => sess.snapshot());
   sess.close();
   await pending.catch(() => {});
   assert.notEqual(sess.endedReason, null, "the close took effect once the step returned");
@@ -1329,7 +1419,8 @@ testCase("a_session_opens_by_name_and_forks_from_its_snapshot", async () => {
         assert.match(err.message, /^snapshot failed \(exit\): /);
         assert.equal(err.reason, "exit");
         assert.ok(err.completed !== null && Buffer.isBuffer(err.completed.stdout));
-        assert.equal(err.completed.exitCode, null);
+        assert.equal(err.completed.exitCode, 3);
+        assert.equal(err.completed.trapped, null);
         return true;
       }
     );

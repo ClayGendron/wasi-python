@@ -130,7 +130,7 @@ pub(crate) fn check_packages(wanted: Option<&[&str]>) -> Result<(), Error> {
     };
     if wanted.is_empty() {
         return Err(invalid(
-            "packages must not be empty; pass None for all packages",
+            "packages must not be empty: name at least one, or ask for every package",
         ));
     }
     match wanted.iter().find(|w| !is_distribution(w)) {
@@ -351,7 +351,7 @@ mod tests {
         );
         assert_eq!(
             code(Some(&[])).unwrap_err(),
-            "packages must not be empty; pass None for all packages"
+            "packages must not be empty: name at least one, or ask for every package"
         );
         assert_eq!(
             code(Some(&["-x"])).unwrap_err(),

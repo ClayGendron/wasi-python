@@ -912,6 +912,63 @@
       ]
     },
     {
+      "id": "python-results-a-value-and-a-display-cut-to-the-room",
+      "program": "python",
+      "results": true,
+      "output_bytes": 64,
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "1 + 1",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "",
+            "value": "2",
+            "displays": [],
+            "cut": false
+          }
+        },
+        {
+          "turn": "display('fits'); 'last'",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "",
+            "value": "'last'",
+            "displays": [
+              "'fits'"
+            ],
+            "cut": false
+          }
+        },
+        {
+          "turn": "display('x' * 5000)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "",
+            "value": null,
+            "displays": [
+              "'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            ],
+            "cut": true
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
+    },
+    {
       "id": "js-a-tool-named-help",
       "program": "js",
       "readme_tools": true,

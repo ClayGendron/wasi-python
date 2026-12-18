@@ -350,7 +350,7 @@ class DeterminismConfig:
     realtime_start_ns: int | None = None
     monotonic_start_ns: int | None = None
     tick_per_call_ns: int = 0
-    advance_on_poll_sleep: bool = True
+    advance_on_poll_sleep: bool = False
     sort_readdir: bool = False
     normalize_filestat: bool = False
     canonicalize_nans: bool = False
@@ -369,37 +369,14 @@ class DeterminismConfig:
 
     @classmethod
     def deterministic(cls, seed: bytes) -> DeterminismConfig:
-        """Preset for deterministic replay: seeded ChaCha20 RNG, virtual clocks, sorted dirs."""
-        return cls(
-            seed=seed,
-            realtime_start_ns=1_767_225_600_000_000_000,
-            monotonic_start_ns=0,
-            tick_per_call_ns=1_000,
-            advance_on_poll_sleep=True,
-            sort_readdir=True,
-            normalize_filestat=True,
-            canonicalize_nans=False,
-        )
+        """Preset for deterministic replay, as the front door defines it: seeded random bytes,
+        virtual clocks, sorted folders, fixed file times, and canonical NaNs."""
+        from wasiverse._process import process
 
-    def to_native_dict(self) -> dict[str, Any]:
-        d: dict[str, Any] = {
-            "sort_readdir": self.sort_readdir,
-            "normalize_filestat": self.normalize_filestat,
-        }
-        if self.seed is not None:
-            d["random_mode"] = "seeded"
-            d["seed"] = self.seed
-        else:
-            d["random_mode"] = "host"
-        if self.realtime_start_ns is not None or self.monotonic_start_ns is not None:
-            d["clock_mode"] = "virtual"
-            d["realtime_start_ns"] = self.realtime_start_ns or 0
-            d["monotonic_start_ns"] = self.monotonic_start_ns or 0
-            d["tick_per_call_ns"] = self.tick_per_call_ns
-            d["advance_on_poll_sleep"] = self.advance_on_poll_sleep
-        else:
-            d["clock_mode"] = "host"
-        return d
+        if not isinstance(seed, (bytes, bytearray)) or len(seed) != 32:
+            raise ValueError("DeterminismConfig.seed must be exactly 32 bytes or None")
+        preset: dict[str, Any] = process().load_native().deterministic_preset(bytes(seed))
+        return cls(**preset)
 
 
 @dataclass(frozen=True)

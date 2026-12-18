@@ -57,7 +57,7 @@ function pathIno(pathKey) {
 }
 
 function makeStat(info, pathKey) {
-  const isDir = info && info.fileType === "directory";
+  const isDir = info && info.kind === "dir";
   return {
     dev: 1,
     ino: Number((info && info.inode) || (pathKey ? pathIno(pathKey) : 1)),
@@ -75,7 +75,7 @@ function buildDirPage(dirPath, items, cursor, maxEntries) {
     const childPath = dirPath === "/" ? `/${entry.name}` : `${dirPath}/${entry.name}`;
     return {
       name: entry.name,
-      file_type: entry.fileType === "directory" ? "Directory" : "RegularFile",
+      file_type: entry.kind === "dir" ? "Directory" : "RegularFile",
       ino: pathIno(childPath),
     };
   });
@@ -135,7 +135,7 @@ class PathMountAdapter {
   }
 
   _registerOpened(pathKey, st, buf, openFlags, fdFlags, created, wantWrite) {
-    const isDir = Boolean(st && st.fileType === "directory");
+    const isDir = Boolean(st && st.kind === "dir");
     if (openFlags && openFlags.directory && !isDir) {
       throw fsErr("not a directory", "ENOTDIR");
     }
@@ -242,10 +242,10 @@ class PathMountAdapter {
       } catch (err) {
         if (mapJsErrno(err) !== "NoEnt" || !flags.create || wantDir) throw err;
         if (!this.writable || !this.h.write) throw fsErr("read-only", "EPERM");
-        st = { fileType: "file", size: 0 };
+        st = { kind: "file", size: 0 };
         created = true;
       }
-      const isDir = Boolean(st && st.fileType === "directory");
+      const isDir = Boolean(st && st.kind === "dir");
       if (wantDir && !isDir) throw fsErr("not a directory", "ENOTDIR");
       const buf =
         !isDir && !created && !flags.truncate ? toBuffer(this.h.read(pathKey)) : Buffer.alloc(0);
@@ -330,10 +330,10 @@ class PathMountAdapter {
       } catch (err) {
         if (mapJsErrno(err) !== "NoEnt" || !flags.create || wantDir) throw err;
         if (!this.writable || !this.h.write) throw fsErr("read-only", "EPERM");
-        st = { fileType: "file", size: 0 };
+        st = { kind: "file", size: 0 };
         created = true;
       }
-      const isDir = Boolean(st && st.fileType === "directory");
+      const isDir = Boolean(st && st.kind === "dir");
       if (wantDir && !isDir) throw fsErr("not a directory", "ENOTDIR");
       const buf =
         !isDir && !created && !flags.truncate
@@ -434,6 +434,5 @@ function prepareMounts(mounts) {
 
 module.exports = {
   Mount,
-  PathMountAdapter,
   prepareMounts,
 };

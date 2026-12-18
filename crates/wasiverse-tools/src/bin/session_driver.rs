@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use wasiverse::results::{Display, DisplayData, Results};
 use wasiverse::{
     Catalogue, Error, Grant, Session, SessionOptions, Snapshot, TurnOptions, Wasiverse,
     WasiverseOptions,
@@ -40,6 +41,10 @@ struct Case {
     #[serde(default)]
     grants: Vec<GrantCase>,
     cwd: Option<String>,
+    /// Python's results on: each turn's row carries its value and displays.
+    #[serde(default)]
+    results: bool,
+    output_bytes: Option<usize>,
     steps: Vec<Step>,
 }
 
@@ -114,7 +119,21 @@ fn options(case: &Case, root: &Path, from: Option<Snapshot>) -> SessionOptions {
         .collect(),
         gate: case.gate.as_ref().map(named_gate),
         snapshot: from,
+        results: if case.results {
+            Results::Values
+        } else {
+            Results::Off
+        },
+        output_bytes: case.output_bytes.or(SessionOptions::default().output_bytes),
         ..SessionOptions::default()
+    }
+}
+
+/// A display's plain text, as a row shows it.
+fn plain(display: &Display) -> Value {
+    match display.get("text/plain") {
+        Some(DisplayData::Text(t)) => Value::from(t.as_str()),
+        _ => Value::Null,
     }
 }
 
@@ -178,6 +197,15 @@ impl Run<'_> {
                     row.insert("stderr".into(), text(&done.stderr));
                     if let Some(trap) = &done.trapped {
                         row.insert("trapped".into(), Value::from(trap.as_str()));
+                    }
+                    if self.case.results {
+                        row.insert(
+                            "value".into(),
+                            done.value.as_ref().map_or(Value::Null, plain),
+                        );
+                        let shown: Vec<Value> = done.displays.iter().map(plain).collect();
+                        row.insert("displays".into(), Value::from(shown));
+                        row.insert("cut".into(), Value::from(done.displays_truncated));
                     }
                     with_ended(row, session)
                 }

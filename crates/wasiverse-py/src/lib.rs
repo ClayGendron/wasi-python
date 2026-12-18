@@ -341,6 +341,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("NativeNotSupported", py.get_type::<NativeNotSupported>())?;
     m.add("NativePoolExhausted", py.get_type::<NativePoolExhausted>())?;
     m.add_function(wrap_pyfunction!(native_stats, m)?)?;
+    m.add_function(wrap_pyfunction!(front::deterministic_preset, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_tool_threads_delta, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_warning_callback, m)?)?;
     m.add_function(wrap_pyfunction!(native_catalog_manifest_toml, m)?)?;

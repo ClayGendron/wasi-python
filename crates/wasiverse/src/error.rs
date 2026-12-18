@@ -60,6 +60,38 @@ pub enum Error {
     Io(std::io::Error),
 }
 
+impl Error {
+    /// The error's stable code, the same in every library: `UNKNOWN_PROGRAM`, `NOT_INSTALLED`,
+    /// `NOT_SUPPORTED`, `SESSION_ENDED`, `SNAPSHOT_MISMATCH`, `SNAPSHOT_FAILED`, `TOOL_ERROR`,
+    /// `TOOL_DENIED`, `INVALID`, `INVALID_GRANT`, `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`,
+    /// `PROTOCOL`, or `RUNTIME` for the rest. The variant's fields carry its details.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::UnknownProgram { .. } => "UNKNOWN_PROGRAM",
+            Error::NotInstalled { .. } => "NOT_INSTALLED",
+            Error::NotSupported { .. } => "NOT_SUPPORTED",
+            Error::SessionEnded { .. } => "SESSION_ENDED",
+            Error::SnapshotMismatch { .. } => "SNAPSHOT_MISMATCH",
+            Error::SnapshotFailed { .. } => "SNAPSHOT_FAILED",
+            Error::ToolError { .. } => "TOOL_ERROR",
+            Error::ToolDenied { .. } => "TOOL_DENIED",
+            Error::Invalid { .. } => "INVALID",
+            Error::InvalidGrant { .. }
+            | Error::Prepare {
+                step: PrepareStep::Reserved,
+                ..
+            } => "INVALID_GRANT",
+            Error::Engine(e) => match e.kind() {
+                EngineErrorKind::DisallowedImport => "DISALLOWED_IMPORT",
+                EngineErrorKind::PoolExhausted => "POOL_EXHAUSTED",
+                EngineErrorKind::Protocol => "PROTOCOL",
+                EngineErrorKind::Other => "RUNTIME",
+            },
+            _ => "RUNTIME",
+        }
+    }
+}
+
 /// A failure of the engine that runs programs, with its message.
 pub struct EngineError(CoreError);
 
