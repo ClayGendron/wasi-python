@@ -27,6 +27,11 @@ fn reactor() -> Vec<u8> {
     wat::parse_file(path).unwrap()
 }
 
+/// The conformance suite's session program, whose `d` turns send their code as a host frame.
+fn door_reactor() -> Vec<u8> {
+    wat::parse_file(repo_root().join("conformance/fixtures/session_reactor.wat")).unwrap()
+}
+
 fn entry(
     name: &str,
     aliases: &str,
@@ -99,6 +104,27 @@ fn front_door(store: &Path) -> Wasiverse {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{name}.wasm")), bytes).unwrap();
     }
+    let manifest = CatalogManifest::from_toml_str(&toml).unwrap();
+    let cache = CacheConfig {
+        dir: None,
+        ..CacheConfig::default()
+    };
+    let engine = SandboxEngine::new(PoolConfig::on_demand(), cache).unwrap();
+    Wasiverse::from_parts(ArtifactStore::new(store.to_path_buf(), manifest), engine)
+}
+
+/// A front door over `store` whose one program, `doorman`, has sessions and the host door.
+fn door_front_door(store: &Path) -> Wasiverse {
+    let doorman = door_reactor();
+    let mut toml = String::from(
+        "schema_version = 1\nrelease_tag = \"v0.1.0\"\nwasmtime_version = \"51.0\"\n\
+         base_url = \"https://example.invalid\"\n",
+    );
+    let program = entry("doorman", "", true, false, ("reactor", &doorman));
+    toml.push_str(&program.replace("has_host_door = false", "has_host_door = true"));
+    let dir = store.join("v0.1.0").join("doorman");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("doorman.wasm"), &doorman).unwrap();
     let manifest = CatalogManifest::from_toml_str(&toml).unwrap();
     let cache = CacheConfig {
         dir: None,
@@ -448,6 +474,49 @@ fn a_cancelled_turn_stops_and_the_next_turn_runs() {
     let done = s.run("two;", stopped).unwrap();
     assert_eq!(done.trapped.as_deref(), Some("cancelled"));
     assert_eq!(done.stdout, b"");
+}
+
+#[test]
+fn each_turn_of_a_session_with_tools_has_its_own_frames_and_record() {
+    let store = TempDir::new().unwrap();
+    let wv = door_front_door(store.path());
+    let schema = wasiverse::tools::Value::parse(r#"{"type": "object", "properties": {}}"#);
+    let nothing = wasiverse::tools::Tool::new("nothing", "Nothing.", schema.unwrap(), |_| {
+        Ok(wasiverse::tools::Value::Null)
+    })
+    .unwrap();
+    let opts = SessionOptions {
+        tools: vec![nothing],
+        max_tool_calls: Some(1),
+        ..SessionOptions::default()
+    };
+    let mut s = wv.open_session("doorman", opts).unwrap();
+    let not_json = concat!(
+        r#"{"v":1,"id":null,"ok":false,"error":{"kind":"protocol","#,
+        r#""message":"the frame is not JSON (Expecting value: line 1 column 1 (char 0))"}}"#
+    );
+    for _ in 0..2 {
+        let done = s.run("d-not-json", TurnOptions::default()).unwrap();
+        assert_eq!(String::from_utf8(done.stdout).unwrap(), not_json);
+        let record = done.tools.expect("a turn with tools keeps a record");
+        assert_eq!((record.frames, record.outcomes[0].seq), (1, 1));
+    }
+    let without = s.run("i", TurnOptions::default()).unwrap();
+    assert_eq!(without.tools.map(|r| r.frames), Some(0));
+}
+
+#[test]
+fn a_session_refuses_tools_with_a_host_and_a_gate_without_tools() {
+    let store = TempDir::new().unwrap();
+    let wv = door_front_door(store.path());
+    let opts = SessionOptions {
+        gate: Some(wasiverse::tools::Gate::new(|_| Ok(true))),
+        ..SessionOptions::default()
+    };
+    let Err(Error::Invalid { message }) = wv.open_session("doorman", opts) else {
+        panic!("a gate without tools must be refused");
+    };
+    assert_eq!(message, "gate requires tools");
 }
 
 #[test]

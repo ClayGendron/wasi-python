@@ -439,6 +439,11 @@ pub(crate) fn run_options(
         host: get::<bool>(d, "host")?
             .unwrap_or(false)
             .then(|| RawHost::new(|_| None)),
+        // The Python library serves tools with its own frame host, through `host`.
+        tools: Vec::new(),
+        gate: None,
+        max_tool_calls: None,
+        max_tool_request_bytes: None,
         on_output: get::<bool>(d, "stream")?
             .unwrap_or(false)
             .then(|| OnOutput::new(|_| {})),

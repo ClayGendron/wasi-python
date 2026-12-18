@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use wasiverse_catalog::{ArtifactStore, CatalogError};
 use wasiverse_core::config::HostGrant;
+use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_manifest::ProgramEntry;
 use wasiverse_wasi_p1::{
     DEFAULT_MAX_STAGED_BYTES, MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs,
@@ -174,6 +175,30 @@ pub(crate) struct PythonOptions<'a> {
 impl PythonOptions<'_> {
     pub(crate) fn is_empty(&self) -> bool {
         self.import_path.is_empty() && !self.local_imports
+    }
+
+    /// The judge of the grants: no writable grant may reach a host folder an import path entry
+    /// reads from, which is the longest read-only grant that serves the entry.
+    pub(crate) fn judge(&self, grants: &[Grant]) -> GrantJudgeContext {
+        let mut judge = GrantJudgeContext::default();
+        for (i, entry) in self.import_path.iter().enumerate() {
+            let mut best: Option<(usize, &Grant)> = None;
+            for (j, g) in grants.iter().enumerate() {
+                let longer = best.is_none_or(|(_, b)| g.sandbox_path.len() > b.sandbox_path.len());
+                if !g.writable && under(entry, &g.sandbox_path) && longer {
+                    best = Some((j, g));
+                }
+            }
+            if let Some((j, g)) = best {
+                let label = format!(
+                    "import_path[{i}] '{entry}' (served by grants[{j}], whose folder holds it)"
+                );
+                judge
+                    .extra_protected_dirs
+                    .push((label, g.host_path.clone()));
+            }
+        }
+        judge
     }
 
     /// Refuse the options for a program that is not Python, before anything is prepared.
@@ -375,6 +400,40 @@ pub(crate) fn root_serves_tmp(root: Option<&Root>, grants: &[Grant], mounts: &[M
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_folder_each_import_path_entry_reads_from_is_kept_from_writable_grants() {
+        let grants = [
+            Grant::read_only("/host/all", "/lib"),
+            Grant::read_only("/host/deep", "/lib/deep"),
+            Grant {
+                host_path: "/host/out".into(),
+                sandbox_path: "/lib/deep/out".into(),
+                writable: true,
+            },
+        ];
+        let import_path = ["/lib/deep/out".to_string(), "/lib/x".to_string()];
+        let python = PythonOptions {
+            import_path: &import_path,
+            local_imports: false,
+        };
+        let judge = python.judge(&grants);
+        assert_eq!(
+            judge.extra_protected_dirs,
+            [
+                (
+                    "import_path[0] '/lib/deep/out' (served by grants[1], whose folder holds it)"
+                        .to_string(),
+                    PathBuf::from("/host/deep")
+                ),
+                (
+                    "import_path[1] '/lib/x' (served by grants[0], whose folder holds it)"
+                        .to_string(),
+                    PathBuf::from("/host/all")
+                ),
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]

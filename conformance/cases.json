@@ -354,6 +354,73 @@
         "stdout_b64": "SE9TVF9GQVVMVA==",
         "stderr_b64": ""
       }
+    },
+    {
+      "id": "tools_list_and_call",
+      "fixture": "tool_frames.wat",
+      "args": ["tools_list_and_call"],
+      "tools": true,
+      "stdin_b64": "eyJ2IjoxLCJpZCI6Nywib3AiOiJsaXN0In0KeyJ2IjoxLCJpZCI6OCwib3AiOiJjYWxsIiwidG9vbCI6ImVjaG8iLCJhcmdzIjp7InRleHQiOiJjYWZcdTAwZTkgw6kgXCJxXCIifX0KeyJ2IjoxLCJpZCI6OSwib3AiOiJjYWxsIiwidG9vbCI6ImFkZCIsImFyZ3MiOnsiYSI6MiwiYiI6MC41fX0KeyJ2IjoxLCJpZCI6MTAsIm9wIjoiY2FsbCIsInRvb2wiOiJhZGQiLCJhcmdzIjp7ImEiOi0zLCJiIjo0fX0KeyJ2IjoxLCJvcCI6ImNhbGwiLCJ0b29sIjoiYmxvYiIsImFyZ3MiOnsiZGF0YSI6eyIkYnl0ZXMiOiJBQUVDL3c9PSJ9fX0KeyJ2IjoxLCJpZCI6OTAwNzE5OTI1NDc0MDk5MSwib3AiOiJjYWxsIiwidG9vbCI6ImFkZCIsImFyZ3MiOnsiYSI6MSwiYiI6MWUzMDB9fQo=",
+      "expected": { "exit_code": 0, "trapped": null, "stderr_b64": "" }
+    },
+    {
+      "id": "tools_bad_arguments",
+      "fixture": "tool_frames.wat",
+      "args": ["tools_bad_arguments"],
+      "tools": true,
+      "stdin_b64": "eyJ2IjoxLCJpZCI6MSwib3AiOiJjYWxsIiwidG9vbCI6ImVjaG8iLCJhcmdzIjp7fX0KeyJ2IjoxLCJpZCI6Miwib3AiOiJjYWxsIiwidG9vbCI6ImVjaG8iLCJhcmdzIjp7InRleHQiOiJ0aGlzIHRleHQgaXMgbG9uZ2VyIHRoYW4gdHdlbnR5In19CnsidiI6MSwiaWQiOjMsIm9wIjoiY2FsbCIsInRvb2wiOiJhZGQiLCJhcmdzIjp7ImEiOnRydWUsImIiOjF9fQp7InYiOjEsImlkIjo0LCJvcCI6ImNhbGwiLCJ0b29sIjoiYWRkIiwiYXJncyI6eyJhIjoxLjAsImIiOjF9fQp7InYiOjEsImlkIjo1LCJvcCI6ImNhbGwiLCJ0b29sIjoiZWNobyIsImFyZ3MiOnsidGV4dCI6IngiLCJleHRyYSI6MX19CnsidiI6MSwiaWQiOjYsIm9wIjoiY2FsbCIsInRvb2wiOiJlY2hvIiwiYXJncyI6WzFdfQp7InYiOjEsImlkIjo3LCJvcCI6ImNhbGwiLCJ0b29sIjoiYWRkIiwiYXJncyI6eyJhIjoxLCJiIjotMS41fX0KeyJ2IjoxLCJpZCI6OCwib3AiOiJjYWxsIiwidG9vbCI6ImJsb2IiLCJhcmdzIjp7ImRhdGEiOiJBQUVDIn19CnsidiI6MSwiaWQiOjksIm9wIjoiY2FsbCIsInRvb2wiOiJlY2hvIiwiYXJncyI6eyJ0ZXh0Ijp7IiRieXRlcyI6IkFBPT0ifX19CnsidiI6MSwiaWQiOjEwLCJvcCI6ImNhbGwiLCJ0b29sIjoiYWRkIiwiYXJncyI6eyJhIjoxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAsImIiOjB9fQo=",
+      "expected": { "exit_code": 0, "trapped": null, "stderr_b64": "" }
+    },
+    {
+      "id": "tools_unknown_tool_and_protocol_errors",
+      "fixture": "tool_frames.wat",
+      "args": ["tools_unknown_tool_and_protocol_errors"],
+      "tools": true,
+      "stdin_b64": "eyJ2IjoxLCJpZCI6MSwib3AiOiJjYWxsIiwidG9vbCI6Im5vcGUiLCJhcmdzIjp7fX0KeyJ2IjoyLCJpZCI6Miwib3AiOiJsaXN0In0KeyJpZCI6Mywib3AiOiJsaXN0In0KeyJ2IjoxLCJpZCI6NCwib3AiOiJiYXRjaCJ9CnsidiI6MSwiaWQiOjV9CnsidiI6MSwiaWQiOjYsIm9wIjoiY2FsbCIsInRvb2wiOjd9CnsidiI6MSwiaWQiOi0xLCJvcCI6Imxpc3QifQp7InYiOjEsImlkIjoxLjUsIm9wIjoibGlzdCJ9CnsKWzEsXQp7ImEiOjEsfQp7InYiOjEsInYiOjF9Ck5hTgp7InYiOjFlNDAwfQp7InYiOjExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExfQp7InYiOjEsInMiOiJcdWQ4MDAifQoianVzdCBhIHN0cmluZyIKeyJ2IjoxLCJvcCI6Imxpc3QifSB0cmFpbGluZwp7InYiOjEsIngiOnsiJGJ5dGVzIjoibm90IGJhc2U2NCEifX0KeyJ2IjoxLCJ4Ijp7IiRieXRlcyI6IkFBPT0iLCJ5IjoxfX0KeyJ2IjoxLCJvcCI6ImNhbGwiLCJ0b29sIjoiZWNobyIsImFyZ3MiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOnsiYSI6eyJhIjp7ImEiOjF9fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19CnsidiI6MSwib3AiOiJsaVxxc3QifQp7InYiOjEsIm9wIjoibGlzdAl4In0KeyJ2IjoxLCJvcCI6Imxpc3QK//4K77u/eyJ2IjoxfQp7InYiOjEgIm9wIjoibGlzdCJ9CnsidiIgMX0KeyJ2IjoxLCJvcCI6ImNhbGwiLCJ0b29sIjoiw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6kifQp7InYiOjEsImlkIjoyLCJvcCI6Imxpc3QiLCJzIjoiXHVkODNkXHVkZTAwIn0KeyJ2IjpbMSwyXSwib3AiOiJsaXN0In0K",
+      "expected": { "exit_code": 0, "trapped": null, "stderr_b64": "" }
+    },
+    {
+      "id": "tools_that_fail_crash_or_refuse",
+      "fixture": "tool_frames.wat",
+      "args": ["tools_that_fail_crash_or_refuse"],
+      "tools": true,
+      "stdin_b64": "eyJ2IjoxLCJpZCI6MSwib3AiOiJjYWxsIiwidG9vbCI6ImZhaWwiLCJhcmdzIjp7fX0KeyJ2IjoxLCJpZCI6Miwib3AiOiJjYWxsIiwidG9vbCI6ImNyYXNoIiwiYXJncyI6e319CnsidiI6MSwiaWQiOjMsIm9wIjoiY2FsbCIsInRvb2wiOiJyZWZ1c2UiLCJhcmdzIjp7fX0KeyJ2IjoxLCJpZCI6NCwib3AiOiJjYWxsIiwidG9vbCI6ImVjaG8iLCJhcmdzIjp7InRleHQiOiJzdGlsbCBoZXJlIn19Cg==",
+      "expected": { "exit_code": 0, "trapped": null, "stderr_b64": "" }
+    },
+    {
+      "id": "tools_gate_refuses",
+      "fixture": "tool_frames.wat",
+      "args": ["tools_gate_refuses"],
+      "tools": true,
+      "gate": {"deny": ["add"], "deny_with": {"echo": "echo is off today"}},
+      "stdin_b64": "eyJ2IjoxLCJpZCI6MSwib3AiOiJjYWxsIiwidG9vbCI6ImFkZCIsImFyZ3MiOnsiYSI6MSwiYiI6Mn19CnsidiI6MSwiaWQiOjIsIm9wIjoiY2FsbCIsInRvb2wiOiJlY2hvIiwiYXJncyI6eyJ0ZXh0IjoiaGkifX0KeyJ2IjoxLCJpZCI6Mywib3AiOiJjYWxsIiwidG9vbCI6ImJsb2IiLCJhcmdzIjp7ImRhdGEiOnsiJGJ5dGVzIjoiIn19fQp7InYiOjEsImlkIjo0LCJvcCI6Imxpc3QifQo=",
+      "expected": { "exit_code": 0, "trapped": null, "stderr_b64": "" }
+    },
+    {
+      "id": "tools_oversize_request",
+      "fixture": "tool_frames.wat",
+      "args": ["tools_oversize_request"],
+      "tools": true,
+      "stdin_b64": "QklHCnsidiI6MSwiaWQiOjIsIm9wIjoiY2FsbCIsInRvb2wiOiJlY2hvIiwiYXJncyI6eyJ0ZXh0IjoiYWZ0ZXIifX0K",
+      "expected": { "exit_code": 0, "trapped": null, "stderr_b64": "" }
+    },
+    {
+      "id": "tools_frame_budget_runs_out",
+      "fixture": "tool_frames.wat",
+      "args": ["tools_frame_budget_runs_out"],
+      "tools": true,
+      "max_tool_calls": 2,
+      "stdin_b64": "eyJ2IjoxLCJpZCI6MSwib3AiOiJsaXN0In0KeyJ2IjoxLCJpZCI6Miwib3AiOiJjYWxsIiwidG9vbCI6ImVjaG8iLCJhcmdzIjp7InRleHQiOiJ0d28ifX0KeyJ2IjoxLCJpZCI6Mywib3AiOiJjYWxsIiwidG9vbCI6ImVjaG8iLCJhcmdzIjp7InRleHQiOiJ0aHJlZSJ9fQp7InYiOjEsImlkIjo0LCJvcCI6Imxpc3QifQo=",
+      "expected": { "exit_code": 0, "trapped": null, "stderr_b64": "" }
+    },
+    {
+      "id": "tools_byte_budget_runs_out",
+      "fixture": "tool_frames.wat",
+      "args": ["tools_byte_budget_runs_out"],
+      "tools": true,
+      "max_tool_request_bytes": 120,
+      "stdin_b64": "eyJ2IjoxLCJpZCI6MSwib3AiOiJjYWxsIiwidG9vbCI6ImVjaG8iLCJhcmdzIjp7InRleHQiOiJvbmUifX0KeyJ2IjoxLCJpZCI6Miwib3AiOiJjYWxsIiwidG9vbCI6ImVjaG8iLCJhcmdzIjp7InRleHQiOiJ0d28ifX0KeyJ2IjoxLCJpZCI6Mywib3AiOiJsaXN0In0K",
+      "expected": { "exit_code": 0, "trapped": null, "stderr_b64": "" }
     }
   ]
 }

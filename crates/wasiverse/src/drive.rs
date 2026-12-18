@@ -13,6 +13,9 @@ use crate::error::Error;
 use crate::front_door::Completed;
 use crate::lower::{ProviderTable, Scratch};
 use crate::options::{CancelHandle, OnOutput, OutputChunk, OutputStream, RawHost, invalid};
+use crate::tools::{Bound, Gate, Step as ToolStep, ToolCall, ToolHost, ToolRecord, Value};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 use wasiverse_core::grants::ActiveGrantGuard;
 use wasiverse_core::step::{
@@ -21,15 +24,19 @@ use wasiverse_core::step::{
 };
 use wasiverse_wasi_p1::{Errno, FsError, FsReply, FsRequest};
 
-/// Something the program asked for that the caller's code answers.
-///
-/// Tool calls and the gate will join this list when tools come to the Rust library; a `match`
-/// on it keeps a wildcard arm.
+/// Something the program asked for that the caller's code answers. A `match` on it keeps a
+/// wildcard arm.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Event {
     /// The program sent a raw request. Answer with [`Answer::Raw`].
     Raw { request: Vec<u8> },
+    /// A tool call that passed its checks waits for the gate. Answer with [`Answer::Gate`].
+    Gate { call: ToolCall },
+    /// A tool call the gate allowed, or that has no gate, waits for its tool. Answer with
+    /// [`Answer::Tool`], or with [`Answer::Timeout`] or [`Answer::Cancelled`] when the caller
+    /// stopped waiting for it.
+    Tool { call: ToolCall },
     /// A file operation under a mount the caller serves, by the mount's `sandbox_path`. Answer
     /// with [`Answer::File`].
     File { mount: String, request: FsRequest },
@@ -45,6 +52,17 @@ pub enum Answer {
     Raw(Option<Vec<u8>>),
     /// The result of a file operation.
     File(Result<FsReply, FsError>),
+    /// The gate's verdict: `Ok(true)` allows the call, `Ok(false)` refuses it, and
+    /// [`Error::ToolDenied`] or [`Error::ToolError`] refuses it with that message.
+    Gate(Result<bool, Error>),
+    /// The tool's result. [`Error::ToolError`] fails with its message, [`Error::ToolDenied`]
+    /// refuses with it, and any other error answers "(internal error)".
+    Tool(Result<Value, Error>),
+    /// The call ran out of time: answered `timeout`, at the run's deadline when that has passed,
+    /// else after the tool's own limit.
+    Timeout,
+    /// The call was cancelled: answered `cancelled`.
+    Cancelled,
 }
 
 /// What a step came to: an event for the caller, or the end.
@@ -60,27 +78,47 @@ pub(crate) struct Callbacks {
     pub(crate) host: Option<RawHost>,
     pub(crate) on_output: Option<OnOutput>,
     pub(crate) providers: ProviderTable,
+    pub(crate) gate: Option<Gate>,
+    /// Set once `on_output` panics: no more output is delivered.
+    pub(crate) output_failed: Arc<AtomicBool>,
 }
 
 impl Callbacks {
-    /// The answer to `event`, or `None` for one that needs none.
-    pub(crate) fn answer(&self, event: Event) -> Option<Answer> {
-        match event {
+    /// Answer `event` from the callbacks: a tool by running it within the run's bounds.
+    pub(crate) fn serve(&self, event: Event, host: &mut HostSide) -> Result<(), Error> {
+        let answer = match event {
             Event::Output(chunk) => {
-                if let Some(cb) = &self.on_output {
-                    (cb.0)(&chunk);
-                }
-                None
+                self.deliver(&chunk);
+                return Ok(());
             }
-            Event::Raw { request } => Some(Answer::Raw(
-                self.host.as_ref().and_then(|h| (h.0)(&request)),
-            )),
+            Event::Raw { request } => Answer::Raw(self.host.as_ref().and_then(|h| (h.0)(&request))),
             Event::File { mount, request } => {
-                Some(Answer::File(match self.providers.provider_at(&mount) {
+                Answer::File(match self.providers.provider_at(&mount) {
                     Some(p) => p.serve(request),
                     None => Err(FsError::errno(Errno::NoSys)),
-                }))
+                })
             }
+            Event::Gate { call } => Answer::Gate(match &self.gate {
+                Some(gate) => (gate.0)(&call),
+                None => Ok(true),
+            }),
+            Event::Tool { call } => return host.run_tool(&call),
+        };
+        host.answer(answer)
+    }
+
+    /// Hand `chunk` to `on_output`. A callback that panics gets no more output, and the run goes
+    /// on.
+    fn deliver(&self, chunk: &OutputChunk) {
+        let Some(cb) = &self.on_output else {
+            return;
+        };
+        if self.output_failed.load(Ordering::Acquire) {
+            return;
+        }
+        let call = std::panic::AssertUnwindSafe(|| (cb.0)(chunk));
+        if std::panic::catch_unwind(call).is_err() {
+            self.output_failed.store(true, Ordering::Release);
         }
     }
 }
@@ -90,6 +128,8 @@ impl Callbacks {
 enum Waiting {
     Raw,
     File,
+    Gate,
+    Tool,
 }
 
 /// Output delivered as it is written, cut at the stream's byte limit as the collected output is.
@@ -135,15 +175,25 @@ pub(crate) struct HostSide {
     reply: Option<HostReply>,
     image_sha256: Option<String>,
     cancel: Option<(CancelHandle, u64)>,
+    tools: Option<ToolHost>,
+    /// An event to hand out before the program runs on: a tool the gate allowed.
+    next_event: Option<Event>,
+    /// The door's new pre-copy cap, for the engine, once the tool budget moved it.
+    door_cap: Option<usize>,
+    left_running: Arc<AtomicUsize>,
 }
 
 /// What a [`HostSide`] starts from.
+#[derive(Default)]
 pub(crate) struct HostSetup {
     pub(crate) deadline_at: Option<Instant>,
     pub(crate) providers: ProviderTable,
     pub(crate) stream_cap: Option<Option<usize>>,
     pub(crate) image_sha256: Option<String>,
     pub(crate) cancel: Option<CancelHandle>,
+    pub(crate) tools: Option<ToolHost>,
+    /// The tool calls left running, counted across a session's turns.
+    pub(crate) left_running: Arc<AtomicUsize>,
 }
 
 impl HostSide {
@@ -169,6 +219,72 @@ impl HostSide {
             reply: None,
             image_sha256: setup.image_sha256,
             cancel,
+            tools: setup.tools,
+            next_event: None,
+            door_cap: None,
+            left_running: setup.left_running,
+        }
+    }
+
+    /// The record of the tool frames, when the run serves tools.
+    pub(crate) fn tool_record(&self) -> Option<ToolRecord> {
+        self.tools.as_ref().map(ToolHost::record)
+    }
+
+    /// The event the last answer made, handed out before the program runs on.
+    pub(crate) fn take_event(&mut self) -> Option<Event> {
+        self.next_event.take()
+    }
+
+    /// The door's new pre-copy cap, once the tool budget moved it.
+    pub(crate) fn take_door_cap(&mut self) -> Option<usize> {
+        self.door_cap.take()
+    }
+
+    fn bound(&self) -> Bound {
+        Bound {
+            deadline_at: self.deadline_at,
+            cancel: self.engine_cancel.clone(),
+            left_running: Arc::clone(&self.left_running),
+        }
+    }
+
+    /// Answer the tool call that waits by running it within the run's bounds.
+    pub(crate) fn run_tool(&mut self, call: &ToolCall) -> Result<(), Error> {
+        let bound = self.bound();
+        let (Some((seq, Waiting::Tool)), Some(tools)) = (self.waiting, self.tools.as_mut()) else {
+            return Err(invalid("no tool call waits for an answer"));
+        };
+        let response = crate::tools::answer_by_running(tools, &bound, call);
+        self.waiting = None;
+        self.reply = Some(HostReply::ToolCall {
+            seq,
+            response: Some(response),
+        });
+        Ok(())
+    }
+
+    /// A tool frame's step: the reply now, or the event the caller answers.
+    fn tool_step(&mut self, seq: u64, step: ToolStep) -> (Option<HostReply>, Option<Event>) {
+        if let Some(tools) = &self.tools {
+            self.door_cap = Some(tools.pre_copy_cap());
+        }
+        match step {
+            ToolStep::Answer(response) => (
+                Some(HostReply::ToolCall {
+                    seq,
+                    response: Some(response),
+                }),
+                None,
+            ),
+            ToolStep::Gate(call) => {
+                self.waiting = Some((seq, Waiting::Gate));
+                (None, Some(Event::Gate { call }))
+            }
+            ToolStep::Tool(call) => {
+                self.waiting = Some((seq, Waiting::Tool));
+                (None, Some(Event::Tool { call }))
+            }
         }
     }
 
@@ -205,9 +321,22 @@ impl HostSide {
                 };
                 (Some(flushed), chunk.map(Event::Output))
             }
-            HostRequest::ToolCall { frame } => {
-                self.waiting = Some((seq, Waiting::Raw));
-                (None, Some(Event::Raw { request: frame }))
+            HostRequest::ToolCall { frame } => match self.tools.as_mut() {
+                Some(tools) => {
+                    let step = tools.frame(&frame);
+                    self.tool_step(seq, step)
+                }
+                None => {
+                    self.waiting = Some((seq, Waiting::Raw));
+                    (None, Some(Event::Raw { request: frame }))
+                }
+            },
+            HostRequest::ToolCallOversize { len } if self.tools.is_some() => {
+                let response = self.tools.as_mut().and_then(|t| t.admit(len));
+                if let Some(tools) = &self.tools {
+                    self.door_cap = Some(tools.pre_copy_cap());
+                }
+                (Some(HostReply::ToolCall { seq, response }), None)
             }
             HostRequest::ToolCallOversize { .. } => {
                 let refused = HostReply::ToolCall {
@@ -257,10 +386,12 @@ impl HostSide {
         request: HostRequest,
         callbacks: &Callbacks,
     ) -> HostReply {
-        if let Some(event) = self.on_request(seq, request)
-            && let Some(answer) = callbacks.answer(event)
-        {
-            let _ = self.answer(answer);
+        let mut event = self.on_request(seq, request);
+        while let Some(e) = event {
+            if callbacks.serve(e, self).is_err() {
+                break;
+            }
+            event = self.take_event();
         }
         self.waiting = None;
         self.reply.take().unwrap_or(HostReply::ToolCall {
@@ -270,13 +401,40 @@ impl HostSide {
     }
 
     pub(crate) fn answer(&mut self, answer: Answer) -> Result<(), Error> {
-        let reply = match (self.waiting, answer) {
-            (Some((seq, Waiting::Raw)), Answer::Raw(response)) => {
+        let deadline_passed = self.deadline_at.is_some_and(|d| Instant::now() >= d);
+        let tool_reply = |seq, response: Vec<u8>| HostReply::ToolCall {
+            seq,
+            response: Some(response),
+        };
+        let reply = match (self.waiting, answer, self.tools.as_mut()) {
+            (Some((seq, Waiting::Raw)), Answer::Raw(response), _) => {
                 HostReply::ToolCall { seq, response }
             }
-            (Some((seq, Waiting::File)), Answer::File(result)) => HostReply::Fs { seq, result },
-            (None, _) => return Err(invalid("no event waits for an answer")),
-            (Some(_), _) => return Err(invalid("the answer is not of the event's kind")),
+            (Some((seq, Waiting::File)), Answer::File(result), _) => HostReply::Fs { seq, result },
+            (Some((seq, Waiting::Gate)), Answer::Gate(verdict), Some(tools)) => {
+                match tools.gate_answered(verdict) {
+                    ToolStep::Tool(call) => {
+                        self.waiting = Some((seq, Waiting::Tool));
+                        self.next_event = Some(Event::Tool { call });
+                        return Ok(());
+                    }
+                    ToolStep::Answer(response) => tool_reply(seq, response),
+                    ToolStep::Gate(_) => return Err(invalid("the gate was asked twice")),
+                }
+            }
+            (Some((seq, Waiting::Tool)), Answer::Tool(result), Some(tools)) => {
+                tool_reply(seq, tools.tool_answered(result))
+            }
+            (Some((seq, Waiting::Gate | Waiting::Tool)), Answer::Timeout, Some(tools)) => {
+                let message = tools.timeout_message(deadline_passed);
+                tool_reply(seq, tools.interrupted("timeout", message, true))
+            }
+            (Some((seq, Waiting::Gate | Waiting::Tool)), Answer::Cancelled, Some(tools)) => {
+                let message = tools.cancelled_message();
+                tool_reply(seq, tools.interrupted("cancelled", message, true))
+            }
+            (None, _, _) => return Err(invalid("no event waits for an answer")),
+            (Some(_), _, _) => return Err(invalid("the answer is not of the event's kind")),
         };
         self.waiting = None;
         self.reply = Some(reply);
@@ -352,8 +510,14 @@ impl Run {
         if self.done {
             return Err(invalid("the run has ended"));
         }
+        if let Some(event) = self.host.take_event() {
+            return Ok(Next::Event(event));
+        }
         loop {
             let reply = self.host.take_reply()?;
+            if let Some(cap) = self.host.take_door_cap() {
+                self.machine.set_max_host_request_bytes(Some(cap));
+            }
             let step = self.machine.step(reply).inspect_err(|_| self.done = true)?;
             match step {
                 Step::NeedsHost { seq, request, .. } => {
@@ -364,7 +528,11 @@ impl Run {
                 Step::Yielded { .. } => {}
                 Step::Done(out) => {
                     self.done = true;
-                    return Ok(Next::Done(completed(out, self.host.image_sha256())));
+                    return Ok(Next::Done(completed(
+                        out,
+                        self.host.image_sha256(),
+                        self.host.tool_record(),
+                    )));
                 }
             }
         }
@@ -389,17 +557,17 @@ impl Run {
         loop {
             match self.step()? {
                 Next::Done(done) => return Ok(done),
-                Next::Event(event) => {
-                    if let Some(answer) = self.callbacks.answer(event) {
-                        self.answer(answer)?;
-                    }
-                }
+                Next::Event(event) => self.callbacks.serve(event, &mut self.host)?,
             }
         }
     }
 }
 
-pub(crate) fn completed(out: RunOutput, image_sha256: Option<String>) -> Completed {
+pub(crate) fn completed(
+    out: RunOutput,
+    image_sha256: Option<String>,
+    tools: Option<ToolRecord>,
+) -> Completed {
     let mut truncated = Vec::new();
     if out.stdout_truncated {
         truncated.push(OutputStream::Stdout);
@@ -415,6 +583,7 @@ pub(crate) fn completed(out: RunOutput, image_sha256: Option<String>) -> Complet
         fuel_used: out.fuel_used,
         truncated,
         image_sha256,
+        tools,
         files: out.file_record,
     }
 }

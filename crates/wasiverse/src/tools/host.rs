@@ -1,0 +1,529 @@
+#![forbid(unsafe_code)]
+//! The frame host: it admits each frame by its length, parses it, answers `list` itself, checks
+//! a call's arguments, and hands the gate and the tool out as steps; then it encodes the answer
+//! and keeps every frame in the record.
+
+use super::json::{
+    ECHO_CHARS, NESTING, Refused, Value, cut, echo, encode, encode_units, general, parse_frame,
+    shown, units,
+};
+use super::schema::Validator;
+use super::{PROTOCOL, Tool, ToolCall, ToolOutcome, ToolRecord};
+use crate::error::Error;
+
+/// A request frame's cap.
+pub(crate) const REQUEST_BYTES: usize = 1 << 20;
+/// An answer's cap.
+const RESPONSE_BYTES: usize = 16 << 20;
+/// The longest message the program is told, in characters.
+const MESSAGE_CHARS: usize = 4096;
+/// The frames a record lists, whatever the budget.
+const RECORD_OUTCOMES: usize = 1000;
+/// The largest frame id echoed back.
+const MAX_ID: i64 = (1 << 53) - 1;
+/// The longest fault the record keeps.
+const FAULT_CHARS: usize = 200;
+
+/// What the host makes of a frame or an answer: the bytes the program reads, or the gate or the
+/// tool to ask next.
+#[derive(Debug)]
+pub(crate) enum Step {
+    Answer(Vec<u8>),
+    Gate(ToolCall),
+    Tool(ToolCall),
+}
+
+/// A call that has passed its checks and waits for the gate or the tool.
+struct InFlight {
+    seq: u64,
+    frame_id: Option<i64>,
+    call: ToolCall,
+    size: usize,
+    name: String,
+}
+
+pub(crate) struct ToolHost {
+    tools: Vec<Tool>,
+    gated: bool,
+    max_calls: Option<u64>,
+    max_bytes: Option<usize>,
+    frames: u64,
+    admitted: usize,
+    pending: Option<(u64, usize)>,
+    outcomes: Vec<ToolOutcome>,
+    abandoned: u64,
+    tools_json: Option<Vec<u8>>,
+    call: Option<InFlight>,
+}
+
+fn bounded(message: &str) -> String {
+    let u = units(message);
+    String::from_utf16_lossy(cut(&u, MESSAGE_CHARS))
+}
+
+fn fault_of(e: &Error) -> String {
+    let text = e.to_string();
+    let first = text.trim().lines().next().unwrap_or_default().to_string();
+    first.chars().take(FAULT_CHARS).collect()
+}
+
+fn head(frame_id: Option<i64>, ok: bool) -> Vec<u8> {
+    let id = frame_id.map_or_else(|| "null".to_string(), |i| i.to_string());
+    let ok = if ok { "true" } else { "false" };
+    format!("{{\"v\":{PROTOCOL},\"id\":{id},\"ok\":{ok},").into_bytes()
+}
+
+/// An error answer: `{"v":1,"id":..,"ok":false,"error":{"kind":..,"message":..}}`.
+fn error_answer(frame_id: Option<i64>, kind: &str, message: &[u16]) -> Vec<u8> {
+    let mut out = head(frame_id, false);
+    out.extend_from_slice(b"\"error\":{\"kind\":");
+    encode_units(&mut out, &units(kind));
+    out.extend_from_slice(b",\"message\":");
+    encode_units(&mut out, cut(message, MESSAGE_CHARS));
+    out.extend_from_slice(b"}}");
+    out
+}
+
+/// Why a tool's result has no JSON form, or `None`.
+fn no_json_form(v: &Value, depth: i64) -> Option<String> {
+    if depth > NESTING - 2 {
+        return Some(format!(
+            "the value nests deeper than {} levels",
+            NESTING - 2
+        ));
+    }
+    match v {
+        Value::Float(f) if !f.is_finite() => Some(format!("{f} is not a finite number")),
+        Value::Array(items) => items.iter().find_map(|i| no_json_form(i, depth + 1)),
+        Value::Object(pairs) => {
+            if pairs.len() == 1 && pairs[0].0 == "$bytes" {
+                return Some("a dict whose only key is \"$bytes\" would read as bytes".into());
+            }
+            pairs.iter().find_map(|(_, i)| no_json_form(i, depth + 1))
+        }
+        _ => None,
+    }
+}
+
+impl ToolHost {
+    pub(crate) fn new(
+        tools: Vec<Tool>,
+        gated: bool,
+        max_calls: Option<u64>,
+        max_bytes: Option<usize>,
+    ) -> Self {
+        Self {
+            tools,
+            gated,
+            max_calls,
+            max_bytes,
+            frames: 0,
+            admitted: 0,
+            pending: None,
+            outcomes: Vec::new(),
+            abandoned: 0,
+            tools_json: None,
+            call: None,
+        }
+    }
+
+    /// The largest frame the engine copies before it asks the host: 0 once the frames are used
+    /// up, the request bytes left when fewer than a frame's cap, else the cap.
+    pub(crate) fn pre_copy_cap(&self) -> usize {
+        if self.max_calls.is_some_and(|m| self.frames >= m) {
+            return 0;
+        }
+        match self.max_bytes {
+            Some(most) => REQUEST_BYTES.min(most.saturating_sub(self.admitted)),
+            None => REQUEST_BYTES,
+        }
+    }
+
+    pub(crate) fn record(&self) -> ToolRecord {
+        ToolRecord {
+            frames: self.frames,
+            outcomes: self.outcomes.clone(),
+            unlisted: self.frames - self.outcomes.len() as u64,
+            abandoned: self.abandoned,
+        }
+    }
+
+    fn note(&mut self, outcome: ToolOutcome) {
+        if outcome.abandoned {
+            self.abandoned += 1;
+        }
+        if self.outcomes.len() < RECORD_OUTCOMES {
+            self.outcomes.push(outcome);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn noted(
+        &mut self,
+        seq: u64,
+        op: Option<&str>,
+        tool: Option<&str>,
+        outcome: &str,
+        message: Option<String>,
+        size: usize,
+        answer: &[u8],
+        fault: Option<String>,
+    ) {
+        self.note(ToolOutcome {
+            seq,
+            op: op.map(str::to_string),
+            tool: tool.map(str::to_string),
+            outcome: outcome.to_string(),
+            message,
+            request_bytes: size,
+            response_bytes: answer.len(),
+            fault,
+            abandoned: false,
+        });
+    }
+
+    /// Count a frame from its length alone: an answer for one past the frame budget, over the
+    /// cap, or past the request-byte budget, else `None`, and the length is kept for the frame.
+    pub(crate) fn admit(&mut self, length: usize) -> Option<Vec<u8>> {
+        self.frames += 1;
+        let seq = self.frames;
+        self.pending = None;
+        let (kind, message) = if let Some(most) = self.max_calls.filter(|m| seq > *m) {
+            (
+                "budget_exceeded",
+                format!("this run allows {most} tool frames; this was frame {seq}"),
+            )
+        } else if length > REQUEST_BYTES {
+            (
+                "too_large",
+                format!("the frame is {length} bytes; at most {REQUEST_BYTES} (1 MiB)"),
+            )
+        } else if let Some(most) = self.max_bytes.filter(|m| self.admitted + length > *m) {
+            (
+                "budget_exceeded",
+                format!(
+                    "this run allows {most} bytes of tool requests; {} are used, and this frame \
+                     is {length}",
+                    self.admitted
+                ),
+            )
+        } else {
+            self.admitted += length;
+            self.pending = Some((seq, length));
+            return None;
+        };
+        let answer = error_answer(None, kind, &units(&message));
+        self.noted(seq, None, None, kind, Some(message), length, &answer, None);
+        Some(answer)
+    }
+
+    /// The answer to a frame, or the gate or the tool to ask before there is one.
+    pub(crate) fn frame(&mut self, frame: &[u8]) -> Step {
+        if self.pending.is_none()
+            && let Some(early) = self.admit(frame.len())
+        {
+            return Step::Answer(early);
+        }
+        let Some((seq, admitted)) = self.pending.take() else {
+            return Step::Answer(error_answer(None, "protocol", &units("no frame admitted")));
+        };
+        if admitted != frame.len() {
+            let message = format!(
+                "the door admitted {admitted} bytes but passed {}",
+                frame.len()
+            );
+            let answer = error_answer(None, "protocol", &units(&message));
+            let fault = Some(format!("RuntimeError: {message}"));
+            self.noted(
+                seq,
+                None,
+                None,
+                "protocol",
+                Some(message),
+                frame.len(),
+                &answer,
+                fault,
+            );
+            return Step::Answer(answer);
+        }
+        self.envelope(seq, frame)
+    }
+
+    /// The envelope of a frame: it parses, its id and version, its operation and, for a call,
+    /// the tool it names and its arguments.
+    fn envelope(&mut self, seq: u64, frame: &[u8]) -> Step {
+        let size = frame.len();
+        let failed = |host: &mut Self,
+                      op: Option<&str>,
+                      name: Option<&str>,
+                      kind: &str,
+                      message: &[u16],
+                      frame_id: Option<i64>| {
+            let answer = error_answer(frame_id, kind, message);
+            let shown = String::from_utf16_lossy(cut(message, MESSAGE_CHARS));
+            host.noted(seq, op, name, kind, Some(shown), size, &answer, None);
+            Step::Answer(answer)
+        };
+        let request = match parse_frame(frame) {
+            Ok(r) => Value::Object(r),
+            Err(Refused(message)) => return failed(self, None, None, "protocol", &message, None),
+        };
+        let frame_id = match request.get("id") {
+            Some(Value::Int(i)) if (0..=MAX_ID).contains(i) => Some(*i),
+            _ => None,
+        };
+        if request.get("v") != Some(&Value::Int(1)) {
+            let asked = request.get("v").map_or_else(|| "none".to_string(), shown);
+            let message =
+                format!("this host serves protocol version {PROTOCOL}; the frame asks for {asked}");
+            return failed(self, None, None, "protocol", &units(&message), frame_id);
+        }
+        match request.get("op") {
+            Some(Value::String(op)) if op == "list" => return self.list(seq, size, frame_id),
+            Some(Value::String(op)) if op == "call" => {}
+            other => {
+                let reserved = if other == Some(&Value::from("batch")) {
+                    " (batch is reserved for a later version)"
+                } else {
+                    ""
+                };
+                let named = other.map_or_else(|| "null".to_string(), shown);
+                let message =
+                    format!("unknown operation {named}; this host serves list and call{reserved}");
+                return failed(self, None, None, "protocol", &units(&message), frame_id);
+            }
+        }
+        let Some(Value::String(raw)) = request.get("tool") else {
+            let message = units("a call names its tool with a string");
+            return failed(self, Some("call"), None, "protocol", &message, frame_id);
+        };
+        let name = String::from_utf16_lossy(cut(&units(raw), ECHO_CHARS));
+        let Some(tool) = self.tools.iter().find(|t| t.name() == raw).cloned() else {
+            let offered: Vec<&str> = self.tools.iter().map(Tool::name).collect();
+            let offered = if offered.is_empty() {
+                "none".to_string()
+            } else {
+                offered.join(", ")
+            };
+            let message = format!("no tool named {}; this run offers: {offered}", echo(raw));
+            let m = units(&message);
+            return failed(
+                self,
+                Some("call"),
+                Some(&name),
+                "unknown_tool",
+                &m,
+                frame_id,
+            );
+        };
+        let args = request
+            .get("args")
+            .cloned()
+            .unwrap_or(Value::Object(Vec::new()));
+        if !matches!(args, Value::Object(_)) {
+            let message = units(&format!("{}: the arguments must be an object", tool.name()));
+            return failed(
+                self,
+                Some("call"),
+                Some(&name),
+                "invalid_arguments",
+                &message,
+                frame_id,
+            );
+        }
+        if let Some(error) = Validator::new(tool.input_schema()).check(&args) {
+            let message = units(&format!("{}: {error}", tool.name()));
+            return failed(
+                self,
+                Some("call"),
+                Some(&name),
+                "invalid_arguments",
+                &message,
+                frame_id,
+            );
+        }
+        let call = ToolCall {
+            seq,
+            tool,
+            arguments: args,
+            request_bytes: size,
+        };
+        self.call = Some(InFlight {
+            seq,
+            frame_id,
+            call: call.clone(),
+            size,
+            name,
+        });
+        if self.gated {
+            Step::Gate(call)
+        } else {
+            Step::Tool(call)
+        }
+    }
+
+    fn list(&mut self, seq: u64, size: usize, frame_id: Option<i64>) -> Step {
+        if self.tools_json.is_none() {
+            let mut out = Vec::new();
+            let descriptors = Value::Array(self.tools.iter().map(Tool::descriptor).collect());
+            encode(&mut out, &descriptors);
+            self.tools_json = Some(out);
+        }
+        let array = self.tools_json.as_deref().unwrap_or_default();
+        let mut answer = head(frame_id, true);
+        if answer.len() + b"\"tools\":".len() + array.len() + 1 > RESPONSE_BYTES {
+            let message = units("the tool list is over the 16 MiB cap");
+            let answer = error_answer(frame_id, "too_large", &message);
+            let shown = Some("the tool list is over the 16 MiB cap".to_string());
+            self.noted(
+                seq,
+                Some("list"),
+                None,
+                "too_large",
+                shown,
+                size,
+                &answer,
+                None,
+            );
+            return Step::Answer(answer);
+        }
+        answer.extend_from_slice(b"\"tools\":");
+        answer.extend_from_slice(array);
+        answer.push(b'}');
+        self.noted(seq, Some("list"), None, "ok", None, size, &answer, None);
+        Step::Answer(answer)
+    }
+
+    /// The call that waits, finished with an answer of `kind`.
+    fn finish(&mut self, kind: &str, message: Option<String>, fault: Option<String>) -> Vec<u8> {
+        let Some(f) = self.call.take() else {
+            return error_answer(None, "protocol", &units("no call waits for an answer"));
+        };
+        let answer = match &message {
+            Some(m) => error_answer(f.frame_id, kind, &units(m)),
+            None => Vec::new(),
+        };
+        self.noted(
+            f.seq,
+            Some("call"),
+            Some(&f.name),
+            kind,
+            message.map(|m| bounded(&m)),
+            f.size,
+            &answer,
+            fault,
+        );
+        answer
+    }
+
+    fn waiting_name(&self) -> String {
+        self.call
+            .as_ref()
+            .map(|f| f.call.tool.name().to_string())
+            .unwrap_or_default()
+    }
+
+    /// The gate's verdict on the call that waits: the tool to run next, or the refusal.
+    pub(crate) fn gate_answered(&mut self, verdict: Result<bool, Error>) -> Step {
+        let name = self.waiting_name();
+        let refused = format!("{name} was refused");
+        let answer = match verdict {
+            Ok(true) => match &self.call {
+                Some(f) => return Step::Tool(f.call.clone()),
+                None => return Step::Answer(self.finish("protocol", None, None)),
+            },
+            Ok(false) => self.finish("denied", Some(refused), None),
+            Err(Error::ToolDenied { message } | Error::ToolError { message }) => {
+                self.finish("denied", Some(bounded(&message)), None)
+            }
+            Err(other) => {
+                let fault = fault_of(&other);
+                self.finish("denied", Some(refused), Some(fault))
+            }
+        };
+        Step::Answer(answer)
+    }
+
+    /// The tool's result for the call that waits, as the answer the program reads.
+    pub(crate) fn tool_answered(&mut self, result: Result<Value, Error>) -> Vec<u8> {
+        let name = self.waiting_name();
+        let internal = format!("{name} failed (internal error)");
+        let value = match result {
+            Ok(v) => v,
+            Err(Error::ToolDenied { message }) => {
+                return self.finish("denied", Some(bounded(&message)), None);
+            }
+            Err(Error::ToolError { message }) => {
+                return self.finish("tool_error", Some(bounded(&message)), None);
+            }
+            Err(other) => {
+                let fault = fault_of(&other);
+                return self.finish("tool_error", Some(internal), Some(fault));
+            }
+        };
+        if let Some(why) = no_json_form(&value, 0) {
+            return self.finish(
+                "tool_error",
+                Some(internal),
+                Some(format!("_NotJSON: {why}")),
+            );
+        }
+        let Some(f) = self.call.take() else {
+            return error_answer(None, "protocol", &units("no call waits for an answer"));
+        };
+        let mut answer = head(f.frame_id, true);
+        answer.extend_from_slice(b"\"value\":");
+        encode(&mut answer, &value);
+        answer.push(b'}');
+        if answer.len() > RESPONSE_BYTES {
+            let message = format!(
+                "the result of {name} is {} bytes encoded, over the {RESPONSE_BYTES}-byte \
+                 (16 MiB) cap",
+                answer.len()
+            );
+            self.call = Some(f);
+            return self.finish("too_large", Some(message), None);
+        }
+        self.noted(
+            f.seq,
+            Some("call"),
+            Some(&f.name),
+            "ok",
+            None,
+            f.size,
+            &answer,
+            None,
+        );
+        answer
+    }
+
+    /// The call that waits, answered without its tool's result: `timeout` or `cancelled`, with
+    /// `message`, and whether the tool was left running.
+    pub(crate) fn interrupted(&mut self, kind: &str, message: String, abandoned: bool) -> Vec<u8> {
+        let seq = self.call.as_ref().map(|f| f.seq);
+        let answer = self.finish(kind, Some(message), None);
+        if abandoned {
+            self.abandoned += 1;
+            if let Some(last) = self.outcomes.last_mut().filter(|o| Some(o.seq) == seq) {
+                last.abandoned = true;
+            }
+        }
+        answer
+    }
+
+    /// The message of a call that ran out of time: at the run's deadline when that came first,
+    /// else after the tool's own limit.
+    pub(crate) fn timeout_message(&self, at_deadline: bool) -> String {
+        let name = self.waiting_name();
+        let limit = self.call.as_ref().and_then(|f| f.call.tool.timeout());
+        match (at_deadline, limit) {
+            (true, _) => format!("{name} timed out at the run's deadline"),
+            (false, Some(t)) => format!("{name} timed out after {} s", general(t.as_secs_f64())),
+            (false, None) => format!("{name} timed out"),
+        }
+    }
+
+    pub(crate) fn cancelled_message(&self) -> String {
+        format!("{} was cancelled", self.waiting_name())
+    }
+}

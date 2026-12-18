@@ -10,6 +10,7 @@ use crate::lower::{self, PythonOptions};
 use crate::options::{OutputStream, RunOptions, SessionOptions};
 use crate::program;
 use crate::session::Session;
+use crate::tools::ToolHost;
 use std::time::Instant;
 use wasiverse_catalog::ArtifactStore;
 #[cfg(feature = "download")]
@@ -19,6 +20,7 @@ use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{Entrypoint, OutputConfig, PoolConfig, RunConfig};
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_core::snapshot::Snapshot;
+#[cfg(feature = "download")]
 use wasiverse_manifest::CatalogManifest;
 use wasiverse_wasi_p1::FileRecord;
 
@@ -38,6 +40,7 @@ pub struct Wasiverse {
     engine: SandboxEngine,
     /// Whether a catalogue other than the built-in one may put compiled modules in the engine's
     /// cache, which the caller has said is a folder of its own.
+    #[cfg(feature = "download")]
     unattested_cache: bool,
 }
 
@@ -60,6 +63,8 @@ pub struct Completed {
     pub image_sha256: Option<String>,
     /// The file calls the run made under its mounts, the faults, and the writes refused.
     pub files: FileRecord,
+    /// Every tool frame the program sent, when the run served tools.
+    pub tools: Option<crate::tools::ToolRecord>,
 }
 
 /// One catalogue program, with the same fields in every library.
@@ -111,6 +116,7 @@ impl Wasiverse {
         Self {
             store,
             engine,
+            #[cfg(feature = "download")]
             unattested_cache: false,
         }
     }
@@ -119,6 +125,7 @@ impl Wasiverse {
     /// engine's cache, for tests. The cache must be a folder of the caller's own, apart from
     /// every default cache; without this, a download with such a catalogue compiles nothing
     /// ahead.
+    #[cfg(feature = "download")]
     pub fn allow_unattested_test_manifest(&mut self) -> Result<(), Error> {
         let Some(dir) = self.engine.module_cache().cache_dir() else {
             return Err(crate::options::invalid(
@@ -132,6 +139,7 @@ impl Wasiverse {
 
     /// Whether a download may install compiled modules: the built-in catalogue's always, another
     /// catalogue's only when the caller allowed it for a cache of its own.
+    #[cfg(feature = "download")]
     pub(crate) fn installs_precompiled(&self) -> bool {
         let attested = CatalogManifest::embedded().is_ok_and(|m| &m == self.store.manifest());
         attested || self.unattested_cache
@@ -199,13 +207,14 @@ impl Wasiverse {
         python.check(&self.store, &entry, &opts.grants, &opts.mounts, &argv)?;
         let mut guest_args = python.run_args();
         guest_args.extend(argv);
+        let judge = python.judge(&opts.grants);
         let mut started = Started::new(opts, guest_args)?;
         let prepared = program::prepare_run_judged(
             &self.engine,
             &self.store,
             program,
             &started.grants,
-            &GrantJudgeContext::default(),
+            &judge,
             &mut started.cfg,
             started.snapshot.as_ref(),
             started.writable_home,
@@ -267,6 +276,21 @@ impl Wasiverse {
         crate::session::make_snapshot(self, program, code, opts)
     }
 
+    /// A snapshot of Python with `packages` imported, by distribution name, or every package
+    /// its listing names for `None`. A name the listing lacks that is a Python identifier is
+    /// imported as itself. Only Python has a listing; another program is refused.
+    pub fn make_package_snapshot(
+        &self,
+        program: &str,
+        packages: Option<&[&str]>,
+        opts: SessionOptions,
+    ) -> Result<Snapshot, Error> {
+        listing::check_listed(self.store.manifest(), program)?;
+        listing::check_packages(packages)?;
+        let code = listing::package_imports(&self.packages(program)?, packages)?;
+        self.make_snapshot(program, &code, opts)
+    }
+
     /// Check that `image` can start a session or a run here: the program it names is in the store
     /// with the same files that made it. A changed file is refused, as a start from it would be.
     pub fn check_snapshot(&self, image: &Snapshot) -> Result<(), Error> {
@@ -316,6 +340,15 @@ struct Started {
 
 impl Started {
     fn new(opts: RunOptions, args: Vec<String>) -> Result<Self, Error> {
+        crate::options::check_tools(&opts.tools, opts.gate.as_ref(), opts.host.as_ref())?;
+        let tools = (!opts.tools.is_empty()).then(|| {
+            ToolHost::new(
+                opts.tools.clone(),
+                opts.gate.is_some(),
+                opts.max_tool_calls,
+                opts.max_tool_request_bytes,
+            )
+        });
         let (mounts, providers) = lower::mounts(&opts.mounts)?;
         let writable_home = lower::root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
         let (root_grant, scratch) = lower::root(opts.root.as_ref())?;
@@ -337,8 +370,12 @@ impl Started {
             },
             max_file_calls: opts.max_file_calls,
             max_open_files: opts.max_open_files,
-            host_door_enabled: opts.host.is_some(),
-            max_host_request_bytes: opts.max_host_request_bytes,
+            host_door_enabled: opts.host.is_some() || tools.is_some(),
+            max_host_request_bytes: match &tools {
+                Some(t) => Some(t.pre_copy_cap()),
+                None => opts.max_host_request_bytes,
+            },
+            yield_oversize_door: tools.is_some(),
             determinism: opts.determinism.lower(),
             cwd: opts.cwd,
             ..RunConfig::default()
@@ -353,11 +390,15 @@ impl Started {
             stream_cap: opts.on_output.is_some().then_some(opts.output_bytes),
             image_sha256,
             cancel: opts.cancel,
+            tools,
+            ..HostSetup::default()
         };
         let callbacks = Callbacks {
             host: opts.host,
             on_output: opts.on_output,
             providers,
+            gate: opts.gate,
+            ..Callbacks::default()
         };
         Ok(Self {
             cfg,
@@ -391,7 +432,7 @@ impl Started {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "download"))]
 mod tests {
     use super::*;
 
