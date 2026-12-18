@@ -1,25 +1,51 @@
 "use strict";
 
-const {
-  ERROR_CODES,
-  toBuffer,
-  normalizeU64Opt,
-  assertNoBigInt,
-  mapJsErrno,
-  fsErr,
-} = require("./errors.cjs");
+const { invalid, toBuffer, mapJsErrno, fsErr } = require("./errors.cjs");
 
 const DEFAULT_MAX_STAGED_BYTES = 64 * 1024 * 1024;
 
+// A folder the program sees at `sandboxPath`, served by `source`: files held in memory
+// (`{ files, dirs, maxBytes }`), handlers by path (`stat`, `list`, `read`, and for a writable
+// mount `write`, `mkdir`, `remove`, `rmdir`, `rename`), or one handler by open handle (`handle`),
+// which answers each file request as the engine writes it.
 class Mount {
-  constructor(handlers) {
-    this.handlers = handlers || {};
+  constructor(source, sandboxPath, options) {
+    if (!source || typeof source !== "object") {
+      throw invalid("a Mount's source must be an object: { files }, path handlers, or { handle }");
+    }
+    if (typeof sandboxPath !== "string") {
+      throw invalid("a Mount's sandboxPath must be a string");
+    }
+    this.source = source;
+    this.sandboxPath = sandboxPath;
+    this.writable = Boolean(options && options.writable);
+    if (typeof source.handle === "function") {
+      this.kind = "handles";
+    } else if (source.files && typeof source.files === "object") {
+      this.kind = "memory";
+    } else if (["stat", "list", "read"].every((m) => typeof source[m] === "function")) {
+      this.kind = "paths";
+    } else {
+      throw invalid(
+        `mount '${sandboxPath}' needs files, the handlers stat, list and read, or a handle function`
+      );
+    }
+    Object.freeze(this);
   }
 }
 
-class HandleMount {
-  constructor(handlers) {
-    this.handlers = handlers || {};
+// A mount served by open handle: the caller's function answers each request.
+class HandleAdapter {
+  constructor(handle) {
+    this.handle = handle;
+  }
+
+  dispatchSync(req) {
+    return this.handle(req);
+  }
+
+  async dispatchAsync(req) {
+    return this.handle(req);
   }
 }
 
@@ -375,88 +401,48 @@ class PathMountAdapter {
   }
 }
 
-function prepareRunPayload(options, addonDir) {
-  const opts = options || {};
-  const mountTable = new Map();
-  let nextMountId = 1;
-  const nativeMounts = [];
-  const memNum =
-    typeof opts.memoryBytes === "number" && Number.isFinite(opts.memoryBytes)
-      ? opts.memoryBytes
+// The mounts as the native options carry them, and the adapters that serve the caller's own,
+// keyed by the sandbox path a file event names. The files the path handlers' open handles hold
+// share one budget: the run's memory limit, and at most 64 MiB.
+function prepareMounts(mounts, memoryBytes) {
+  const limit =
+    typeof memoryBytes === "number" && Number.isFinite(memoryBytes)
+      ? Math.min(memoryBytes, DEFAULT_MAX_STAGED_BYTES)
       : DEFAULT_MAX_STAGED_BYTES;
-  const runBudget = new StagingBudget(Math.min(memNum, DEFAULT_MAX_STAGED_BYTES));
-  if (opts.mounts) {
-    for (const [guestPath, spec] of Object.entries(opts.mounts)) {
-      if (spec instanceof Mount || spec instanceof HandleMount) {
-        const id = nextMountId++;
-        const writable = Boolean(spec.handlers && spec.handlers.writable);
-        const adapter =
-          spec instanceof Mount ? new PathMountAdapter(spec.handlers, writable, runBudget) : spec;
-        mountTable.set(id, adapter);
-        nativeMounts.push({ kind: "host_yield", guestPath, writable, mountId: id });
-      } else if (spec && typeof spec === "object" && spec.files && typeof spec.files === "object") {
-        const files = Object.entries(spec.files).map(([rel, data]) => [
-          rel,
-          toBuffer(data).toString("base64"),
-        ]);
-        nativeMounts.push({
-          kind: "mem",
-          guestPath,
-          writable: Boolean(spec.writable),
-          maxBytes: spec.maxBytes,
-          dirs: spec.dirs || [],
-          files,
-        });
-      } else {
-        const err = new TypeError(
-          `mount '${guestPath}' must be a Mount, HandleMount, or MemoryMountSpec with a files object`
-        );
-        err.code = ERROR_CODES.INVALID_GRANT;
-        throw err;
-      }
+  const budget = new StagingBudget(limit);
+  const served = new Map();
+  const native = [];
+  if (mounts === undefined || mounts === null) return { native, served };
+  if (!Array.isArray(mounts)) throw invalid("mounts must be an array of Mount");
+  for (const m of mounts) {
+    if (!(m instanceof Mount)) throw invalid("each mount must be a Mount");
+    if (m.kind === "memory") {
+      const files = Object.entries(m.source.files).map(([rel, data]) => [
+        rel,
+        toBuffer(data).toString("base64"),
+      ]);
+      native.push({
+        kind: "memory",
+        sandboxPath: m.sandboxPath,
+        writable: m.writable,
+        dirs: m.source.dirs || [],
+        maxBytes: m.source.maxBytes,
+        files,
+      });
+      continue;
     }
+    const adapter =
+      m.kind === "handles"
+        ? new HandleAdapter((req) => m.source.handle(req))
+        : new PathMountAdapter(m.source, m.writable, budget);
+    served.set(m.sandboxPath, adapter);
+    native.push({ kind: "served", sandboxPath: m.sandboxPath, writable: m.writable });
   }
-  let determinism = opts.determinism;
-  if (determinism && typeof determinism === "object") {
-    determinism = { ...determinism };
-    for (const k of ["realtimeStartNs", "monotonicStartNs", "tickPerCallNs"]) {
-      if (typeof determinism[k] === "bigint") {
-        determinism[k] = determinism[k].toString();
-      }
-    }
-  }
-  const nativeOpts = {
-    args: opts.args,
-    env: opts.env,
-    cwd: opts.cwd,
-    stdinB64: opts.stdin !== undefined ? toBuffer(opts.stdin).toString("base64") : undefined,
-    entrypoint: opts.entrypoint,
-    memoryBytes: normalizeU64Opt(opts.memoryBytes, "memoryBytes"),
-    deadlineMs: opts.deadlineMs,
-    fuelLimit: normalizeU64Opt(opts.fuelLimit, "fuelLimit"),
-    fuelSlice: normalizeU64Opt(opts.fuelSlice, "fuelSlice"),
-    outputBytes: normalizeU64Opt(opts.outputBytes, "outputBytes"),
-    outputKeep: opts.outputKeep,
-    streamOutput: Boolean(opts.onStdout || opts.onStderr || opts.streamOutput),
-    maxFileCalls: normalizeU64Opt(opts.maxFileCalls, "maxFileCalls"),
-    maxOpenFiles: normalizeU64Opt(opts.maxOpenFiles, "maxOpenFiles"),
-    maxHostRequestBytes: normalizeU64Opt(opts.maxHostRequestBytes, "maxHostRequestBytes"),
-    hostDoorEnabled: Boolean(opts.host || opts.hostDoorEnabled),
-    yieldOversizeDoor: Boolean(opts.yieldOversizeDoor),
-    determinism,
-    grants: opts.grants || [],
-    mounts: nativeMounts,
-    artifactsDirs: opts.artifactsDirs || [],
-    addonDir,
-  };
-  assertNoBigInt(nativeOpts, "options");
-  return { nativeOpts, mountTable };
+  return { native, served };
 }
 
 module.exports = {
   Mount,
-  HandleMount,
-  StagingBudget,
   PathMountAdapter,
-  prepareRunPayload,
+  prepareMounts,
 };

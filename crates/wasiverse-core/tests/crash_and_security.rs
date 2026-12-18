@@ -670,8 +670,7 @@ fn module_cache_rejects_unverified_cwasm_and_loads_verified_roundtrip() {
         }],
     };
     let bad = sandbox.module_cache().install_pinned_precompiled(
-        &bad_manifest.programs[0],
-        "portable",
+        &pin_of(&bad_manifest.programs[0]),
         None,
         b"corrupt native bytes".to_vec(),
     );
@@ -791,7 +790,7 @@ fn precompile_for_target_supports_portable_host_and_cross_arch() {
     };
     sandbox
         .module_cache()
-        .install_pinned_precompiled(&manifest.programs[0], "portable", None, host_cwasm)
+        .install_pinned_precompiled(&pin_of(&manifest.programs[0]), None, host_cwasm)
         .unwrap();
     // Hash-only cache load takes no `.wasm` bytes (compilation is impossible) and avoids racing
     // against process-wide `compiled` increments from parallel tests in the same test binary.
@@ -1918,4 +1917,23 @@ fn windows_cache_guard_refuses_world_writable_directory() {
         res.is_err(),
         "Windows cache guard must refuse a directory writable by Everyone"
     );
+}
+
+/// The pin of a program's portable precompiled module for this host, as a download reads it from
+/// the catalogue.
+fn pin_of(
+    program: &wasiverse_manifest::ProgramEntry,
+) -> wasiverse_core::cache::PinnedPrecompiled<'_> {
+    let platform = wasiverse_manifest::current_host_platform();
+    let cwasm = program
+        .precompiled_for(platform, "portable")
+        .expect("a pinned precompiled module for this host");
+    wasiverse_core::cache::PinnedPrecompiled {
+        program: &program.name,
+        sha256: &cwasm.sha256,
+        asset_name: &cwasm.asset_name,
+        guest_sha256: &program.primary_guest_file().expect("a guest").sha256,
+        cpu_profile: "portable",
+        engine_compat_hash: cwasm.engine_compat_hash.as_deref(),
+    }
 }

@@ -12,13 +12,13 @@
 use crate::Program;
 use crate::error::{Error, Feature, KnownNames, PrepareStep, SnapshotUse};
 use std::collections::BTreeMap;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use wasiverse_catalog::{ArtifactStore, VerifiedFile};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::config::{Entrypoint, HostGrant, RunConfig, SessionConfig};
 use wasiverse_core::grants::{ActiveGrantGuard, GrantJudgeContext};
 use wasiverse_core::snapshot::{Snapshot, SnapshotProvenance};
-use wasiverse_core::step::{HostReply, HostRequest, RunOutput, Step, StoreState, sleep_bounded};
+use wasiverse_core::step::StoreState;
 use wasiverse_core::wasmtime::InstancePre;
 use wasiverse_manifest::{CatalogManifest, ExecModel, ProgramEntry};
 use wasiverse_wasi_p1::{
@@ -38,13 +38,10 @@ const HOME_BYTES: usize = 64 * 1024 * 1024;
 /// the run ends; [`drive`] holds it for as long as the run lasts.
 pub struct PreparedProgram {
     /// Serves the crate's own command and bindings; it may change in any release.
-    #[doc(hidden)]
     pub entry: ProgramEntry,
     /// Serves the crate's own command and bindings; it may change in any release.
-    #[doc(hidden)]
     pub pre: InstancePre<StoreState>,
     /// Serves the crate's own command and bindings; it may change in any release.
-    #[doc(hidden)]
     pub grant_guard: ActiveGrantGuard,
 }
 
@@ -100,59 +97,14 @@ pub fn catalog(store: &ArtifactStore) -> Vec<Program> {
         .collect()
 }
 
-/// Prepare the catalogue program `name` (a name or an alias) for a run.
-///
-/// `cfg.args` holds the guest's arguments; the guest's first argument is put before them, the
-/// name as given, or the interpreter's path for Python. The entry point is set, the program's own
-/// library is mounted, and the grants' mounts follow it. The grants may not reach the store's own
-/// folder. A program not in the store fails with [`Error::NotInstalled`] and nothing is fetched.
-pub fn prepare(
-    engine: &SandboxEngine,
-    store: &ArtifactStore,
-    name: &str,
-    grants: &[HostGrant],
-    cfg: &mut RunConfig,
-) -> Result<PreparedProgram, Error> {
-    prepare_judged(
-        engine,
-        store,
-        name,
-        grants,
-        &GrantJudgeContext::default(),
-        cfg,
-    )
-}
-
-/// Prepare the catalogue program `name` (a name or an alias) for a run.
-///
-/// `cfg.args` holds the guest's arguments; the guest's first argument is put before them, the
-/// name as given, or the interpreter's path for Python. The entry point is set, the program's own
-/// library is mounted, and the grants' mounts follow it. `judge` names folders the grants may not
-/// reach, beside the store's own folder, which is always added. A program not in the store fails
-/// with [`Error::NotInstalled`] and nothing is fetched.
-///
-/// Serves the crate's own command and bindings; it may change in any release.
-#[doc(hidden)]
-pub fn prepare_judged(
-    engine: &SandboxEngine,
-    store: &ArtifactStore,
-    name: &str,
-    grants: &[HostGrant],
-    judge: &GrantJudgeContext,
-    cfg: &mut RunConfig,
-) -> Result<PreparedProgram, Error> {
-    prepare_run_judged(engine, store, name, grants, judge, cfg, None, false)
-}
-
-/// Prepare the catalogue program `name` for a run, as [`prepare_judged`] does, from the starting
-/// image `start` when one is given. A run from an image enters the file a session of the program
-/// opens, at its `run` export; the engine refuses an image another program made, by name.
+/// Prepare the catalogue program `name` (a name or an alias) for a run, from the starting image
+/// `start` when one is given. `cfg.args` holds the guest's arguments; the guest's first argument
+/// is put before them. `judge` names folders the grants may not reach. A run from an image enters
+/// the file a session of the program opens, at its `run` export; the engine refuses an image
+/// another program made, by name.
 ///
 /// `writable_home` gives Python a writable home in memory, as a root folder that serves `/tmp`
 /// does.
-///
-/// Serves the crate's own command and bindings; it may change in any release.
-#[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_run_judged(
     engine: &SandboxEngine,
@@ -202,9 +154,6 @@ pub struct PreparedSession {
 /// it has snapshots; either is refused by name. The session opens Python's snapshot binary, or
 /// another program's reactor file. `cfg.args` holds nothing on the way in: the guest's first
 /// argument is set here, as a run of the program sets it.
-///
-/// Serves the crate's own command and bindings; it may change in any release.
-#[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_session_judged(
     engine: &SandboxEngine,
@@ -247,9 +196,6 @@ pub fn prepare_session_judged(
 
 /// Check that the program a starting image names is in the store with the files that made it,
 /// without writing, and that the image fits `memory_bytes`.
-///
-/// Serves the crate's own command and bindings; it may change in any release.
-#[doc(hidden)]
 pub fn check_snapshot(
     store: &ArtifactStore,
     image: &Snapshot,
@@ -452,89 +398,6 @@ fn provenance_of(
     }
 }
 
-/// Run a prepared program to its end. A sleep is answered here, bounded by the run's deadline and
-/// its cancel handle; every other request of the guest goes to `host`.
-pub fn drive(
-    engine: &SandboxEngine,
-    prepared: PreparedProgram,
-    cfg: RunConfig,
-    host: impl FnMut(u64, HostRequest) -> HostReply,
-) -> Result<RunOutput, Error> {
-    drive_module(engine, prepared.pre, Some(prepared.grant_guard), cfg, host)
-}
-
-/// Run any prepared module to its end, as [`drive`] runs a catalogue program; `grant_guard`, when
-/// given, lives as long as the run.
-///
-/// Serves the crate's own command and bindings; it may change in any release.
-#[doc(hidden)]
-pub fn drive_module(
-    engine: &SandboxEngine,
-    pre: InstancePre<StoreState>,
-    grant_guard: Option<ActiveGrantGuard>,
-    cfg: RunConfig,
-    mut host: impl FnMut(u64, HostRequest) -> HostReply,
-) -> Result<RunOutput, Error> {
-    let deadline_at = cfg.deadline.and_then(|d| Instant::now().checked_add(d));
-    let mut machine = engine.start_step_machine(pre, cfg)?;
-    if let Some(guard) = grant_guard {
-        machine = machine.with_grant_guard(guard);
-    }
-    let cancel = machine.cancel_handle();
-    let mut reply: Option<HostReply> = None;
-    loop {
-        match machine.step(reply.take())? {
-            Step::NeedsHost { seq, request, .. } => {
-                reply = Some(match request {
-                    HostRequest::Sleep { duration_ns } => {
-                        sleep_bounded(duration_ns, deadline_at, &cancel);
-                        HostReply::Slept { seq }
-                    }
-                    other => host(seq, other),
-                });
-            }
-            Step::Yielded { .. } => {}
-            Step::Done(out) => return Ok(out),
-        }
-    }
-}
-
-/// The command's answers to a guest's requests: output is taken as written, the host door and
-/// the host's clock and random numbers are absent, and no file call reaches the host. A sleep is
-/// answered at once; [`drive`] answers sleeps itself before they come here.
-///
-/// Serves the crate's own command and bindings; it may change in any release.
-#[doc(hidden)]
-pub fn command_reply(seq: u64, req: HostRequest) -> HostReply {
-    match req {
-        HostRequest::OutputFlush { .. } => HostReply::OutputFlushed {
-            seq,
-            broken_pipe: false,
-        },
-        HostRequest::ToolCall { .. } | HostRequest::ToolCallOversize { .. } => {
-            HostReply::ToolCall {
-                seq,
-                response: None,
-            }
-        }
-        HostRequest::Sleep { .. } => HostReply::Slept { seq },
-        HostRequest::ClockTimeGet { .. } => HostReply::ClockTime {
-            seq,
-            result: Err(wasiverse_wasi_p1::Errno::NoSys),
-        },
-        HostRequest::RandomGet { .. } => HostReply::RandomBytes {
-            seq,
-            result: Err(wasiverse_wasi_p1::Errno::NoSys),
-        },
-        HostRequest::Fs(_) => HostReply::Fs {
-            seq,
-            result: Err(wasiverse_wasi_p1::FsError::errno(
-                wasiverse_wasi_p1::Errno::NoSys,
-            )),
-        },
-    }
-}
-
 fn select_entrypoint(exec_model: ExecModel, guest_role: &str) -> Entrypoint {
     if exec_model == ExecModel::Reactor && matches!(guest_role, "snapshot" | "reactor") {
         Entrypoint::ReactorRun
@@ -684,9 +547,6 @@ fn attach_perl_library(
 }
 
 /// The time now, in UTC, as a checkpoint records it: `YYYY-MM-DDTHH:MM:SSZ`.
-///
-/// Serves the crate's own command and bindings; it may change in any release.
-#[doc(hidden)]
 pub fn utc_now() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)

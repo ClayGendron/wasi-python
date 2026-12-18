@@ -475,6 +475,10 @@ jobs:
           WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 node --test crates/wasiverse-node/test/programs.test.mjs
           WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 "$PWD/build/bun/bun-linux-x64/bun" run crates/wasiverse-node/test/programs.test.mjs
           WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" uv run --no-sync pytest tests_wasiverse/test_npm.py -q
+          # The Node package's README example runs here, where the addon, Bun and the set all are:
+          # under Node and under Bun it must print what the README says, and a missing set fails it.
+          WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
+            uv run --no-sync pytest tests_wasiverse/test_packaging.py -q -k node_readmes
 
   guests:
     name: Guest build and license verification

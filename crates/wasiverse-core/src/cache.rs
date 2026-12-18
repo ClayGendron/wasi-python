@@ -188,6 +188,19 @@ fn deserialize_verified_file(engine: &Engine, file: File) -> Result<Module, Core
         .map_err(|e| CoreError::Wasmtime(format!("failed to load cached module: {e:#}")))
 }
 
+/// The pin of a downloaded precompiled module: its program, its own hash and file name, the
+/// hash of the module it was compiled from, the CPU profile it was compiled for, and the engine
+/// it was compiled by, when the catalogue names one.
+#[derive(Debug, Clone, Copy)]
+pub struct PinnedPrecompiled<'a> {
+    pub program: &'a str,
+    pub sha256: &'a str,
+    pub asset_name: &'a str,
+    pub guest_sha256: &'a str,
+    pub cpu_profile: &'a str,
+    pub engine_compat_hash: Option<&'a str>,
+}
+
 /// Process-local compiled module cache backed by guarded file-backed `.cwasm` mapping.
 pub struct ModuleCache {
     engine_hash: String,
@@ -259,55 +272,39 @@ impl ModuleCache {
         false
     }
 
-    /// Check a downloaded precompiled module of `program` for `cpu_profile` against its pin and
-    /// against this engine, and install it. `guest_path` is the program's module in the store,
-    /// read to learn whether it has a start section; when it is absent or does not match its pin,
-    /// the module is treated as having one, which keeps its fuel bound.
+    /// Check a downloaded precompiled module against its pin and against this engine, and
+    /// install it. `guest_path` is the program's module in the store, read to learn whether it
+    /// has a start section; when it is absent or does not match its pin, the module is treated as
+    /// having one, which keeps its fuel bound.
     pub fn install_pinned_precompiled(
         &self,
-        program: &wasiverse_manifest::ProgramEntry,
-        cpu_profile: &str,
+        pin: &PinnedPrecompiled<'_>,
         guest_path: Option<&Path>,
         cwasm_bytes: Vec<u8>,
     ) -> Result<PathBuf, CoreError> {
-        let platform = current_host_platform();
-        let cwasm_entry = program
-            .precompiled_for(platform, cpu_profile)
-            .ok_or_else(|| {
-                CoreError::UnverifiedModule(format!(
-                    "no pinned precompiled module for program '{}' on '{platform}' ({cpu_profile})",
-                    program.name
-                ))
-            })?;
-        if let Some(expected_compat) = cwasm_entry.engine_compat_hash.as_deref()
+        if let Some(expected_compat) = pin.engine_compat_hash
             && !expected_compat.is_empty()
             && expected_compat != self.engine_compat_hash()
         {
             return Err(CoreError::UnverifiedModule(format!(
                 "precompiled module engine compatibility hash mismatch for '{}': manifest has {}, host engine has {}",
-                program.name,
+                pin.program,
                 expected_compat,
                 self.engine_compat_hash()
             )));
         }
-        let guest_entry = program.primary_guest_file().ok_or_else(|| {
-            CoreError::Artifact(format!(
-                "program '{}' has no guest wasm digest in manifest",
-                program.name
-            ))
-        })?;
         let has_start_section = match guest_path.map(std::fs::read) {
-            Some(Ok(bytes)) if sha256_hex(&bytes) == guest_entry.sha256 => {
+            Some(Ok(bytes)) if sha256_hex(&bytes) == pin.guest_sha256 => {
                 crate::imports::wasm_has_start_section(&bytes)
             }
             _ => true,
         };
         let verified = VerifiedCompiledBytes::from_pinned_download(
             cwasm_bytes,
-            &cwasm_entry.sha256,
-            guest_entry.sha256.clone(),
-            cpu_profile.to_string(),
-            &cwasm_entry.asset_name,
+            pin.sha256,
+            pin.guest_sha256.to_string(),
+            pin.cpu_profile.to_string(),
+            pin.asset_name,
             has_start_section,
         )?;
         self.install_verified_cwasm(&verified)

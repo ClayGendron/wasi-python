@@ -4,25 +4,27 @@ const require = createRequire(import.meta.url);
 const api = require("./index.cjs");
 
 export const {
-  Engine,
-  StepMachine,
+  Wasiverse,
   Session,
   Snapshot,
+  Completed,
   Mount,
-  HandleMount,
+  Tool,
+  ToolError,
+  ToolDenied,
   ERROR_CODES,
-  runWasm,
-  runWasmAsync,
-  openSession,
+  tool,
   download,
   run,
   runAsync,
+  runWasm,
+  runWasmAsync,
+  openSession,
+  makeSnapshot,
+  packages,
   catalog,
   manual,
-  packages,
   stats,
-  setWarningHandler,
-  resetStatsForTest,
 } = api;
 
 export default api;

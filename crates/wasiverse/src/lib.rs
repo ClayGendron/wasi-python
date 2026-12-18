@@ -18,12 +18,14 @@
 mod drive;
 mod error;
 mod front_door;
+#[doc(hidden)]
+pub mod internal;
 pub mod listing;
 mod lower;
 mod options;
-pub mod program;
+mod program;
 mod session;
-pub mod store;
+mod store;
 pub mod tools;
 
 pub use drive::{Answer, Event, Next, Run};
@@ -40,7 +42,6 @@ pub use options::{
     RawHost, Root, RunOptions, SessionOptions, TurnOptions,
 };
 pub use session::Session;
-pub use wasiverse_catalog::{ArtifactStore, VerifiedFile};
-pub use wasiverse_core::SandboxEngine;
+pub use wasiverse_catalog::VerifiedFile;
 pub use wasiverse_core::snapshot::{Snapshot, SnapshotOrigin};
 pub use wasiverse_wasi_p1::{Errno, FileRecord, FsError, FsReply, FsRequest};

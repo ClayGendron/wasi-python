@@ -111,6 +111,24 @@ fn an_unknown_name_and_an_empty_download_are_refused_naming_the_catalogue() {
     assert!(matches!(err, Error::UnknownProgram { ref name, .. } if name.is_empty()));
 }
 
+/// A download installs a compiled module only where it may keep one: the built-in catalogue's
+/// with a cache folder, never with the cache off, and another catalogue's only when the caller
+/// allowed it.
+#[test]
+#[cfg(feature = "download")]
+fn a_download_keeps_compiled_modules_only_in_a_cache_folder() {
+    let store = TempDir::new().unwrap();
+    let with_folder = front_door(store.path());
+    assert!(wasiverse::internal::precompiled_cache(&with_folder).is_some());
+    let cache_off = Wasiverse::with_options(WasiverseOptions {
+        store_dir: Some(store.path().to_path_buf()),
+        cache: Cache::Off,
+        ..WasiverseOptions::default()
+    })
+    .unwrap();
+    assert!(wasiverse::internal::precompiled_cache(&cache_off).is_none());
+}
+
 #[test]
 fn a_program_not_downloaded_is_not_run_and_says_how_to_get_it() {
     let store = TempDir::new().unwrap();
@@ -140,7 +158,7 @@ fn jq_installed_from_a_folder_runs_by_name_and_by_alias() {
     }
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    wv.store()
+    wasiverse::internal::store(&wv)
         .download_program_from(
             "jq",
             DownloadSource::Folder(&guests),
@@ -192,7 +210,7 @@ fn python_from_the_staged_set_runs_by_name() {
             "{} is absent: stage the Python set first",
             from.display()
         );
-        let to = wv.store().local_path_for(entry, file);
+        let to = wasiverse::internal::store(&wv).local_path_for(entry, file);
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         // A hard link where the file system allows one, else a copy: no symbolic link.
         if std::fs::hard_link(&from, &to).is_err() {

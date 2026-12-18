@@ -585,5 +585,6 @@ pub(crate) fn completed(
         image_sha256,
         tools,
         files: out.file_record,
+        peak_memory_bytes: out.peak_memory_bytes,
     }
 }

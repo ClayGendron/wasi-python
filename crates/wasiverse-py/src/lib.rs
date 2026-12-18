@@ -130,11 +130,8 @@ fn native_download_programs(
     from_dir: Option<String>,
 ) -> PyResult<Vec<PyObject>> {
     use std::path::PathBuf;
-    use wasiverse_catalog::ArtifactStore;
+    use wasiverse::internal::{ArtifactStore, CacheConfig, PoolConfig};
     use wasiverse_catalog::download::DownloadSource;
-    use wasiverse_core::SandboxEngine;
-    use wasiverse_core::cache::CacheConfig;
-    use wasiverse_core::config::PoolConfig;
     use wasiverse_manifest::CatalogManifest;
 
     if cpu_profile != "portable" && cpu_profile != "native" {
@@ -206,28 +203,32 @@ fn native_download_programs(
     let profile = cpu_profile.to_string();
     let verified = py
         .allow_threads(move || -> Result<Vec<wasiverse_catalog::VerifiedFile>, wasiverse_core::error::CoreError> {
+            // A download that may not install compiled modules opens no cache folder at all.
             let cache_cfg = CacheConfig {
-                dir: if disable_cache {
-                    None
-                } else {
+                dir: if allow_cwasm {
                     cache_dir
                         .map(PathBuf::from)
                         .or_else(wasiverse_core::platform::default_cache_dir)
+                } else {
+                    None
                 },
                 ..CacheConfig::default()
             };
-            let engine = if allow_cwasm {
-                let mut pool_cfg = PoolConfig::on_demand();
-                pool_cfg.cpu_profile = profile.clone();
-                Some(SandboxEngine::new(pool_cfg, cache_cfg)?)
-            } else {
-                None
-            };
+            let mut pool_cfg = PoolConfig::on_demand();
+            pool_cfg.cpu_profile = profile.clone();
             let store = ArtifactStore::new(resolved_store, manifest);
+            let mut door = wasiverse::internal::from_parts(store, pool_cfg, cache_cfg)
+                .map_err(|e| wasiverse_core::error::CoreError::EngineConfig(e.to_string()))?;
+            // The front door decides whether a download installs compiled modules, as every
+            // download does; a catalogue of the caller's own is let in only where it allowed one.
+            if is_custom_manifest && allow_cwasm {
+                door.allow_unattested_test_manifest()
+                    .map_err(|e| wasiverse_core::error::CoreError::EngineConfig(e.to_string()))?;
+            }
+            let store = wasiverse::internal::store(&door);
             let mut all_files = Vec::new();
-            let engine_cache = engine
-                .as_ref()
-                .map(|e| wasiverse::store::EngineCache(e.module_cache()));
+            let engine_cache = wasiverse::internal::precompiled_cache(&door)
+                .map(wasiverse::internal::EngineCache);
             for prog in &selected {
                 let cache_ref = engine_cache
                     .as_ref()

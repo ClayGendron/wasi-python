@@ -117,7 +117,7 @@ impl NativeWasiverse {
         let store = match store {
             Some(root) => ArtifactStore::embedded_at(PathBuf::from(root))
                 .map_err(|e| error_to_py(Error::Store(e)))?,
-            None => wasiverse::store::default_store().map_err(error_to_py)?,
+            None => wasiverse::internal::default_store().map_err(error_to_py)?,
         };
         let store = match catalogue {
             Some(json) => ArtifactStore::new(store.root().to_path_buf(), parse_catalogue(&json)?),
@@ -141,7 +141,7 @@ impl NativeWasiverse {
             allow_system_cache: !disable_cache,
             ..default_cache
         };
-        let door = Wasiverse::from_parts(store, pool, cache).map_err(error_to_py)?;
+        let door = wasiverse::internal::from_parts(store, pool, cache).map_err(error_to_py)?;
         Ok(Self {
             inner: Arc::new(door),
         })
