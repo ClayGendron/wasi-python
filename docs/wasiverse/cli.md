@@ -1,6 +1,6 @@
 # The Command
 
-`wasiverse` is a command that runs the catalogue's programs in the sandbox from your shell. It also downloads and checks programs, lists them, and prints their manuals. It is one native binary with nothing else to install. Every install route puts it on your path, the Python wheel and the npm package included. [Install](install.md) lists the routes.
+`wasiverse` is a command that runs the catalogue's programs in the sandbox from your shell. It also downloads and checks programs, lists them, and prints their manuals. It is one native binary with nothing else to install. `pip`, `uv tool`, `pipx`, `cargo install`, and the install script put `wasiverse` on your path. With npm, run it as `npx wasiverse`. [Install](install.md) lists the routes.
 
 ```sh
 wasiverse run jq -c '.a + 1' <<< '{"a": 41}'
@@ -38,25 +38,27 @@ wasiverse run --grant-rw ./work:/work sed -i 's/draft/final/g' /work/notes.txt
 
 Standard input is passed to the program when it is a pipe or a file.
 
-| Option | What it does |
-|---|---|
-| `--grant <host>:<sandbox>` | Grants a folder from your machine, read-only, at a path in the sandbox |
-| `--grant-rw <host>:<sandbox>` | Grants a folder the program may write |
-| `--cwd <path>` | Starts the program in this sandbox folder, which a grant must serve |
-| `--deadline-s <seconds>` | Time limit |
-| `--fuel <n>` | Compute limit, in instructions |
-| `--memory-mib <n>` | Memory limit, from 1 to 4096 MiB |
-| `--output-bytes <n>` | Bytes kept of standard output and of standard error |
-| `--max-stdin-bytes <n>` | Bytes read from standard input |
-| `--max-file-calls <n>` | File-call limit |
-| `--max-open-files <n>` | Limit on files open at once |
-| `--seed <64 hex digits>` | Seeds the random bytes the program reads |
-| `--virtual-clock` | Gives the program a clock that only it moves |
-| `--no-download` | Runs only a program already downloaded |
-| `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalogue program |
-| `--dir <path>` | Runs from another store. `WASIVERSE_ARTIFACTS` does the same |
-| `--cache-dir <path>` | Keeps compiled modules in another folder. `WASIVERSE_CACHE` does the same |
-| `--json` | Prints one JSON object with the output and the counters |
+| Option | What it does | Default |
+|---|---|---|
+| `--grant <host>:<sandbox>` | Grants a folder from your machine, read-only, at a path in the sandbox | none |
+| `--grant-rw <host>:<sandbox>` | Grants a folder the program may write | none |
+| `--cwd <path>` | Starts the program in this sandbox folder, which a grant must serve | `/` |
+| `--deadline-s <seconds>` | Time limit, in seconds | 60 |
+| `--fuel <n>` | Compute limit, in instructions | none |
+| `--memory-mib <n>` | Memory limit, from 1 to 4096 MiB | 1024 |
+| `--output-bytes <n>` | Bytes kept of standard output and of standard error | 16 MiB |
+| `--max-stdin-bytes <n>` | Bytes read from standard input | 64 MiB |
+| `--max-file-calls <n>` | File-call limit | 10,000 |
+| `--max-open-files <n>` | Limit on files open at once | 1,024 |
+| `--seed <64 hex digits>` | Seeds the random bytes the program reads | your system's random source |
+| `--virtual-clock` | Gives the program a clock that only it moves | your machine's clocks |
+| `--no-download` | Runs only a program already downloaded | off |
+| `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalogue program | none |
+| `--dir <path>` | Runs from another store. `WASIVERSE_ARTIFACTS` does the same | your platform's folder |
+| `--cache-dir <path>` | Keeps compiled modules in another folder. `WASIVERSE_CACHE` does the same | your platform's folder |
+| `--json` | Prints one JSON object with the output and the counters | off |
+
+`--seed` and `--virtual-clock` make a run repeatable. Either one also sorts folder listings, gives every file the same times, and makes NaN values the same on every processor.
 
 A program that is not downloaded is fetched first. The command prints one line on standard error before the first request and one when the files are checked. With `--no-download`, or `WASIVERSE_NO_DOWNLOAD=1`, a missing program exits 3 and says how to get it.
 
@@ -64,7 +66,7 @@ When the command cannot write the program's output, it says so and exits 1. A cl
 
 ### Exit Status
 
-The command exits with the program's own exit status. A program stopped at a limit, or one that could not enter its working folder, exits 125, and one line on standard error says why, such as `wasiverse: guest trapped (out of fuel)`. A grant the command cannot open, or a `--cwd` that no grant serves, is refused before the program starts, with exit status 1.
+The command exits with the program's own exit status. A program stopped at a limit, or one that could not enter its working directory, exits 125, and one line on standard error says why, such as `wasiverse: guest trapped (out of fuel)`. A grant the command cannot open, or a `--cwd` that no grant serves, is refused before the program starts, with exit status 1.
 
 ### JSON Output
 
@@ -118,7 +120,7 @@ With no program named, it lists the catalogue on standard error and exits 2.
 | `--compile` | Compiles each program into the cache when the release has no compiled module for this platform |
 | `--json` | Prints the files it checked as JSON |
 
-A mirror must be `https://`, or `http://` on a loopback address. A release has compiled modules for Linux, macOS, and Windows on x86-64 and aarch64. On those platforms, a download includes the compiled module, and the first run compiles nothing.
+A mirror must be `https://`, or `http://` on a loopback address. A release has compiled modules for Linux, macOS, Windows, and Android on x86-64 and aarch64. On those platforms, a download includes the compiled module, and the first run compiles nothing.
 
 ## Catalog, Manual, and Packages
 
