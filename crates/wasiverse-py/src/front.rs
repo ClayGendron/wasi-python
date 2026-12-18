@@ -168,6 +168,21 @@ impl NativeWasiverse {
         Ok(out)
     }
 
+    /// The manual of any name the catalogue answers to, whether or not it is installed. A name it
+    /// does not answer to is refused with every name and alias it does.
+    fn manual(&self, name: &str) -> PyResult<&'static str> {
+        self.inner.manual(name).ok_or_else(|| {
+            let names = wasiverse::internal::store(&self.inner)
+                .manifest()
+                .alias_map();
+            error_to_py(Error::UnknownProgram {
+                name: name.to_string(),
+                known: names.keys().map(|k| k.to_string()).collect(),
+                listed: wasiverse::KnownNames::NamesAndAliases,
+            })
+        })
+    }
+
     /// Open a session of the catalogue program `program`. `serve` answers the file operations
     /// under the caller's mounts that come while the session opens or closes.
     #[pyo3(signature = (program, options, serve=None))]

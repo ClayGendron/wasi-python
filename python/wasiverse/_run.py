@@ -23,7 +23,6 @@ from wasiverse._types import (
     Display,
     Grant,
     Mount,
-    NotSupported,
     OutputChunk,
     OutputFeed,
 )
@@ -291,27 +290,23 @@ class CheckedRun:
 
 
 def check_run(p: Mapping[str, Any], *, asynchronous: bool) -> CheckedRun:
+    """Check that each argument is the kind of thing its option takes. Whether its value is
+    allowed, for this program, is the front door's to say."""
     program = _check_program(p["program"], entry="run_async" if asynchronous else "run")
     checked_argv = _check_argv(p["args"])
-    is_python = program in ("python", "python3")
-    local = _check_local_imports(p["local_imports"], python=is_python, argv=checked_argv)
+    local = _check_local_imports(p["local_imports"])
     checked_root = _check_root(p["root"])
-    checked_grants = _check_grants(p["grants"], reserve_stdlib=is_python)
-    checked_mounts = _check_mounts(
-        p["mounts"], checked_grants, checked_root, reserve_stdlib=is_python
-    )
+    checked_grants = _check_grants(p["grants"])
+    checked_mounts = _check_mounts(p["mounts"])
     if not asynchronous:
         _check_sync_providers(checked_mounts, async_entry="run_async")
-    checked_import_path = _check_import_path(
-        p["import_path"], checked_grants, checked_mounts, root=checked_root
-    )
+    checked_import_path = _check_import_path(p["import_path"])
     checked_env = _check_env(p["env"])
-    served_by = (checked_grants, checked_mounts, checked_root)
-    checked_cwd = _check_cwd(p["cwd"], checked_env, *served_by, reserve_stdlib=is_python)
+    checked_cwd = _check_cwd(p["cwd"])
     checked_stdin = _check_stdin(p["stdin"])
     host = _check_sync_host(p["host"])
-    checked_tools, checked_gate = _check_tools(p["tools"], p["gate"], host)
-    results_mode = _check_results(p["results"], p["figures"], host, checked_argv)
+    checked_tools, checked_gate = _check_tools(p["tools"], p["gate"])
+    results_mode = _check_results(p["results"], p["figures"])
     return CheckedRun(
         program=program,
         argv=checked_argv,
@@ -332,30 +327,6 @@ def check_run(p: Mapping[str, Any], *, asynchronous: bool) -> CheckedRun:
     )
 
 
-def refuse_what_python_alone_has(
-    program: str,
-    *,
-    entry: Literal["run", "session"],
-    import_path: tuple[str, ...],
-    results_mode: str | None,
-    snapshot: object,
-) -> None:
-    """Refuse, before any work, an option only the Python program can honour, for another
-    program: the import path, results and figures, and a starting image for a program whose
-    catalogue entry has no snapshots."""
-    from wasiverse._snapshot import Snapshot
-
-    if import_path:
-        raise ValueError(f"import_path= is for the Python program alone, not {program!r}")
-    if results_mode is not None:
-        raise ValueError(f"results= is for the Python program alone, not {program!r}")
-    if isinstance(snapshot, Snapshot) and not _artifacts.has_snapshots(program):
-        raise NotSupported(
-            f"{program!r} has no snapshots, so a {entry} of it cannot start from one; "
-            f"programs with snapshots: {', '.join(_artifacts.programs_with('supports_snapshots'))}"
-        )
-
-
 @contextlib.contextmanager
 def ending_feed_on_failure(feed: OutputFeed | None) -> Iterator[None]:
     """End a feed this call claimed when the call fails before its run starts, so `follow` ends."""
@@ -368,23 +339,15 @@ def ending_feed_on_failure(feed: OutputFeed | None) -> Iterator[None]:
 
 
 def front_call(c: CheckedRun, p: Mapping[str, Any], *, asynchronous: bool = False) -> Call:
-    """The call as the front door runs it. The name and the options only Python has are refused
-    first, with the same words as before any work."""
+    """The call as the front door runs it. The front door refuses, as the run starts and before
+    any work, a name it does not hold and every value it does not allow."""
     from wasiverse._snapshot import Snapshot
 
     snapshot = p["snapshot"]
+    if not isinstance(snapshot, (bool, Snapshot)):
+        raise TypeError(f"snapshot must be bool or Snapshot, not {type(snapshot).__name__}")
     feed = _claim_output_feed(c.on_output)
     with ending_feed_on_failure(feed):
-        if not isinstance(snapshot, (bool, Snapshot)):
-            raise TypeError(f"snapshot must be bool or Snapshot, not {type(snapshot).__name__}")
-        if _artifacts.canonical_program_name(c.program) != "python":
-            refuse_what_python_alone_has(
-                c.program,
-                entry="run",
-                import_path=c.import_path,
-                results_mode=None,
-                snapshot=snapshot,
-            )
         door = front_door(p)
     opts = options(
         layout=c.layout,

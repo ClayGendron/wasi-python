@@ -536,7 +536,7 @@ fn run_case(wv: &Wasiverse, wasm_dir: &Path, case: &Case) -> Value {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = match wv.run_wasm(&wasm, &args, opts) {
         Ok(out) => out,
-        Err(Error::InvalidGrant { .. }) => return refused_row(&case.id),
+        Err(Error::Invalid { .. } | Error::InvalidGrant { .. }) => return refused_row(&case.id),
         Err(e) => panic!("run {}: {e}", case.id),
     };
     let fs_after: BTreeMap<String, String> = if let Some(first_dir) = grant_dirs.first() {

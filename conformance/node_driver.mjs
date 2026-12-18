@@ -205,7 +205,8 @@ for (const c of suite.cases) {
   try {
     res = await wv.runWasmAsync(wasm, argv, opts);
   } catch (err) {
-    if (err && err.code === "ERR_WASIVERSE_INVALID_GRANT" && c.expected && c.expected.refused) {
+    const refusal = ["ERR_WASIVERSE_INVALID", "ERR_WASIVERSE_INVALID_GRANT"];
+    if (err && refusal.includes(err.code) && c.expected && c.expected.refused) {
       results.push(refusedRow(c.id));
       continue;
     }

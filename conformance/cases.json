@@ -354,6 +354,23 @@
       "expected": { "refused": true }
     },
     {
+      "id": "grant_relative_refused",
+      "fixture": "env_print.wat",
+      "args": ["env"],
+      "grants": [{ "guest_path": "data", "writable": false, "files": {} }],
+      "expected": { "refused": true }
+    },
+    {
+      "id": "grant_twice_refused",
+      "fixture": "env_print.wat",
+      "args": ["env"],
+      "grants": [
+        { "guest_path": "/data", "writable": false, "files": {} },
+        { "guest_path": "/data", "writable": false, "files": {} }
+      ],
+      "expected": { "refused": true }
+    },
+    {
       "id": "output_streamed_as_written",
       "fixture": "output_burst.wat",
       "args": ["out_stream"],

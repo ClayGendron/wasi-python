@@ -23,8 +23,6 @@ if TYPE_CHECKING:
 
 _UNSET: Any = object()
 
-MAX_MEMORY_BYTES = 4 * 1024 * 1024 * 1024
-
 
 def _default_async_workers() -> int:
     return min(8, os.cpu_count() or 1)
@@ -385,9 +383,9 @@ class Completed:
     displays: tuple[Display, ...] = ()
 
 
-def _check_positive_int(
-    name: str, value: Any, *, allow_none: bool = True, allow_zero: bool = False
-) -> int | None:
+def _check_count(name: str, value: Any, *, allow_none: bool = True) -> int | None:
+    """A count or a size: an int, and not negative, which no unsigned field can hold. Whether
+    zero or a large value is allowed is the front door's to say."""
     if value is None:
         if allow_none:
             return None
@@ -398,15 +396,14 @@ def _check_positive_int(
         iv = operator.index(value)
     except TypeError:
         raise TypeError(f"{name} must be an int, not {type(value).__name__}") from None
-    if (iv < 0) if allow_zero else (iv <= 0):
-        bound = ">= 0" if allow_zero else "> 0"
-        raise ValueError(f"{name} must be {bound}; got {iv}")
+    if iv < 0:
+        raise ValueError(f"{name} must be >= 0; got {iv}")
     return int(iv)
 
 
-def _check_positive_float(
-    name: str, value: Any, *, allow_none: bool = True, allow_zero: bool = False
-) -> float | None:
+def _check_seconds(name: str, value: Any, *, allow_none: bool = True) -> float | None:
+    """Seconds: a number that is finite and not negative, which no duration can hold otherwise.
+    Whether zero is allowed is the front door's to say."""
     if value is None:
         if allow_none:
             return None
@@ -416,16 +413,17 @@ def _check_positive_float(
     f = float(value)
     if not math.isfinite(f):
         raise ValueError(f"{name} must be finite; got {value!r}")
-    if (f < 0.0) if allow_zero else (f <= 0.0):
-        bound = ">= 0" if allow_zero else "> 0"
-        raise ValueError(f"{name} must be {bound}; got {value}")
+    if f < 0.0:
+        raise ValueError(f"{name} must be >= 0; got {value}")
     return f
 
 
-def _check_text(name: str, value: Any) -> str:
+def _check_text(name: str, value: Any, *, refuse_nul: bool = True) -> str:
+    """A `str` that UTF-8 can encode. A NUL is refused here only where the front door does not
+    refuse it: `refuse_nul=False` leaves it to the front door."""
     if not isinstance(value, str):
         raise TypeError(f"{name} must be a str, not {type(value).__name__}")
-    if "\x00" in value:
+    if refuse_nul and "\x00" in value:
         raise ValueError(f"{name} must not contain NUL bytes")
     try:
         value.encode("utf-8")

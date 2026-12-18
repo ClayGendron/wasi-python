@@ -423,8 +423,12 @@ def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_
     assert list(real_target.iterdir()) == []
 
     # Reserved _PYTHON_* env keys must be rejected.
-    with pytest.raises(ValueError, match="reserved"):
+    with pytest.raises(ValueError) as reserved:
         wasiverse.run("python", ["-c", "pass"], env={"_PYTHON_SYSCONFIGDATA_PATH": "/bad"})
+    assert str(reserved.value) == (
+        "env key '_PYTHON_SYSCONFIGDATA_PATH' is reserved: a name that begins with _PYTHON_ "
+        "steers CPython's start"
+    )
 
 
 def test_a_guest_sees_only_its_root(artifacts_ready: Path, tmp_path: Path) -> None:

@@ -73,8 +73,9 @@ def _check_wasm_call(p: Mapping[str, Any], *, asynchronous: bool) -> _WasmCall:
     """Check every argument on the calling thread, before anything is read, compiled or started.
 
     A synchronous call also refuses a provider method it could never await. Last, an `OutputFeed`
-    is claimed, so a reused one is refused here too. Only two mistakes are left for the work that
-    follows: a path that does not exist, and an entrypoint the module does not export.
+    is claimed, so a reused one is refused here too. The front door refuses each value it does
+    not allow before it compiles the module; a path that does not exist, and an entrypoint the
+    module does not export, are found by the work that follows.
     """
 
     argv = _check_argv(p["args"])
@@ -84,12 +85,12 @@ def _check_wasm_call(p: Mapping[str, Any], *, asynchronous: bool) -> _WasmCall:
     if type(allow_host_door) is not bool:
         raise TypeError(f"allow_host_door must be a bool, not {type(allow_host_door).__name__}")
     root = _check_root(p["root"])
-    grants = _check_grants(p["grants"], reserve_stdlib=False)
-    mounts = _check_mounts(p["mounts"], grants, root, reserve_stdlib=False)
+    grants = _check_grants(p["grants"])
+    mounts = _check_mounts(p["mounts"])
     if not asynchronous:
         _check_sync_providers(mounts, async_entry="run_wasm_async")
     env = _check_env(p["env"])
-    cwd = _check_cwd(p["cwd"], env, grants, mounts, root, reserve_stdlib=False)
+    cwd = _check_cwd(p["cwd"])
     call = _WasmCall(
         argv=argv,
         entrypoint=entrypoint,

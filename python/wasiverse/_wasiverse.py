@@ -125,7 +125,7 @@ class Wasiverse:
 
     def manual(self, name: str) -> str:
         """Return a program's manual."""
-        return _artifacts.manual(name)
+        return _artifacts._manual(self._params(_artifacts.manual, name))
 
     def stats(self) -> dict[str, int]:
         """Return the process's counters."""

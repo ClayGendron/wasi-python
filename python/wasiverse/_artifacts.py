@@ -1,8 +1,9 @@
 """The catalogue of programs, the cache folder a call names, and what the catalogue answers.
 
 The front door finds a program's files in its store, checks them against their pins and runs
-them; Python only reads the catalogue, to refuse a wrong name or option before any work, and
-hands a catalogue of its own, when one stands in, to the front door.
+them, and answers every question of the catalogue: a name it holds, a program's manual, and
+whether a program takes an option. Python reads the catalogue only to hand one of its own, when
+one stands in, to the front door.
 """
 
 from __future__ import annotations
@@ -14,8 +15,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from wasiverse._process import process
-from wasiverse._types import NotSupported, Program, UnknownProgram
+from wasiverse._process import process, translate_native_error
+from wasiverse._types import Program
 
 _WASIVERSE_CACHE_ENV = "WASIVERSE_CACHE"
 _LEGACY_CACHE_ENV = "WASI_PYTHON_CACHE"
@@ -38,9 +39,7 @@ def resolve_cache_dir(cache_dir: str | os.PathLike[str] | None | bool) -> tuple[
 class _Catalog(NamedTuple):
     default_tag: str
     by_name: dict[str, dict[str, object]]
-    canonical_names: list[str]
     programs: list[dict[str, object]]
-    names: list[str]
     head: dict[str, object]
 
 
@@ -63,28 +62,14 @@ def _parse_catalog() -> _Catalog:
             for alias in aliases:
                 if isinstance(alias, str) and alias:
                     index[alias] = item
-    canonical = sorted(str(p["name"]) for p in programs)
     head = {k: v for k, v in raw.items() if k != "programs"}
-    return _Catalog(default_tag, index, canonical, programs, sorted(index), head)
+    return _Catalog(default_tag, index, programs, head)
 
 
 def _catalog() -> _Catalog:
     """Return the compiled-in catalogue, parsed once in a process and held on the process object."""
     cat: _Catalog = process().catalog(_parse_catalog)
     return cat
-
-
-def _unknown_program(program: str) -> UnknownProgram:
-    known = ", ".join(_catalog().canonical_names)
-    return UnknownProgram(f"unknown program {program!r}; the catalogue holds {known}")
-
-
-def canonical_program_name(program: str) -> str:
-    """Resolve a catalog program name or alias to its canonical manifest name."""
-    entry = _catalog().by_name.get(program)
-    if entry is None:
-        raise _unknown_program(program)
-    return str(entry["name"])
 
 
 def _files_of(entry: dict[str, object]) -> list[dict[str, object]]:
@@ -109,29 +94,6 @@ def catalogue_override() -> str | None:
         for entry in cat.programs
     ]
     return json.dumps({**cat.head, "programs": programs}, sort_keys=True, default=str)
-
-
-def programs_with(flag: str) -> list[str]:
-    """The canonical names of the catalogue programs whose manifest entry sets `flag` true."""
-    return sorted(str(p["name"]) for p in _catalog().programs if p.get(flag) is True)
-
-
-def has_snapshots(program: str) -> bool:
-    """Whether the catalogue entry of `program`, a name or an alias, says it has snapshots."""
-    entry = _catalog().by_name.get(program)
-    return entry is not None and entry.get("supports_snapshots") is True
-
-
-def session_program(program: str) -> dict[str, object]:
-    """The catalogue entry of a program a session may open, by name or alias. An unknown name, and
-    a program whose manifest entry says it has no sessions, are refused by name."""
-    entry = _catalog().by_name.get(program)
-    if entry is None:
-        raise _unknown_program(program)
-    if entry.get("supports_sessions") is not True:
-        with_sessions = ", ".join(programs_with("supports_sessions"))
-        raise NotSupported(f"{program!r} has no sessions; programs with sessions: {with_sessions}")
-    return entry
 
 
 def catalog() -> tuple[Program, ...]:
@@ -170,14 +132,18 @@ def manual(name: str) -> str:
 
     Raises `UnknownProgram` listing every name, programs and aliases alike, for an unknown name.
     """
+    return _manual({"name": name, "store": None, "cache_dir": None})
+
+
+def _manual(p: Mapping[str, Any]) -> str:
+    from wasiverse import _run
+
+    name = p["name"]
     if not isinstance(name, str):
         raise TypeError(f"name must be a str, not {type(name).__name__}")
-    cat = _catalog()
-    manuals = (cat.by_name.get(name) or {}).get("manuals")
-    file = manuals.get(name) if isinstance(manuals, dict) else None
-    text: str | None = None
-    if isinstance(file, str):
-        text = process().load_native().native_manual_text(file)
-    if text is None:
-        raise UnknownProgram(f"unknown name {name!r}; known names: {', '.join(cat.names)}")
+    door = _run.front_door(p)
+    try:
+        text: str = door.manual(name)
+    except BaseException as exc:
+        raise translate_native_error(exc) from None
     return text

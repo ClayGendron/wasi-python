@@ -220,11 +220,11 @@ for label, grants in cases.items():
     try:
         wasiverse.run("python", ["-c", "pass"], grants=grants)
         print(label, "runs")
-    except ValueError:
-        print(label, "refused")
+    except ValueError as e:
+        print(label, "refused", *([e] if label == "same sandbox path" else []))
 """
     assert run(tmp_path, ("python",), script) == [
-        "same sandbox path refused",
+        "same sandbox path refused grants[1]: '/g' is already granted by grants[0]",
         "read-only inside writable refused",
         "read-only same as writable refused",
         "writable store refused",

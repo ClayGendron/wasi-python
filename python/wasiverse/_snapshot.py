@@ -22,8 +22,6 @@ from wasiverse._types import (
     _check_text,
 )
 
-MAX_CODE_BYTES = 16 * 1024 * 1024
-
 
 def _origin_from_dict(d: dict[str, Any]) -> SnapshotOrigin:
     return SnapshotOrigin(
@@ -58,7 +56,7 @@ class Snapshot:
 
     def save(self, path: str | os.PathLike[str]) -> None:
         """Save this snapshot atomically to `path` (`0600`) after checking grant overlap."""
-        target = _validate._check_host_path("path", path)
+        target = _check_file(path)
         try:
             self._native.save(target)
         except BaseException as exc:
@@ -67,7 +65,7 @@ class Snapshot:
     @classmethod
     def load(cls, path: str | os.PathLike[str]) -> Snapshot:
         """Load and verify a `.wpsnap` snapshot file from `path`."""
-        target = _validate._check_host_path("path", path)
+        target = _check_file(path)
         native = process().load_native()
         try:
             return cls(native.NativeSnapshot.load(target))
@@ -86,6 +84,14 @@ class Snapshot:
             raise translate_native_error(exc) from None
 
 
+def _check_file(path: Any) -> str:
+    """The host path of a snapshot's file, which names a file and so cannot be empty."""
+    target = _validate._check_host_path("path", path)
+    if not target:
+        raise ValueError("path is empty")
+    return target
+
+
 class _SnapshotArgs(NamedTuple):
     """A snapshot maker's arguments, checked before the Python set is looked up."""
 
@@ -101,15 +107,11 @@ class _SnapshotArgs(NamedTuple):
 def _check_snapshot_args(p: Mapping[str, Any]) -> _SnapshotArgs:
     checked_root = _validate._check_root(p["root"])
     checked_grants = _validate._check_grants(p["grants"])
-    checked_mounts = _validate._check_mounts(p["mounts"], checked_grants, checked_root)
-    checked_import_path = _validate._check_import_path(
-        p["import_path"], checked_grants, checked_mounts, root=checked_root
-    )
+    checked_mounts = _validate._check_mounts(p["mounts"])
+    checked_import_path = _validate._check_import_path(p["import_path"])
+    # An image carries no directory of a call: `cwd` is not taken here, and the front door
+    # refuses `PWD` in `env`.
     checked_env = _validate._check_env(p["env"])
-    # An image carries no directory of a call: `cwd` is not taken here, and `PWD` is refused.
-    _validate._check_cwd(
-        None, checked_env, checked_grants, checked_mounts, checked_root, reserve_stdlib=True
-    )
     host = _validate._check_sync_host(p["host"])
     cl = _validate._check_limits(p)
     return _SnapshotArgs(
@@ -123,10 +125,7 @@ def _check_snapshot_source(code: Any, packages: Any) -> tuple[str | None, list[s
     if code is not None and packages is not None:
         raise TypeError("make_snapshot() takes code or packages, not both")
     if code is not None:
-        checked = _check_text("code", code)
-        if len(checked.encode("utf-8")) > MAX_CODE_BYTES:
-            raise ValueError(f"code must be at most {MAX_CODE_BYTES:,} bytes as UTF-8")
-        return checked, None
+        return _check_text("code", code), None
     if packages is True:
         return None, None
     if packages is None:

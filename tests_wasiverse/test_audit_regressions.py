@@ -94,10 +94,11 @@ def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tam
 
     monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store_root))
 
-    assert _artifacts.canonical_program_name("python3") == "python"
-    assert _artifacts.canonical_program_name("node") == "js"
-    assert _artifacts.canonical_program_name("jaq") == "jq"
-    assert _artifacts.canonical_program_name("diff") == "utils"
+    program_of = {alias: p.name for p in wasiverse.catalog() for alias in p.aliases}
+    assert program_of["python3"] == "python"
+    assert program_of["node"] == "js"
+    assert program_of["jaq"] == "jq"
+    assert program_of["diff"] == "utils"
 
     # Run canonical name ("awk"), multicall alias ("base64" -> utils), and host-door ("node").
     r_awk = wasiverse.run("awk", ["BEGIN { print 6 * 7 }"])

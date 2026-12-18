@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from wasiverse import _artifacts, _door_tools, _drive, _run, _validate
+from wasiverse import _door_tools, _drive, _run, _validate
 from wasiverse._process import process, translate_native_error
 from wasiverse._types import (
     _UNSET,
@@ -26,12 +26,11 @@ from wasiverse._types import (
     DeterminismConfig,
     Grant,
     Mount,
-    NotSupported,
     OutputChunk,
     OutputFeed,
     SessionEnded,
-    _check_positive_float,
-    _check_positive_int,
+    _check_count,
+    _check_seconds,
     _check_text,
 )
 
@@ -109,16 +108,14 @@ class _TurnCancel(threading.Event):
 
 
 def _session_bounds(p: Mapping[str, Any]) -> dict[str, float | None]:
-    """The session's idle, lifetime and shutdown bounds the call names, each checked. One it
-    omits is not here: the front door fills it in."""
+    """The session's idle, lifetime and shutdown bounds the call names, each seconds. One it
+    omits is not here: the front door fills it in, and says which values a bound may take."""
     named: dict[str, float | None] = {}
     for key in ("idle_s", "lifetime_s"):
         if p[key] is not _UNSET:
-            named[key] = _check_positive_float(key, p[key])
+            named[key] = _check_seconds(key, p[key])
     if p["shutdown_s"] is not _UNSET:
-        named["shutdown_s"] = _check_positive_float(
-            "shutdown_s", p["shutdown_s"], allow_none=False, allow_zero=True
-        )
+        named["shutdown_s"] = _check_seconds("shutdown_s", p["shutdown_s"], allow_none=False)
     return named
 
 
@@ -185,41 +182,20 @@ class Session:
 
     def _init_from_params(self, p: Mapping[str, Any]) -> None:
         self._init_fields()
+        # Each argument is checked for its kind here. The front door then refuses, as the session
+        # opens and before any work, a name it does not hold, a program without sessions, and
+        # every value it does not allow.
         self._argv0 = _validate._check_program(p["program"], entry="Session")
-        entry = _artifacts.session_program(self._argv0)
-        self._program = str(entry["name"])
-        python = self._program == "python"
-        self._local_imports = _validate._check_local_imports(
-            p["local_imports"], python=python, argv=()
-        )
+        self._local_imports = _validate._check_local_imports(p["local_imports"])
         checked_root = _validate._check_root(p["root"])
-        checked_grants = _validate._check_grants(p["grants"], reserve_stdlib=python)
-        checked_mounts = _validate._check_mounts(
-            p["mounts"], checked_grants, checked_root, reserve_stdlib=python
-        )
-        checked_import_path = _validate._check_import_path(
-            p["import_path"], checked_grants, checked_mounts, root=checked_root
-        )
+        checked_grants = _validate._check_grants(p["grants"])
+        checked_mounts = _validate._check_mounts(p["mounts"])
+        checked_import_path = _validate._check_import_path(p["import_path"])
         checked_env = _validate._check_env(p["env"])
-        self._cwd = _validate._check_cwd(
-            p["cwd"],
-            checked_env,
-            checked_grants,
-            checked_mounts,
-            checked_root,
-            reserve_stdlib=python,
-        )
+        self._cwd = _validate._check_cwd(p["cwd"])
         host = _validate._check_sync_host(p["host"])
-        checked_tools, checked_gate = _validate._check_tools(p["tools"], p["gate"], host)
-        results_mode = _validate._check_results(p["results"], p["figures"], host, ())
-        if not python:
-            _run.refuse_what_python_alone_has(
-                self._argv0,
-                entry="session",
-                import_path=checked_import_path,
-                results_mode=results_mode,
-                snapshot=p["snapshot"],
-            )
+        checked_tools, checked_gate = _validate._check_tools(p["tools"], p["gate"])
+        results_mode = _validate._check_results(p["results"], p["figures"])
         cl = _validate._check_limits(p)
         bounds = _session_bounds(p)
         self._tools, self._gate = checked_tools, checked_gate
@@ -447,12 +423,6 @@ class Session:
         """Keep this live session's memory as a `Snapshot`, between turns."""
         from wasiverse._snapshot import Snapshot
 
-        if not _artifacts.has_snapshots(self._argv0):
-            raise NotSupported(
-                f"{self._argv0!r} has no snapshots, so its session cannot be snapshotted; "
-                "programs with snapshots: "
-                f"{', '.join(_artifacts.programs_with('supports_snapshots'))}"
-            )
         native = self._claim_turn_slot(require_completed_turn=True)
         try:
             return Snapshot(native.snapshot())
@@ -470,13 +440,11 @@ class Session:
         session's; `None` lifts the session's limit for this turn."""
         named: dict[str, Any] = {}
         if fuel is not _UNSET:
-            named["fuel"] = _check_positive_int("fuel", fuel, allow_zero=True)
+            named["fuel"] = _check_count("fuel", fuel)
         if deadline_s is not _UNSET:
-            named["deadline_s"] = _check_positive_float("deadline_s", deadline_s)
+            named["deadline_s"] = _check_seconds("deadline_s", deadline_s)
         if output_bytes is not _UNSET:
-            named["output_bytes"] = _check_positive_int(
-                "output_bytes", output_bytes, allow_zero=True
-            )
+            named["output_bytes"] = _check_count("output_bytes", output_bytes)
         return named
 
     def _validate_turn_args(

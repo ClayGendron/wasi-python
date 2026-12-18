@@ -12,6 +12,8 @@ from wasiverse._process import process, translate_native_error
 
 
 def _normalize_program_list(programs: str | Iterable[str]) -> list[str]:
+    """The names a download takes, each a `str`. A list with none is the front door's to
+    refuse, with the names it holds."""
     if isinstance(programs, str):
         items = [p.strip() for p in programs.split(",") if p.strip()]
     else:
@@ -22,8 +24,6 @@ def _normalize_program_list(programs: str | Iterable[str]) -> list[str]:
             stripped = item.strip()
             if stripped:
                 items.append(stripped)
-    if not items:
-        raise ValueError("programs must specify at least one program name or 'all'")
     return items
 
 

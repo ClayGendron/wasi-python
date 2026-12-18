@@ -491,7 +491,12 @@ def test_run_wasm_protects_artifacts_and_validates_memory_and_determinism(
         minimal_wasm,
         grants=[wasiverse.Grant(artifacts_ready, "/bad", writable=True)],
     )
-    raises_both(ValueError, "4 GiB", minimal_wasm, memory_bytes=(4 << 30) + 1)
+    raises_both(
+        ValueError,
+        r"^memory_bytes cannot exceed 4 GiB \(4294967296\)$",
+        minimal_wasm,
+        memory_bytes=(4 << 30) + 1,
+    )
     raises_both(TypeError, "DeterminismConfig", minimal_wasm, determinism="bad")
 
 

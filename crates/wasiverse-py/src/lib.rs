@@ -64,15 +64,6 @@ fn native_catalog_manifest_toml() -> &'static str {
     wasiverse::internal::built_in_catalogue_toml()
 }
 
-/// Return the compiled-in manual stored under a manual file name such as `jq.txt`, or `None`.
-///
-/// It takes the file name, not a program name, and reads only the compiled-in table, so it never
-/// parses the manifest; the caller maps a name to its file through the catalogue it already holds.
-#[pyfunction]
-fn native_manual_text(file: &str) -> Option<&'static str> {
-    wasiverse::internal::manual_text(file)
-}
-
 /// The front door's default folder of compiled modules, if the platform has one.
 #[pyfunction]
 fn native_default_cache_dir() -> Option<String> {
@@ -117,10 +108,6 @@ fn native_download_programs(
             "cpu_profile must be 'portable' or 'native', got {cpu_profile:?}"
         )));
     }
-    if programs.is_empty() {
-        return Err(PyValueError::new_err("programs must not be empty"));
-    }
-
     if manifest_path.is_some() && catalogue.is_some() {
         return Err(PyValueError::new_err(
             "a catalogue file and a catalogue that stands in cannot be combined",
@@ -225,21 +212,6 @@ fn native_download_programs(
     Ok(out)
 }
 
-/// The engine's working-directory rule, called by the Python host before it compiles or loads a
-/// module, so a refused `cwd` costs no work: the spelling, `PWD` among `env_keys`, then whether
-/// one of `served` (the guest paths of the call's root, grants and mounts) serves it.
-#[pyfunction]
-#[pyo3(signature = (cwd, env_keys, served))]
-fn native_check_cwd(
-    cwd: Option<String>,
-    env_keys: Vec<String>,
-    served: Vec<String>,
-) -> PyResult<()> {
-    let env = env_keys.into_iter().map(|k| (k, String::new())).collect();
-    wasiverse::internal::check_cwd(cwd.as_deref(), &env, served.iter().map(String::as_str))
-        .map_err(front::error_to_py)
-}
-
 /// Set every one of the process's counters to zero, for a test that counts from there.
 #[pyfunction]
 fn native_reset_stats_for_test() {
@@ -278,11 +250,9 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_set_tool_threads_delta, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_warning_callback, m)?)?;
     m.add_function(wrap_pyfunction!(native_catalog_manifest_toml, m)?)?;
-    m.add_function(wrap_pyfunction!(native_manual_text, m)?)?;
     m.add_function(wrap_pyfunction!(native_default_cache_dir, m)?)?;
     m.add_function(wrap_pyfunction!(native_staged_bytes_limit, m)?)?;
     m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;
-    m.add_function(wrap_pyfunction!(native_check_cwd, m)?)?;
     m.add_function(wrap_pyfunction!(native_reset_stats_for_test, m)?)?;
     Ok(())
 }

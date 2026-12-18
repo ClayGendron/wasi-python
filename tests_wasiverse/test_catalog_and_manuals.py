@@ -240,17 +240,18 @@ def test_the_catalogue_is_parsed_once_across_runs_catalog_and_manual_calls(
         wasiverse.catalog()
     assert parses["n"] == 1
 
-    # A parse inside the native module is invisible to the Python spy, so the manual lookup must
-    # reach the native side only by a manual's file name, through a function that cannot parse.
-    files = set(manual_examples.names_by_file())
+    # A parse inside the native module is invisible to the Python spy. The front door parses its
+    # catalogue once, when it is made, and the process keeps it, so a manual lookup must reach
+    # the native side through that front door alone: no native function of the module is called,
+    # and no front door is made, however many manuals are read.
+    file_of = {n: f for f, ns in manual_examples.names_by_file().items() for n in ns}
     spy.calls.clear()
     for name in names:
-        wasiverse.manual(name)
-    assert spy.calls, "manual() reached no native function"
-    assert {attr for attr, _ in spy.calls} == {"native_manual_text"}
-    assert all(len(args) == 1 and args[0] in files for _, args in spy.calls)
+        wanted = (manual_examples.MANUALS_DIR / file_of[name]).read_bytes().decode("utf-8")
+        assert wasiverse.manual(name) == wanted, name
+    assert spy.calls == [], "manual() made a front door or called the module directly"
     assert not hasattr(_native, "native_manual")
-    assert _native.native_manual_text("python") is None
+    assert not hasattr(_native, "native_manual_text")
 
 
 def test_the_packaged_manifest_crate_carries_every_manual_and_fixture() -> None:
@@ -278,15 +279,31 @@ def test_manual_answers_every_name_and_refuses_an_unknown_one(stub_roots: Path) 
         text = wasiverse.manual(name)
         assert text.startswith("NAME\n"), name
     assert wasiverse.manual("jaq") == wasiverse.manual("jq")
+    every = sorted({n for p in wasiverse.catalog() for n in (p.name, *p.aliases)})
+    assert set(names) <= set(every)
     _AUDIT.update(on=True, open=0, connect=0)
     try:
-        with pytest.raises(ValueError) as info:
+        with pytest.raises(wasiverse.UnknownProgram) as info:
             wasiverse.manual("nosuch")
     finally:
         _AUDIT["on"] = False
     assert _AUDIT["open"] == 0
-    message = str(info.value)
-    assert all(name in message.split("known names: ")[1].split(", ") for name in names)
+    assert str(info.value) == f"unknown name 'nosuch'; known names: {', '.join(every)}"
+
+
+def test_manual_is_the_front_doors_answer(stub_roots: Path) -> None:
+    """The manual of a name, and the refusal of a name the catalogue lacks, are the front door's,
+    whichever way a caller asks."""
+    from wasiverse import _run
+
+    door = _run.front_door(None)
+    assert door.manual("jaq") == wasiverse.manual("jaq") == wasiverse.manual("jq")
+    with pytest.raises(_native.NativeUnknownProgram) as native:
+        door.manual("nosuch")
+    with pytest.raises(wasiverse.UnknownProgram) as bound:
+        wasiverse.Wasiverse(store=str(stub_roots), cache_dir=False).manual("nosuch")
+    assert str(native.value) == str(bound.value)
+    assert str(bound.value).startswith("unknown name 'nosuch'; known names: ")
 
 
 def test_every_manual_has_the_shape_and_its_pinned_digest() -> None:

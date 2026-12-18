@@ -95,29 +95,38 @@ async def _async_host(request: bytes) -> bytes:
 
 
 @pytest.mark.parametrize(
-    ("override", "exc"),
+    ("override", "exc", "on_the_executor"),
     [
-        ({"args": 5}, TypeError),
-        ({"entrypoint": 5}, TypeError),
-        ({"entrypoint": ""}, ValueError),
-        ({"wasm": 5}, TypeError),
-        ({"allow_host_door": 1}, TypeError),
-        ({"host": _async_host}, TypeError),
+        ({"args": 5}, TypeError, 0),
+        ({"entrypoint": 5}, TypeError, 0),
+        ({"entrypoint": ""}, ValueError, 1),
+        ({"wasm": 5}, TypeError, 0),
+        ({"allow_host_door": 1}, TypeError, 0),
+        ({"host": _async_host}, TypeError, 0),
     ],
     ids=["args", "entrypoint-type", "entrypoint-empty", "wasm", "allow_host_door", "async-host"],
 )
 def test_a_bad_argument_raises_before_the_executor_gets_work(
-    override: dict[str, Any], exc: type[BaseException]
+    override: dict[str, Any], exc: type[BaseException], on_the_executor: int
 ) -> None:
-    kwargs: dict[str, Any] = {"wasm": spin_module(), **override}
+    """An argument of the wrong kind is refused on the calling thread, so the executor gets no
+    work. An empty entrypoint is a value the front door refuses as the run starts, on the
+    executor and before the compile, and its refusal reaches the caller who awaits the run."""
+    kwargs: dict[str, Any] = {"wasm": with_nonce(spin_module()), **override}
     wasm = kwargs.pop("wasm")
     pool = CountingExecutor()
+    before = wasiverse.stats()["compiled"]
     try:
-        with pytest.raises(exc):
+        with pytest.raises(exc) as refused:
             asyncio.run(wasiverse.run_wasm_async(wasm, executor=pool, **kwargs))
     finally:
         pool.shutdown(wait=True)
-    assert pool.futures == []
+    assert len(pool.futures) == on_the_executor
+    assert type(refused.value) is exc
+    if on_the_executor:
+        assert str(refused.value) == "entrypoint must not be empty"
+        assert pool.futures[0].exception() is refused.value
+    assert wasiverse.stats()["compiled"] == before
 
 
 @pytest.mark.parametrize(("entrypoint", "exc"), [(5, TypeError), ("", ValueError)])

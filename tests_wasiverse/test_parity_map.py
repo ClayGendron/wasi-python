@@ -138,7 +138,10 @@ def test_parity_map_covers_every_accepted_check_with_closed_categories() -> None
         if cat == "ported" and any(k.startswith(f"{f}::") for f in all_legacy_files)
     }
     assert shard_selected == expected_runnable
-    assert len(shard_selected) >= 489
+    # Four checks left the shards when Python stopped refusing what the front door refuses: they
+    # match Python's old words for an import path a writable root serves and for a mount at /
+    # beside a root, and the front door's words for both are held in tests_wasiverse.
+    assert len(shard_selected) >= 485
 
     # Fast CI parity slice must cover every runnable legacy file and never include excluded checks.
     ex_nodes, ex_prefixes = run_legacy_parity.legacy_excluded_matchers()

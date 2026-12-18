@@ -76,12 +76,7 @@ def _with_program(monkeypatch: pytest.MonkeyPatch, entry: dict[str, Any]) -> Non
     by_name = dict(cat.by_name)
     for name in [entry["name"], *entry["aliases"]]:
         by_name[name] = entry
-    added = cat._replace(
-        programs=programs,
-        by_name=by_name,
-        canonical_names=sorted(str(p["name"]) for p in programs),
-        names=sorted(by_name),
-    )
+    added = cat._replace(programs=programs, by_name=by_name)
     monkeypatch.setattr(_artifacts, "_catalog", lambda: added)
 
 
@@ -121,6 +116,14 @@ def toy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 def toy_with_snapshots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """The `toy` program, its catalogue entry saying it has snapshots."""
     return _install_toy(monkeypatch, tmp_path, snapshots=True)
+
+
+@pytest.fixture
+def toy_without_snapshots_beside_python(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, artifacts_ready: Path
+) -> Path:
+    """The `toy` program without snapshots, and the staged Python set, both found."""
+    return _install_toy(monkeypatch, tmp_path, snapshots=False, beside_python=True)
 
 
 @pytest.fixture
@@ -194,9 +197,13 @@ def test_a_program_without_sessions_is_refused_by_name_before_anything_starts() 
     assert (
         str(alias_error.value) == "'jaq' has no sessions; programs with sessions: js, perl, python"
     )
-    # The program is the first thing checked, so a bad option after it is not what is reported.
-    with pytest.raises(ValueError, match="has no sessions"):
-        wasiverse.open_session("sqlite3", fuel="lots")  # type: ignore[arg-type]
+    # The program is the first thing checked, so a bad value after it is not what is reported.
+    # A value of the wrong kind is Python's to refuse, before the program is asked about.
+    with pytest.raises(wasiverse.NotSupported) as first:
+        wasiverse.open_session("sqlite3", memory_bytes=0)
+    assert str(first.value) == (
+        "'sqlite3' has no sessions; programs with sessions: js, perl, python"
+    )
     with pytest.raises(ValueError) as unknown:
         wasiverse.open_session("nope")
     assert str(unknown.value).startswith("unknown program 'nope'; the catalogue holds ")
@@ -304,9 +311,17 @@ def test_what_only_python_has_is_refused_for_another_program(
     assert _open_count() == before
 
 
-def test_a_snapshot_is_refused_for_another_program(toy: Path) -> None:
+def _python_image() -> wasiverse.Snapshot:
+    """A real snapshot, of Python: the front door reads a snapshot it is given, so a call that
+    starts another program from one is refused there."""
+    return wasiverse.make_snapshot("python", "x = 1")
+
+
+def test_a_snapshot_is_refused_for_another_program(
+    toy_without_snapshots_beside_python: Path,
+) -> None:
+    image = _python_image()
     before = _open_count()
-    image = object.__new__(wasiverse.Snapshot)
     with pytest.raises(ValueError) as snap_error:
         wasiverse.open_session("toy", snapshot=image)
     assert str(snap_error.value) == (
@@ -316,9 +331,11 @@ def test_a_snapshot_is_refused_for_another_program(toy: Path) -> None:
     assert _open_count() == before
 
 
-def test_a_run_of_another_program_refuses_a_snapshot_before_anything_starts(toy: Path) -> None:
+def test_a_run_of_another_program_refuses_a_snapshot_before_anything_starts(
+    toy_without_snapshots_beside_python: Path,
+) -> None:
+    image = _python_image()
     before = wasiverse.stats()
-    image = object.__new__(wasiverse.Snapshot)
     with pytest.raises(ValueError) as error:
         wasiverse.run("toy", [], snapshot=image)
     assert str(error.value) == (

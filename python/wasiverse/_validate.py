@@ -11,14 +11,13 @@ from wasiverse._mounts import _READ_METHODS as _MOUNT_READ_METHODS
 from wasiverse._mounts import _WRITE_METHODS as _MOUNT_WRITE_METHODS
 from wasiverse._types import (
     _UNSET,
-    MAX_MEMORY_BYTES,
     DeterminismConfig,
     Grant,
     Mount,
     OutputChunk,
     OutputFeed,
-    _check_positive_float,
-    _check_positive_int,
+    _check_count,
+    _check_seconds,
     _check_text,
     _is_async_callable,
 )
@@ -26,26 +25,12 @@ from wasiverse._types import (
 if TYPE_CHECKING:
     from wasiverse.tools import Tool, ToolCall
 
-ZIP_GUEST = "/usr/local/lib"
 
-
-def _check_guest_path(
-    where: str, value: Any, *, allow_root: bool = False, reserve_stdlib: bool = True
-) -> str:
+def _check_guest_path(where: str, value: Any) -> str:
+    """A sandbox path is a `str`. Its shape, and where it may be, are the front door's."""
     if not isinstance(value, str):
         raise TypeError(f"{where}: sandbox path must be a str, not {type(value).__name__}")
-    path = _check_text(f"{where}: sandbox path", value)
-    if not path.startswith("/"):
-        raise ValueError(f"{where}: sandbox path must be absolute; got {path!r}")
-    if path == "/":
-        if allow_root:
-            return path
-        raise ValueError(f"{where}: sandbox path '/' is reserved for root=")
-    if any(part in ("", ".", "..") for part in path.split("/")[1:]):
-        raise ValueError(f"{where}: invalid sandbox path {path!r}")
-    if reserve_stdlib and (path == ZIP_GUEST or path.startswith(ZIP_GUEST + "/")):
-        raise ValueError(f"{where}: {path!r} is reserved for the runtime ({ZIP_GUEST})")
-    return path
+    return _check_text(f"{where}: sandbox path", value)
 
 
 def _check_host_path(where: str, value: Any) -> str:
@@ -59,10 +44,7 @@ def _check_host_path(where: str, value: Any) -> str:
         ) from None
     if not isinstance(path, str):
         raise TypeError(f"{where} must be a str or os.PathLike[str], not bytes")
-    path = _check_text(where, path)
-    if not path:
-        raise ValueError(f"{where} is empty")
-    return path
+    return _check_text(where, path)
 
 
 def _check_root(root: Any) -> str | bool | None:
@@ -73,22 +55,16 @@ def _check_root(root: Any) -> str | bool | None:
     return _check_host_path("root", root)
 
 
-def _check_grants(grants: Any, *, reserve_stdlib: bool = True) -> tuple[Grant, ...]:
+def _check_grants(grants: Any) -> tuple[Grant, ...]:
     if isinstance(grants, (str, bytes, bytearray, Grant)) or not isinstance(grants, Iterable):
         raise TypeError(f"grants must be an iterable of Grant, not {type(grants).__name__}")
     out: list[Grant] = []
-    seen: set[str] = set()
     for i, g in enumerate(grants):
         if not isinstance(g, Grant):
             raise TypeError(f"grants[{i}] must be a Grant, not {type(g).__name__}")
-        guest = _check_guest_path(
-            f"grants[{i}]", g.sandbox_path, allow_root=False, reserve_stdlib=reserve_stdlib
-        )
+        guest = _check_guest_path(f"grants[{i}]", g.sandbox_path)
         if type(g.writable) is not bool:
             raise TypeError(f"grants[{i}]: writable must be bool")
-        if guest in seen:
-            raise ValueError(f"grants[{i}]: duplicate sandbox path {guest!r}")
-        seen.add(guest)
         out.append(
             Grant(
                 _check_host_path(f"grants[{i}].host_path", g.host_path), guest, writable=g.writable
@@ -97,31 +73,16 @@ def _check_grants(grants: Any, *, reserve_stdlib: bool = True) -> tuple[Grant, .
     return tuple(out)
 
 
-def _check_mounts(
-    mounts: Any, grants: tuple[Grant, ...], root: str | bool | None, *, reserve_stdlib: bool = True
-) -> tuple[Mount, ...]:
+def _check_mounts(mounts: Any) -> tuple[Mount, ...]:
     if isinstance(mounts, (str, bytes, bytearray, Mount)) or not isinstance(mounts, Iterable):
         raise TypeError(f"mounts must be an iterable of Mount, not {type(mounts).__name__}")
-    grant_guests = {g.sandbox_path for g in grants}
-    seen: set[str] = set()
     out: list[Mount] = []
     for i, m in enumerate(mounts):
         if not isinstance(m, Mount):
             raise TypeError(f"mounts[{i}] must be a Mount, not {type(m).__name__}")
-        guest = _check_guest_path(
-            f"mounts[{i}]", m.sandbox_path, allow_root=True, reserve_stdlib=reserve_stdlib
-        )
+        _check_guest_path(f"mounts[{i}]", m.sandbox_path)
         if type(m.writable) is not bool:
             raise TypeError(f"mounts[{i}]: writable must be bool")
-        if guest == "/" and root is not False:
-            raise ValueError(
-                "a mount at '/' serves the whole filesystem and cannot be combined with root="
-            )
-        if guest in grant_guests:
-            raise ValueError(f"mounts[{i}]: sandbox path {guest!r} collides with a Grant")
-        if guest in seen:
-            raise ValueError(f"mounts[{i}]: duplicate sandbox path {guest!r}")
-        seen.add(guest)
         if not m.serves_handles:
             for req in _MOUNT_READ_METHODS:
                 if not callable(getattr(m.provider, req, None)):
@@ -154,119 +115,34 @@ def _check_sync_providers(mounts: tuple[Mount, ...], *, async_entry: str) -> Non
                 )
 
 
-def _match_import_server(
-    entry: str,
-    grants: tuple[Grant, ...],
-    mounts: tuple[Mount, ...],
-    root: str | bool | None,
-) -> tuple[str, bool, str] | None:
-    best: tuple[int, str, bool, str] | None = None
-    if root is not False:
-        best = (1, "root", True, "root")
-    for j, g in enumerate(grants):
-        if entry == g.sandbox_path or entry.startswith(g.sandbox_path + "/"):
-            if best is None or len(g.sandbox_path) > best[0]:
-                best = (len(g.sandbox_path), "grant", g.writable, f"grants[{j}]")
-    for j, m in enumerate(mounts):
-        if (
-            entry == m.sandbox_path
-            or (m.sandbox_path == "/" and entry.startswith("/"))
-            or entry.startswith(m.sandbox_path + "/")
-        ):
-            if best is None or len(m.sandbox_path) > best[0]:
-                best = (len(m.sandbox_path), "mount", m.writable, f"mounts[{j}]")
-    return None if best is None else (best[1], best[2], best[3])
-
-
-def _check_import_path(
-    import_path: Any,
-    grants: tuple[Grant, ...],
-    mounts: tuple[Mount, ...],
-    root: str | bool | None = False,
-) -> tuple[str, ...]:
+def _check_import_path(import_path: Any) -> tuple[str, ...]:
+    """An iterable of `str`. Which folders may be on it is the front door's to say."""
     if isinstance(import_path, (str, bytes, bytearray)) or not isinstance(import_path, Iterable):
         raise TypeError(f"import_path must be an iterable of str, not {type(import_path).__name__}")
-    entries: list[str] = []
-    seen: set[str] = set()
-    for i, raw in enumerate(import_path):
-        entry = _check_guest_path(f"import_path[{i}]", raw, allow_root=True)
-        if entry == "/":
-            raise ValueError(f"import_path[{i}]: / cannot be on the import path")
-        if entry in seen:
-            raise ValueError(f"import_path[{i}]: duplicate import_path {entry!r}")
-        seen.add(entry)
-        srv = _match_import_server(entry, grants, mounts, root)
-        if srv is None:
-            raise ValueError(f"import_path[{i}] {entry!r}: no grant serves it")
-        kind, writable, where = srv
-        if kind == "mount":
-            raise ValueError(
-                f"import_path[{i}] {entry!r} is served by {where}; "
-                "only a read-only grant may serve it"
-            )
-        if writable:
-            raise ValueError(
-                f"import_path[{i}] {entry!r} is served by {where}, which is writable; "
-                "only a read-only grant may serve it"
-            )
-        prefix = entry + "/"
-        for j, g in enumerate(grants):
-            if g.writable and g.sandbox_path.startswith(prefix):
-                raise ValueError(f"import_path[{i}] {entry!r}: writable grants[{j}] lies under it")
-        for j, m in enumerate(mounts):
-            if m.sandbox_path.startswith(prefix):
-                raise ValueError(f"import_path[{i}] {entry!r}: mounts[{j}] lies under it")
-        entries.append(str.__str__(entry))
-    return tuple(entries)
+    return tuple(_check_guest_path(f"import_path[{i}]", raw) for i, raw in enumerate(import_path))
 
 
 def _check_env(env: Any) -> dict[str, str]:
+    """A mapping of `str` to `str`. Which keys and values a program may be given is the front
+    door's to say."""
     if env is None:
         return {}
     if not isinstance(env, Mapping):
         raise TypeError(f"env must be a Mapping[str, str] or None, not {type(env).__name__}")
     out: dict[str, str] = {}
     for k, v in env.items():
-        ks = _check_text("env key", k)
-        if not ks or "=" in ks:
-            raise ValueError(f"invalid env key {ks!r}")
-        if ks.startswith("_PYTHON_"):
-            raise ValueError(f"env key {ks!r} is reserved")
-        out[ks] = _check_text(f"env[{ks!r}]", v)
+        ks = _check_text("env key", k, refuse_nul=False)
+        out[ks] = _check_text(f"env[{ks!r}]", v, refuse_nul=False)
     return out
 
 
-def _check_cwd(
-    cwd: Any,
-    env: Mapping[str, str],
-    grants: tuple[Grant, ...],
-    mounts: tuple[Mount, ...],
-    root: str | bool | None,
-    *,
-    reserve_stdlib: bool,
-) -> str | None:
-    """Check the call's working directory with the core's own rule, before any module is compiled
-    or loaded: its type, its spelling, `PWD` in `env` (`cwd` is the only way to say it), then
-    whether the call's root, a grant or a mount serves it. The core checks again at the start."""
+def _check_cwd(cwd: Any) -> str | None:
+    """The call's working directory is a `str` or None. Its spelling, `PWD` in `env`, and
+    whether the call's root, a grant or a mount serves it are the front door's to say, before
+    any module is compiled or loaded."""
     if cwd is not None and not isinstance(cwd, str):
         raise TypeError(f"cwd must be a str or None, not {type(cwd).__name__}")
-    checked = None if cwd is None else _check_text("cwd", cwd)
-    served = (["/"] if root is not False else []) + [g.sandbox_path for g in grants]
-    served += [m.sandbox_path for m in mounts]
-    from wasiverse._process import process, translate_native_error
-
-    native = process().load_native()
-    try:
-        native.native_check_cwd(checked, list(env), served)
-    except BaseException as exc:
-        raise translate_native_error(exc) from None
-    if (
-        checked is not None
-        and reserve_stdlib
-        and (checked == ZIP_GUEST or checked.startswith(ZIP_GUEST + "/"))
-    ):
-        raise ValueError(f"cwd {checked!r} is reserved for the runtime ({ZIP_GUEST})")
-    return checked
+    return None if cwd is None else _check_text("cwd", cwd, refuse_nul=False)
 
 
 def _check_stdin(stdin: Any) -> bytes:
@@ -303,35 +179,19 @@ def _check_program(program: Any, *, entry: str) -> str:
 def _check_argv(argv: Any) -> tuple[str, ...]:
     if isinstance(argv, (str, bytes, bytearray)) or not isinstance(argv, Iterable):
         raise TypeError(f"args must be an iterable of str, not {type(argv).__name__}")
-    return tuple(_check_text(f"args[{i}]", a) for i, a in enumerate(argv))
+    return tuple(_check_text(f"args[{i}]", a, refuse_nul=False) for i, a in enumerate(argv))
 
 
-LOCAL_IMPORTS_FLAG = "-Xhost-local-imports"
-
-
-def _check_local_imports(value: Any, *, python: bool, argv: tuple[str, ...]) -> bool:
-    """`local_imports`, before any work: a bool, and on only for the Python program. A Python
-    caller's argv may not begin with the flag that carries it to the guest, on or off, so a caller
-    cannot turn on what the embedder left off."""
+def _check_local_imports(value: Any) -> bool:
+    """`local_imports` is a bool. Which program takes it, and Python's own flag for it among
+    the arguments, are the front door's to say."""
     if type(value) is not bool:
         raise TypeError(f"local_imports must be True or False; got {type(value).__name__}")
-    if value and not python:
-        raise ValueError(
-            "local_imports= is for the Python program alone: "
-            "other programs reach the files beside them by their own rules"
-        )
-    if python and argv and argv[0] == LOCAL_IMPORTS_FLAG:
-        raise ValueError(
-            f"argv may not begin with {LOCAL_IMPORTS_FLAG}: pass local_imports= instead"
-        )
     return value
 
 
 def _check_entrypoint(value: Any) -> str:
-    entry = _check_text("entrypoint", value)
-    if not entry:
-        raise ValueError("entrypoint must not be empty")
-    return entry
+    return _check_text("entrypoint", value)
 
 
 def _check_wasm_source(wasm: Any) -> bytes | str:
@@ -365,9 +225,10 @@ def _check_on_output(value: Any, *, asynchronous: bool) -> Callable[[OutputChunk
 def _claim_output_feed(on_output: Callable[[OutputChunk], object] | None) -> OutputFeed | None:
     """Claim an `OutputFeed` for this call, refusing one that has served a call already.
 
-    It runs on the calling thread after every other argument check, so a reused feed is refused
-    before any folder is made or any work is scheduled, and a feed is not used up by a call that
-    an argument check refuses.
+    It runs on the calling thread after every check Python makes, so a reused feed is refused
+    before any folder is made or any work is scheduled, and a call that a check of Python's
+    refuses leaves the feed unused. A call that the front door then refuses has used the feed,
+    as a call that fails as it starts has.
     """
     if not isinstance(on_output, OutputFeed):
         return None
@@ -384,67 +245,57 @@ def _check_output_keep(value: Any) -> Literal["head", "tail"]:
 
 
 def _check_tools(
-    tools: Any, gate: Any, host: Any
+    tools: Any, gate: Any
 ) -> tuple[tuple[Tool, ...] | None, Callable[[ToolCall], Any] | None]:
+    """The tools are an iterable of `Tool` or callables, each made a `Tool`, and the gate is
+    callable. Which may be passed together, and whether two share a name, are the front door's
+    to say."""
     if gate is not None and not callable(gate):
         raise TypeError(f"gate must be callable or None; got {type(gate).__name__}")
     if tools is None:
-        if gate is not None:
-            raise TypeError("gate= requires tools=")
-        return None, None
-    if host is not None:
-        raise TypeError("tools= and host= cannot be passed together")
+        return None, gate
     if isinstance(tools, (str, bytes, bytearray)) or not isinstance(tools, Iterable):
         raise TypeError(
             f"tools must be an iterable of Tool or callables, not {type(tools).__name__}"
         )
     from wasiverse.tools import Tool, tool
 
-    out: list[Tool] = []
-    seen: set[str] = set()
-    for i, item in enumerate(tools):
-        t = item if isinstance(item, Tool) else tool(item)
-        if t.name in seen:
-            raise ValueError(f"tools[{i}]: duplicate tool name {t.name!r}")
-        seen.add(t.name)
-        out.append(t)
-    return tuple(out), gate
+    return tuple(item if isinstance(item, Tool) else tool(item) for item in tools), gate
 
 
-# Each limit a call may name that is a count or a size, and whether it may be zero.
+# Each limit a call may name that is a count or a size.
 _COUNTED_LIMITS = (
-    ("output_bytes", True),
-    ("max_file_calls", True),
-    ("max_tool_calls", True),
-    ("max_host_request_bytes", True),
-    ("max_tool_request_bytes", True),
-    ("max_open_files", False),
+    "output_bytes",
+    "max_file_calls",
+    "max_tool_calls",
+    "max_host_request_bytes",
+    "max_tool_request_bytes",
+    "max_open_files",
 )
 
 
 def _check_limits(p: Mapping[str, Any]) -> dict[str, Any]:
-    """The limits the call names, each checked, under the names the front door reads them by.
-    A limit the call omits is not here: the front door fills it in. `None` lifts a limit."""
+    """The limits the call names, each a number of the kind its limit takes, under the names
+    the front door reads them by. A limit the call omits is not here: the front door fills it
+    in, and says which values a limit may take. `None` lifts a limit."""
     named: dict[str, Any] = {}
     memory = p.get("memory_bytes", _UNSET)
     if memory is not _UNSET:
-        named["memory_bytes"] = _check_positive_int("memory_bytes", memory, allow_zero=False)
-        if named["memory_bytes"] is not None and named["memory_bytes"] > MAX_MEMORY_BYTES:
-            raise ValueError(f"memory_bytes cannot exceed 4 GiB ({MAX_MEMORY_BYTES})")
+        named["memory_bytes"] = _check_count("memory_bytes", memory)
     det = p.get("determinism")
     if det is not None and not isinstance(det, DeterminismConfig):
         raise TypeError(f"determinism must be DeterminismConfig or None, not {type(det).__name__}")
     # No budget is what a call that omits `fuel` gets, so `None` is sent as an omission.
-    fuel = _check_positive_int("fuel", p.get("fuel"), allow_zero=True)
+    fuel = _check_count("fuel", p.get("fuel"))
     if fuel is not None:
         named["fuel"] = fuel
     deadline = p.get("deadline_s", _UNSET)
     if deadline is not _UNSET:
-        named["deadline_s"] = _check_positive_float("deadline_s", deadline)
-    for key, allow_zero in _COUNTED_LIMITS:
+        named["deadline_s"] = _check_seconds("deadline_s", deadline)
+    for key in _COUNTED_LIMITS:
         value = p.get(key, _UNSET)
         if value is not _UNSET:
-            named[key] = _check_positive_int(key, value, allow_zero=allow_zero)
+            named[key] = _check_count(key, value)
     return named
 
 
@@ -459,29 +310,15 @@ def _check_sync_host(host: Any) -> Callable[[bytes], bytes | bytearray | memoryv
     return fn
 
 
-_RESULTS_FLAG = "-Xhost-results"
-_FIGURES_FLAG = "-Xhost-results=figures"
-
-
-def _check_results(results: Any, figures: Any, host: Any, argv: tuple[str, ...]) -> str | None:
+def _check_results(results: Any, figures: Any) -> str | None:
+    """`results` and `figures` are bools, and figures need results: the front door has no way
+    to say figures alone. Which program takes them, what they may be passed beside, and Python's
+    own flag for them among the arguments are the front door's to say."""
     for name, flag in (("results", results), ("figures", figures)):
         if type(flag) is not bool:
             raise TypeError(f"{name} must be True or False; got {type(flag).__name__}")
     if figures and not results:
         raise TypeError("figures= without results= sends nothing: pass results=True too")
-    if results and host is not None:
-        raise TypeError(
-            "results and host cannot be used together: the displays come through the import "
-            "that host hands to your function; pass one"
-        )
-    i = 0
-    while i < len(argv):
-        a = argv[i]
-        if a in (_RESULTS_FLAG, _FIGURES_FLAG):
-            raise ValueError(f"argv may not pass {a} before the program: pass results= instead")
-        if a in ("-c", "-m") or a == "-" or not a.startswith("-"):
-            break
-        i += 2 if a == "-X" else 1
     if not results:
         return None
     return "figures" if figures else "results"

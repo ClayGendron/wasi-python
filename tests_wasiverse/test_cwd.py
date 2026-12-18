@@ -432,14 +432,19 @@ def test_each_bad_cwd_is_refused_with_no_call_and_no_module(
     env: dict[str, str] | None,
     exc: type[Exception],
     words: str,
-    module_work: list[str],
+    request: pytest.FixtureRequest,
 ) -> None:
+    """A `cwd` of the wrong kind is Python's refusal, made before the front door is called. A
+    value the front door does not allow is its refusal, made before it loads or compiles any
+    module, so the spies stay off for those: the call must reach the front door."""
+    reached = request.getfixturevalue("module_work") if exc is TypeError else []
     provider = SyncProvider({"/work/data.txt": b"abc\n"})
     before = wasiverse.stats()
-    with pytest.raises(exc, match=words):
+    with pytest.raises(exc, match=words) as refused:
         _entries(provider)[entry](cwd=cwd, env=env)
     after = wasiverse.stats()
-    assert module_work == []
+    assert type(refused.value) is exc
+    assert reached == []
     assert provider.calls == []
     assert (after["compiled"], after["loaded"]) == (before["compiled"], before["loaded"])
 
@@ -461,8 +466,15 @@ def test_the_counters_do_see_a_stored_module_compiled() -> None:
 
 
 def test_the_reserved_runtime_path_is_refused_for_python() -> None:
-    with pytest.raises(ValueError, match="reserved for the runtime"):
+    before = wasiverse.stats()
+    with pytest.raises(ValueError) as refused:
         wasiverse.run("python", ["-c", "1"], root=True, cwd="/usr/local/lib")
+    after = wasiverse.stats()
+    assert str(refused.value) == (
+        "mounting the library of 'python' failed: sandbox path '/usr/local/lib' is reserved "
+        "for Python's library (/usr/local/lib)"
+    )
+    assert (after["compiled"], after["loaded"]) == (before["compiled"], before["loaded"])
 
 
 MAKERS = {
@@ -474,13 +486,19 @@ MAKERS = {
 
 
 @pytest.mark.parametrize("maker", list(MAKERS))
-def test_the_snapshot_makers_refuse_pwd(maker: str, module_work: list[str]) -> None:
+def test_the_snapshot_makers_refuse_pwd(maker: str) -> None:
+    """The front door refuses `PWD` before it reads a package or loads a module."""
     before = wasiverse.stats()
-    with pytest.raises(ValueError, match="name the working directory with cwd"):
+    with pytest.raises(ValueError) as refused:
         MAKERS[maker](env={"PWD": "/work"})
     after = wasiverse.stats()
-    assert module_work == []
+    assert type(refused.value) is ValueError
+    assert str(refused.value) == "env must not set PWD; name the working directory with cwd"
     assert (after["compiled"], after["loaded"]) == (before["compiled"], before["loaded"])
+    assert (after["snapshots_made"], after["sessions_open"]) == (
+        before["snapshots_made"],
+        before["sessions_open"],
+    )
 
 
 @pytest.mark.parametrize("maker", list(MAKERS))

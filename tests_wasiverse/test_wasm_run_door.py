@@ -71,8 +71,12 @@ def test_run_wasm_allows_usr_local_lib_grant_while_python_run_reserves_it(
     lib_dir.mkdir()
     grant = wasiverse.Grant(str(lib_dir), "/usr/local/lib/perl5", writable=False)
 
-    with pytest.raises(ValueError, match="reserved for the runtime"):
+    with pytest.raises(ValueError) as refused:
         wasiverse.run("python", ["-c", "pass"], grants=[grant])
+    assert str(refused.value) == (
+        "mounting the library of 'python' failed: sandbox path '/usr/local/lib/perl5' is "
+        "reserved for Python's library (/usr/local/lib)"
+    )
 
     res = run_wasm_both(_DOOR_PROBE_WASM, grants=[grant], allow_host_door=True)
     assert res.exit_code == 42
