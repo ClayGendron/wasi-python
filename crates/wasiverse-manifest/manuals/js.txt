@@ -15,7 +15,9 @@ DESCRIPTION
     CommonJS (require). A module name that begins with ./, ../ or /,
     or is . or .. alone, is a path and resolves against the importing
     file; any other name that is not a built-in module is refused. qjs
-    is the same program under another name.
+    is the same program under another name. A script reads standard
+    input with require("fs").readFileSync(0, "utf8"), with the path
+    /dev/stdin, or with process.stdin.readAllSync().
 
     The tools object of the wasiverse:host module holds the caller's
     tools as functions. tools.lookup_region({ code: "EMEA" }) calls one
@@ -88,6 +90,12 @@ EXAMPLES
 
         $ qjs -p '[3, 1, 2].sort().join(" ")'
         1 2 3
+        [exit 0]
+
+    Read standard input.
+
+        $ printf 'a b\n' | js -p 'require("fs").readFileSync(0, "utf8").trim()'
+        a b
         [exit 0]
 
     Report the runtime.
