@@ -33,7 +33,7 @@ from types import ModuleType
 HERE = Path(__file__).resolve().parent
 REPOSITORY = "https://github.com/ClayGendron/wasiverse"
 HOMEPAGE = "https://claygendron.github.io/wasiverse/"
-DESCRIPTION = "Run WebAssembly programs such as Python, jq and ripgrep in a sandbox"
+DESCRIPTION = "Command-line programs compiled to WebAssembly, run in a sandbox for AI agents"
 LICENSE = "Apache-2.0"
 PUBLISHER = "Clay Gendron"
 IDENTIFIER = "ClayGendron.Wasiverse"

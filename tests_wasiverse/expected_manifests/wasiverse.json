@@ -1,6 +1,6 @@
 {
     "version": "1.2.3",
-    "description": "Run WebAssembly programs such as Python, jq and ripgrep in a sandbox.",
+    "description": "Command-line programs compiled to WebAssembly, run in a sandbox for AI agents.",
     "homepage": "https://claygendron.github.io/wasiverse/",
     "license": "Apache-2.0",
     "architecture": {

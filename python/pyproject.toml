@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "wasiverse"
 version = "0.1.0"
-description = "Run WebAssembly programs such as Python, jq and ripgrep in a sandbox, from Python or with the wasiverse command."
+description = "Command-line programs compiled to WebAssembly, run in a sandbox for AI agents"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"

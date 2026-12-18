@@ -67,12 +67,14 @@ HEADINGS = [
     "Documentation",
 ]
 README_MOST_LINES = 450
-# Each world's first example: the package README it is copied from, and the fence's language.
+# The README's first program, in each library's language: the package README whose first example
+# it is, and the fence's language. The README shows the three one after another, then the one
+# output they all print.
+FIRST_PROGRAM = "The First Program"
 EXAMPLES = [
     ("python/README.md", "python"),
     ("crates/wasiverse-node/README.md", "js"),
     ("crates/wasiverse/README.md", "rust"),
-    ("crates/wasiverse/README.md", "sh"),
 ]
 
 WORDMARK = "WASIVERSE"
@@ -153,6 +155,18 @@ def examples(text: str) -> list[tuple[str, str, str]]:
         for i, (lang, code) in enumerate(blocks[:-1])
         if lang not in ("", "text") and blocks[i + 1][0] == "text"
     ]
+
+
+def shared_output_examples(text: str, heading: str) -> list[tuple[str, str, str]]:
+    """(language, code, output) of each code block under one `##` heading, where the blocks come
+    one after another and a single `text` block, the last under the heading, holds the output
+    every one of them prints."""
+    body = text.split(f"\n## {heading}\n", 1)[1].split("\n## ", 1)[0]
+    blocks = fenced_blocks(body)
+    assert blocks and blocks[-1][0] == "text", f"{heading} ends with no output"
+    code = blocks[:-1]
+    assert code and all(lang not in ("", "text") for lang, _ in code), [b[0] for b in blocks]
+    return [(lang, src, blocks[-1][1]) for lang, src in code]
 
 
 def first_example(readme: Path, lang: str) -> tuple[str, str, str]:
@@ -306,7 +320,7 @@ def test_the_readme_is_in_order_and_short() -> None:
 def test_the_readmes_examples_are_the_package_readmes() -> None:
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     wanted = [first_example(ROOT / readme, lang) for readme, lang in EXAMPLES]
-    assert examples(text) == wanted
+    assert shared_output_examples(text, FIRST_PROGRAM) == wanted
 
 
 def test_the_readmes_programs_are_the_catalogues() -> None:

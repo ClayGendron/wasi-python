@@ -5,7 +5,7 @@
 # release tag by .github/workflows/docs.yml. Only settings that Zensical also reads are used, so
 # the site can move to it without a rewrite.
 site_name: wasiverse
-site_description: Run WebAssembly programs such as Python, jq and ripgrep in a sandbox, from Python, Node, Bun and Rust or with the wasiverse command.
+site_description: Command-line programs compiled to WebAssembly, run in a sandbox for AI agents.
 docs_dir: docs/wasiverse
 site_url: https://claygendron.github.io/wasiverse/
 repo_url: https://github.com/ClayGendron/wasiverse

@@ -8,7 +8,7 @@ PackageName: wasiverse
 PackageUrl: https://claygendron.github.io/wasiverse/
 License: Apache-2.0
 LicenseUrl: https://github.com/ClayGendron/wasiverse/blob/main/LICENSE
-ShortDescription: Run WebAssembly programs such as Python, jq and ripgrep in a sandbox.
+ShortDescription: Command-line programs compiled to WebAssembly, run in a sandbox for AI agents.
 Moniker: wasiverse
 Tags:
   - webassembly

@@ -1,6 +1,6 @@
 # The wasiverse command, from the release's archives. Written by the release.
 class Wasiverse < Formula
-  desc "Run WebAssembly programs such as Python, jq and ripgrep in a sandbox"
+  desc "Command-line programs compiled to WebAssembly, run in a sandbox for AI agents"
   homepage "https://claygendron.github.io/wasiverse/"
   version "1.2.3"
   license "Apache-2.0"

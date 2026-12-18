@@ -18,7 +18,12 @@ from types import ModuleType
 
 import pytest
 
-from tests_wasiverse._fixtures import REPO_ROOT, TEST_CACHE_DIR, require_built_guest
+from tests_wasiverse._fixtures import (
+    REPO_ROOT,
+    TEST_CACHE_DIR,
+    require_built_guest,
+    require_staged_python_set,
+)
 from tests_wasiverse._install import (
     built_command,
     built_example,
@@ -26,6 +31,7 @@ from tests_wasiverse._install import (
     current_install,  # noqa: F401 - a fixture, requested by name
     serving,
 )
+from tests_wasiverse.first_examples import stage
 
 PUBLISHED = ("wasiverse", "wasiverse-core", "wasiverse-manifest", "wasiverse-wasi-p1")
 NOTICES = REPO_ROOT / "release" / "third_party_notices.py"
@@ -245,18 +251,30 @@ def _first_example(readme: Path, lang: str) -> tuple[str, str]:
     return m.group(1), m.group(2)
 
 
+def _store_with_python(tmp_path: Path) -> Path:
+    """A store that holds the Python program this tree staged, linked in place. Each package
+    README's first example downloads Python, which is hundreds of megabytes and is not among the
+    files served here, so its download finds the program already verified and asks for nothing.
+    Fetching on a first download is the command example's to show, with jq."""
+    require_staged_python_set()
+    store = tmp_path / "store"
+    # staging the Python set links its files and runs no command
+    stage(Path(), store, "python")
+    return store
+
+
 @pytest.mark.usefixtures("current_install")
 def test_the_python_readmes_first_example_prints_what_it_says(tmp_path: Path) -> None:
-    require_built_guest("jq", JQ_FILES)
     code, output = _first_example(REPO_ROOT / "python" / "README.md", "python")
+    store = _store_with_python(tmp_path)
     with serving() as server:
-        env = clean_env(WASIVERSE_BASE_URL=server.url, WASIVERSE_ARTIFACTS=str(tmp_path))
+        env = clean_env(WASIVERSE_BASE_URL=server.url, WASIVERSE_ARTIFACTS=str(store))
         done = subprocess.run(
             [sys.executable, "-c", code], env=env, capture_output=True, cwd=tmp_path
         )
         assert done.returncode == 0, done.stderr.decode()
         assert done.stdout.decode() == output
-        assert server.hits == 2
+        assert server.hits == 0
 
 
 def test_the_crate_readmes_first_example_prints_what_it_says(tmp_path: Path) -> None:
@@ -277,16 +295,16 @@ def test_the_crate_readmes_first_example_prints_what_it_says(tmp_path: Path) -> 
 
 
 def test_the_crate_readmes_rust_example_prints_what_it_says(tmp_path: Path) -> None:
-    require_built_guest("jq", JQ_FILES)
     code, output = _first_example(REPO_ROOT / "crates" / "wasiverse" / "README.md", "rust")
     # The crate's example is the README's code, so the binary run here is what the README shows.
     example = REPO_ROOT / "crates" / "wasiverse" / "examples" / "first_program.rs"
     assert example.read_text(encoding="utf-8") == code
+    store = _store_with_python(tmp_path)
     exe = built_example("first_program")
     with serving() as server:
         env = clean_env(
             WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_ARTIFACTS=str(tmp_path),
+            WASIVERSE_ARTIFACTS=str(store),
             WASIVERSE_CACHE=str(TEST_CACHE_DIR),
         )
         done = subprocess.run(
@@ -294,7 +312,7 @@ def test_the_crate_readmes_rust_example_prints_what_it_says(tmp_path: Path) -> N
         )
         assert done.returncode == 0, done.stderr.decode()
         assert done.stdout.decode() == output
-        assert server.hits == 2
+        assert server.hits == 0
 
 
 NODE_PKG = REPO_ROOT / "crates" / "wasiverse-node"
@@ -309,13 +327,13 @@ def _js_runtime(name: str) -> str | None:
 
 @pytest.mark.parametrize("runtime", ["node", "bun"])
 def test_the_node_readmes_first_example_prints_what_it_says(runtime: str, tmp_path: Path) -> None:
-    require_built_guest("jq", JQ_FILES)
     exe = _js_runtime(runtime)
     if exe is None:
         pytest.skip(f"{runtime} is not on PATH")
     if not (NODE_PKG / "wasiverse.node").is_file():
         pytest.skip("the addon is not built: crates/wasiverse-node/wasiverse.node is absent")
     code, output = _first_example(NODE_PKG / "README.md", "js")
+    store = _store_with_python(tmp_path)
     # The example imports the package by name, as an installed one would be found.
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules" / "wasiverse").symlink_to(NODE_PKG, target_is_directory=True)
@@ -323,7 +341,7 @@ def test_the_node_readmes_first_example_prints_what_it_says(runtime: str, tmp_pa
     with serving() as server:
         env = clean_env(
             WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_ARTIFACTS=str(tmp_path / "store"),
+            WASIVERSE_ARTIFACTS=str(store),
             WASIVERSE_CACHE=str(TEST_CACHE_DIR),
         )
         done = subprocess.run(
@@ -335,4 +353,4 @@ def test_the_node_readmes_first_example_prints_what_it_says(runtime: str, tmp_pa
         )
         assert done.returncode == 0, done.stderr.decode()
         assert done.stdout.decode() == output
-        assert server.hits == 2
+        assert server.hits == 0
