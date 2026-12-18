@@ -227,6 +227,8 @@ def run_case(case):
             if "open" in step:
                 program = step["open"] or case["program"]
                 extra = {"snapshot": images[step["from"]]} if step.get("from") else {}
+                if case.get("results"):
+                    extra |= {"results": True, "output_bytes": case.get("output_bytes")}
                 sessions[name] = wasiverse.open_session(
                     program, grants=grants, cwd=case.get("cwd"), tools=tools, gate=gate, **extra
                 )
@@ -241,6 +243,10 @@ def run_case(case):
                 }
                 if done.trapped:
                     row["trapped"] = done.trapped
+                if case.get("results"):
+                    row["value"] = None if done.value is None else done.value.data["text/plain"]
+                    row["displays"] = [d.data["text/plain"] for d in done.displays]
+                    row["cut"] = "displays" in done.truncated
                 if s.ended is not None:
                     row["ended"] = s.ended
                 rows.append(row)

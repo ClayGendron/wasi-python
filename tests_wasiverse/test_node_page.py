@@ -34,6 +34,7 @@ EXAMPLES = {
     "standard_input": ("python",),
     "grants_and_limits": ("python",),
     "tools": ("python",),
+    "results": ("python",),
     "sessions": ("js",),
     "make_snapshot": ("js",),
     "missing_folder": ("js",),

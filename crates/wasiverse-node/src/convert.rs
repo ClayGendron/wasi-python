@@ -5,7 +5,7 @@
 use napi::Status;
 use serde_json::Value;
 use std::time::Duration;
-use wasiverse::{EngineErrorKind, Error};
+use wasiverse::Error;
 
 /// The largest integer JavaScript holds exactly (`2^53 - 1`).
 pub const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -18,29 +18,8 @@ pub fn coded_error(code: &str, msg: impl std::fmt::Display) -> napi::Error {
 
 /// The library's error with its stable code and the library's own message.
 pub fn lib_err(err: Error) -> napi::Error {
-    let code = match &err {
-        Error::UnknownProgram { .. } => "ERR_WASIVERSE_UNKNOWN_PROGRAM",
-        Error::NotInstalled { .. } => "ERR_WASIVERSE_NOT_INSTALLED",
-        Error::NotSupported { .. } => "ERR_WASIVERSE_NOT_SUPPORTED",
-        Error::SessionEnded { .. } => "ERR_WASIVERSE_SESSION_ENDED",
-        Error::SnapshotMismatch { .. } => "ERR_WASIVERSE_SNAPSHOT_MISMATCH",
-        Error::SnapshotFailed { .. } => "ERR_WASIVERSE_SNAPSHOT_FAILED",
-        Error::ToolError { .. } => "ERR_WASIVERSE_TOOL_ERROR",
-        Error::ToolDenied { .. } => "ERR_WASIVERSE_TOOL_DENIED",
-        Error::InvalidGrant { .. } => "ERR_WASIVERSE_INVALID_GRANT",
-        Error::Prepare {
-            step: wasiverse::PrepareStep::Reserved,
-            ..
-        } => "ERR_WASIVERSE_INVALID_GRANT",
-        Error::Invalid { .. } => "ERR_WASIVERSE_INVALID",
-        Error::Engine(e) => match e.kind() {
-            EngineErrorKind::DisallowedImport => "ERR_WASIVERSE_DISALLOWED_IMPORT",
-            EngineErrorKind::PoolExhausted => "ERR_WASIVERSE_POOL_EXHAUSTED",
-            EngineErrorKind::Protocol => "ERR_WASIVERSE_PROTOCOL",
-            _ => "ERR_WASIVERSE_RUNTIME",
-        },
-        _ => "ERR_WASIVERSE_RUNTIME",
-    };
+    let code = format!("ERR_WASIVERSE_{}", err.code());
+    let code = code.as_str();
     if let Error::SnapshotFailed { reason, output, .. } = &err {
         // A refused snapshot carries its reason and the output of the code that ran, or none
         // when no code ran, as base64 JSON after the code; the JavaScript layer reads it back.

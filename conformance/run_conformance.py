@@ -322,7 +322,9 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
 
         det = case.get("determinism")
         det_cfg: wasiverse.DeterminismConfig | None = None
-        if det:
+        if det and det.get("preset"):
+            det_cfg = wasiverse.DeterminismConfig.deterministic(bytes.fromhex(det["preset"]))
+        elif det:
             det_cfg = wasiverse.DeterminismConfig(
                 seed=bytes.fromhex(det["seed_hex"]) if det.get("seed_hex") else None,
                 realtime_start_ns=det.get("realtime_start_ns")

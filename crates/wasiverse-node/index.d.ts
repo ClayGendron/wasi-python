@@ -18,6 +18,16 @@ export type ErrorCode =
 
 export interface WasiverseError extends Error {
   code: ErrorCode;
+  /** With `ERR_WASIVERSE_SNAPSHOT_FAILED`: why the snapshot was refused. */
+  reason?: string;
+  /** With `ERR_WASIVERSE_SNAPSHOT_FAILED`: the output of the code that ran, or `null` if none ran. */
+  completed?: Readonly<{
+    exitCode: null;
+    trapped: null;
+    stdout: Buffer;
+    stderr: Buffer;
+    fuelUsed: null;
+  }> | null;
 }
 
 export declare const ERROR_CODES: Readonly<{
@@ -47,7 +57,6 @@ export declare const ERROR_CODES: Readonly<{
   POOL_EXHAUSTED: "ERR_WASIVERSE_POOL_EXHAUSTED";
   /** A step or an answer came out of turn. */
   PROTOCOL: "ERR_WASIVERSE_PROTOCOL";
-  /** A second step began while one was running. */
   /** Any other failure of the engine or the store. */
   RUNTIME: "ERR_WASIVERSE_RUNTIME";
   /** This machine's platform has no native package; the message lists the supported ones. */
@@ -75,13 +84,20 @@ export interface Grant {
   writable?: boolean;
 }
 
+/** Each field is the library's field of the same name; one left out changes nothing. */
 export interface DeterminismOptions {
-  seedHex?: string;
-  virtualClock?: boolean;
-  realtimeStartNs?: number | bigint | string;
-  monotonicStartNs?: number | bigint | string;
-  tickPerCallNs?: number | bigint | string;
+  /** The random source's key, 32 bytes; `null` draws from the host. */
+  seed?: Buffer | Uint8Array | null;
+  /** The realtime clock's start. With `monotonicStartNs`, either one makes the clocks virtual. */
+  realtimeStartNs?: number | bigint | null;
+  monotonicStartNs?: number | bigint | null;
+  /** How far a virtual clock moves on each reading. */
+  tickPerCallNs?: number | bigint;
+  /** Whether a sleep moves a virtual clock forward rather than waiting. */
+  advanceOnPollSleep?: boolean;
+  /** List each folder in name order. */
   sortReaddir?: boolean;
+  /** Give every file the same times and owner. */
   normalizeFilestat?: boolean;
   /** Give every NaN one bit pattern, so floating-point results repeat on every machine. */
   canonicalizeNans?: boolean;
@@ -220,10 +236,11 @@ export interface CommonOptions {
   maxFileCalls?: number | null;
   maxOpenFiles?: number | null;
   maxHostRequestBytes?: number | null;
-  /** The most bytes the writable mounts hold together, files open included. By default, and
-   * with `null`, the smaller of `memoryBytes` and 64 MiB. */
+  /** The most bytes the writable mounts hold together, files open included, in the host's
+   * memory. By default the smaller of `memoryBytes` and 64 MiB. A number named here is not
+   * bounded by `memoryBytes`. Unlike other limits, `null` gives the default, not no bound. */
   maxStagedBytes?: number | bigint | null;
-  /** The raw host door: the function answers each frame, or `null` for none. */
+  /** The raw callback: the function answers each request the program sends, or `null` for none. */
   host?: (
     frame: Buffer
   ) => Buffer | Uint8Array | string | null | undefined | Promise<Buffer | Uint8Array | string | null | undefined>;
@@ -236,6 +253,10 @@ export interface CommonOptions {
   /** The most request bytes a run or a turn may send. Default 16 MiB. */
   maxToolRequestBytes?: number | null;
   determinism?: DeterminismOptions;
+  /** Python's alone: keep its last expression's value and each `display()` in `Completed`. */
+  results?: boolean;
+  /** With `results`, keep each figure shown too. */
+  figures?: boolean;
 }
 
 export interface RunOptions extends CommonOptions {
@@ -340,6 +361,25 @@ export declare class Completed {
   readonly files: FileRecord;
   /** The tool record, when the run or the session served tools. */
   readonly tools: ToolRecord | null;
+  /** With `results`, the value of Python's last expression, if it had one. */
+  readonly value: Display | null;
+  /** With `results`, each other display, in the order sent. */
+  readonly displays: readonly Display[];
+  /** Whether a display was cut, refused, or not kept. */
+  readonly displaysTruncated: boolean;
+}
+
+/** One display Python sent. */
+export declare class Display {
+  private constructor();
+  /** Its content by MIME type: text, or a Buffer for `image/png`. `text/plain` is always there. */
+  readonly data: Readonly<Record<string, string | Buffer>>;
+  /** The MIME types cut to fit. */
+  readonly truncated: readonly string[];
+  /** The bytes of standard output written before it. */
+  readonly stdoutAt: number;
+  /** The bytes of standard error written before it. */
+  readonly stderrAt: number;
 }
 
 /** One catalogue program. */
@@ -483,12 +523,15 @@ export declare function packages(program: string): Package[];
 export declare function catalog(): Program[];
 export declare function manual(name: string): string | null;
 export declare function stats(): Stats;
+/** The library's deterministic preset for a 32-byte seed: every field fixed. */
+export declare function deterministic(seed: Buffer | Uint8Array): Required<DeterminismOptions>;
 
 declare const defaultExport: {
   Wasiverse: typeof Wasiverse;
   Session: typeof Session;
   Snapshot: typeof Snapshot;
   Completed: typeof Completed;
+  Display: typeof Display;
   Mount: typeof Mount;
   Tool: typeof Tool;
   ToolError: typeof ToolError;
@@ -506,5 +549,6 @@ declare const defaultExport: {
   catalog: typeof catalog;
   manual: typeof manual;
   stats: typeof stats;
+  deterministic: typeof deterministic;
 };
 export default defaultExport;

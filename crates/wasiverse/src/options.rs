@@ -325,7 +325,9 @@ pub struct RunOptions {
     pub max_host_request_bytes: Option<usize>,
     /// The most bytes the writable mounts may hold together, counted in one budget, files open
     /// on a mount the caller serves included. `None` for the default: the smaller of
-    /// `memory_bytes` and 64 MiB, so what a program stages stays within what it may use.
+    /// `memory_bytes` and 64 MiB, so what a program stages stays within what it may use. Staged
+    /// bytes are the host's memory, not the program's: a value named here is not bounded by
+    /// `memory_bytes`. Unlike other limits, `None` is never "no bound".
     pub max_staged_bytes: Option<usize>,
     /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
     pub host: Option<RawHost>,
@@ -426,7 +428,9 @@ pub struct SessionOptions {
     pub max_host_request_bytes: Option<usize>,
     /// The most bytes the writable mounts may hold together, counted in one budget, files open
     /// on a mount the caller serves included. `None` for the default: the smaller of
-    /// `memory_bytes` and 64 MiB, so what a program stages stays within what it may use.
+    /// `memory_bytes` and 64 MiB, so what a program stages stays within what it may use. Staged
+    /// bytes are the host's memory, not the program's: a value named here is not bounded by
+    /// `memory_bytes`. Unlike other limits, `None` is never "no bound".
     pub max_staged_bytes: Option<usize>,
     /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
     pub host: Option<RawHost>,

@@ -12,12 +12,14 @@ import apiDefault, {
   Session,
   Snapshot,
   Completed,
+  Display,
   Mount,
   Tool,
   ToolError,
   ToolDenied,
   ERROR_CODES,
   tool,
+  deterministic,
   runWasm,
   runWasmAsync,
   packages,
@@ -79,6 +81,7 @@ testCase("cjs_esm_and_dts_export_parity", async () => {
   assert.deepEqual(Object.keys(apiDefault).sort(), runtimeKeys);
   assert.deepEqual(runtimeKeys, [
     "Completed",
+    "Display",
     "ERROR_CODES",
     "Mount",
     "Session",
@@ -88,6 +91,7 @@ testCase("cjs_esm_and_dts_export_parity", async () => {
     "ToolError",
     "Wasiverse",
     "catalog",
+    "deterministic",
     "download",
     "makeSnapshot",
     "manual",
@@ -424,11 +428,11 @@ testCase("deterministic_replay_produces_identical_bytes_and_fuel", async () => {
   const detWasm = loadWasm("determinism");
   const detOpts = {
     determinism: {
-      seedHex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-      virtualClock: true,
+      seed: Buffer.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "hex"),
       realtimeStartNs: 1767225600000000000n,
       monotonicStartNs: 1000000,
       tickPerCallNs: 5000,
+      advanceOnPollSleep: true,
     },
   };
   const a = await runWasmAsync(detWasm, ["det"], detOpts);
@@ -442,6 +446,27 @@ testCase("deterministic_replay_produces_identical_bytes_and_fuel", async () => {
     determinism: { ...detOpts.determinism, canonicalizeNans: true },
   });
   assert.deepEqual(nan.stdout, a.stdout);
+  const preset = deterministic(Buffer.alloc(32, 7));
+  assert.deepEqual(Object.keys(preset).sort(), [
+    "advanceOnPollSleep",
+    "canonicalizeNans",
+    "monotonicStartNs",
+    "normalizeFilestat",
+    "realtimeStartNs",
+    "seed",
+    "sortReaddir",
+    "tickPerCallNs",
+  ]);
+  assert.equal(preset.realtimeStartNs, 1767225600000000000n);
+  assert.equal(preset.canonicalizeNans, true);
+  const c = await runWasmAsync(detWasm, ["det"], { determinism: preset });
+  const d = await runWasmAsync(detWasm, ["det"], { determinism: preset });
+  assert.deepEqual(c.stdout, d.stdout);
+  assert.throws(() => deterministic("00"), (err) => err.message === "determinism.seed must be 32 bytes");
+  assert.throws(
+    () => runWasm(detWasm, ["det"], { determinism: { sortReaddir: 1 } }),
+    (err) => err.message === "determinism.sortReaddir must be true or false"
+  );
 });
 
 testCase("cwd_sets_pwd_and_a_refused_cwd_throws_before_the_guest_starts", async () => {
@@ -1050,6 +1075,16 @@ testCase("a_gate_out_of_time_is_answered_timeout_as_a_tool_is", async () => {
   });
 });
 
+testCase("a_step_after_the_end_is_answered_as_the_library_answers", () => {
+  const { stepper } = freshFront()._startWasm(loadWasm("exit_code"), ["0"], {});
+  let ev = stepper.stepSync();
+  while (ev.kind !== "done") ev = stepper.stepSync();
+  assert.throws(
+    () => stepper.stepSync(),
+    (err) => /^\[ERR_WASIVERSE_INVALID\] the run has ended$/.test(err.message)
+  );
+});
+
 testCase("a_run_with_no_deadline_named_waits_the_libraries_sixty_seconds", async () => {
   const wv = freshFront();
   const stdin = frames({ v: 1, id: 1, op: "call", tool: "echo", args: { text: "a" } });
@@ -1151,6 +1186,26 @@ function throwsWith(fn, code, message) {
     return true;
   });
 }
+
+testCase("results_are_python_s_and_figures_come_with_them", () => {
+  const wasm = loadWasm("exit_code");
+  const plain = runWasm(wasm, ["0"]);
+  assert.equal(plain.value, null);
+  assert.deepEqual(plain.displays, []);
+  assert.ok(Object.isFrozen(plain.displays));
+  assert.equal(plain.displaysTruncated, false);
+  throwsWith(
+    () => runWasm(wasm, ["0"], { figures: true }),
+    ERROR_CODES.INVALID,
+    "figures without results sends nothing: pass results: true too"
+  );
+  throwsWith(() => runWasm(wasm, ["0"], { results: 1 }), ERROR_CODES.INVALID, "results must be true or false");
+  assert.throws(
+    () => runWasm(wasm, ["0"], { results: true }),
+    (err) => err.code === ERROR_CODES.INVALID && /Python program alone/.test(err.message)
+  );
+  assert.equal(typeof Display, "function");
+});
 
 testCase("a_refused_second_turn_keeps_the_first_turns_cancel", async () => {
   const wv = storeFront(doorStore());
