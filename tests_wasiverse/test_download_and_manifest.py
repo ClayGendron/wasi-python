@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse import _artifacts, _download, cli
+from wasiverse import _download, cli
 from wasiverse._process import process
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -235,8 +235,6 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
         monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store_dir))
         monkeypatch.delenv("WASI_PYTHON_ARTIFACTS", raising=False)
         monkeypatch.setenv("WASIVERSE_CACHE", str(cache_dir))
-        monkeypatch.setattr(_artifacts, "_REPO_ROOT", None)
-        monkeypatch.setattr(_artifacts, "_CHECKOUT_ARTIFACT_DIR", None)
 
         assert {p.name: p.installed for p in wasiverse.catalog()}["python"]
         done = wasiverse.run("python", ["-c", "print(6 * 7)"])
@@ -609,3 +607,55 @@ def test_upstream_shard_list_and_fail_closed_junit_gate(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert parity._check_junit_xml_fail_closed(ok_xml) is None
+
+
+def test_an_unknown_name_is_the_same_error_in_download_and_run(tmp_path: Path) -> None:
+    """`download` and `run` refuse a name the catalogue does not hold with one class and the
+    same words, before any request."""
+    wv = wasiverse.Wasiverse(store=str(tmp_path / "store"))
+    with pytest.raises(wasiverse.UnknownProgram) as fetched:
+        wv.download("pythn", from_dir=str(tmp_path))
+    with pytest.raises(wasiverse.UnknownProgram) as ran:
+        wv.run("pythn", [])
+    assert str(fetched.value) == str(ran.value)
+    assert str(ran.value).startswith("unknown program 'pythn'; the catalogue holds ")
+
+
+def test_download_reads_the_catalogue_that_stands_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With a catalogue standing in for the built-in one, `download` checks each file against
+    that catalogue's pins and no other: a file the stand-in pins is fetched from a folder,
+    though the built-in catalogue pins other bytes for it."""
+    from wasiverse import _artifacts
+
+    data = b"jq built by this check"
+    folder = tmp_path / "release"
+    folder.mkdir()
+    cat = _artifacts._catalog()
+    programs = []
+    for p in cat.programs:
+        p = dict(p)
+        if p["name"] == "jq":
+            files = [f for f in p["files"] if f["role"] in ("plain",)]
+            p["files"] = [
+                {
+                    **{k: v for k, v in f.items() if not k.startswith("compressed_")},
+                    "asset_name": "jq.wasm",
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "size_bytes": len(data),
+                }
+                for f in files
+            ]
+            for f in p["files"]:
+                (folder / str(f["asset_name"])).write_bytes(data)
+        programs.append(p)
+    stand_in = cat._replace(programs=programs, by_name={**cat.by_name})
+    monkeypatch.setattr(_artifacts, "_catalog", lambda: stand_in)
+    store = tmp_path / "store"
+    rows = wasiverse.Wasiverse(store=str(store), cache_dir=False).download(
+        "jq", from_dir=str(folder)
+    )
+    assert [r["sha256"] for r in rows] == [hashlib.sha256(data).hexdigest()]
+    assert Path(rows[0]["path"]).read_bytes() == data
+    assert Path(rows[0]["path"]).is_relative_to(store)

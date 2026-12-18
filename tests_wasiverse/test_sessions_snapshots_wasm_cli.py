@@ -99,6 +99,18 @@ def test_a_turn_sets_fuel_in_a_session_opened_without_it(artifacts_ready: Path) 
         assert stopped.fuel_used is None or stopped.fuel_used <= 1_000_000
 
 
+def test_a_refused_snapshot_keeps_how_its_code_ended(artifacts_ready: Path) -> None:
+    """A snapshot whose code exits with a failure is refused with reason "exit", and the output
+    it carries says the code's exit status, as the front door saw it."""
+    with pytest.raises(wasiverse.SnapshotFailed) as refused:
+        wasiverse.make_snapshot("python", "1/0")
+    assert refused.value.reason == "exit"
+    done = refused.value.completed
+    assert done is not None
+    assert (done.exit_code, done.trapped) == (1, None)
+    assert b"ZeroDivisionError" in done.stderr
+
+
 def test_make_snapshot_from_code_and_from_packages(artifacts_ready: Path, tmp_path: Path) -> None:
     snap = wasiverse.make_snapshot("python", "PRELUDE_N = 77\n")
     assert snap.origin.kind == "prelude"

@@ -173,12 +173,10 @@ def require_built_guest(guest: str, names: tuple[str, ...], folder: Path = GUEST
 
 
 def find_built_guests(monkeypatch: pytest.MonkeyPatch, folder: Path = GUESTS_DIR) -> None:
-    """Make a catalogue run find its guest under `folder`, as a checkout does. Where the guests
-    were just built, the catalogue's digests become those of the files there."""
+    """Where the guests were just built, make the catalogue's digests those of the files in
+    `folder`. The store the checks stage (`stage_store`) holds the same files."""
     from wasiverse import _artifacts
 
-    monkeypatch.setattr(_artifacts, "_REPO_ROOT", REPO_ROOT)
-    monkeypatch.setattr(_artifacts, "_default_store_dir", lambda: None)
     if built_guests_required():
         pinned = _catalogue_of(folder, _artifacts._catalog())
         monkeypatch.setattr(_artifacts, "_catalog", lambda: pinned)

@@ -26,6 +26,7 @@ from wasiverse._types import (
     Completed,
     NotInstalled,
     NotSupported,
+    PoolExhausted,
     SessionEnded,
     SnapshotFailed,
     SnapshotMismatch,
@@ -49,10 +50,6 @@ class _Process:
         self._reaper_stop = threading.Event()
         self._reaper_thread: threading.Thread | None = None
         self.clock: Callable[[], float] = time.monotonic
-        self.digests: dict[tuple[str, int, int, int, int, int], str] = {}
-        self.versions: dict[tuple[str, int, int, int, int, int], str] = {}
-        self.guest_packages: dict[str, tuple[tuple[int, int, int, int, int], bool]] = {}
-        self.host_features: dict[str, tuple[tuple[int, int, int, int, int], frozenset[str]]] = {}
         self._catalog: Any = None
         self._tool_threads_running: int = 0
         self._abandoned_tool_threads: int = 0
@@ -257,6 +254,8 @@ def translate_native_error(exc: BaseException) -> BaseException:
         return UnknownProgram(msg)
     if isinstance(exc, native.NativeNotSupported):
         return NotSupported(msg)
+    if isinstance(exc, native.NativePoolExhausted):
+        return PoolExhausted(msg)
     if isinstance(exc, native.NativeSnapshotFailed):
         return _translate_snapshot_failed(exc, msg)
     if isinstance(exc, native.NativeSessionEnded):

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from wasiverse import _artifacts
-from wasiverse._process import process
+from wasiverse._process import process, translate_native_error
 
 
 def _normalize_program_list(programs: str | Iterable[str]) -> list[str]:
@@ -59,8 +59,8 @@ def fetch(
     manifest_str = str(Path(os.fspath(manifest)).resolve()) if manifest is not None else None
     from_str = str(Path(os.fspath(from_dir)).resolve()) if from_dir is not None else None
     native = process().load_native()
-    rows: list[dict[str, Any]] = list(
-        native.native_download_programs(
+    try:
+        found = native.native_download_programs(
             selected,
             store_dir=resolved_store,
             cache_dir=resolved_cache,
@@ -70,6 +70,9 @@ def fetch(
             manifest_path=manifest_str,
             allow_unattested_test_manifest=allow_unattested_test_manifest,
             from_dir=from_str,
+            catalogue=None if manifest_str is not None else _artifacts.catalogue_override(),
         )
-    )
+    except BaseException as exc:
+        raise translate_native_error(exc) from None
+    rows: list[dict[str, Any]] = list(found)
     return rows

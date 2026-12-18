@@ -16,7 +16,6 @@ import os
 import types
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
@@ -53,6 +52,10 @@ class UnknownProgram(ValueError):
 
 class NotSupported(ValueError):
     """The program has no sessions, snapshots, tools or package listing."""
+
+
+class PoolExhausted(RuntimeError):
+    """Every instance of a pooling `Wasiverse` is in use: the run did not start."""
 
 
 class SessionEnded(RuntimeError):
@@ -106,16 +109,6 @@ class Errno(enum.IntEnum):
     ESTALE = 72
     ETIMEDOUT = 73
     EXDEV = 75
-
-
-@dataclass(frozen=True)
-class Artifacts:
-    """Paths to a Python runtime artifact set."""
-
-    snapshot: Path
-    plain: Path
-    stdlib_zip: Path
-    manifest: Path
 
 
 @dataclass(frozen=True)

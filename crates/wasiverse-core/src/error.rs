@@ -55,7 +55,7 @@ impl Termination {
 pub enum CoreError {
     #[error("engine configuration error: {0}")]
     EngineConfig(String),
-    #[error("pooling allocator exhausted: no free instance slot available")]
+    #[error("every pooled instance is in use: wait for a run to end, or run without pooling")]
     PoolExhausted,
     #[error(
         "this process was forked after its WebAssembly engine started, and a forked copy cannot run programs: make the first wasiverse call after the fork, or start the worker with the spawn method"

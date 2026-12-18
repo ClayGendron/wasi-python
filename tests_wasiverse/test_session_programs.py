@@ -13,7 +13,9 @@ import asyncio
 import copy
 import hashlib
 import json
+import os
 import re
+import shutil
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -24,7 +26,12 @@ import wasmtime
 from wasiverse import _artifacts
 from wasiverse._process import process
 
-from tests_wasiverse._fixtures import REPO_ROOT, _wasiverse_test_env, artifacts_ready
+from tests_wasiverse._fixtures import (
+    REPO_ROOT,
+    TEST_ARTIFACTS_DIR,
+    _wasiverse_test_env,
+    artifacts_ready,
+)
 
 __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 
@@ -81,22 +88,27 @@ def _with_program(monkeypatch: pytest.MonkeyPatch, entry: dict[str, Any]) -> Non
 def _install_toy(
     monkeypatch: pytest.MonkeyPatch, folder: Path, *, snapshots: bool, beside_python: bool = False
 ) -> Path:
-    """Put the toy's files in `folder` and its entry in the catalogue. Beside Python, the toy's
-    files are found in `folder` and the Python set where the checks stage it; otherwise only
-    `folder` is searched."""
+    """Make `folder` the store, with the toy's files where it keeps them, and put the toy's
+    entry in the catalogue. Beside Python, the store also holds the Python set the checks
+    stage, linked."""
+    tag = _artifacts._catalog().default_tag
     reactor = bytes(wasmtime.wat2wasm(TOY_REACTOR_WAT))
     command = bytes(wasmtime.wat2wasm(TOY_COMMAND_WAT))
-    (folder / "toy-reactor.wasm").write_bytes(reactor)
-    (folder / "toy.wasm").write_bytes(command)
+    (folder / tag).mkdir(parents=True, exist_ok=True)
+    (folder / tag / "toy-reactor.wasm").write_bytes(reactor)
+    (folder / tag / "toy.wasm").write_bytes(command)
     if beside_python:
-        monkeypatch.setattr(_artifacts, "_program_search_roots", lambda: [folder])
-    else:
-        monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(folder))
-        monkeypatch.setattr(_artifacts, "_REPO_ROOT", None)
-        monkeypatch.setattr(_artifacts, "_default_store_dir", lambda: None)
+        staged = TEST_ARTIFACTS_DIR / tag / "python"
+        (folder / tag / "python").mkdir()
+        for f in staged.iterdir():
+            try:
+                os.link(f, folder / tag / "python" / f.name)
+            except OSError:
+                shutil.copyfile(f, folder / tag / "python" / f.name)
+    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(folder))
     shas = (hashlib.sha256(reactor).hexdigest(), hashlib.sha256(command).hexdigest())
     _with_program(monkeypatch, _toy_entry(*shas, snapshots=snapshots))
-    return folder
+    return folder / tag
 
 
 @pytest.fixture
@@ -187,7 +199,7 @@ def test_a_program_without_sessions_is_refused_by_name_before_anything_starts() 
         wasiverse.open_session("sqlite3", fuel="lots")  # type: ignore[arg-type]
     with pytest.raises(ValueError) as unknown:
         wasiverse.open_session("nope")
-    assert str(unknown.value).startswith("unknown program 'nope'; known programs: ")
+    assert str(unknown.value).startswith("unknown program 'nope'; the catalogue holds ")
     assert _open_count() == before
 
 

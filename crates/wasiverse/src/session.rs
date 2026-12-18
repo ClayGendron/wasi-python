@@ -490,10 +490,12 @@ fn snapshot_after_a_turn(
     let failed = |reason: &str, message: String| Error::SnapshotFailed {
         reason: reason.to_string(),
         message,
-        output: Some(crate::error::SnapshotOutput {
+        output: Some(Box::new(crate::error::SnapshotOutput {
             stdout: done.stdout.clone(),
             stderr: done.stderr.clone(),
-        }),
+            exit_code: done.exit_code,
+            trapped: done.trapped.clone(),
+        })),
     };
     if let Some(trap) = &done.trapped {
         return Err(failed("trapped", format!("the code was stopped: {trap}")));
