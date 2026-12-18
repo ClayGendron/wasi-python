@@ -25,10 +25,18 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use wasiverse::tools::RunningCalls;
 use wasiverse::{
     Cache, CancelHandle, Catalogue, Next, Run, Session, SnapshotFrom, VerifiedFile, Wasiverse,
     WasiverseOptions,
 };
+
+/// The library's defaults JavaScript needs before a run starts: the bytes the writable mounts
+/// may hold together, which the mounts JavaScript serves count against too.
+#[napi]
+pub fn defaults() -> Value {
+    json!({ "maxStagedBytes": wasiverse::RunOptions::default().max_staged_bytes })
+}
 
 /// A store, a catalogue and the engines that run its programs.
 #[napi]
@@ -264,17 +272,38 @@ impl Task for DownloadTask {
 /// Something that steps: a run, or a session with a turn under way.
 trait Stepper: Send + 'static {
     fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error>;
+    fn wait_limit(&self) -> Option<std::time::Duration>;
+    /// End it, as a close asked for during a step does once the step returns. `true` when the
+    /// value is spent and is dropped.
+    fn close_now(&mut self) -> bool;
 }
 
 impl Stepper for Run {
     fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error> {
         self.step()
     }
+
+    fn wait_limit(&self) -> Option<std::time::Duration> {
+        Run::wait_limit(self)
+    }
+
+    fn close_now(&mut self) -> bool {
+        true
+    }
 }
 
 impl Stepper for Session {
     fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error> {
         self.step()
+    }
+
+    fn wait_limit(&self) -> Option<std::time::Duration> {
+        Session::wait_limit(self)
+    }
+
+    fn close_now(&mut self) -> bool {
+        self.close();
+        false
     }
 }
 
@@ -286,6 +315,8 @@ fn poisoned() -> napi::Error {
 struct Stepped<T> {
     inner: Arc<Mutex<Option<T>>>,
     in_flight: Arc<AtomicBool>,
+    /// A close asked for while a step was in flight, done when the step returns.
+    close_requested: Arc<AtomicBool>,
 }
 
 impl<T: Stepper> Stepped<T> {
@@ -293,7 +324,27 @@ impl<T: Stepper> Stepped<T> {
         Self {
             inner: Arc::new(Mutex::new(Some(value))),
             in_flight: Arc::new(AtomicBool::new(false)),
+            close_requested: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Close it now, or once the step in flight returns.
+    fn close(&self) {
+        self.close_requested.store(true, Ordering::Release);
+        if self.in_flight.load(Ordering::Acquire) {
+            return;
+        }
+        if let Ok(mut guard) = self.inner.lock() {
+            close_if_asked(&mut guard, &self.close_requested);
+        }
+    }
+
+    /// How long JavaScript may wait on the event the last step handed out, in milliseconds.
+    fn wait_ms(&self) -> Option<f64> {
+        self.with(|v| Ok(v.wait_limit()))
+            .ok()
+            .flatten()
+            .map(|d| d.as_secs_f64() * 1000.0)
     }
 
     fn claim(&self) -> Result<()> {
@@ -303,7 +354,12 @@ impl<T: Stepper> Stepped<T> {
             .map_err(|_| invalid("another step is already in flight"))
     }
 
+    /// Use the value between steps. During a step it is refused at once, never waited for, so
+    /// JavaScript's thread does not block.
     fn with<R>(&self, f: impl FnOnce(&mut T) -> Result<R>) -> Result<R> {
+        if self.in_flight.load(Ordering::Acquire) {
+            return Err(invalid("a step is in flight; wait for it"));
+        }
         let mut guard = self.inner.lock().map_err(|_| poisoned())?;
         match guard.as_mut() {
             Some(v) => f(v),
@@ -311,13 +367,9 @@ impl<T: Stepper> Stepped<T> {
         }
     }
 
-    fn take(&self) -> Option<T> {
-        self.inner.lock().ok().and_then(|mut g| g.take())
-    }
-
     fn step_sync(&self, done_ends: bool) -> Result<Value> {
         self.claim()?;
-        let out = step_locked(&self.inner, done_ends);
+        let out = step_locked(&self.inner, done_ends, &self.close_requested);
         self.in_flight.store(false, Ordering::Release);
         out
     }
@@ -341,8 +393,9 @@ impl<T: Stepper> Stepped<T> {
         let (deferred, promise) = env.create_deferred::<Value, _>().map_err(release)?;
         let inner = Arc::clone(&self.inner);
         let in_flight = Arc::clone(&self.in_flight);
+        let close = Arc::clone(&self.close_requested);
         ticket.submit(move || {
-            let outcome = catch_unwind(AssertUnwindSafe(|| step_locked(&inner, done_ends)))
+            let outcome = catch_unwind(AssertUnwindSafe(|| step_locked(&inner, done_ends, &close)))
                 .unwrap_or_else(|_| {
                     Err(coded_error(
                         "ERR_WASIVERSE_RUNTIME",
@@ -367,7 +420,11 @@ impl<T: Stepper> Stepped<T> {
     }
 }
 
-fn step_locked<T: Stepper>(inner: &Mutex<Option<T>>, done_ends: bool) -> Result<Value> {
+fn step_locked<T: Stepper>(
+    inner: &Mutex<Option<T>>,
+    done_ends: bool,
+    close: &AtomicBool,
+) -> Result<Value> {
     let mut guard = inner.lock().map_err(|_| poisoned())?;
     let Some(value) = guard.as_mut() else {
         return Err(coded_error("ERR_WASIVERSE_PROTOCOL", "it has ended"));
@@ -376,7 +433,18 @@ fn step_locked<T: Stepper>(inner: &Mutex<Option<T>>, done_ends: bool) -> Result<
     if done_ends && matches!(&next, Ok(Next::Done(_)) | Err(_)) {
         *guard = None;
     }
+    close_if_asked(&mut guard, close);
     next.map(next_json).map_err(lib_err)
+}
+
+/// Do a close that was asked for, once.
+fn close_if_asked<T: Stepper>(slot: &mut Option<T>, close: &AtomicBool) {
+    if !close.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    if slot.as_mut().is_some_and(Stepper::close_now) {
+        *slot = None;
+    }
 }
 
 /// A run started by name or from a module, stepped from JavaScript.
@@ -384,15 +452,37 @@ fn step_locked<T: Stepper>(inner: &Mutex<Option<T>>, done_ends: bool) -> Result<
 pub struct NativeRun {
     stepped: Stepped<Run>,
     cancel: CancelHandle,
+    running: RunningCalls,
 }
 
 impl NativeRun {
     fn new(run: Run) -> Self {
         let cancel = run.cancel_handle();
+        let running = run.running_calls();
         Self {
             stepped: Stepped::new(run),
             cancel,
+            running,
         }
+    }
+}
+
+/// The calls a run or a session left running; JavaScript says here when one of them ends.
+#[napi]
+pub struct NativeRunningCalls {
+    inner: RunningCalls,
+}
+
+#[napi]
+impl NativeRunningCalls {
+    #[napi]
+    pub fn ended(&self) {
+        self.inner.ended();
+    }
+
+    #[napi(getter)]
+    pub fn count(&self) -> u32 {
+        u32::try_from(self.inner.count()).unwrap_or(u32::MAX)
     }
 }
 
@@ -421,13 +511,23 @@ impl NativeRun {
         self.cancel.cancel();
     }
 
+    /// How long JavaScript may wait on the gate or the tool the last step handed out.
+    #[napi(getter)]
+    pub fn wait_ms(&self) -> Option<f64> {
+        self.stepped.wait_ms()
+    }
+
+    #[napi]
+    pub fn running_calls(&self) -> NativeRunningCalls {
+        NativeRunningCalls {
+            inner: self.running.clone(),
+        }
+    }
+
     #[napi]
     pub fn close(&self) {
         self.cancel.cancel();
-        if self.stepped.in_flight.load(Ordering::Acquire) {
-            return;
-        }
-        drop(self.stepped.take());
+        self.stepped.close();
     }
 }
 
@@ -437,12 +537,14 @@ pub struct NativeSession {
     stepped: Stepped<Session>,
     program: String,
     turn_cancel: Mutex<CancelHandle>,
+    running: RunningCalls,
 }
 
 impl NativeSession {
     fn new(session: Session) -> Self {
         Self {
             program: session.program().to_string(),
+            running: session.running_calls(),
             stepped: Stepped::new(session),
             turn_cancel: Mutex::new(CancelHandle::new()),
         }
@@ -466,6 +568,9 @@ impl NativeSession {
     /// Why the session ended, or `null` while it lives.
     #[napi(getter)]
     pub fn ended_reason(&self) -> Option<String> {
+        if self.stepped.in_flight.load(Ordering::Acquire) {
+            return None;
+        }
         self.stepped
             .with(|s| Ok(s.ended().map(str::to_string)))
             .unwrap_or_else(|_| Some("closed".to_string()))
@@ -481,13 +586,32 @@ impl NativeSession {
 
     #[napi]
     pub fn start_turn(&self, code: String, options: Value) -> Result<()> {
+        if self.stepped.in_flight.load(Ordering::Acquire) {
+            // The step in flight is a turn's: refused in the session's own words, at once.
+            return Err(invalid("a turn is already running in this session"));
+        }
         let mut opts = options::turn_options(&options)?;
         let cancel = CancelHandle::new();
         opts.cancel = Some(cancel.clone());
+        self.stepped
+            .with(|s| s.start(&code, opts).map_err(lib_err))?;
         if let Ok(mut slot) = self.turn_cancel.lock() {
             *slot = cancel;
         }
-        self.stepped.with(|s| s.start(&code, opts).map_err(lib_err))
+        Ok(())
+    }
+
+    /// How long JavaScript may wait on the gate or the tool the last step handed out.
+    #[napi(getter)]
+    pub fn wait_ms(&self) -> Option<f64> {
+        self.stepped.wait_ms()
+    }
+
+    #[napi]
+    pub fn running_calls(&self) -> NativeRunningCalls {
+        NativeRunningCalls {
+            inner: self.running.clone(),
+        }
     }
 
     #[napi]
@@ -522,12 +646,6 @@ impl NativeSession {
     #[napi]
     pub fn close(&self) {
         self.cancel_handle().cancel();
-        if self.stepped.in_flight.load(Ordering::Acquire) {
-            return;
-        }
-        let _ = self.stepped.with(|s| {
-            s.close();
-            Ok(())
-        });
+        self.stepped.close();
     }
 }

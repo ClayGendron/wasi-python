@@ -324,6 +324,7 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `outputKeep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
 | `maxFileCalls` | File-call limit | 10,000 |
 | `maxOpenFiles` | Limit on files open at once | 1,024 |
+| `maxStagedBytes` | Bytes the writable mounts hold together | 1 GiB |
 | `tools` | Tools the program may call | none |
 | `gate` | Your function that sees each tool call first | none |
 | `maxToolCalls` | Tool-call limit | 1,000 |
@@ -343,8 +344,8 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 
 | Source | What it serves |
 |---|---|
-| `{ files, dirs, maxBytes }` | Files from memory, by path, and empty folders. `maxBytes` bounds what a writable mount keeps |
-| `{ stat, list, read }` | Files your code serves by path, with `maxStagedBytes` |
+| `{ files, dirs }` | Files from memory, by path, and empty folders |
+| `{ stat, list, read }` | Files your code serves by path |
 | `{ handle(request) }` | Every file call, answered by your code |
 
 ### Types

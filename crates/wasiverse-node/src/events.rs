@@ -25,8 +25,17 @@ fn call_json(call: &ToolCall) -> Value {
     })
 }
 
+/// The keys a one-key object takes as a tag between the layers: a program's or a caller's own
+/// object of that shape is escaped as `{"$object": [[key, value]]}`, so data never reads as a tag.
+const TAGS: [&str; 3] = ["$bigint", "$bytes", "$object"];
+
+fn is_tag_shaped(pairs: &[(String, ToolValue)]) -> bool {
+    pairs.len() == 1 && TAGS.contains(&pairs[0].0.as_str())
+}
+
 /// The value as JavaScript reads it: an integer JavaScript cannot hold exactly is
-/// `{"$bigint": "<digits>"}`, as bytes are `{"$bytes": "<base64>"}`.
+/// `{"$bigint": "<digits>"}`, as bytes are `{"$bytes": "<base64>"}`, and an object of the
+/// program's own with one of those keys alone is escaped.
 fn tagged(v: &ToolValue) -> ToolValue {
     let big =
         |digits: String| ToolValue::Object(vec![("$bigint".into(), ToolValue::String(digits))]);
@@ -34,6 +43,11 @@ fn tagged(v: &ToolValue) -> ToolValue {
         ToolValue::Int(i) if i.unsigned_abs() > MAX_JS_SAFE_INTEGER => big(i.to_string()),
         ToolValue::BigInt(digits) => big(digits.clone()),
         ToolValue::Array(items) => ToolValue::Array(items.iter().map(tagged).collect()),
+        ToolValue::Object(pairs) if is_tag_shaped(pairs) => {
+            let (key, value) = &pairs[0];
+            let pair = ToolValue::Array(vec![ToolValue::from(key.as_str()), tagged(value)]);
+            ToolValue::Object(vec![("$object".into(), ToolValue::Array(vec![pair]))])
+        }
         ToolValue::Object(pairs) => {
             ToolValue::Object(pairs.iter().map(|(k, v)| (k.clone(), tagged(v))).collect())
         }
@@ -41,26 +55,44 @@ fn tagged(v: &ToolValue) -> ToolValue {
     }
 }
 
-/// A value JavaScript wrote in [`tagged`]'s form, read back.
+fn shape(what: &str) -> Error {
+    Error::Invalid {
+        message: format!("a {what} tag is malformed"),
+    }
+}
+
+/// A value JavaScript wrote in [`tagged`]'s form, read back. A tag's text is checked: a
+/// `$bigint` holds an integer's digits and a `$bytes` strict base64.
 fn untagged(v: ToolValue) -> Result<ToolValue, Error> {
     Ok(match v {
-        ToolValue::Object(pairs) if pairs.len() == 1 && pairs[0].0 == "$bigint" => {
-            match &pairs[0].1 {
-                ToolValue::String(digits) => match digits.parse::<i64>() {
+        ToolValue::Object(mut pairs) if is_tag_shaped(&pairs) => {
+            let (key, value) = pairs.remove(0);
+            match (key.as_str(), value) {
+                ("$bigint", ToolValue::String(digits)) => match digits.parse::<i64>() {
                     Ok(i) => ToolValue::Int(i),
-                    Err(_) => ToolValue::BigInt(digits.clone()),
+                    Err(_) => ToolValue::big_int(digits)?,
                 },
-                _ => ToolValue::Object(pairs),
-            }
-        }
-        ToolValue::Object(pairs) if pairs.len() == 1 && pairs[0].0 == "$bytes" => {
-            match &pairs[0].1 {
-                ToolValue::String(b64) => {
-                    ToolValue::Bytes(b64_decode(b64).map_err(|e| Error::Invalid {
+                ("$bytes", ToolValue::String(b64)) => {
+                    ToolValue::Bytes(b64_decode(&b64).map_err(|e| Error::Invalid {
                         message: e.reason.clone(),
                     })?)
                 }
-                _ => ToolValue::Object(pairs),
+                ("$object", ToolValue::Array(items)) => {
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in items {
+                        let ToolValue::Array(kv) = item else {
+                            return Err(shape("$object"));
+                        };
+                        let [ToolValue::String(k), v] =
+                            <[ToolValue; 2]>::try_from(kv).map_err(|_| shape("$object"))?
+                        else {
+                            return Err(shape("$object"));
+                        };
+                        out.push((k, untagged(v)?));
+                    }
+                    ToolValue::Object(out)
+                }
+                (key, _) => return Err(shape(key)),
             }
         }
         ToolValue::Array(items) => {

@@ -94,6 +94,9 @@ fn no_json_form(v: &Value, depth: i64) -> Option<String> {
     }
     match v {
         Value::Float(f) if !f.is_finite() => Some(format!("{f} is not a finite number")),
+        Value::BigInt(t) if !super::json::is_integer_text(t) => {
+            Some("a BigInt holds text that is not an integer's digits".into())
+        }
         Value::Array(items) => items.iter().find_map(|i| no_json_form(i, depth + 1)),
         Value::Object(pairs) => {
             if pairs.len() == 1 && pairs[0].0 == "$bytes" {
@@ -251,22 +254,32 @@ impl ToolHost {
 
     /// The envelope of a frame: it parses, its id and version, its operation and, for a call,
     /// the tool it names and its arguments.
+    /// A frame answered with an error of `kind`, and noted in the record.
+    #[allow(clippy::too_many_arguments)]
+    fn refused(
+        &mut self,
+        seq: u64,
+        size: usize,
+        op: Option<&str>,
+        name: Option<&str>,
+        kind: &str,
+        message: &[u16],
+        frame_id: Option<i64>,
+    ) -> Step {
+        let answer = error_answer(frame_id, kind, message);
+        let shown = String::from_utf16_lossy(cut(message, MESSAGE_CHARS));
+        self.noted(seq, op, name, kind, Some(shown), size, &answer, None);
+        Step::Answer(answer)
+    }
+
+    /// A frame's envelope: it parses, its version, and its operation.
     fn envelope(&mut self, seq: u64, frame: &[u8]) -> Step {
         let size = frame.len();
-        let failed = |host: &mut Self,
-                      op: Option<&str>,
-                      name: Option<&str>,
-                      kind: &str,
-                      message: &[u16],
-                      frame_id: Option<i64>| {
-            let answer = error_answer(frame_id, kind, message);
-            let shown = String::from_utf16_lossy(cut(message, MESSAGE_CHARS));
-            host.noted(seq, op, name, kind, Some(shown), size, &answer, None);
-            Step::Answer(answer)
-        };
         let request = match parse_frame(frame) {
             Ok(r) => Value::Object(r),
-            Err(Refused(message)) => return failed(self, None, None, "protocol", &message, None),
+            Err(Refused(message)) => {
+                return self.refused(seq, size, None, None, "protocol", &message, None);
+            }
         };
         let frame_id = match request.get("id") {
             Some(Value::Int(i)) if (0..=MAX_ID).contains(i) => Some(*i),
@@ -276,11 +289,21 @@ impl ToolHost {
             let asked = request.get("v").map_or_else(|| "none".to_string(), shown);
             let message =
                 format!("this host serves protocol version {PROTOCOL}; the frame asks for {asked}");
-            return failed(self, None, None, "protocol", &units(&message), frame_id);
+            return self.refused(
+                seq,
+                size,
+                None,
+                None,
+                "protocol",
+                &units(&message),
+                frame_id,
+            );
         }
         match request.get("op") {
-            Some(Value::String(op)) if op == "list" => return self.list(seq, size, frame_id),
-            Some(Value::String(op)) if op == "call" => {}
+            Some(Value::String(op)) if op == "list" => self.list(seq, size, frame_id),
+            Some(Value::String(op)) if op == "call" => {
+                self.call_frame(seq, size, frame_id, &request)
+            }
             other => {
                 let reserved = if other == Some(&Value::from("batch")) {
                     " (batch is reserved for a later version)"
@@ -290,14 +313,44 @@ impl ToolHost {
                 let named = other.map_or_else(|| "null".to_string(), shown);
                 let message =
                     format!("unknown operation {named}; this host serves list and call{reserved}");
-                return failed(self, None, None, "protocol", &units(&message), frame_id);
+                self.refused(
+                    seq,
+                    size,
+                    None,
+                    None,
+                    "protocol",
+                    &units(&message),
+                    frame_id,
+                )
             }
         }
+    }
+
+    /// A call frame: its tool and its arguments, checked, then the gate or the tool to ask.
+    fn call_frame(
+        &mut self,
+        seq: u64,
+        size: usize,
+        frame_id: Option<i64>,
+        request: &Value,
+    ) -> Step {
         let Some(Value::String(raw)) = request.get("tool") else {
             let message = units("a call names its tool with a string");
-            return failed(self, Some("call"), None, "protocol", &message, frame_id);
+            return self.refused(
+                seq,
+                size,
+                Some("call"),
+                None,
+                "protocol",
+                &message,
+                frame_id,
+            );
         };
         let name = String::from_utf16_lossy(cut(&units(raw), ECHO_CHARS));
+        let failed = |host: &mut Self, kind: &str, message: String| {
+            let m = units(&message);
+            host.refused(seq, size, Some("call"), Some(&name), kind, &m, frame_id)
+        };
         let Some(tool) = self.tools.iter().find(|t| t.name() == raw).cloned() else {
             let offered: Vec<&str> = self.tools.iter().map(Tool::name).collect();
             let offered = if offered.is_empty() {
@@ -306,40 +359,21 @@ impl ToolHost {
                 offered.join(", ")
             };
             let message = format!("no tool named {}; this run offers: {offered}", echo(raw));
-            let m = units(&message);
-            return failed(
-                self,
-                Some("call"),
-                Some(&name),
-                "unknown_tool",
-                &m,
-                frame_id,
-            );
+            return failed(self, "unknown_tool", message);
         };
         let args = request
             .get("args")
             .cloned()
             .unwrap_or(Value::Object(Vec::new()));
         if !matches!(args, Value::Object(_)) {
-            let message = units(&format!("{}: the arguments must be an object", tool.name()));
-            return failed(
-                self,
-                Some("call"),
-                Some(&name),
-                "invalid_arguments",
-                &message,
-                frame_id,
-            );
+            let message = format!("{}: the arguments must be an object", tool.name());
+            return failed(self, "invalid_arguments", message);
         }
         if let Some(error) = Validator::new(tool.input_schema()).check(&args) {
-            let message = units(&format!("{}: {error}", tool.name()));
             return failed(
                 self,
-                Some("call"),
-                Some(&name),
                 "invalid_arguments",
-                &message,
-                frame_id,
+                format!("{}: {error}", tool.name()),
             );
         }
         let call = ToolCall {
@@ -353,7 +387,7 @@ impl ToolHost {
             frame_id,
             call: call.clone(),
             size,
-            name,
+            name: name.clone(),
         });
         if self.gated {
             Step::Gate(call)
@@ -414,6 +448,11 @@ impl ToolHost {
             fault,
         );
         answer
+    }
+
+    /// The time limit of the tool the waiting call names.
+    pub(crate) fn waiting_limit(&self) -> Option<std::time::Duration> {
+        self.call.as_ref().and_then(|f| f.call.tool.timeout())
     }
 
     fn waiting_name(&self) -> String {

@@ -32,7 +32,8 @@ mod host;
 mod json;
 mod schema;
 
-pub(crate) use bound::{Bound, answer_by_running};
+pub use bound::RunningCalls;
+pub(crate) use bound::{Bound, Ran};
 pub(crate) use host::{Step, ToolHost};
 pub use json::Value;
 pub(crate) use schema::is_keyword;

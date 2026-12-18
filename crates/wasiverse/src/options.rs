@@ -320,7 +320,8 @@ pub struct RunOptions {
     pub max_open_files: Option<usize>,
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
     pub max_host_request_bytes: Option<usize>,
-    /// The most bytes the writable mounts may hold together; `None` for 1 GiB.
+    /// The most bytes the writable mounts may hold together, counted in one budget. 1 GiB by
+    /// default; `None` is the same 1 GiB.
     pub max_staged_bytes: Option<usize>,
     /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
     pub host: Option<RawHost>,
@@ -368,7 +369,7 @@ impl Default for RunOptions {
             max_file_calls: d.max_file_calls,
             max_open_files: d.max_open_files,
             max_host_request_bytes: d.max_host_request_bytes,
-            max_staged_bytes: None,
+            max_staged_bytes: Some(wasiverse_wasi_p1::DEFAULT_MAX_STAGED_BYTES),
             host: None,
             allow_host_door: false,
             tools: Vec::new(),
@@ -415,7 +416,8 @@ pub struct SessionOptions {
     pub max_open_files: Option<usize>,
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
     pub max_host_request_bytes: Option<usize>,
-    /// The most bytes the writable mounts may hold together; `None` for 1 GiB.
+    /// The most bytes the writable mounts may hold together, counted in one budget. 1 GiB by
+    /// default; `None` is the same 1 GiB.
     pub max_staged_bytes: Option<usize>,
     /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
     pub host: Option<RawHost>,
@@ -456,7 +458,7 @@ impl Default for SessionOptions {
             max_file_calls: d.max_file_calls,
             max_open_files: d.max_open_files,
             max_host_request_bytes: d.max_host_request_bytes,
-            max_staged_bytes: None,
+            max_staged_bytes: Some(wasiverse_wasi_p1::DEFAULT_MAX_STAGED_BYTES),
             host: None,
             tools: Vec::new(),
             gate: None,

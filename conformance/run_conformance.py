@@ -188,6 +188,9 @@ def _python_tools() -> list[Any]:
     def refuse(**a: Any):  # no return hint, so no output schema
         raise ToolDenied("not for this run")
 
+    def args(**a: Any):  # no return hint, so no output schema
+        return a
+
     return [
         tool(echo, name="echo", description="Say the text back.", input_schema=ECHO_SCHEMA,
              read_only=True),
@@ -196,6 +199,8 @@ def _python_tools() -> list[Any]:
         tool(fail, name="fail", description="Fail with a message.", input_schema=EMPTY_SCHEMA),
         tool(crash, name="crash", description="Fail inside.", input_schema=EMPTY_SCHEMA),
         tool(refuse, name="refuse", description="Refuse.", input_schema=EMPTY_SCHEMA),
+        tool(args, name="args", description="Give the arguments back.",
+             input_schema={"type": "object"}),
     ]  # fmt: skip
 
 

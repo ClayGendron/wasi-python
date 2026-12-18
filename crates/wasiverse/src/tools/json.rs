@@ -31,11 +31,30 @@ impl Value {
     /// Read JSON text, keeping the order of each object's keys. A `{"$bytes": ...}` object stays
     /// an object here; the protocol decodes it only in a frame.
     pub fn parse(text: &str) -> Result<Value, Error> {
+        if nesting(text.as_bytes(), PARSE_NESTING) > PARSE_NESTING {
+            return Err(invalid(format!(
+                "the JSON nests deeper than {PARSE_NESTING} levels"
+            )));
+        }
         let chars: Vec<char> = text.chars().collect();
         let value = Parser { s: &chars }
             .document()
             .map_err(|e| invalid(String::from_utf16_lossy(&e.0)))?;
         to_value(value, false).map_err(|e| invalid(String::from_utf16_lossy(&e.0)))
+    }
+
+    /// An integer too wide for 64 bits, from its decimal text: an optional minus and digits.
+    /// Other text is refused, so no caller can write raw text into a frame through it.
+    pub fn big_int(text: impl Into<String>) -> Result<Value, Error> {
+        let text = text.into();
+        if is_integer_text(&text) {
+            Ok(Value::BigInt(text))
+        } else {
+            Err(invalid(format!(
+                "{} is not an integer's digits",
+                shown(&Value::String(text))
+            )))
+        }
     }
 
     /// The value as compact ASCII JSON, as an answer carries it.
@@ -329,7 +348,8 @@ pub(crate) fn encode(out: &mut Vec<u8>, v: &Value) {
         Value::Bool(true) => out.extend_from_slice(b"true"),
         Value::Bool(false) => out.extend_from_slice(b"false"),
         Value::Int(i) => out.extend_from_slice(i.to_string().as_bytes()),
-        Value::BigInt(t) => out.extend_from_slice(t.as_bytes()),
+        Value::BigInt(t) if is_integer_text(t) => out.extend_from_slice(t.as_bytes()),
+        Value::BigInt(_) => out.extend_from_slice(b"null"),
         Value::Float(f) => out.extend_from_slice(float_repr(*f).as_bytes()),
         Value::String(s) => encode_units(out, &units(s)),
         Value::Bytes(b) => {
@@ -868,6 +888,17 @@ fn bytes_of(mut pairs: Vec<(Vec<u16>, P)>) -> Result<Value, Refused> {
         .ok_or_else(|| Refused::new("a \"$bytes\" value is not strict base64"))
 }
 
+/// Whether `t` is an integer's decimal text, as a `BigInt` must hold: an optional minus and
+/// digits, nothing else.
+pub(crate) fn is_integer_text(t: &str) -> bool {
+    let digits = t.strip_prefix('-').unwrap_or(t);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// How deeply JSON text [`Value::parse`] reads may nest; deeper text is refused before it is
+/// read, so no caller's text can exhaust the stack.
+const PARSE_NESTING: i64 = 512;
+
 /// The protocol's nesting bound, the envelope included.
 pub(crate) const NESTING: i64 = 64;
 
@@ -932,5 +963,31 @@ mod tests {
         let pairs = parse_frame(br#"{"b":1,"a":{"$bytes":"aGk="}}"#).unwrap();
         assert_eq!(pairs[0].0, "b");
         assert_eq!(pairs[1].1, Value::Bytes(b"hi".to_vec()));
+    }
+}
+
+#[cfg(test)]
+mod untrusted_text {
+    use super::*;
+
+    #[test]
+    fn a_bigint_that_is_not_an_integers_text_is_never_written_raw() {
+        let mut out = Vec::new();
+        encode(&mut out, &Value::BigInt("1,\"injected\":true".into()));
+        assert_eq!(out, b"null");
+        assert!(is_integer_text("-12345678901234567890123"));
+        assert!(!is_integer_text("-") && !is_integer_text("1e5") && !is_integer_text(""));
+    }
+
+    #[test]
+    fn text_nested_past_the_bound_is_refused_before_it_is_read() {
+        let deep = "[".repeat(50_000) + &"]".repeat(50_000);
+        let refused = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || Value::parse(&deep).is_err())
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(refused);
     }
 }

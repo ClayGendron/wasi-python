@@ -82,7 +82,13 @@ pub fn named_tools() -> Vec<Tool> {
             message: "not for this run".into(),
         })
     });
-    [echo, add, blob, fail, crash, refuse]
+    let args = Tool::new(
+        "args",
+        "Give the arguments back.",
+        schema(r#"{"type": "object"}"#),
+        Ok,
+    );
+    [echo, add, blob, fail, crash, refuse, args]
         .into_iter()
         .map(|t| t.expect("a named tool"))
         .collect()

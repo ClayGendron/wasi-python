@@ -13,10 +13,12 @@ use crate::error::Error;
 use crate::front_door::Completed;
 use crate::lower::{ProviderTable, Scratch};
 use crate::options::{CancelHandle, OnOutput, OutputChunk, OutputStream, RawHost, invalid};
-use crate::tools::{Bound, Gate, Step as ToolStep, ToolCall, ToolHost, ToolRecord, Value};
+use crate::tools::{
+    Bound, Gate, Ran, RunningCalls, Step as ToolStep, ToolCall, ToolHost, ToolRecord, Value,
+};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use wasiverse_core::grants::ActiveGrantGuard;
 use wasiverse_core::step::{
     CancelHandle as EngineCancel, HostReply, HostRequest, RunOutput, Step, StepMachine,
@@ -75,6 +77,19 @@ pub enum Answer {
     },
 }
 
+/// The kinds of failure a caller may end a call with: the protocol's own.
+const ENDED_KINDS: [&str; 9] = [
+    "tool_error",
+    "denied",
+    "timeout",
+    "cancelled",
+    "invalid_arguments",
+    "unknown_tool",
+    "too_large",
+    "budget_exceeded",
+    "protocol",
+];
+
 /// What a step came to: an event for the caller, or the end.
 #[derive(Debug)]
 pub enum Next {
@@ -108,10 +123,10 @@ impl Callbacks {
                     None => Err(FsError::errno(Errno::NoSys)),
                 })
             }
-            Event::Gate { call } => Answer::Gate(match &self.gate {
-                Some(gate) => (gate.0)(&call),
-                None => Ok(true),
-            }),
+            Event::Gate { call } => match &self.gate {
+                Some(gate) => return host.run_gate(&call, gate),
+                None => Answer::Gate(Ok(true)),
+            },
             Event::Tool { call } => return host.run_tool(&call),
         };
         host.answer(answer)
@@ -190,7 +205,7 @@ pub(crate) struct HostSide {
     next_event: Option<Event>,
     /// The door's new pre-copy cap, for the engine, once the tool budget moved it.
     door_cap: Option<usize>,
-    left_running: Arc<AtomicUsize>,
+    running: RunningCalls,
 }
 
 /// What a [`HostSide`] starts from.
@@ -203,7 +218,7 @@ pub(crate) struct HostSetup {
     pub(crate) cancel: Option<CancelHandle>,
     pub(crate) tools: Option<ToolHost>,
     /// The tool calls left running, counted across a session's turns.
-    pub(crate) left_running: Arc<AtomicUsize>,
+    pub(crate) running: RunningCalls,
 }
 
 impl HostSide {
@@ -232,7 +247,7 @@ impl HostSide {
             tools: setup.tools,
             next_event: None,
             door_cap: None,
-            left_running: setup.left_running,
+            running: setup.running,
         }
     }
 
@@ -255,23 +270,91 @@ impl HostSide {
         Bound {
             deadline_at: self.deadline_at,
             cancel: self.engine_cancel.clone(),
-            left_running: Arc::clone(&self.left_running),
+            running: self.running.clone(),
         }
+    }
+
+    /// The calls this run or session left running.
+    pub(crate) fn running_calls(&self) -> RunningCalls {
+        self.running.clone()
+    }
+
+    /// How long the caller may wait on the gate or the tool it was handed; `None` when nothing
+    /// bounds it.
+    pub(crate) fn wait_limit(&self) -> Option<Duration> {
+        let tool = match (self.waiting, &self.next_event) {
+            (Some((_, Waiting::Tool)), _) | (_, Some(Event::Tool { .. })) => {
+                self.tools.as_ref().and_then(ToolHost::waiting_limit)
+            }
+            _ => None,
+        };
+        self.bound().wait_limit(tool)
     }
 
     /// Answer the tool call that waits by running it within the run's bounds.
     pub(crate) fn run_tool(&mut self, call: &ToolCall) -> Result<(), Error> {
-        let bound = self.bound();
-        let (Some((seq, Waiting::Tool)), Some(tools)) = (self.waiting, self.tools.as_mut()) else {
+        let (Some((_, Waiting::Tool)), Some(_)) = (self.waiting, self.tools.as_ref()) else {
             return Err(invalid("no tool call waits for an answer"));
         };
-        let response = crate::tools::answer_by_running(tools, &bound, call);
+        let work = call.clone();
+        let ran = self
+            .bound()
+            .run(call.tool.name(), call.tool.timeout(), move || work.run());
+        match ran {
+            Ran::Done(result) => self.answer(Answer::Tool(result)),
+            Ran::Interrupted { kind, message } => self.bound_ended(kind, message),
+        }
+    }
+
+    /// Ask `gate` about the call that waits, within the run's deadline and cancel.
+    pub(crate) fn run_gate(&mut self, call: &ToolCall, gate: &Gate) -> Result<(), Error> {
+        let (gate, work) = (gate.clone(), call.clone());
+        let ran = self
+            .bound()
+            .run(call.tool.name(), None, move || (gate.0)(&work));
+        match ran {
+            Ran::Done(verdict) => self.answer(Answer::Gate(verdict)),
+            Ran::Interrupted { kind, message } => self.bound_ended(kind, message),
+        }
+    }
+
+    /// The call that waits, answered when its bound passed and left running.
+    fn bound_ended(&mut self, kind: &str, message: String) -> Result<(), Error> {
+        let (Some((seq, Waiting::Gate | Waiting::Tool)), Some(tools)) =
+            (self.waiting, self.tools.as_mut())
+        else {
+            return Err(invalid("no tool call waits for an answer"));
+        };
+        let response = tools.interrupted(kind, message, true);
         self.waiting = None;
         self.reply = Some(HostReply::ToolCall {
             seq,
             response: Some(response),
         });
         Ok(())
+    }
+
+    /// The answer to a call that may not start now, or the event that hands it out.
+    fn admitted(
+        &mut self,
+        seq: u64,
+        call: ToolCall,
+        gate: bool,
+    ) -> (Option<HostReply>, Option<Event>) {
+        if let (Some((kind, message)), Some(tools)) =
+            (self.bound().refusal(call.tool.name()), self.tools.as_mut())
+        {
+            let response = Some(tools.interrupted(kind, message, false));
+            self.waiting = None;
+            return (Some(HostReply::ToolCall { seq, response }), None);
+        }
+        if gate {
+            self.waiting = Some((seq, Waiting::Gate));
+            (None, Some(Event::Gate { call }))
+        } else {
+            self.waiting = Some((seq, Waiting::Tool));
+            (None, Some(Event::Tool { call }))
+        }
     }
 
     /// A tool frame's step: the reply now, or the event the caller answers.
@@ -287,14 +370,8 @@ impl HostSide {
                 }),
                 None,
             ),
-            ToolStep::Gate(call) => {
-                self.waiting = Some((seq, Waiting::Gate));
-                (None, Some(Event::Gate { call }))
-            }
-            ToolStep::Tool(call) => {
-                self.waiting = Some((seq, Waiting::Tool));
-                (None, Some(Event::Tool { call }))
-            }
+            ToolStep::Gate(call) => self.admitted(seq, call, true),
+            ToolStep::Tool(call) => self.admitted(seq, call, false),
         }
     }
 
@@ -411,7 +488,7 @@ impl HostSide {
     }
 
     pub(crate) fn answer(&mut self, answer: Answer) -> Result<(), Error> {
-        let deadline_passed = self.deadline_at.is_some_and(|d| Instant::now() >= d);
+        let deadline_passed = self.bound().at_deadline();
         let tool_reply = |seq, response: Vec<u8>| HostReply::ToolCall {
             seq,
             response: Some(response),
@@ -423,11 +500,16 @@ impl HostSide {
             (Some((seq, Waiting::File)), Answer::File(result), _) => HostReply::Fs { seq, result },
             (Some((seq, Waiting::Gate)), Answer::Gate(verdict), Some(tools)) => {
                 match tools.gate_answered(verdict) {
-                    ToolStep::Tool(call) => {
-                        self.waiting = Some((seq, Waiting::Tool));
-                        self.next_event = Some(Event::Tool { call });
-                        return Ok(());
-                    }
+                    ToolStep::Tool(call) => match self.admitted(seq, call, false) {
+                        (_, Some(event)) => {
+                            self.next_event = Some(event);
+                            return Ok(());
+                        }
+                        (reply, None) => {
+                            self.reply = reply;
+                            return Ok(());
+                        }
+                    },
                     ToolStep::Answer(response) => tool_reply(seq, response),
                     ToolStep::Gate(_) => return Err(invalid("the gate was asked twice")),
                 }
@@ -436,10 +518,12 @@ impl HostSide {
                 tool_reply(seq, tools.tool_answered(result))
             }
             (Some((seq, Waiting::Gate | Waiting::Tool)), Answer::Timeout, Some(tools)) => {
+                self.running.left();
                 let message = tools.timeout_message(deadline_passed);
                 tool_reply(seq, tools.interrupted("timeout", message, true))
             }
             (Some((seq, Waiting::Gate | Waiting::Tool)), Answer::Cancelled, Some(tools)) => {
+                self.running.left();
                 let message = tools.cancelled_message();
                 tool_reply(seq, tools.interrupted("cancelled", message, true))
             }
@@ -452,7 +536,18 @@ impl HostSide {
                     abandoned,
                 },
                 Some(tools),
-            ) => tool_reply(seq, tools.ended(&kind, message, fault, abandoned)),
+            ) => {
+                if !ENDED_KINDS.contains(&kind.as_str()) {
+                    let kinds = ENDED_KINDS.join(", ");
+                    return Err(invalid(format!(
+                        "a call ends with one of {kinds}, not '{kind}'"
+                    )));
+                }
+                if abandoned {
+                    self.running.left();
+                }
+                tool_reply(seq, tools.ended(&kind, message, fault, abandoned))
+            }
             (None, _, _) => return Err(invalid("no event waits for an answer")),
             (Some(_), _, _) => return Err(invalid("the answer is not of the event's kind")),
         };
@@ -561,6 +656,19 @@ impl Run {
     /// Answer the event the last step returned.
     pub fn answer(&mut self, answer: Answer) -> Result<(), Error> {
         self.host.answer(answer)
+    }
+
+    /// The tool calls this run answered without waiting for and that have not ended. A caller
+    /// that answers a call [`Answer::Timeout`] or [`Answer::Cancelled`] says here when it ends.
+    pub fn running_calls(&self) -> RunningCalls {
+        self.host.running_calls()
+    }
+
+    /// How long the caller may wait on the gate or the tool the last step handed out before
+    /// answering [`Answer::Timeout`]: the tool's own limit or the run's deadline, whichever
+    /// comes first. `None` when nothing bounds it.
+    pub fn wait_limit(&self) -> Option<Duration> {
+        self.host.wait_limit()
     }
 
     /// A handle that stops this run from another thread.

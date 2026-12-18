@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
-//! A blocking run's tool call under its bounds: the tool's own time limit, the run's deadline,
-//! and the run's cancel. A call that has a bound runs on a thread of its own while the run's
-//! thread waits beside it in slices; a call past its bound is answered and left running, and a
-//! run may leave at most four such calls running before its next call is refused.
+//! The bounds of a tool call, the same for a blocking run and a run stepped by hand: whether the
+//! call may start (the run's cancel, its deadline, and the calls left running), and how long its
+//! caller may wait on it. A blocking run's gate and tool run on a thread of their own while the
+//! run's thread waits beside them in slices; a call past its bound is answered and left running,
+//! and a run or a session may leave at most four such calls running before its next call is
+//! refused. A function that panics is answered as an internal error and holds no slot.
 
-use super::json::{Value, general};
-use super::{ToolCall, host::ToolHost};
+use super::json::general;
 use crate::error::Error;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -21,23 +23,43 @@ const DEADLINE_MARGIN: Duration = Duration::from_millis(20);
 /// The waiting thread's slice.
 const SLICE: Duration = Duration::from_millis(10);
 
+/// The tool calls a run, or a session across its turns, answered without waiting for and that
+/// have not ended yet. A caller that answers a call [`crate::Answer::Timeout`],
+/// [`crate::Answer::Cancelled`], or ended and left running, says here when it does end. While
+/// four are running, the next call is refused before its gate or its tool is asked.
+#[derive(Clone, Debug, Default)]
+pub struct RunningCalls(Arc<AtomicUsize>);
+
+impl RunningCalls {
+    /// The calls left running now.
+    pub fn count(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// Say that one call left running has ended.
+    pub fn ended(&self) {
+        let _ = self
+            .0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+    }
+
+    pub(crate) fn left(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
 /// What bounds a run's tool calls.
 #[derive(Clone, Default)]
 pub(crate) struct Bound {
     pub(crate) deadline_at: Option<Instant>,
     pub(crate) cancel: Option<EngineCancel>,
-    /// The calls this run left running that have not ended yet.
-    pub(crate) left_running: Arc<AtomicUsize>,
+    pub(crate) running: RunningCalls,
 }
 
-/// How a bounded call came out.
-pub(crate) enum Ran {
-    Done(Result<Value, Error>),
-    Interrupted {
-        kind: &'static str,
-        message: String,
-        abandoned: bool,
-    },
+/// How a bounded function came out.
+pub(crate) enum Ran<T> {
+    Done(Result<T, Error>),
+    Interrupted { kind: &'static str, message: String },
 }
 
 /// A call's state, shared by the thread that runs it and the thread that waits.
@@ -45,6 +67,29 @@ pub(crate) enum Ran {
 struct Slot {
     done: bool,
     abandoned: bool,
+}
+
+/// Marks the call done when its thread ends, by return or by unwinding, and gives back the slot
+/// of a call that was left running.
+struct Finished {
+    slot: Arc<Mutex<Slot>>,
+    running: RunningCalls,
+}
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        s.done = true;
+        if s.abandoned {
+            self.running.ended();
+        }
+    }
+}
+
+/// `work`'s result, or an internal error when it panics. The panic's text stays on the host.
+fn guarded<T>(work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    catch_unwind(AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err(crate::options::invalid("the function panicked")))
 }
 
 impl Bound {
@@ -57,67 +102,80 @@ impl Bound {
             .is_some_and(|d| Instant::now() + DEADLINE_MARGIN >= d)
     }
 
-    /// Run `call`'s tool within the bounds.
-    pub(crate) fn run(&self, call: &ToolCall) -> Ran {
-        let name = call.tool.name().to_string();
-        let early = |message: String| Ran::Interrupted {
-            kind: "timeout",
-            message,
-            abandoned: false,
-        };
+    /// Why a call of the tool `name` may not start now: the kind and message it is answered with.
+    pub(crate) fn refusal(&self, name: &str) -> Option<(&'static str, String)> {
         if self.cancelled() {
-            return Ran::Interrupted {
-                kind: "cancelled",
-                message: format!("{name} was cancelled"),
-                abandoned: false,
-            };
+            return Some(("cancelled", format!("{name} was cancelled")));
         }
         if self.deadline_near() {
-            return early(format!(
-                "{name} timed out: the run's deadline is too near to start it"
-            ));
+            let why = "the run's deadline is too near to start it";
+            return Some(("timeout", format!("{name} timed out: {why}")));
         }
-        if self.left_running.load(Ordering::Acquire) >= MAX_ABANDONED {
-            return early(format!(
-                "{name} timed out: {MAX_ABANDONED} earlier tool calls are still running"
-            ));
+        if self.running.count() >= MAX_ABANDONED {
+            let why = format!("{MAX_ABANDONED} earlier tool calls are still running");
+            return Some(("timeout", format!("{name} timed out: {why}")));
         }
-        let limit = call.tool.timeout();
-        if limit.is_none() && self.deadline_at.is_none() && self.cancel.is_none() {
-            return Ran::Done(call.run());
-        }
-        self.on_a_thread(
-            call,
-            limit.unwrap_or(if self.deadline_at.is_none() {
-                WAIT_CEILING
-            } else {
-                Duration::MAX
-            }),
-        )
+        None
     }
 
-    fn on_a_thread(&self, call: &ToolCall, limit: Duration) -> Ran {
-        let name = call.tool.name().to_string();
+    /// How long the caller may wait on a call whose tool allows `limit`: that, or the time to
+    /// the run's deadline less the margin, whichever is sooner; `None` when nothing bounds it.
+    pub(crate) fn wait_limit(&self, limit: Option<Duration>) -> Option<Duration> {
+        let to_deadline = self
+            .deadline_at
+            .map(|d| d.saturating_duration_since(Instant::now() + DEADLINE_MARGIN));
+        match (limit, to_deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Whether a call the caller stopped waiting on ran out of time at the run's deadline: the
+    /// deadline is within the margin a caller is given before it.
+    pub(crate) fn at_deadline(&self) -> bool {
+        self.deadline_at
+            .is_some_and(|d| Instant::now() + DEADLINE_MARGIN * 2 >= d)
+    }
+
+    /// Run `work`, a gate or the tool `name`, within the bounds; `limit` is the tool's own.
+    pub(crate) fn run<T: Send + 'static>(
+        &self,
+        name: &str,
+        limit: Option<Duration>,
+        work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+    ) -> Ran<T> {
+        if limit.is_none() && self.deadline_at.is_none() && self.cancel.is_none() {
+            return Ran::Done(guarded(work));
+        }
+        let ceiling = if self.deadline_at.is_none() {
+            WAIT_CEILING
+        } else {
+            Duration::MAX
+        };
+        self.on_a_thread(name, limit.unwrap_or(ceiling), work)
+    }
+
+    fn on_a_thread<T: Send + 'static>(
+        &self,
+        name: &str,
+        limit: Duration,
+        work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+    ) -> Ran<T> {
         let slot = Arc::new(Mutex::new(Slot::default()));
         let (send, receive) = mpsc::channel();
-        let (theirs, left) = (Arc::clone(&slot), Arc::clone(&self.left_running));
-        let work = call.clone();
+        let finished = Finished {
+            slot: Arc::clone(&slot),
+            running: self.running.clone(),
+        };
         let started = std::thread::Builder::new()
             .name(format!("wasiverse-tool-{name}"))
             .spawn(move || {
-                let result = work.run();
-                let mut s = theirs.lock().unwrap_or_else(|e| e.into_inner());
-                s.done = true;
-                if s.abandoned {
-                    left.fetch_sub(1, Ordering::AcqRel);
-                }
-                drop(s);
-                let _ = send.send(result);
+                let _finished = finished;
+                let _ = send.send(guarded(work));
             });
         if let Err(e) = started {
-            return Ran::Done(Err(crate::options::invalid(format!(
-                "the tool's thread could not start: {e}"
-            ))));
+            let message = format!("the tool's thread could not start: {e}");
+            return Ran::Done(Err(crate::options::invalid(message)));
         }
         let until = Instant::now().checked_add(limit);
         loop {
@@ -125,49 +183,97 @@ impl Bound {
             if let Some(u) = until {
                 pause = pause.min(u.saturating_duration_since(Instant::now()));
             }
-            if let Ok(result) = receive.recv_timeout(pause) {
-                return Ran::Done(result);
+            match receive.recv_timeout(pause) {
+                Ok(result) => return Ran::Done(result),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let gone = "the tool's thread ended without an answer";
+                    return Ran::Done(Err(crate::options::invalid(gone)));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
-            let ended = if self.cancelled() {
-                Some(("cancelled", format!("{name} was cancelled")))
-            } else if self.deadline_near() {
-                Some(("timeout", format!("{name} timed out at the run's deadline")))
-            } else if until.is_some_and(|u| Instant::now() >= u) {
-                let secs = general(limit.as_secs_f64());
-                Some(("timeout", format!("{name} timed out after {secs} s")))
-            } else {
-                None
-            };
-            let Some((kind, message)) = ended else {
+            let Some((kind, message)) = self.ended(name, limit, until) else {
                 continue;
             };
-            let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
-            if s.done {
-                drop(s);
-                if let Ok(result) = receive.recv() {
-                    return Ran::Done(result);
-                }
-            } else {
-                s.abandoned = true;
-                self.left_running.fetch_add(1, Ordering::AcqRel);
+            if let Ok(result) = receive.try_recv() {
+                return Ran::Done(result);
             }
-            return Ran::Interrupted {
-                kind,
-                message,
-                abandoned: true,
-            };
+            let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if !s.done {
+                s.abandoned = true;
+                self.running.left();
+            }
+            return Ran::Interrupted { kind, message };
+        }
+    }
+
+    /// The kind and message of a call whose bound has passed, or `None` while it may go on.
+    fn ended(
+        &self,
+        name: &str,
+        limit: Duration,
+        until: Option<Instant>,
+    ) -> Option<(&'static str, String)> {
+        if self.cancelled() {
+            Some(("cancelled", format!("{name} was cancelled")))
+        } else if self.deadline_near() {
+            Some(("timeout", format!("{name} timed out at the run's deadline")))
+        } else if until.is_some_and(|u| Instant::now() >= u) {
+            let secs = general(limit.as_secs_f64());
+            Some(("timeout", format!("{name} timed out after {secs} s")))
+        } else {
+            None
         }
     }
 }
 
-/// Answer the call `host` waits on by running it within `bound`.
-pub(crate) fn answer_by_running(host: &mut ToolHost, bound: &Bound, call: &ToolCall) -> Vec<u8> {
-    match bound.run(call) {
-        Ran::Done(result) => host.tool_answered(result),
-        Ran::Interrupted {
-            kind,
-            message,
-            abandoned,
-        } => host.interrupted(kind, message, abandoned),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_on_the_calls_thread_is_an_error_at_once_and_holds_no_slot() {
+        let bound = Bound {
+            deadline_at: Some(Instant::now() + Duration::from_secs(3600)),
+            ..Bound::default()
+        };
+        let ran = bound.run(
+            "boom",
+            Some(Duration::from_secs(3600)),
+            || -> Result<(), _> { panic!("a tool bug") },
+        );
+        assert!(matches!(ran, Ran::Done(Err(_))));
+        assert_eq!(bound.running.count(), 0);
+    }
+
+    #[test]
+    fn a_call_left_running_gives_its_slot_back_when_it_ends() {
+        let bound = Bound {
+            deadline_at: Some(Instant::now() + Duration::from_secs(3600)),
+            ..Bound::default()
+        };
+        let (release, wait) = mpsc::channel::<()>();
+        let ran = bound.run("slow", Some(Duration::from_millis(1)), move || {
+            let _ = wait.recv();
+            Ok(())
+        });
+        assert!(matches!(
+            ran,
+            Ran::Interrupted {
+                kind: "timeout",
+                ..
+            }
+        ));
+        assert_eq!(bound.running.count(), 1);
+        drop(release);
+        while bound.running.count() != 0 {
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn running_calls_never_count_below_nothing() {
+        let running = RunningCalls::default();
+        running.ended();
+        assert_eq!(running.count(), 0);
     }
 }

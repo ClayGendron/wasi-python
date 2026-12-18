@@ -319,85 +319,102 @@ fn check_import_path(entries: &[String], grants: &[Grant], mounts: &[Mount]) -> 
     let mut seen: Vec<&str> = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         let entry = entry.as_str();
-        if entry.chars().any(char::is_control) {
-            return Err(invalid(format!(
-                "import_path[{i}]: a control character cannot be on the import path"
-            )));
-        }
-        if !entry.starts_with('/') {
-            return Err(invalid(format!(
-                "import_path[{i}]: must be absolute, got '{entry}'"
-            )));
-        }
-        if entry.len() > 1
-            && entry[1..]
-                .split('/')
-                .any(|part| matches!(part, "" | "." | ".."))
-        {
-            return Err(invalid(format!("import_path[{i}]: invalid path '{entry}'")));
-        }
-        if entry == "/" {
-            return Err(invalid(format!(
-                "import_path[{i}]: / cannot be on the import path"
-            )));
-        }
+        check_import_entry(i, entry)?;
         if seen.contains(&entry) {
             return Err(invalid(format!(
                 "import_path[{i}]: duplicate import_path '{entry}'"
             )));
         }
         seen.push(entry);
-        // The folder that serves the entry is the closest one above it, a grant's or a mount's.
-        let mount = mounts
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| under(entry, &m.sandbox_path))
-            .max_by_key(|(_, m)| m.sandbox_path.len());
-        let grant = grants
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| under(entry, &g.sandbox_path))
-            .max_by_key(|(_, g)| g.sandbox_path.len());
-        let mount = match (mount, grant) {
-            (Some((_, m)), Some((_, g))) if g.sandbox_path.len() > m.sandbox_path.len() => None,
-            (m, _) => m.map(|(j, _)| j),
-        };
-        let refuse = |why: String| invalid(format!("import_path[{i}] '{entry}' {why}"));
-        match (mount, grant) {
-            (Some(j), _) => {
-                return Err(refuse(format!(
-                    "is served by mounts[{j}]; only a read-only grant may serve it"
-                )));
-            }
-            (None, None) => {
-                return Err(invalid(format!(
-                    "import_path[{i}] '{entry}': no grant serves it"
-                )));
-            }
-            (None, Some((j, g))) if g.writable => {
-                return Err(refuse(format!(
-                    "is served by grants[{j}], which is writable; only a read-only grant may serve it"
-                )));
-            }
-            (None, Some(_)) => {}
-        }
-        let prefix = format!("{entry}/");
-        if let Some(j) = grants
-            .iter()
-            .position(|g| g.writable && g.sandbox_path.starts_with(&prefix))
-        {
-            return Err(invalid(format!(
-                "import_path[{i}] '{entry}': writable grants[{j}] lies under it"
+        check_import_server(i, entry, grants, mounts)?;
+    }
+    Ok(())
+}
+
+/// The shape of one import path entry: absolute, plain, and not `/`.
+fn check_import_entry(i: usize, entry: &str) -> Result<(), Error> {
+    if entry.chars().any(char::is_control) {
+        return Err(invalid(format!(
+            "import_path[{i}]: a control character cannot be on the import path"
+        )));
+    }
+    if !entry.starts_with('/') {
+        return Err(invalid(format!(
+            "import_path[{i}]: must be absolute, got '{entry}'"
+        )));
+    }
+    if entry.len() > 1
+        && entry[1..]
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(invalid(format!("import_path[{i}]: invalid path '{entry}'")));
+    }
+    if entry == "/" {
+        return Err(invalid(format!(
+            "import_path[{i}]: / cannot be on the import path"
+        )));
+    }
+    Ok(())
+}
+
+/// The folder that serves an import path entry: the closest one above it must be a read-only
+/// grant, with nothing writable and no mount under it.
+fn check_import_server(
+    i: usize,
+    entry: &str,
+    grants: &[Grant],
+    mounts: &[Mount],
+) -> Result<(), Error> {
+    let mount = mounts
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| under(entry, &m.sandbox_path))
+        .max_by_key(|(_, m)| m.sandbox_path.len());
+    let grant = grants
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| under(entry, &g.sandbox_path))
+        .max_by_key(|(_, g)| g.sandbox_path.len());
+    let mount = match (mount, grant) {
+        (Some((_, m)), Some((_, g))) if g.sandbox_path.len() > m.sandbox_path.len() => None,
+        (m, _) => m.map(|(j, _)| j),
+    };
+    let refuse = |why: String| invalid(format!("import_path[{i}] '{entry}' {why}"));
+    match (mount, grant) {
+        (Some(j), _) => {
+            return Err(refuse(format!(
+                "is served by mounts[{j}]; only a read-only grant may serve it"
             )));
         }
-        if let Some(j) = mounts
-            .iter()
-            .position(|m| m.sandbox_path.starts_with(&prefix))
-        {
+        (None, None) => {
             return Err(invalid(format!(
-                "import_path[{i}] '{entry}': mounts[{j}] lies under it"
+                "import_path[{i}] '{entry}': no grant serves it"
             )));
         }
+        (None, Some((j, g))) if g.writable => {
+            return Err(refuse(format!(
+                "is served by grants[{j}], which is writable; only a read-only grant may serve it"
+            )));
+        }
+        (None, Some(_)) => {}
+    }
+    let prefix = format!("{entry}/");
+    if let Some(j) = grants
+        .iter()
+        .position(|g| g.writable && g.sandbox_path.starts_with(&prefix))
+    {
+        return Err(invalid(format!(
+            "import_path[{i}] '{entry}': writable grants[{j}] lies under it"
+        )));
+    }
+    if let Some(j) = mounts
+        .iter()
+        .position(|m| m.sandbox_path.starts_with(&prefix))
+    {
+        return Err(invalid(format!(
+            "import_path[{i}] '{entry}': mounts[{j}] lies under it"
+        )));
     }
     Ok(())
 }

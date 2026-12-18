@@ -615,3 +615,20 @@ fn a_perl_turn_reads_only_its_own_input_after_a_decoding_layer() {
         (Some(0), "eof\n", "")
     );
 }
+
+/// A turn's fuel limit in a session opened with none stops the turn: the limit a caller sets is
+/// the limit it gets.
+#[test]
+fn a_turns_fuel_limit_stops_it_in_a_session_opened_with_none() {
+    let Some((_tmp, wv)) = front_door(&["js"]) else {
+        return;
+    };
+    let mut s = wv.open_session("js", SessionOptions::default()).unwrap();
+    let limited = TurnOptions {
+        fuel_limit: Some(Some(1_000_000)),
+        deadline: Some(Some(std::time::Duration::from_secs(20))),
+        ..TurnOptions::default()
+    };
+    let done = s.run("for (;;) {}", limited).unwrap();
+    assert_eq!(done.trapped.as_deref(), Some("out of fuel"), "{done:?}");
+}

@@ -57,7 +57,7 @@ struct TurnDefaults {
     max_tool_calls: Option<u64>,
     max_tool_request_bytes: Option<usize>,
     /// Tool calls left running, counted across the session's turns.
-    left_running: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    running: crate::tools::RunningCalls,
 }
 
 impl TurnDefaults {
@@ -101,7 +101,7 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
         tools: opts.tools,
         max_tool_calls: opts.max_tool_calls,
         max_tool_request_bytes: opts.max_tool_request_bytes,
-        left_running: Default::default(),
+        running: Default::default(),
     };
     let serves_tools = !turn_defaults.tools.is_empty();
     let (mounts, providers) = lower::mounts(&opts.mounts, opts.max_staged_bytes)?;
@@ -276,7 +276,7 @@ impl Session {
             ..TurnConfig::default()
         };
         let tools = defaults.tool_host(self.callbacks.gate.is_some());
-        let left_running = std::sync::Arc::clone(&defaults.left_running);
+        let running = defaults.running.clone();
         let machine = self.machine.start_turn_step(turn)?;
         if let Some(t) = &tools {
             machine.set_max_host_request_bytes(Some(t.pre_copy_cap()));
@@ -288,7 +288,7 @@ impl Session {
             image_sha256: self.image_sha256.clone(),
             cancel: opts.cancel,
             tools,
-            left_running,
+            running,
         };
         let host = HostSide::new(setup, Some(machine.cancel_handle()));
         self.turn = Some((machine, host));
@@ -357,8 +357,26 @@ impl Session {
     pub fn answer(&mut self, answer: Answer) -> Result<(), Error> {
         match self.turn.as_mut() {
             Some((_, host)) => host.answer(answer),
-            None => Err(invalid("no turn is running in this session")),
+            None => match self.ended() {
+                Some(reason) => Err(Error::SessionEnded {
+                    reason: reason.to_string(),
+                }),
+                None => Err(invalid("no turn is running in this session")),
+            },
         }
+    }
+
+    /// The tool calls this session's turns answered without waiting for and that have not
+    /// ended, counted across its turns. A caller that answers a call [`Answer::Timeout`] or
+    /// [`Answer::Cancelled`] says here when it ends.
+    pub fn running_calls(&self) -> crate::tools::RunningCalls {
+        self.turn_defaults.running.clone()
+    }
+
+    /// How long the caller may wait on the gate or the tool the last step handed out, as
+    /// [`crate::Run::wait_limit`] says.
+    pub fn wait_limit(&self) -> Option<std::time::Duration> {
+        self.turn.as_ref().and_then(|(_, host)| host.wait_limit())
     }
 
     /// Save the live session's memory between two turns as a snapshot, for a session or a run of

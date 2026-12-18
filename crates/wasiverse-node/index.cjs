@@ -2,7 +2,6 @@
 
 const path = require("node:path");
 const fs = require("node:fs");
-const { performance } = require("node:perf_hooks");
 
 const {
   ERROR_CODES,
@@ -22,8 +21,6 @@ const { nativePackageDir } = require("./lib/platform.cjs");
 
 // The key a check of this package gives a catalogue file under; not part of the package's API.
 const TEST_CATALOG = Symbol.for("wasiverse.testCatalog");
-// A run's deadline when its options name none, as the library's own default.
-const DEFAULT_DEADLINE_MS = 60000;
 
 let cachedNative = null;
 let nativeDir = null;
@@ -100,7 +97,8 @@ function bigintToText(determinism) {
 function prepareOptions(options, kind) {
   const o = options || {};
   if (typeof o !== "object") throw invalid("options must be an object");
-  const mounts = prepareMounts(o.mounts, o.memoryBytes);
+  const limit = o.maxStagedBytes === undefined ? loadNative().defaults().maxStagedBytes : o.maxStagedBytes;
+  const mounts = prepareMounts(o.mounts, limit);
   const tools = prepareTools(o.tools);
   const handlers = {
     host: checkFunction(o.host, "host"),
@@ -109,7 +107,6 @@ function prepareOptions(options, kind) {
     onStderr: checkFunction(o.onStderr, "onStderr"),
     tools: tools.byName,
     served: mounts.served,
-    deadlineMs: o.deadlineMs === undefined ? DEFAULT_DEADLINE_MS : o.deadlineMs,
   };
   const native = {
     env: o.env,
@@ -126,6 +123,7 @@ function prepareOptions(options, kind) {
     maxFileCalls: normalizeU64Opt(o.maxFileCalls, "maxFileCalls"),
     maxOpenFiles: normalizeU64Opt(o.maxOpenFiles, "maxOpenFiles"),
     maxHostRequestBytes: normalizeU64Opt(o.maxHostRequestBytes, "maxHostRequestBytes"),
+    maxStagedBytes: normalizeU64Opt(o.maxStagedBytes, "maxStagedBytes"),
     maxToolCalls: normalizeU64Opt(o.maxToolCalls, "maxToolCalls"),
     maxToolRequestBytes: normalizeU64Opt(o.maxToolRequestBytes, "maxToolRequestBytes"),
     host: handlers.host !== null,
@@ -161,12 +159,7 @@ function prepareTurn(options, session) {
     streamOutput: Boolean(onStdout || onStderr),
   };
   assertNoBigInt(native, "options");
-  const handlers = {
-    ...session,
-    onStdout,
-    onStderr,
-    deadlineMs: o.deadlineMs === undefined ? session.deadlineMs : o.deadlineMs,
-  };
+  const handlers = { ...session, onStdout, onStderr };
   return { native, handlers };
 }
 
@@ -228,6 +221,14 @@ function isThenable(v) {
   return v !== null && (typeof v === "object" || typeof v === "function") && typeof v.then === "function";
 }
 
+// Whether `value` is a promise where none is awaited. The call is answered as a fault, and the
+// promise's rejection is caught here, so it never ends the process as an unhandled one.
+function dropped(value) {
+  if (!isThenable(value)) return false;
+  Promise.resolve(value).catch(() => {});
+  return true;
+}
+
 const NEEDS_ASYNC = "returned a promise; a promise is awaited only by an async call";
 
 function fsError(err) {
@@ -268,7 +269,7 @@ function serveSync(ev, handlers) {
       const deliver = outputCallback(ev, handlers);
       if (deliver) {
         try {
-          if (isThenable(deliver())) handlers.outputFailed = true;
+          if (dropped(deliver())) handlers.outputFailed = true;
         } catch {
           handlers.outputFailed = true;
         }
@@ -278,7 +279,7 @@ function serveSync(ev, handlers) {
     case "raw":
       try {
         const out = handlers.host(Buffer.from(ev.requestB64, "base64"));
-        return isThenable(out) ? rawAnswer(null) : rawAnswer(out);
+        return dropped(out) ? rawAnswer(null) : rawAnswer(out);
       } catch {
         return rawAnswer(null);
       }
@@ -286,7 +287,7 @@ function serveSync(ev, handlers) {
       const adapter = handlers.served.get(ev.mount);
       try {
         const reply = adapter.dispatchSync(ev.request);
-        if (isThenable(reply)) {
+        if (dropped(reply)) {
           return { kind: "file", error: { errno: "Io", message: `a mount ${NEEDS_ASYNC}`, is_fault: true } };
         }
         return { kind: "file", reply };
@@ -297,47 +298,47 @@ function serveSync(ev, handlers) {
     case "gate":
       try {
         const allow = handlers.gate(callOf(ev, handlers));
-        if (isThenable(allow)) return { kind: "gate", error: { kind: "fault", message: `the gate ${NEEDS_ASYNC}` } };
+        if (dropped(allow)) return { kind: "gate", error: { kind: "fault", message: `the gate ${NEEDS_ASYNC}` } };
         return { kind: "gate", allow: Boolean(allow) };
       } catch (err) {
         return { kind: "gate", error: refusal(err) };
       }
-    case "tool": {
-      const call = callOf(ev, handlers);
+    case "tool":
       try {
+        const call = callOf(ev, handlers);
         const value = call.tool.fn(call.arguments);
-        if (isThenable(value)) {
+        if (dropped(value)) {
           return { kind: "tool", error: { kind: "fault", message: `the tool ${NEEDS_ASYNC}` } };
         }
         return toolAnswer(value);
       } catch (err) {
         return { kind: "tool", error: refusal(err) };
       }
-    }
     default:
       throw invalid(`an event this package does not know: ${ev.kind}`);
   }
 }
 
-// Wait for `work`, or for the signal or the limit, whichever comes first.
-function race(work, signal, limitAt) {
-  const racers = [Promise.resolve().then(work).then((value) => ({ value }))];
+// Wait for `work`, or for the signal or `limitMs`, whichever comes first. A result that stopped
+// carries the work still pending, which the run counts as left running until it settles.
+function race(work, signal, limitMs) {
+  const pending = Promise.resolve().then(work);
+  const racers = [pending.then((value) => ({ value }))];
   let timer = null;
   let onAbort = null;
   if (signal) {
-    if (signal.aborted) return Promise.resolve({ stopped: "cancelled" });
+    if (signal.aborted) return Promise.resolve({ stopped: "cancelled", pending });
     racers.push(
       new Promise((resolve) => {
-        onAbort = () => resolve({ stopped: "cancelled" });
+        onAbort = () => resolve({ stopped: "cancelled", pending });
         signal.addEventListener("abort", onAbort, { once: true });
       })
     );
   }
-  if (limitAt !== null) {
-    const rem = Math.max(0, Math.ceil(limitAt - performance.now()));
+  if (limitMs !== null && limitMs !== undefined) {
     racers.push(
       new Promise((resolve) => {
-        timer = setTimeout(() => resolve({ stopped: "timeout" }), rem);
+        timer = setTimeout(() => resolve({ stopped: "timeout", pending }), Math.ceil(limitMs));
       })
     );
   }
@@ -347,14 +348,16 @@ function race(work, signal, limitAt) {
   });
 }
 
-// The answer to an event off the JavaScript thread's step, awaiting the caller's functions.
-async function serveAsync(ev, handlers, signal, deadlineAt) {
+// The answer to an event off the JavaScript thread's step, awaiting the caller's functions within
+// the time the run gives the event. A gate or a tool stopped early is answered with how it
+// stopped and the work it left running.
+async function serveAsync(ev, handlers, signal, limitMs) {
   switch (ev.kind) {
     case "output": {
       const deliver = outputCallback(ev, handlers);
       if (deliver) {
         try {
-          const out = await race(deliver, signal, deadlineAt);
+          const out = await race(deliver, signal, limitMs);
           if (out.stopped) handlers.outputFailed = true;
         } catch {
           handlers.outputFailed = true;
@@ -364,7 +367,7 @@ async function serveAsync(ev, handlers, signal, deadlineAt) {
     }
     case "raw":
       try {
-        const out = await race(() => handlers.host(Buffer.from(ev.requestB64, "base64")), signal, deadlineAt);
+        const out = await race(() => handlers.host(Buffer.from(ev.requestB64, "base64")), signal, limitMs);
         return rawAnswer(out.stopped ? null : out.value);
       } catch {
         return rawAnswer(null);
@@ -372,7 +375,7 @@ async function serveAsync(ev, handlers, signal, deadlineAt) {
     case "file": {
       const adapter = handlers.served.get(ev.mount);
       try {
-        const out = await race(() => adapter.dispatchAsync(ev.request), signal, deadlineAt);
+        const out = await race(() => adapter.dispatchAsync(ev.request), signal, limitMs);
         if (out.stopped) {
           return { kind: "file", error: { errno: "Canceled", message: "interrupted", is_fault: false } };
         }
@@ -383,36 +386,24 @@ async function serveAsync(ev, handlers, signal, deadlineAt) {
     }
     case "gate":
       try {
-        const out = await race(() => handlers.gate(callOf(ev, handlers)), signal, deadlineAt);
-        if (out.stopped) return { kind: "cancelled" };
+        const out = await race(() => handlers.gate(callOf(ev, handlers)), signal, limitMs);
+        if (out.stopped) return { kind: out.stopped, pending: out.pending };
         return { kind: "gate", allow: Boolean(out.value) };
       } catch (err) {
         return { kind: "gate", error: refusal(err) };
       }
-    case "tool": {
-      const call = callOf(ev, handlers);
-      let limitAt = deadlineAt;
-      if (call.tool.timeoutMs !== null) {
-        const toolAt = performance.now() + call.tool.timeoutMs;
-        limitAt = limitAt === null ? toolAt : Math.min(limitAt, toolAt);
-      }
+    case "tool":
       try {
-        const out = await race(() => call.tool.fn(call.arguments), signal, limitAt);
-        if (out.stopped) return { kind: out.stopped };
+        const call = callOf(ev, handlers);
+        const out = await race(() => call.tool.fn(call.arguments), signal, limitMs);
+        if (out.stopped) return { kind: out.stopped, pending: out.pending };
         return toolAnswer(out.value);
       } catch (err) {
         return { kind: "tool", error: refusal(err) };
       }
-    }
     default:
       throw invalid(`an event this package does not know: ${ev.kind}`);
   }
-}
-
-function deadlineAtOf(handlers) {
-  const ms = handlers.deadlineMs;
-  if (ms === null) return null;
-  return performance.now() + (typeof ms === "number" && ms > 0 ? ms : DEFAULT_DEADLINE_MS) + 2;
 }
 
 function driveSync(stepper, handlers) {
@@ -425,8 +416,8 @@ function driveSync(stepper, handlers) {
 }
 
 async function driveAsync(stepper, handlers, signal, cancel) {
-  const deadlineAt = deadlineAtOf(handlers);
   const onAbort = () => cancel();
+  const running = stepper.runningCalls();
   if (signal) {
     if (signal.aborted) cancel();
     else signal.addEventListener("abort", onAbort, { once: true });
@@ -440,8 +431,11 @@ async function driveAsync(stepper, handlers, signal, cancel) {
         throw normalizeError(err);
       }
       if (ev.kind === "done") return new Completed(ev.result);
-      const answer = await serveAsync(ev, handlers, signal, deadlineAt);
-      if (answer !== null) rethrow(() => stepper.answer(answer));
+      const answer = await serveAsync(ev, handlers, signal, stepper.waitMs);
+      if (answer === null) continue;
+      const { pending, ...wire } = answer;
+      rethrow(() => stepper.answer(wire));
+      if (pending) pending.then(() => running.ended(), () => running.ended());
     }
   } finally {
     if (signal) signal.removeEventListener("abort", onAbort);
