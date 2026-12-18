@@ -457,6 +457,41 @@ fn pythons_own_options_are_checked_before_anything_starts() {
         "import_path[0] '/lib' is served by grants[0], which is writable; \
          only a read-only grant may serve it"
     );
+    let whole = |writable| Mount {
+        sandbox_path: "/".to_string(),
+        writable,
+        source: MountSource::Memory(BTreeMap::new()),
+    };
+    let under_a_mount = RunOptions {
+        import_path: vec!["/lib".to_string()],
+        grants: read_only(),
+        mounts: vec![whole(false)],
+        ..RunOptions::default()
+    };
+    let served = wv
+        .run("python", &[], under_a_mount)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !served.contains("import_path"),
+        "a read-only grant closer than a mount serves the entry: {served}"
+    );
+    let by_the_mount = RunOptions {
+        import_path: vec!["/lib/x".to_string()],
+        mounts: vec![
+            whole(false),
+            Mount {
+                sandbox_path: "/lib".to_string(),
+                ..whole(false)
+            },
+        ],
+        grants: vec![Grant::read_only(lib.path(), "/")],
+        ..RunOptions::default()
+    };
+    assert_eq!(
+        wv.run("python", &[], by_the_mount).unwrap_err().to_string(),
+        "import_path[0] '/lib/x' is served by mounts[1]; only a read-only grant may serve it"
+    );
     assert_eq!(
         refused(&["/lib/a\nb"], read_only(), false),
         "import_path[0]: a control character cannot be on the import path"
@@ -469,6 +504,17 @@ fn pythons_own_options_are_checked_before_anything_starts() {
         refused(&[], vec![], true).contains("local_imports"),
         "local imports need a Python set that names them"
     );
+    let local = RunOptions {
+        local_imports: true,
+        ..RunOptions::default()
+    };
+    assert!(
+        matches!(
+            wv.run("python", &[], local),
+            Err(wasiverse::Error::Store(_))
+        ),
+        "a Python in the store that cannot take local imports is the store's shortfall"
+    );
     let jq = RunOptions {
         import_path: vec!["/lib".to_string()],
         ..RunOptions::default()
@@ -477,4 +523,32 @@ fn pythons_own_options_are_checked_before_anything_starts() {
         wv.run("jq", &[], jq).unwrap_err().to_string(),
         "import_path= is for the Python program alone, not 'jq'"
     );
+}
+
+#[test]
+fn a_run_records_its_file_calls_under_a_mount_the_caller_serves() {
+    let wv = front_door();
+    let served = RunOptions {
+        mounts: vec![Mount {
+            sandbox_path: "/work".to_string(),
+            writable: true,
+            source: MountSource::Provider(Arc::new(OneFile)),
+        }],
+        ..RunOptions::default()
+    };
+    let done = wv
+        .run_wasm(&fixture("mount_write.wat"), &["mw_ok"], served)
+        .unwrap();
+    assert_eq!(done.files.calls.get("open"), Some(&1));
+    assert_eq!(done.files.refused_total, 1);
+    let refused = &done.files.refused[0];
+    assert_eq!(
+        (
+            refused.mount.as_str(),
+            refused.method.as_str(),
+            refused.errno
+        ),
+        ("/work", "open", Errno::Acces)
+    );
+    assert_eq!(refused.paths, ["/work/out.txt"]);
 }

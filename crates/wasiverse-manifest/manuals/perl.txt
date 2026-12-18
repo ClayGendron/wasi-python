@@ -7,11 +7,38 @@ SYNOPSIS
 DESCRIPTION
     perl is Perl 5.42.3 with its core modules, the core XS extensions,
     Cpanel::JSON::XS, JSON::MaybeXS, Text::CSV_XS, Text::CSV,
-    MIME::Base64, Algorithm::Diff and Host::Door. It runs FILE, or the
-    CODE given with -e, and reads its library from the archive that
-    ships beside it. One-liners with -n, -p, -l, -a and -0 work as in
-    Perl. Host::Door::call(BYTES) sends bytes to the program that started
-    the run and returns its answer; it dies when no answer is offered.
+    MIME::Base64, Algorithm::Diff, Host::Door and Host::Tools. It runs
+    FILE, or the CODE given with -e, and reads its library from the
+    archive that ships beside it. One-liners with -n, -p, -l, -a and -0
+    work as in Perl. Host::Door::call(BYTES) sends bytes to the program
+    that started the run and returns its answer; it dies when no answer
+    is offered.
+
+    Host::Tools calls the caller's tools by name.
+    Host::Tools->lookup_region(code => "EMEA") calls one and returns its
+    value. Host::Tools->help prints each tool with its arguments. A failed
+    call dies with a Host::Tools::Error whose kind names the failure.
+
+    A session keeps one interpreter alive across calls, and each call is
+    a turn. A turn is one piece of code, evaluated in package main as -e
+    CODE is, with strict and warnings off until the turn turns them on.
+    Subs, our and package variables, loaded modules, open handles, and
+    END blocks stay for the next turn. A top-level my variable lasts one
+    turn, and so does a package statement. Use `our` or a package
+    variable to keep a value. A turn prints only what it prints; its last
+    value is not echoed. die ends the turn with the status a run would
+    give, and the session goes on. exit ends the turn and the session,
+    and END blocks and destruction run when the session closes. A session
+    can be snapshotted between turns. Each session started from the
+    snapshot has the same state, new seeds for rand and srand, a new $^T,
+    and its own environment and @ARGV. In Python:
+
+        with wasiverse.Session("perl") as s:
+            s.run("our $total = 40; my $gone = 1;")
+            s.run("print $total + 2").stdout      # b"42"
+            snap = s.checkpoint()
+        with wasiverse.Session("perl", snapshot=snap) as again:
+            again.run("print $total").stdout      # b"40"
 
 OPTIONS
     Perl's own switches, among them:
@@ -45,6 +72,8 @@ EXIT STATUS
     0    The program finished.
     255  It died with an error that nothing caught.
     N    The program called exit(N).
+    A turn of a session has the same status. A die gives $! when it is
+    set, else $? >> 8 when that is set, else 255.
 
 EXAMPLES
     Print the second field of each line.

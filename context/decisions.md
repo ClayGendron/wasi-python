@@ -875,3 +875,15 @@ Said by the owner on 2026-12-17, after asking for a review of the architecture (
 - **One name per concept.** Asked whether each concept gets one name in every library, cased for the language, the owner chose yes. The agent proposes a glossary and each library's public surface on paper, and the owner approves it before any code changes. Option names keep each language's style, by the earlier ruling.
 - **Four names, chosen from the proposal.** A session is opened with `open_session` in every library (`wasiverse.open_session("python")`, `openSession`, `wv.open_session`), and `Session` stays the type's name. A session's saved memory is a snapshot: `session.snapshot()` returns a `Snapshot`, and "checkpoint" leaves the public surface. The object that holds a store and a compile cache is `Wasiverse` in every library. A finished run or turn is `Completed` in every library.
 - **Work through the night, and push `wasiverse-build`.** At 22:05 Eastern on 2026-12-17 the owner said: "Please continue working with sub agents until milestone 2 and 3 are complete. We should have documentation site with docs for python, node/bun, and rust along with general documentation that explains and teaches about wasiverse. You can commit work and push to the remote wasiverse-build branch. Please make sure to finish milestones 2 and 3 by 6AM EST tomorrow morning". Milestone 2 is building what the README promises, on the one front door. Milestone 3 is the documentation site. The leave to commit and push covers `wasiverse-build` alone.
+
+### Defaults the agent took overnight, 2026-12-17 to 18, for the owner to confirm or reverse
+
+The owner was away and had asked for autonomous work. Each of these is the agent's choice, not the owner's ruling.
+
+- The option that gives a program a private writable `/` keeps the name `root` (`Root` in Rust). The builder proposed `scratch`. The owner names it.
+- `wasiverse-manifest` stays its own crate beside the new `wasiverse-catalog`, which makes five published crates. Folding it in would make four.
+- The names the Rust builder added beyond the design memo stand for now: `Run`, `Event`, `Answer`, `Next`, `start`, `start_wasm`, `MountSource`, `MountProvider`, `OnOutput`, `RawHost`, `CancelHandle`, `Stats`, `Feature`.
+- A JavaScript session echoes a turn's last value as `console.log` prints it (a string prints without quotes), not as Node's prompt prints it.
+- A Perl turn runs with `strict` and `warnings` off unless the turn turns them on, as `perl -e` does. A `package` statement lasts one turn. Nothing is echoed.
+- TypeScript turns are for a session opened as `bun`. A `js` session takes JavaScript alone.
+- The Python agent and the docs agent share the main tree, each committing only its own paths, because the session could not make a third worktree without the owner's word.

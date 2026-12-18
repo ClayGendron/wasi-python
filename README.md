@@ -109,7 +109,7 @@ Remaining examples on this page will be written in Python, but are also supporte
 | Program | What it is | Version | Download |
 |---|---|---|---|
 | `python` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and more | 3.15.2 | 294.2 MiB |
-| `js` | JavaScript and TypeScript on QuickJS-ng, with SQLite | 0.1.0 | 2.4 MiB |
+| `js` | JavaScript and TypeScript on QuickJS-ng, with SQLite | 0.1.0 | 3.6 MiB |
 | `perl` | Perl with its core modules and a CSV and JSON bundle | 5.42.3 | 26.7 MiB |
 | `jq` | jaq, for JSON, YAML, TOML, XML, CSV, and more | 3.2.0 | 1.4 MiB |
 | `awk` | POSIX AWK with CSV, from onetrueawk | 20261106 | 165.5 KiB |
@@ -413,7 +413,7 @@ The documentation is at [claygendron.github.io/wasiverse](https://claygendron.gi
 
 - [Install](https://claygendron.github.io/wasiverse/install/) covers every way to install and how to check a download.
 - [Python](https://claygendron.github.io/wasiverse/python/), [Node and Bun](https://claygendron.github.io/wasiverse/node/), and [The command](https://claygendron.github.io/wasiverse/cli/) describe each library and the command.
-- [Programs](https://claygendron.github.io/wasiverse/guests/) describes each program and how it differs from the native tool.
+- [Programs](https://claygendron.github.io/wasiverse/programs/) describes each program and how it differs from the native tool.
 - [Security model](https://claygendron.github.io/wasiverse/security/) says what the sandbox guards and how.
 - [Tool protocol](https://claygendron.github.io/wasiverse/tool-protocol/) describes the messages a program and your application exchange when a program calls a tool.
 

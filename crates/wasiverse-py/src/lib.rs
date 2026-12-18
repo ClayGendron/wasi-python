@@ -3,11 +3,13 @@
 
 mod convert;
 mod engine;
+mod front;
 mod session;
 mod snapshot;
 mod step;
 
 use engine::{NativeEngine, NativePreModule};
+use front::{NativeRun, NativeWasiverse};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -89,7 +91,6 @@ fn native_manual_text(file: &str) -> Option<&'static str> {
     wasiverse_manifest::manual_text(file)
 }
 
-/// Return the host-platform default persistent artifacts directory, if computable.
 /// A store failure as the engine's error, so Python sees the same exception and message as when
 /// the store was part of the engine.
 fn catalog_err_to_core(e: wasiverse_catalog::CatalogError) -> wasiverse_core::error::CoreError {
@@ -104,6 +105,7 @@ fn catalog_err_to_core(e: wasiverse_catalog::CatalogError) -> wasiverse_core::er
     }
 }
 
+/// Return the host-platform default persistent artifacts directory, if computable.
 #[pyfunction]
 fn native_default_artifacts_dir() -> Option<String> {
     wasiverse_core::platform::default_artifacts_dir().map(|p| p.to_string_lossy().into_owned())
@@ -278,6 +280,8 @@ fn native_reset_stats_for_test() {
 
 #[pymodule]
 fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<NativeWasiverse>()?;
+    m.add_class::<NativeRun>()?;
     m.add_class::<NativeEngine>()?;
     m.add_class::<NativePreModule>()?;
     m.add_class::<NativeCancelHandle>()?;

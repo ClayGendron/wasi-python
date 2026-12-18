@@ -294,7 +294,7 @@ static JSModuleDef *wasiverse_module_loader(JSContext *ctx, const char *module_n
     return m;
 }
 
-static void print_value_error(JSContext *ctx, JSValueConst exc) {
+void wasiverse_js_print_value_error(JSContext *ctx, JSValueConst exc) {
     const char *msg = JS_ToCString(ctx, exc);
     if (msg) {
         fprintf(stderr, "%s\n", msg);
@@ -313,9 +313,9 @@ static void print_value_error(JSContext *ctx, JSValueConst exc) {
     }
 }
 
-static void print_exception(JSContext *ctx) {
+void wasiverse_js_print_exception(JSContext *ctx) {
     JSValue exc = JS_GetException(ctx);
-    print_value_error(ctx, exc);
+    wasiverse_js_print_value_error(ctx, exc);
     JS_FreeValue(ctx, exc);
 }
 
@@ -323,6 +323,15 @@ typedef struct {
     int count;
     char *last_msg;
 } RejectionState;
+
+/* The promise rejections no handler has taken yet, and the message of the last. A run reports
+ * them at its end; a session's turn at the end of each turn, and then forgets them. */
+static RejectionState rejections = {0, NULL};
+
+/* Set when process.exit is called in a session's turn: the program's own exit function throws an
+ * error no JavaScript can catch, to unwind the turn, and the turn ends with this status. A run
+ * never sets it, since there process.exit ends the process. */
+int wasiverse_js_exit_requested = 0;
 
 static void wasiverse_promise_rejection_tracker(JSContext *ctx, JSValueConst promise,
                                                 JSValueConst reason, bool is_handled,
@@ -347,7 +356,9 @@ static void wasiverse_promise_rejection_tracker(JSContext *ctx, JSValueConst pro
     }
 }
 
-static int drain_event_loop(JSRuntime *rt, JSContext *ctx) {
+/* Runs every pending job, then each timer in the order it falls due, until none is left. Returns
+ * 0, or 1 when a job or a timer threw: the error is printed, unless it is a session's exit. */
+int wasiverse_js_drain(JSRuntime *rt, JSContext *ctx) {
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue step_timers = JS_GetPropertyStr(ctx, global, "__step_timers");
     JS_FreeValue(ctx, global);
@@ -358,14 +369,20 @@ static int drain_event_loop(JSRuntime *rt, JSContext *ctx) {
             /* drain microtasks */
         }
         if (err < 0) {
-            print_exception(pctx ? pctx : ctx);
+            if (wasiverse_js_exit_requested)
+                JS_FreeValue(ctx, JS_GetException(pctx ? pctx : ctx));
+            else
+                wasiverse_js_print_exception(pctx ? pctx : ctx);
             JS_FreeValue(ctx, step_timers);
             return 1;
         }
         if (!JS_IsFunction(ctx, step_timers)) break;
         JSValue has_more = JS_Call(ctx, step_timers, JS_UNDEFINED, 0, NULL);
         if (JS_IsException(has_more)) {
-            print_exception(ctx);
+            if (wasiverse_js_exit_requested)
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            else
+                wasiverse_js_print_exception(ctx);
             JS_FreeValue(ctx, step_timers);
             return 1;
         }
@@ -377,22 +394,37 @@ static int drain_event_loop(JSRuntime *rt, JSContext *ctx) {
     return 0;
 }
 
-int main(int argc, char **argv) {
+/* The rejections no handler took, reported as a run reports them at its end: the last one's
+ * message on standard error. Returns how many there were, and forgets them. */
+int wasiverse_js_take_rejections(void) {
+    int count = rejections.count;
+    if (count > 0 && rejections.last_msg)
+        fprintf(stderr, "%s\n", rejections.last_msg);
+    free(rejections.last_msg);
+    rejections.last_msg = NULL;
+    rejections.count = 0;
+    return count;
+}
+
+/* A runtime and its context with the program's own functions and the bootstrap evaluated, argv
+ * given as the program's arguments. Returns 0, or 1 when the bootstrap threw (printed). */
+int wasiverse_js_start(JSRuntime **rt_out, JSContext **ctx_out, int argc, char **argv) {
     JSRuntime *rt = JS_NewRuntime();
+    *rt_out = rt;
+    *ctx_out = NULL;
     if (!rt) {
         fputs("wasiverse-js: failed to allocate QuickJS runtime\n", stderr);
         return 1;
     }
-    RejectionState rej_state = {0, NULL};
     /* Bound JS C-stack recursion to <= 2 MiB (<= 8 MiB Wasm stack / 4) so stack overflows raise
      * catchable RangeError instead of trapping WebAssembly linear memory. */
     JS_SetMaxStackSize(rt, 2u * 1024u * 1024u);
     JS_SetModuleLoaderFunc(rt, wasiverse_module_normalize, wasiverse_module_loader, NULL);
-    JS_SetHostPromiseRejectionTracker(rt, wasiverse_promise_rejection_tracker, &rej_state);
+    JS_SetHostPromiseRejectionTracker(rt, wasiverse_promise_rejection_tracker, &rejections);
 
     JSContext *ctx = JS_NewContext(rt);
+    *ctx_out = ctx;
     if (!ctx) {
-        JS_FreeRuntime(rt);
         return 1;
     }
 
@@ -419,45 +451,80 @@ int main(int argc, char **argv) {
 
     JSValue boot = JS_Eval(ctx, (const char *)wasiverse_bootstrap_js, wasiverse_bootstrap_js_len,
                            "<wasiverse-bootstrap>", JS_EVAL_TYPE_GLOBAL);
-    int exit_code = 0;
     if (JS_IsException(boot)) {
-        print_exception(ctx);
+        wasiverse_js_print_exception(ctx);
+        return 1;
+    }
+    JS_FreeValue(ctx, boot);
+    return 0;
+}
+
+/* process.exitCode, read when a run or a turn ends; 0 when it is not a number. */
+int32_t wasiverse_js_exit_code(JSContext *ctx) {
+    JSValue g = JS_GetGlobalObject(ctx);
+    JSValue proc_obj = JS_GetPropertyStr(ctx, g, "process");
+    JSValue ec = JS_GetPropertyStr(ctx, proc_obj, "exitCode");
+    int32_t pec = 0;
+    if (!JS_IsNumber(ec) || JS_ToInt32(ctx, &pec, ec) != 0) pec = 0;
+    JS_FreeValue(ctx, ec);
+    JS_FreeValue(ctx, proc_obj);
+    JS_FreeValue(ctx, g);
+    return pec;
+}
+
+/* Runs the process's 'exit' handlers with the status, once. Returns 0, or 1 when one threw
+ * (printed). */
+int wasiverse_js_emit_exit(JSContext *ctx, int status) {
+    JSValue g = JS_GetGlobalObject(ctx);
+    JSValue fn = JS_GetPropertyStr(ctx, g, "__wasiverse_emit_exit");
+    JS_FreeValue(ctx, g);
+    int rc = 0;
+    if (JS_IsFunction(ctx, fn)) {
+        JSValue arg = JS_NewInt32(ctx, status);
+        JSValue res = JS_Call(ctx, fn, JS_UNDEFINED, 1, &arg);
+        if (JS_IsException(res)) {
+            wasiverse_js_print_exception(ctx);
+            rc = 1;
+        }
+        JS_FreeValue(ctx, res);
+    }
+    JS_FreeValue(ctx, fn);
+    return rc;
+}
+
+int main(int argc, char **argv) {
+    JSRuntime *rt = NULL;
+    JSContext *ctx = NULL;
+    int exit_code = 0;
+    if (wasiverse_js_start(&rt, &ctx, argc, argv) != 0) {
         exit_code = 1;
     } else {
-        JS_FreeValue(ctx, boot);
         JSValue g2 = JS_GetGlobalObject(ctx);
         JSValue run_cli = JS_GetPropertyStr(ctx, g2, "__wasiverse_main");
         JS_FreeValue(ctx, g2);
         if (JS_IsFunction(ctx, run_cli)) {
             JSValue res = JS_Call(ctx, run_cli, JS_UNDEFINED, 0, NULL);
             if (JS_IsException(res)) {
-                print_exception(ctx);
+                wasiverse_js_print_exception(ctx);
                 exit_code = 1;
             } else {
                 int32_t code = 0;
                 if (JS_IsNumber(res) && JS_ToInt32(ctx, &code, res) == 0) exit_code = code;
                 JS_FreeValue(ctx, res);
-                if (drain_event_loop(rt, ctx) != 0) exit_code = 1;
-                if (rej_state.count > 0) {
-                    if (rej_state.last_msg) fprintf(stderr, "%s\n", rej_state.last_msg);
-                    if (exit_code == 0) exit_code = 1;
-                }
+                if (wasiverse_js_drain(rt, ctx) != 0) exit_code = 1;
+                if (wasiverse_js_take_rejections() > 0 && exit_code == 0) exit_code = 1;
                 /* Check if async runner / bun:test updated process.exitCode */
-                JSValue g3 = JS_GetGlobalObject(ctx);
-                JSValue proc_obj = JS_GetPropertyStr(ctx, g3, "process");
-                JSValue ec = JS_GetPropertyStr(ctx, proc_obj, "exitCode");
-                int32_t pec = 0;
-                if (JS_IsNumber(ec) && JS_ToInt32(ctx, &pec, ec) == 0 && pec != 0) exit_code = pec;
-                JS_FreeValue(ctx, ec);
-                JS_FreeValue(ctx, proc_obj);
-                JS_FreeValue(ctx, g3);
+                int32_t pec = wasiverse_js_exit_code(ctx);
+                if (pec != 0) exit_code = pec;
             }
+            if (wasiverse_js_emit_exit(ctx, exit_code) != 0 && exit_code == 0) exit_code = 1;
         }
         JS_FreeValue(ctx, run_cli);
     }
 
-    free(rej_state.last_msg);
-    JS_FreeContext(ctx);
-    JS_FreeRuntime(rt);
+    free(rejections.last_msg);
+    rejections.last_msg = NULL;
+    if (ctx) JS_FreeContext(ctx);
+    if (rt) JS_FreeRuntime(rt);
     return exit_code;
 }

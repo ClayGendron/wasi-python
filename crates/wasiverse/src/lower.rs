@@ -7,7 +7,7 @@ use crate::options::{Grant, Mount, MountProvider, MountSource, Root, invalid};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use wasiverse_catalog::ArtifactStore;
+use wasiverse_catalog::{ArtifactStore, CatalogError};
 use wasiverse_core::config::HostGrant;
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_manifest::ProgramEntry;
@@ -277,6 +277,8 @@ impl PythonOptions<'_> {
     }
 }
 
+/// Refuse local imports for a Python in the store whose start step cannot take them: the store's
+/// files, not the caller's argument, are what fall short.
 fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<(), Error> {
     let named = entry
         .file_by_role("manifest")
@@ -291,10 +293,11 @@ fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<
     if named {
         return Ok(());
     }
-    Err(invalid(
+    Err(Error::Store(CatalogError::Artifact(
         "the Python set's MANIFEST does not name local-imports on its x-host-features line; \
-         local_imports needs a Python set built with it",
-    ))
+         local_imports needs a Python set built with it"
+            .to_string(),
+    )))
 }
 
 fn under(path: &str, folder: &str) -> bool {
@@ -333,12 +336,21 @@ fn check_import_path(entries: &[String], grants: &[Grant], mounts: &[Mount]) -> 
             )));
         }
         seen.push(entry);
-        let mount = mounts.iter().position(|m| under(entry, &m.sandbox_path));
+        // The folder that serves the entry is the closest one above it, a grant's or a mount's.
+        let mount = mounts
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| under(entry, &m.sandbox_path))
+            .max_by_key(|(_, m)| m.sandbox_path.len());
         let grant = grants
             .iter()
             .enumerate()
             .filter(|(_, g)| under(entry, &g.sandbox_path))
             .max_by_key(|(_, g)| g.sandbox_path.len());
+        let mount = match (mount, grant) {
+            (Some((_, m)), Some((_, g))) if g.sandbox_path.len() > m.sandbox_path.len() => None,
+            (m, _) => m.map(|(j, _)| j),
+        };
         let refuse = |why: String| invalid(format!("import_path[{i}] '{entry}' {why}"));
         match (mount, grant) {
             (Some(j), _) => {

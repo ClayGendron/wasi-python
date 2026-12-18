@@ -584,5 +584,6 @@ pub(crate) fn completed(
         truncated,
         image_sha256,
         tools,
+        files: out.file_record,
     }
 }

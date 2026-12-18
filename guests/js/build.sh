@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Reproducibly build js.wasm (QuickJS-ng 0.18.0 + OXC + SQLite 3.54.1) for wasm32-wasip1.
+# Reproducibly build js.wasm (QuickJS-ng 0.18.0 + OXC + SQLite 3.54.1) for wasm32-wasip1, and
+# js-reactor.wasm, the same program linked as a reactor whose turns a session calls.
 set -euo pipefail
 
 export SOURCE_DATE_EPOCH=1767225600
@@ -89,7 +90,7 @@ Path('$workdir/obj/bootstrap_data.c').write_text(out, encoding='utf-8')
   "$SDK/bin/llvm-ar" rcD "$workdir/obj/libsqlite3.a" "$workdir/obj/sqlite3.o"
 
   # 4. Compile Wasiverse JS host glue + embedded bootstrap
-  for src in main.c host_door.c sqlite_bridge.c fs_io.c; do
+  for src in main.c host_door.c sqlite_bridge.c fs_io.c reactor.c; do
     "$SDK/bin/clang" "${cflags[@]}" -Wall -Wextra -c "$JS_ROOT/c/$src" -o "$workdir/obj/${src%.c}.o"
   done
   "$SDK/bin/clang" "${cflags[@]}" -c "$workdir/obj/bootstrap_data.c" -o "$workdir/obj/bootstrap_data.o"
@@ -113,19 +114,40 @@ Path('$workdir/obj/bootstrap_data.c').write_text(out, encoding='utf-8')
     "$workdir/rust-target/wasm32-wasip1/release/libwasiverse_js_native.a" \
     -lwasi-emulated-signal -lwasi-emulated-getpid -lwasi-emulated-process-clocks -lm \
     -o "$workdir/js.wasm"
+
+  # 6. Link js-reactor.wasm from the same objects: no main, and reactor.c's _initialize and turn
+  # in place of the start files, so a session's snapshot can start a new instance (reactor.c).
+  "$SDK/bin/clang" --target=wasm32-wasip1 "--sysroot=$SYSROOT" -mexec-model=reactor -nostartfiles \
+    --no-wasm-opt -Wl,--strip-all -Wl,-z,stack-size=8388608 -Wl,--export=host_alloc \
+    "$workdir/obj/reactor.o" \
+    "$workdir/obj/main.o" \
+    "$workdir/obj/host_door.o" \
+    "$workdir/obj/sqlite_bridge.o" \
+    "$workdir/obj/fs_io.o" \
+    "$workdir/obj/bootstrap_data.o" \
+    "$workdir/obj/start_dir.o" \
+    "$workdir/obj/libqjs.a" \
+    "$workdir/obj/libsqlite3.a" \
+    "$workdir/rust-target/wasm32-wasip1/release/libwasiverse_js_native.a" \
+    -lwasi-emulated-signal -lwasi-emulated-getpid -lwasi-emulated-process-clocks -lm \
+    -o "$workdir/js-reactor.wasm"
 }
 
 build_one "$OUT_DIR/js-a"
 build_one "$OUT_DIR/js-b"
-cmp "$OUT_DIR/js-a/js.wasm" "$OUT_DIR/js-b/js.wasm" || {
-  echo "REPRODUCIBILITY FAILURE: js-a/js.wasm != js-b/js.wasm" >&2
-  exit 1
-}
-cp "$OUT_DIR/js-a/js.wasm" "$OUT_DIR/js.wasm"
+for module in js.wasm js-reactor.wasm; do
+  cmp "$OUT_DIR/js-a/$module" "$OUT_DIR/js-b/$module" || {
+    echo "REPRODUCIBILITY FAILURE: js-a/$module != js-b/$module" >&2
+    exit 1
+  }
+  cp "$OUT_DIR/js-a/$module" "$OUT_DIR/$module"
+done
 rm -rf "$OUT_DIR/js-a" "$OUT_DIR/js-b"
 
-"$REPO_ROOT/target/release/guest_tool" inspect "$OUT_DIR/js.wasm" true
-"$REPO_ROOT/target/release/guest_tool" zstd19 "$OUT_DIR/js.wasm" "$OUT_DIR/js.wasm.zst"
+for module in js js-reactor; do
+  "$REPO_ROOT/target/release/guest_tool" inspect "$OUT_DIR/$module.wasm" true
+  "$REPO_ROOT/target/release/guest_tool" zstd19 "$OUT_DIR/$module.wasm" "$OUT_DIR/$module.wasm.zst"
+done
 uv run --no-sync python "$REPO_ROOT/guests/common/pack_notices.py" js "$OUT_DIR/js-notices.zip" --rust --cargo-manifest "$JS_ROOT/Cargo.toml"
 uv run --no-sync python "$REPO_ROOT/guests/check_licenses.py" js
 echo "js: reproducible build, clippy, licences, validate_imports(true), zstd-19, and notices OK."

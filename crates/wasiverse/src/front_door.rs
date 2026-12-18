@@ -22,6 +22,7 @@ use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_core::snapshot::Snapshot;
 #[cfg(feature = "download")]
 use wasiverse_manifest::CatalogManifest;
+use wasiverse_wasi_p1::FileRecord;
 
 /// A store of downloaded programs and an engine that runs them.
 ///
@@ -60,6 +61,8 @@ pub struct Completed {
     pub truncated: Vec<OutputStream>,
     /// The hash of the snapshot the run or the session started from, or `None`.
     pub image_sha256: Option<String>,
+    /// The file calls the run made under its mounts, the faults, and the writes refused.
+    pub files: FileRecord,
     /// Every tool frame the program sent, when the run served tools.
     pub tools: Option<crate::tools::ToolRecord>,
 }

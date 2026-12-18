@@ -2,8 +2,9 @@
 (function initWasiverseJs(G) {
   "use strict";
 
-  // 1. Reseed Math.random() from WASI random_get at run() entry for deterministic replay.
-  (function initDeterministicRandom() {
+  // 1. Reseed Math.random() from WASI random_get at run() entry for deterministic replay. A session
+  // started from a snapshot seeds it again, so two sessions from one snapshot draw apart.
+  function seedMathRandom() {
     const seed = G.__wasi_random_bytes(16);
     const dv = new DataView(seed.buffer, seed.byteOffset, seed.byteLength);
     let s0 = dv.getUint32(0, true) || 0x9e3779b9;
@@ -24,7 +25,8 @@
       s3 = rotl(s3, 11);
       return result / 4294967296;
     };
-  })();
+  }
+  seedMathRandom();
 
   // 2. UTF-8 TextEncoder / TextDecoder + Base64 atob / btoa
   function utf8Encode(str) {
@@ -302,6 +304,11 @@
     now: () => Number(G.__wasi_mono_ns()) / 1e6 - t0,
     timeOrigin: G.__wasi_now_ms(),
   };
+  // A session started from a snapshot: performance.now() goes on from the snapshot's last reading,
+  // and timeOrigin moves so that timeOrigin plus now() is the time of day.
+  function resumeClock() {
+    G.performance.timeOrigin = G.__wasi_now_ms() - G.performance.now();
+  }
 
   G.crypto = {
     getRandomValues(typedArray) {
@@ -336,6 +343,8 @@
   };
   G.clearImmediate = G.clearTimeout;
 
+  // Runs the timer that falls due first, waiting for it. Returns whether one ran, so the caller
+  // runs the jobs its callback queued before it looks for the next timer.
   G.__step_timers = function __step_timers() {
     if (timers.size === 0) return false;
     let earliestId = null;
@@ -354,7 +363,7 @@
     const entry = timers.get(earliestId);
     timers.delete(earliestId);
     if (entry) entry.fn(...entry.args);
-    return timers.size > 0;
+    return true;
   };
 
   G.fetch = function fetch() {
@@ -796,13 +805,46 @@
   };
 
   // 9. process global
+  // The 'exit' event runs once: when a run ends, at process.exit in a run, and when a session
+  // closes. In a session, process.exit ends the turn and the session's close runs the handlers.
+  const procEvents = new EventEmitter();
+  let exitEmitted = false;
+  function emitExit(code) {
+    if (exitEmitted) return;
+    exitEmitted = true;
+    procEvents.emit("exit", code);
+  }
+  G.__wasiverse_emit_exit = emitExit;
   const proc = {
     argv: G.__raw_argv.slice(),
     env: G.__proc_env(),
     cwd: () => G.__proc_cwd(),
     chdir: (d) => G.__proc_chdir(String(d)),
-    exit: (c = 0) => G.__proc_exit(c),
+    exit: (c = 0) => {
+      if (!G.__wasiverse_session) emitExit(c);
+      G.__proc_exit(c);
+    },
     exitCode: 0,
+    on(ev, fn) {
+      procEvents.on(ev, fn);
+      return proc;
+    },
+    addListener(ev, fn) {
+      return proc.on(ev, fn);
+    },
+    once(ev, fn) {
+      procEvents.once(ev, fn);
+      return proc;
+    },
+    off(ev, fn) {
+      procEvents.off(ev, fn);
+      return proc;
+    },
+    removeListener(ev, fn) {
+      return proc.off(ev, fn);
+    },
+    emit: (ev, ...args) => procEvents.emit(ev, ...args),
+    listeners: (ev) => procEvents.listeners(ev),
     platform: "wasi",
     arch: "wasm32",
     version: "v0.1.0-wasiverse",
@@ -912,8 +954,305 @@
     afterAll: (fn) => { if (typeof fn === "function") afterAllHooks.push(fn); },
   };
 
+  // Named tools: the host's tools as functions, over the tool protocol (version 1) on the door. The
+  // first use sends one `list` frame; each tool is then a function that takes its arguments as one
+  // object, sends one `call` frame, and returns the decoded value or throws the class of its kind.
+  class ToolError extends Error {
+    constructor(message, kind = "tool_error") {
+      super(message);
+      this.name = new.target.name;
+      this.kind = kind;
+    }
+  }
+  class ToolProtocolError extends ToolError {}
+  class ToolArgumentError extends ToolError {}
+  class ToolDenied extends ToolError {}
+  class ToolTimeout extends ToolError {}
+  class ToolCancelled extends ToolError {}
+  class ToolTooLarge extends ToolError {}
+  class ToolBudgetExceeded extends ToolError {}
+  const TOOL_CLASS = {
+    protocol: ToolProtocolError,
+    unknown_tool: ToolArgumentError,
+    invalid_arguments: ToolArgumentError,
+    denied: ToolDenied,
+    tool_error: ToolError,
+    timeout: ToolTimeout,
+    cancelled: ToolCancelled,
+    too_large: ToolTooLarge,
+    budget_exceeded: ToolBudgetExceeded,
+  };
+  const TOOL_PROTOCOL = 1;
+  const TOOL_NESTING = 62; // the most a call's arguments may nest: the frame, with its envelope, nests 64
+  const TOOL_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+  const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+  let toolFrame = 0;
+  let toolCache = null;
+
+  class NotProtocol extends Error {}
+  class NoDoor extends Error {}
+
+  function toolBytes(value) {
+    if (value instanceof ArrayBuffer) return new Uint8Array(value);
+    if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    return null;
+  }
+
+  // An argument in the protocol's JSON form, within the frame rules' bounds, so a value the host
+  // would refuse as `protocol` is refused here, with no frame.
+  function toolEncode(value, where, depth) {
+    if (typeof value === "string") {
+      if (LONE_SURROGATE.test(value)) {
+        throw new ToolArgumentError(`${where} holds a lone surrogate, which is not UTF-8`, "invalid_arguments");
+      }
+      return value;
+    }
+    if (value === null || typeof value === "boolean") return value;
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        throw new ToolArgumentError(`${where} is ${value}; only finite numbers cross`, "invalid_arguments");
+      }
+      return value;
+    }
+    if (typeof value === "bigint") {
+      if (value > Number.MAX_SAFE_INTEGER || value < Number.MIN_SAFE_INTEGER) {
+        throw new ToolArgumentError(`${where} is a BigInt beyond 2**53; pass a string`, "invalid_arguments");
+      }
+      return Number(value);
+    }
+    const bytes = toolBytes(value);
+    if (bytes !== null) {
+      if (depth >= TOOL_NESTING) throw new ToolArgumentError(`${where} nests deeper than ${TOOL_NESTING} levels`, "invalid_arguments");
+      return { $bytes: bytesToBase64(bytes) };
+    }
+    if (Array.isArray(value)) {
+      if (depth >= TOOL_NESTING) throw new ToolArgumentError(`${where} nests deeper than ${TOOL_NESTING} levels`, "invalid_arguments");
+      return value.map((v, i) => toolEncode(v, `${where}[${i}]`, depth + 1));
+    }
+    if (typeof value === "object") {
+      if (depth >= TOOL_NESTING) throw new ToolArgumentError(`${where} nests deeper than ${TOOL_NESTING} levels`, "invalid_arguments");
+      if (Object.prototype.hasOwnProperty.call(value, "$bytes")) {
+        throw new ToolArgumentError(`${where}: an object with the key "$bytes" would read as bytes`, "invalid_arguments");
+      }
+      const out = {};
+      for (const k of Object.keys(value)) {
+        if (value[k] === undefined) continue;
+        if (LONE_SURROGATE.test(k)) {
+          throw new ToolArgumentError(`${where} has a key with a lone surrogate, which is not UTF-8`, "invalid_arguments");
+        }
+        out[k] = toolEncode(value[k], `${where}.${k}`, depth + 1);
+      }
+      return out;
+    }
+    throw new ToolArgumentError(`${where} is a ${typeof value}, which has no JSON form`, "invalid_arguments");
+  }
+
+  // `{"$bytes": "<base64>"}` back into a Buffer, at every level of an answer.
+  function toolDecode(value) {
+    if (Array.isArray(value)) return value.map(toolDecode);
+    if (value !== null && typeof value === "object") {
+      const keys = Object.keys(value);
+      if (keys.length === 1 && keys[0] === "$bytes" && typeof value.$bytes === "string") {
+        if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value.$bytes)) {
+          throw new NotProtocol('a "$bytes" value is not strict base64');
+        }
+        return Buffer.from(value.$bytes, "base64");
+      }
+      const out = {};
+      for (const k of keys) out[k] = toolDecode(value[k]);
+      return out;
+    }
+    return value;
+  }
+
+  // One frame sent and its answer read: [ok, answer]. NoDoor when no host is bound; NotProtocol
+  // for an answer that breaks the protocol.
+  function toolExchange(request) {
+    toolFrame += 1;
+    const id = toolFrame;
+    const text = JSON.stringify(Object.assign({ v: TOOL_PROTOCOL, id }, request));
+    let raw;
+    try {
+      raw = G.__wasiverse_host_call(utf8Encode(text));
+    } catch (e) {
+      if (/not enabled/.test(String(e && e.message))) throw new NoDoor();
+      throw new ToolProtocolError(`the door failed: ${e && e.message}`, "protocol");
+    }
+    let answer;
+    try {
+      answer = JSON.parse(utf8Decode(raw));
+    } catch {
+      throw new NotProtocol("the answer is not JSON");
+    }
+    if (answer === null || typeof answer !== "object" || Array.isArray(answer) || !Number.isInteger(answer.v)) {
+      throw new NotProtocol("the answer is not a protocol 1 object");
+    }
+    if (answer.v !== TOOL_PROTOCOL) throw new NotProtocol(`the answer is protocol ${answer.v}, not ${TOOL_PROTOCOL}`);
+    if (answer.id !== null && answer.id !== undefined && answer.id !== id) {
+      throw new NotProtocol("the answer's id does not match the call");
+    }
+    if (answer.ok !== true && answer.ok !== false) throw new NotProtocol("the answer has no ok");
+    return [answer.ok, answer];
+  }
+
+  function toolFailure(answer) {
+    const error = answer.error !== null && typeof answer.error === "object" ? answer.error : {};
+    const kind = typeof error.kind === "string" ? error.kind : "tool_error";
+    const message = typeof error.message === "string" ? error.message : "";
+    const Cls = TOOL_CLASS[kind] || ToolError;
+    return new Cls(message, kind);
+  }
+
+  function toolCall(name, args) {
+    if (args === undefined) args = {};
+    if (args === null || typeof args !== "object" || Array.isArray(args) || toolBytes(args) !== null) {
+      throw new ToolArgumentError(`${name}(): pass the arguments as one object, as in ${name}({ ... })`, "invalid_arguments");
+    }
+    const encoded = toolEncode(args, `${name}(): arguments`, 0);
+    let ok;
+    let answer;
+    try {
+      [ok, answer] = toolExchange({ op: "call", tool: name, args: encoded });
+    } catch (e) {
+      if (e instanceof NoDoor) throw new ToolProtocolError("no host is bound to the door", "protocol");
+      if (e instanceof NotProtocol) throw new ToolProtocolError(`${name}: ${e.message}`, "protocol");
+      throw e;
+    }
+    if (!ok) throw toolFailure(answer);
+    try {
+      return toolDecode(answer.value);
+    } catch (e) {
+      if (e instanceof NotProtocol) throw new ToolProtocolError(`${name}: ${e.message}`, "protocol");
+      throw e;
+    }
+  }
+
+  function toolFunction(descriptor) {
+    const name = descriptor.name;
+    const fn = function (args) {
+      return toolCall(name, args);
+    };
+    Object.defineProperty(fn, "name", { value: name });
+    fn.description = typeof descriptor.description === "string" ? descriptor.description : "";
+    fn.descriptor = JSON.parse(JSON.stringify(descriptor));
+    return fn;
+  }
+
+  function discoverTools() {
+    if (toolCache !== null) return toolCache;
+    let ok;
+    let answer;
+    try {
+      [ok, answer] = toolExchange({ op: "list" });
+    } catch (e) {
+      if (e instanceof NoDoor) throw new ToolProtocolError("this session has no tools: the caller passed none", "protocol");
+      if (e instanceof NotProtocol) throw new ToolProtocolError(`the host's answer is not protocol 1: ${e.message}`, "protocol");
+      throw e;
+    }
+    if (!ok) {
+      const e = toolFailure(answer);
+      throw new ToolProtocolError(`the host refused the tool list (${e.kind}): ${e.message}`, "protocol");
+    }
+    if (!Array.isArray(answer.tools)) {
+      throw new ToolProtocolError("the host's answer is not protocol 1: it lists no tools", "protocol");
+    }
+    const found = new Map();
+    answer.tools.forEach((d, i) => {
+      const name = d !== null && typeof d === "object" ? d.name : undefined;
+      if (typeof name !== "string" || !TOOL_NAME.test(name)) {
+        throw new ToolProtocolError(`the host's answer is not protocol 1: tool ${i} has no valid name`, "protocol");
+      }
+      if (found.has(name)) {
+        throw new ToolProtocolError(`the host's answer is not protocol 1: two tools named ${name}`, "protocol");
+      }
+      found.set(name, toolFunction(d));
+    });
+    toolCache = found;
+    return found;
+  }
+
+  function schemaText(s, depth = 0) {
+    if (s === null || typeof s !== "object" || depth > 8) return "any";
+    if (Array.isArray(s.enum) && s.enum.length) return s.enum.map((v) => JSON.stringify(v)).join(" | ");
+    if ("const" in s) return JSON.stringify(s.const);
+    for (const key of ["anyOf", "oneOf"]) {
+      if (Array.isArray(s[key]) && s[key].length) {
+        return [...new Set(s[key].map((b) => schemaText(b, depth + 1)))].join(" | ");
+      }
+    }
+    const t = s.type;
+    if (Array.isArray(t) && t.length) return t.map((one) => schemaText(Object.assign({}, s, { type: one }), depth + 1)).join(" | ");
+    if (t === "string" && s.contentEncoding === "base64") return "Uint8Array";
+    if (t === "array") return s.items && typeof s.items === "object" ? `${schemaText(s.items, depth + 1)}[]` : "any[]";
+    if (t === "integer" || t === "number") return "number";
+    if (t === "string" || t === "boolean" || t === "null" || t === "object") return t;
+    return "any";
+  }
+
+  // One tool as its call and description: `name({ arg: type, optional?: type })`, the
+  // description, then each argument the schema describes.
+  function toolHelpText(fn) {
+    const d = fn.descriptor;
+    const s = d.inputSchema !== null && typeof d.inputSchema === "object" ? d.inputSchema : {};
+    const props = s.properties !== null && typeof s.properties === "object" ? s.properties : {};
+    const required = Array.isArray(s.required) ? s.required : [];
+    const names = Object.keys(props);
+    const args = names.map((n) => `${n}${required.includes(n) ? "" : "?"}: ${schemaText(props[n])}`);
+    const lines = [`${d.name}(${args.length ? `{ ${args.join(", ")} }` : ""})`];
+    if (fn.description) lines.push(...fn.description.trim().split("\n").map((l) => `    ${l}`));
+    for (const n of names) {
+      const said = props[n] && typeof props[n].description === "string" ? props[n].description : "";
+      if (said) lines.push(`    ${n}: ${said}`);
+    }
+    return lines.join("\n");
+  }
+
+  function toolsHelp(name) {
+    const found = discoverTools();
+    let list = [...found.values()];
+    if (name !== undefined) {
+      const one = found.get(String(name));
+      if (!one) throw new ToolArgumentError(`no tool named ${name}; this session offers: ${[...found.keys()].join(", ") || "none"}`, "unknown_tool");
+      list = [one];
+    }
+    G.__io_write(1, (list.length ? list.map(toolHelpText).join("\n\n") : "no tools") + "\n");
+  }
+
+  const tools = new Proxy(
+    {},
+    {
+      get(_, name) {
+        if (name === "help") return toolsHelp;
+        if (typeof name !== "string" || name === "then") return undefined;
+        const found = discoverTools();
+        if (found.has(name)) return found.get(name);
+        if (name in Object.prototype) return Object.prototype[name];
+        throw new ToolArgumentError(`no tool named ${name}; this session offers: ${[...found.keys()].join(", ") || "none"}`, "unknown_tool");
+      },
+      has(_, name) {
+        return name === "help" || (typeof name === "string" && discoverTools().has(name));
+      },
+      ownKeys() {
+        return [...discoverTools().keys()];
+      },
+      getOwnPropertyDescriptor(_, name) {
+        const fn = typeof name === "string" ? discoverTools().get(name) : undefined;
+        return fn ? { value: fn, enumerable: true, configurable: true, writable: false } : undefined;
+      },
+    }
+  );
+
   const wasiverseHost = {
     call: (bytes) => G.__wasiverse_host_call(bytes),
+    tools,
+    ToolError,
+    ToolProtocolError,
+    ToolArgumentError,
+    ToolDenied,
+    ToolTimeout,
+    ToolCancelled,
+    ToolTooLarge,
+    ToolBudgetExceeded,
   };
 
   function walkFiles(dir, prefix = "") {
@@ -1214,6 +1553,84 @@
     G.console.log(`${passed} pass, ${failed} fail`);
     if (failed > 0) proc.exitCode = 1;
   }
+
+  // 13. A session's turns (js-reactor.wasm). A turn is a global script with top-level await, as
+  // QuickJS's own prompt evaluates a line, so its declarations stay for the next turn. A session
+  // opened as `bun` takes TypeScript, as `bun -e` does; the types are stripped first.
+  const sessionAlias = (() => {
+    const base = nodePath.basename(proc.argv[0] || "js").replace(/\.wasm$/, "");
+    return ["bun", "node", "js", "qjs"].includes(base) ? base : "js";
+  })();
+
+  // A static import cannot run in a script. The parser's own message names a token; this one
+  // says what to write instead.
+  function staticImportRefusal(err, code) {
+    if (!(err instanceof SyntaxError)) return null;
+    const m = /^[ \t]*import\s*(?:[\w$*{][^;\n]*?\bfrom\s*)?(["'])([^"'\n]+)\1/m.exec(code);
+    if (!m) return null;
+    const refusal = new SyntaxError(
+      `a turn cannot use a static import; write const m = await import(${JSON.stringify(m[2])}) instead`
+    );
+    refusal.stack = "";
+    return refusal;
+  }
+
+  G.__wasiverse_turn_begin = function __wasiverse_turn_begin(source) {
+    proc.exitCode = 0;
+    const state = { done: false, ok: false };
+    let code;
+    try {
+      code = sessionAlias === "bun" ? G.__oxc_transpile(source, "turn.ts") : source;
+    } catch (e) {
+      G.__print_error(e);
+      state.done = true;
+      return state;
+    }
+    let promise;
+    try {
+      promise = G.__eval_turn(code, "<turn>");
+    } catch (e) {
+      G.__print_error(staticImportRefusal(e, code) || e);
+      state.done = true;
+      return state;
+    }
+    // The last value is printed, or the error, as soon as the code settles, before any timer
+    // that falls due later prints, as Node's prompt prints it.
+    promise.then(
+      (r) => {
+        Object.assign(state, { done: true, ok: true });
+        if (r && r.value !== undefined) G.console.log(r.value);
+      },
+      (e) => {
+        Object.assign(state, { done: true });
+        G.__print_error(e);
+      }
+    );
+    return state;
+  };
+
+  // The turn's status once its jobs and timers are done: 0, 1 for an error, or 13 for a
+  // top-level await that nothing will settle, as Node gives.
+  G.__wasiverse_turn_end = function __wasiverse_turn_end(state) {
+    if (!state.done) {
+      G.__io_write(2, "wasiverse: the turn's top-level await never settled\n");
+      return 13;
+    }
+    return state.ok ? 0 : 1;
+  };
+
+  // The first turn of a session started from a snapshot, after it entered its working directory:
+  // its own arguments and environment, a fresh seed for Math.random, the clock's origin, and the
+  // tool list asked again, since this session's caller may serve other tools.
+  G.__wasiverse_resume = function __wasiverse_resume(argv) {
+    seedMathRandom();
+    resumeClock();
+    proc.argv = argv.slice();
+    G.__raw_argv = argv.slice();
+    proc.env = G.__proc_env();
+    G.require = makeRequire(proc.cwd() + "/index.js");
+    toolCache = null;
+  };
 
   G.__wasiverse_main = function __wasiverse_main() {
     const argv = proc.argv;

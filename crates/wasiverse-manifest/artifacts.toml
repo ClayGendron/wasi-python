@@ -61,12 +61,12 @@ version = "0.1.0"
 licence = "MIT AND Apache-2.0 AND Public-Domain"
 exec_model = "command"
 has_host_door = true
-supports_sessions = false
-supports_snapshots = false
+supports_sessions = true
+supports_snapshots = true
 release_tag = "wasiverse-v0.1.0"
 description = "JavaScript and TypeScript runtime built on QuickJS-ng 0.18.0, OXC 0.162 transpiler, SQLite 3.54.1, and curated Web/Node/Bun APIs."
 manuals = { "bun" = "bun.txt", "js" = "js.txt", "node" = "node.txt", "qjs" = "js.txt" }
-manual_sha256 = { "bun.txt" = "d752d8c58b5d8c22b754672563d39c92e863eea8912b9635ee5fdff81e5e7d74", "js.txt" = "1d468bd6d00429b8d1ace02865f8187254e743dca99912ce204b6be8f35eeaf6", "node.txt" = "db10e533e46c44805e758dd654751ad8fb5106864b94525d05191fab0e4f921b" }
+manual_sha256 = { "bun.txt" = "145d3b627bf014002a394adef1f928604a8f7582d0d8c39f545f1d68758c9f7e", "js.txt" = "b58311c22ffe89fdbb1ee016fb8e1278d946dc6935b44e9d6682ba176284cfcd", "node.txt" = "c77f7a73b255d72cd7c1d690a293954f659ea4024a36a9161f1bc9c24f77b32d" }
 
 [[programs.files]]
 role = "plain"
@@ -76,6 +76,15 @@ sha256 = "ed88181542d575b1f7334cbd97018a81b35e6958bde3c68f0001f2032f3518f4"
 size_bytes = 4524078
 compressed_sha256 = "5409efbf8b611c997bfb27c42e253acbe4bf992272098a39a62e0cbaa3b94cc5"
 compressed_size_bytes = 1271971
+
+[[programs.files]]
+role = "reactor"
+local_path = "js/js-reactor.wasm"
+asset_name = "js-reactor.wasm.zst"
+sha256 = "53d65f3aaaee946adef12a05add54e05db357e6f99fbc0639a6fa65ded6782ec"
+size_bytes = 4541771
+compressed_sha256 = "1b217f0f7b7111779a75bceb695217d583773b52cf2cef6f83f37efe63ee0ba1"
+compressed_size_bytes = 1276549
 
 [[programs.files]]
 role = "notices"
@@ -92,12 +101,12 @@ version = "5.42.3"
 licence = "Apache-2.0 AND Artistic-1.0-Perl"
 exec_model = "reactor"
 has_host_door = true
-supports_sessions = false
-supports_snapshots = false
+supports_sessions = true
+supports_snapshots = true
 release_tag = "wasiverse-v0.1.0"
 description = "Perl 5.42.3 with core XS modules, Cpanel::JSON::XS, Text::CSV_XS, MIME::Base64, pure-Perl CPAN, and Host::Door bridge."
 manuals = { "perl" = "perl.txt" }
-manual_sha256 = { "perl.txt" = "b933e7372bea50508f253523980e68b11f1c923aceccc7d68f505269ce632131" }
+manual_sha256 = { "perl.txt" = "6fba84fa90262e4bfaeb087697873666730044eb6f287f8c4ef126a34163cdec" }
 
 [[programs.files]]
 role = "plain"

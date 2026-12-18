@@ -17,6 +17,31 @@ DESCRIPTION
     file; any other name that is not a built-in module is refused. qjs
     is the same program under another name.
 
+    The tools object of the wasiverse:host module holds the caller's
+    tools as functions. tools.lookup_region({ code: "EMEA" }) calls one
+    and returns its value. tools.help() prints each tool with its
+    arguments. A failed call throws a ToolError, or a subclass of it,
+    whose kind names the failure.
+
+    A session keeps one program alive across calls, and each call is a
+    turn. A turn runs as a global script with top-level await, so its
+    let, const, class, and function declarations stay for the next
+    turn. A turn cannot use a static import; await import() loads a
+    module. When a turn's last value is not undefined, it is printed as
+    console.log prints it. Jobs and timers run to the end inside the
+    turn. process.exit(N) ends the turn and the session, and the
+    process's exit handlers run when the session closes. A session can
+    be snapshotted between turns. Each session started from the snapshot
+    has the same state, a new seed for Math.random, and its own
+    arguments, environment, and clock. In Python:
+
+        with wasiverse.Session("js") as s:
+            s.run("let total = 40")
+            s.run("total + 2").stdout        # b"42\n"
+            snap = s.checkpoint()
+        with wasiverse.Session("js", snapshot=snap) as again:
+            again.run("total").stdout        # b"40\n"
+
 OPTIONS
     -e CODE, --eval CODE
         Run CODE.
@@ -41,6 +66,9 @@ EXIT STATUS
     0   The program finished.
     1   It threw an error that nothing caught, or a file could not be read.
     N   The program called process.exit(N).
+    A turn of a session has the same status: 1 for an error or a
+    rejection nothing handled, process.exitCode when it is set, and 13
+    when its top-level await never settles.
 
 EXAMPLES
     Run a script file.

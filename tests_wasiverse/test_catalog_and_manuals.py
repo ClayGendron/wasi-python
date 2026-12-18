@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -96,13 +97,22 @@ def stub_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 
 def _place(root: Path, names: tuple[str, ...]) -> None:
+    """Write each named file where the store keeps it: under the release, at its catalogue path."""
+    manifest = _manifest()
+    where = {
+        Path(str(f["local_path"])).name: str(f["local_path"])
+        for p in manifest["programs"]
+        for f in p["files"]
+    }
     for name in names:
-        (root / name).write_bytes(b"not the pinned bytes of " + name.encode())
+        path = root / str(manifest["release_tag"]) / where[name]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"not the pinned bytes of " + name.encode())
 
 
 def _clear(root: Path) -> None:
-    for p in root.iterdir():
-        p.unlink()
+    shutil.rmtree(root)
+    root.mkdir()
 
 
 def _installed() -> dict[str, bool]:
@@ -110,12 +120,12 @@ def _installed() -> dict[str, bool]:
 
 
 def _run_gets_past_lookup(name: str) -> bool:
-    """True unless `run` raises `ArtifactsMissing` naming a file it did not find."""
+    """True unless `run` raises `ArtifactsMissing` saying the program is not downloaded."""
     argv = ["-c", "pass"] if name == "python" else []
     try:
         wasiverse.run(name, argv)
     except wasiverse.ArtifactsMissing as exc:
-        return "not found" not in str(exc)
+        return "is not downloaded" not in str(exc)
     return True
 
 

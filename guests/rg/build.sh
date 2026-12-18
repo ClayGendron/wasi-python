@@ -46,7 +46,11 @@ errs = check_licenses.check_rust_manifest(Path('$workdir/src/Cargo.toml'))
 if errs:
     raise SystemExit('\n'.join(errs))
 "
-    CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+    # ripgrep's build step asks git for the commit of the folder it is built in and puts it in
+    # `rg --version`. The source is unpacked inside this repository, so git would answer with
+    # this repository's commit. The ceiling hides it: rg's bytes depend on its source alone.
+    GIT_CEILING_DIRECTORIES="$workdir" \
+      CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
       CARGO_PROFILE_RELEASE_LTO=fat \
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
       CARGO_PROFILE_RELEASE_PANIC=abort \

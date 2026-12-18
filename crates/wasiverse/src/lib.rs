@@ -39,4 +39,4 @@ pub use session::Session;
 pub use wasiverse_catalog::{ArtifactStore, VerifiedFile};
 pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::snapshot::{Snapshot, SnapshotOrigin};
-pub use wasiverse_wasi_p1::{Errno, FsError, FsReply, FsRequest};
+pub use wasiverse_wasi_p1::{Errno, FileRecord, FsError, FsReply, FsRequest};

@@ -16,7 +16,8 @@
  *
  * The step is the function wasiverse_enter_start_dir. Compiled with
  * -DWASIVERSE_START_DIR_CONSTRUCTOR, this file is instead the constructor that calls it before
- * main(), for a command module; a reactor calls the function at its run entry, once.
+ * main(), for a command module; a reactor calls the function at its run entry, once, and a
+ * session's first turn calls wasiverse_start_dir_status, which returns the failure instead.
  *
  * On WASI 0.2 the host supplies the starting directory and this file goes away. */
 
@@ -81,6 +82,35 @@ void wasiverse_enter_start_dir(void)
     write_all(reason);
     write_all("\n");
     _Exit(125);
+}
+
+/* The same step for a session, taken at its first turn: it returns 0, or 125 after the same one
+ * line, and the turn ends the session with that status. A session cannot exit from its first turn
+ * as a command exits before main, since the host still runs the session's close. */
+int wasiverse_start_dir_status(void)
+{
+    const char *pwd = getenv("PWD");
+    if (pwd == NULL || pwd[0] != '/')
+        return 0;
+    if (pwd[1] == '\0') {
+        if (strcmp(__wasilibc_cwd, "/") != 0) {
+            char *root = strdup("/");
+            if (root == NULL)
+                return 125;
+            free(__wasilibc_cwd);
+            __wasilibc_cwd = root;
+        }
+        return 0;
+    }
+    if (chdir(pwd) == 0)
+        return 0;
+    const char *reason = strerror(errno);
+    write_all("wasiverse: cannot enter working directory ");
+    write_all(pwd);
+    write_all(": ");
+    write_all(reason);
+    write_all("\n");
+    return 125;
 }
 
 #endif

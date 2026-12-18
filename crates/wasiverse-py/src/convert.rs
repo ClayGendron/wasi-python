@@ -719,7 +719,7 @@ pub fn py_to_host_reply(obj: &Bound<'_, PyAny>) -> PyResult<HostReply> {
     }
 }
 
-fn parse_fs_reply(d: &Bound<'_, PyDict>) -> PyResult<Result<FsReply, FsError>> {
+pub(crate) fn parse_fs_reply(d: &Bound<'_, PyDict>) -> PyResult<Result<FsReply, FsError>> {
     if let Some(err_no) = get_opt::<u16>(d, "errno")? {
         let errno = Errno::from_u16(err_no).unwrap_or(Errno::Io);
         let is_fault: bool = get_opt(d, "is_fault")?.unwrap_or(false);
