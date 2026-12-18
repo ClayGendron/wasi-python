@@ -1,6 +1,6 @@
 # 241: A gate's wait ends with its tool's time
 
-- **Status:** drafted 2026-12-18; not built.
+- **Status:** drafted 2026-12-18; built 2026-12-18 and landed on `wasiverse-build`; Node's close during an async turn is a gap that 244's second build closes (Landing notes).
 - **Owner:** Clay Gendron
 - **Kind:** a fault in the front door's waits on a caller's gate and on a session's close. Not structural. No guest, artifact set or build recipe changes.
 - **Depends on:** 238.
@@ -42,4 +42,15 @@ None open.
 
 ## Landing notes
 
-Not built.
+Built 2026-12-18 by a sub-agent (Claude Opus) of https://claude.ai/code/session_01ThzDEVT2VLeoUvT233humh in a worktree, read by that session, and brought to `wasiverse-build` by cherry-pick; landed by direct commit. No pull request, no news file and no CHANGELOG line, by the owner's ruling of 2026-12-16 for this work.
+
+- **Commits.** `c7920fd9`, the build. `a874fca1`, the merge's fix commit: the doc comment on `Run::wait_limit` and one sentence in `docs/wasiverse/tools.md`.
+- **What a caller sees.** A gate times out at its tool's `timeout`, counted from the call's start. Before, it waited until the run's deadline. A gate that allows after that time runs no tool. A gate still running then is left running and uses one of the run's four slots; `tools.md` says so.
+- **Close during a turn.** The unbounded wait was in Python's async tool paths. `_awaited` in `python/wasiverse/_door_tools.py` now checks the turn's cancel in slices. `crates/wasiverse/src/session.rs` did not change: Rust's `Session::close` takes `&mut self`, so it cannot run during a turn, and a blocking turn's cancel already ended a tool's wait.
+- **Gap, with its closer.** Node's `Session.close()` during `runAsync` still waits forever on a tool with no limit. `close()` only closes the native session, and nothing wakes the turn's wait. Specification 244 as first drafted did not promise it, as the reading of the merge found. Its second build now carries the criterion and names `crates/wasiverse-node/index.cjs` (added 2026-12-18).
+- **Seen failing first.** Both Rust tests in `tools.rs` (the blocking gate waited out its backstop; the stepped gate got "the run's deadline is too near"). The two async cases of `test_a_close_from_another_thread_ends_a_turns_wait_on_a_tool`.
+- **Not seen failing first.** The sync case of that test, which passed already.
+- **Judge changes.** `tools.rs::a_stepped_run_says_how_long_its_caller_may_wait_on_a_call` held that a gate gets the deadline and the tool exactly 5 s. It now holds that they share one 5 s. `tests/checks/test_v1_4_embedding.py::test_a_gate_that_allows_late_runs_no_tool[timeout]` joined the fast slice of the legacy parity run; it hung before this change and passes now.
+- **Review.** `../reviews/241-a-gates-wait-ends-with-its-tools-time-pr-2026-12-18.md`: "Lands", three Lows, two fixed in `a874fca1` and one answered here.
+- **Gates on the merged tree** at `a874fca1`: fmt, clippy and the 1.97.0 check pass; `cargo test --workspace` 278 passed, 3 ignored; `tests_wasiverse` 876 passed, 289 skipped; conformance 35 cases through Rust, Python, Node and Bun, and 1 program through five hosts with 8 skipped as not built here; sessions 16 case runs with 13 skipped as not built here; the Node and Bun test files pass; ruff, `mypy --strict` and `tests/lint` (14) are green; the fast slice of the legacy parity run, 47 passed.
+- **CI.** The push that carries this file starts the run; its id is written here with the next commit to this file.

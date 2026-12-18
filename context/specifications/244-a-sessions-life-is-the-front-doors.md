@@ -186,6 +186,7 @@ Each lands green alone and can be handed to a builder with its own criteria.
 3. A close from a second thread: of a parked turn, returns at once; during a step held on its guest code, `close()` returns once the step returned; `request_close()` returns at once. A close from an `on_output` callback inside `run()`, and from a provider during the session's own close, returns at once. Each ends `closed`.
 4. Decision 11's condition holds in the front door: a close during `run()`'s serve of a tool with no limit returns. Events, not time.
 5. Node's tests hold the words and codes of the table, and none of its calls blocks in `Stopping`.
+   - Added 2026-12-18 after the reading of 241's merge: a Node test holds that `close()` during `runAsync`, while the turn waits on a tool with no limit, returns, and the turn's promise settles. `crates/wasiverse-node/index.cjs`, whose `driveAsync` waits on the tool's promise with no limit, joins this build's files. This is the closer of the gap 241's landing notes record.
 6. `conformance/sessions.json` gains a case for a snapshot before the first turn, with choice 2's result, through Rust, Python, Node and Bun.
 7. The five docs pages say that every library frees an idle session at its idle time.
 8. The common gates.
