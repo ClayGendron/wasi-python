@@ -57,6 +57,7 @@ FAST_LEGACY_NODES: tuple[str, ...] = (
     "tests/checks/test_v1_4_embedding.py::test_a_write_halfs_raised_oserror_is_a_refusal",
     "tests/checks/test_v1_4_embedding.py::test_cancelling_run_async_cancels_an_async_tool",
     "tests/checks/test_v1_4_embedding.py::test_cancelling_an_async_call_during_a_tool_call",
+    "tests/checks/test_v1_4_embedding.py::test_a_gate_that_allows_late_runs_no_tool[timeout]",
     "tests/checks/test_v1_4_results.py::test_a_c_programs_last_expression_is_its_value",
     "tests/checks/test_v1_4_results.py::test_a_display_falls_between_two_prints",
     "tests/checks/test_v1_4_results.py::test_figures_are_sent_at_show_and_at_the_end_of_a_cell",

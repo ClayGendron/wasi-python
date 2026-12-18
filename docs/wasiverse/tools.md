@@ -229,7 +229,7 @@ Tool calls have limits of their own, beside the run's other limits.
 | Bytes of all requests in one run | `max_tool_request_bytes` | 16 MiB |
 | Bytes in one answer | | 16 MiB |
 
-A program past a limit gets an exception, not a stop. It can carry on without the tool. A timeout answers the program and leaves your function running. While four calls are left running this way, the run refuses every further call until one of them ends, in every library. Give a tool that can hang a timeout, and make it stop when it is cancelled. [Security Model](security.md#what-the-sandbox-does-not-guard) says what bounds it. In Node a tool's timeout is `timeoutMs`, and in Rust it is `Tool::builder(...).timeout(d)`.
+A program past a limit gets an exception, not a stop. It can carry on without the tool. A timeout answers the program and leaves your function running. A tool's timeout counts from the start of the call and covers its gate too. A call the gate holds past it is answered as timed out, and the tool does not run. While four calls are left running this way, the run refuses every further call until one of them ends, in every library. Give a tool that can hang a timeout, and make it stop when it is cancelled. [Security Model](security.md#what-the-sandbox-does-not-guard) says what bounds it. In Node a tool's timeout is `timeoutMs`, and in Rust it is `Tool::builder(...).timeout(d)`.
 
 ## Tools in Every Language
 

@@ -433,16 +433,32 @@ class DoorTools:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         try:
-            done, _ = await asyncio.wait({task}, timeout=limit)
+            how = await self._awaited(task, limit)
         except asyncio.CancelledError:
             task.cancel()
             raise
-        if done:
+        if how is None:
             task.result().answer(run)
             return
-        run.answer_timeout()
+        getattr(run, how)()
         task.add_done_callback(lambda _t: self._running.ended())
         task.cancel()
+
+    async def _awaited(self, waiting: asyncio.Future[Any], limit: float | None) -> str | None:
+        """Wait for `waiting` within `limit` seconds, looking at the turn's cancel in slices, so
+        a session closed from another thread ends the wait though nothing else bounds it. `None`
+        once it is done; else how the call is answered."""
+        clock = process().clock
+        until = None if limit is None else clock() + limit
+        while True:
+            pause = _SLICE_S if until is None else max(0.0, min(_SLICE_S, until - clock()))
+            done, _ = await asyncio.wait({waiting}, timeout=pause)
+            if done:
+                return None
+            if self._is_cancelled():
+                return "answer_cancelled"
+            if until is not None and clock() >= until:
+                return "answer_timeout"
 
     async def _threaded(
         self,
@@ -477,13 +493,13 @@ class DoorTools:
             _tool_failed_to_start(run, event, e)
             return
         try:
-            await asyncio.wait({filled}, timeout=limit)
+            how = await self._awaited(filled, limit)
         except asyncio.CancelledError:
             call.abandon(run, "answer_cancelled")
             raise
         # The thread wakes the loop just before it records its outcome: a woken loop has its
         # answer coming, and waits the moment for it rather than calling the call timed out.
-        if filled.done() or call.filled.wait(0) or not call.abandon(run, "answer_timeout"):
+        if how is None or call.filled.wait(0) or not call.abandon(run, how):
             call.filled.wait()
             assert call.outcome is not None
             call.outcome.answer(run)

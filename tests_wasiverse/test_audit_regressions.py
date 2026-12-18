@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import threading
 from pathlib import Path
@@ -340,6 +341,76 @@ def test_a_sessions_lifetime_ends_a_turns_wait_on_a_tool() -> None:
         done.stdout,
         done.stderr,
     )
+
+
+HELD_CALL = (
+    "from host import tools\n"
+    "try:\n"
+    "    tools.held()\n"
+    "except Exception as e:\n"
+    "    print(type(e).__name__)\n"
+)
+
+
+@pytest.mark.parametrize("turn", ["sync turn", "async turn, sync tool", "async turn, async tool"])
+def test_a_close_from_another_thread_ends_a_turns_wait_on_a_tool(turn: str) -> None:
+    """A session closed from a second thread while its turn waits on a tool that has no limit,
+    in a turn with no deadline: close returns, the turn ends without the tool's answer, and the
+    tool is left to finish."""
+    _skip_without_python()
+    entered = threading.Event()
+    release = threading.Event()
+    returned = threading.Event()
+
+    def held_sync() -> int:
+        """Wait until the test lets go."""
+        entered.set()
+        release.wait(30)
+        returned.set()
+        return 1
+
+    async def held_async() -> int:
+        """Wait until the test lets go."""
+        entered.set()
+        for _ in range(3000):  # a backstop of thirty seconds, in slices
+            if release.is_set():
+                break
+            await asyncio.sleep(0.01)
+        returned.set()
+        return 1
+
+    held = tool(name="held")(held_async if turn.endswith("async tool") else held_sync)
+    sess = wasiverse.open_session("python", tools=[held], deadline_s=None)
+    closed = threading.Event()
+
+    def close_once_the_tool_waits() -> None:
+        if entered.wait(30):
+            sess.close()
+            closed.set()
+
+    closer = threading.Thread(target=close_once_the_tool_waits, daemon=True)
+    closer.start()
+    ended: list[object] = []
+    try:
+        try:
+            if turn == "sync turn":
+                ended.append(sess.run(HELD_CALL))
+            else:
+                ended.append(asyncio.run(sess.run_async(HELD_CALL)))
+        except wasiverse.SessionEnded as e:
+            ended.append(e)
+        # The turn came back while the tool still waited: the close ended the wait.
+        waited_for_the_tool = returned.is_set()
+        closer.join(30)
+        closed_before_release = closed.is_set()
+    finally:
+        release.set()
+        closer.join(30)
+    assert not waited_for_the_tool, ended
+    assert closed_before_release
+    assert sess.ended == "closed"
+    [answer] = ended
+    assert isinstance(answer, wasiverse.SessionEnded) or answer.trapped == "cancelled", answer
 
 
 def test_abandoned_session_runs_guest_shutdown_on_gc(tmp_path: Path) -> None:

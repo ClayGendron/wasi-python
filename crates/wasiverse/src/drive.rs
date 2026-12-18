@@ -211,6 +211,9 @@ pub(crate) struct HostSide {
     /// The door's new pre-copy cap, for the engine, once the tool budget moved it.
     door_cap: Option<usize>,
     running: RunningCalls,
+    /// When the call that waits was handed out. Its gate and its tool share the tool's time
+    /// limit, counted from here.
+    call_started: Option<Instant>,
 }
 
 /// What a [`HostSide`] starts from.
@@ -255,6 +258,7 @@ impl HostSide {
             next_event: None,
             door_cap: None,
             running: setup.running,
+            call_started: None,
         }
     }
 
@@ -311,12 +315,20 @@ impl HostSide {
     /// bounds it.
     pub(crate) fn wait_limit(&self) -> Option<Duration> {
         let tool = match (self.waiting, &self.next_event) {
-            (Some((_, Waiting::Tool)), _) | (_, Some(Event::Tool { .. })) => {
-                self.tools.as_ref().and_then(ToolHost::waiting_limit)
+            (Some((_, Waiting::Gate | Waiting::Tool)), _) | (_, Some(Event::Tool { .. })) => {
+                self.tool_time_left()
             }
             _ => None,
         };
         self.bound().wait_limit(tool)
+    }
+
+    /// What is left of the waiting call's tool limit, counted from the call's start, so that its
+    /// gate and its tool share one budget; `None` when the tool has no limit.
+    fn tool_time_left(&self) -> Option<Duration> {
+        let limit = self.tools.as_ref().and_then(ToolHost::waiting_limit)?;
+        let spent = self.call_started.map_or(Duration::ZERO, |s| s.elapsed());
+        Some(limit.saturating_sub(spent))
     }
 
     /// Answer the tool call that waits by running it within the run's bounds.
@@ -325,21 +337,24 @@ impl HostSide {
             return Err(invalid("no tool call waits for an answer"));
         };
         let work = call.clone();
+        let (limit, from) = (call.tool.timeout(), self.call_started);
         let ran = self
             .bound()
-            .run(call.tool.name(), call.tool.timeout(), move || work.run());
+            .run(call.tool.name(), limit, from, move || work.run());
         match ran {
             Ran::Done(result) => self.answer(Answer::Tool(result)),
             Ran::Interrupted { kind, message } => self.bound_ended(kind, message),
         }
     }
 
-    /// Ask `gate` about the call that waits, within the run's deadline and cancel.
+    /// Ask `gate` about the call that waits, within the run's deadline and cancel and the
+    /// tool's own time limit, which the gate and the tool share.
     pub(crate) fn run_gate(&mut self, call: &ToolCall, gate: &Gate) -> Result<(), Error> {
         let (gate, work) = (gate.clone(), call.clone());
+        let (limit, from) = (call.tool.timeout(), self.call_started);
         let ran = self
             .bound()
-            .run(call.tool.name(), None, move || (gate.0)(&work));
+            .run(call.tool.name(), limit, from, move || (gate.0)(&work));
         match ran {
             Ran::Done(verdict) => self.answer(Answer::Gate(verdict)),
             Ran::Interrupted { kind, message } => self.bound_ended(kind, message),
@@ -399,8 +414,14 @@ impl HostSide {
                 }),
                 None,
             ),
-            ToolStep::Gate(call) => self.admitted(seq, call, true),
-            ToolStep::Tool(call) => self.admitted(seq, call, false),
+            ToolStep::Gate(call) => {
+                self.call_started = Some(Instant::now());
+                self.admitted(seq, call, true)
+            }
+            ToolStep::Tool(call) => {
+                self.call_started = Some(Instant::now());
+                self.admitted(seq, call, false)
+            }
         }
     }
 
@@ -566,6 +587,8 @@ impl HostSide {
             return Err(invalid("an event waits to be handed out; step to take it"));
         }
         let deadline_passed = self.bound().at_deadline();
+        // A gate that allows once the tool's time is spent runs no tool: the call timed out.
+        let time_spent = self.tool_time_left() == Some(Duration::ZERO);
         let tool_reply = |seq, response: Vec<u8>| HostReply::ToolCall {
             seq,
             response: Some(response),
@@ -577,6 +600,10 @@ impl HostSide {
             (Some((seq, Waiting::File)), Answer::File(result), _) => HostReply::Fs { seq, result },
             (Some((seq, Waiting::Gate)), Answer::Gate(verdict), Some(tools)) => {
                 match tools.gate_answered(verdict) {
+                    ToolStep::Tool(_) if time_spent => {
+                        let message = tools.timeout_message(deadline_passed);
+                        tool_reply(seq, tools.interrupted("timeout", message, false))
+                    }
                     ToolStep::Tool(call) => match self.admitted(seq, call, false) {
                         (_, Some(event)) => {
                             self.next_event = Some(event);

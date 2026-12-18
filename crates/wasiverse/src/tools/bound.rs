@@ -148,11 +148,13 @@ impl Bound {
             .is_some_and(|d| Instant::now() + DEADLINE_MARGIN * 2 >= d)
     }
 
-    /// Run `work`, a gate or the tool `name`, within the bounds; `limit` is the tool's own.
+    /// Run `work`, a gate or the tool `name`, within the bounds; `limit` is the tool's own,
+    /// counted from `from`, the call's start, or from now when that is `None`.
     pub(crate) fn run<T: Send + 'static>(
         &self,
         name: &str,
         limit: Option<Duration>,
+        from: Option<Instant>,
         work: impl FnOnce() -> Result<T, Error> + Send + 'static,
     ) -> Ran<T> {
         if limit.is_none() && self.deadline_at.is_none() && self.cancel.is_none() {
@@ -163,13 +165,15 @@ impl Bound {
         } else {
             Duration::MAX
         };
-        self.on_a_thread(name, limit.unwrap_or(ceiling), work)
+        let from = from.unwrap_or_else(Instant::now);
+        self.on_a_thread(name, limit.unwrap_or(ceiling), from, work)
     }
 
     fn on_a_thread<T: Send + 'static>(
         &self,
         name: &str,
         limit: Duration,
+        from: Instant,
         work: impl FnOnce() -> Result<T, Error> + Send + 'static,
     ) -> Ran<T> {
         let slot = Arc::new(Mutex::new(Slot::default()));
@@ -188,7 +192,7 @@ impl Bound {
             let message = format!("the tool's thread could not start: {e}");
             return Ran::Done(Err(crate::options::invalid(message)));
         }
-        let until = Instant::now().checked_add(limit);
+        let until = from.checked_add(limit);
         loop {
             let mut pause = SLICE;
             if let Some(u) = until {
@@ -250,6 +254,7 @@ mod tests {
         let ran = bound.run(
             "boom",
             Some(Duration::from_secs(3600)),
+            None,
             || -> Result<(), _> { panic!("a tool bug") },
         );
         assert!(matches!(ran, Ran::Done(Err(_))));
@@ -263,7 +268,7 @@ mod tests {
             ..Bound::default()
         };
         let (release, wait) = mpsc::channel::<()>();
-        let ran = bound.run("slow", Some(Duration::from_millis(1)), move || {
+        let ran = bound.run("slow", Some(Duration::from_millis(1)), None, move || {
             let _ = wait.recv();
             Ok(())
         });

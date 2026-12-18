@@ -6,6 +6,7 @@
 //! the run's deadline, a cancelled call, and the options refused before anything starts.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -710,8 +711,99 @@ fn a_stepped_run_with_four_calls_left_running_refuses_the_next_until_one_ends() 
     assert_eq!(running.count(), 3);
 }
 
-/// How long the caller may wait on the call it was handed: the tool's own limit, or the run's
-/// deadline less a margin, whichever is sooner; the gate has only the deadline.
+/// A tool `move` with the time limit `limit` that counts the times it runs.
+fn counted(limit: Duration) -> (Tool, Arc<AtomicUsize>) {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&ran);
+    let tool = Tool::builder("move", "Move.", object_schema("", ""), move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        Ok(Value::Null)
+    })
+    .timeout(limit)
+    .build()
+    .unwrap();
+    (tool, ran)
+}
+
+/// A gate that holds a call until the tool's time is spent is answered as the tool would be: the
+/// call timed out after the tool's limit and was left running. Allowed late, it runs no tool.
+#[test]
+fn a_blocking_runs_gate_is_answered_at_its_tools_time_limit_and_runs_no_tool() {
+    let wv = front_door();
+    let (tool, ran) = counted(Duration::from_millis(20));
+    let (release, wait) = mpsc::channel::<()>();
+    let (allowed, allowed_seen) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let allowed = Mutex::new(allowed);
+    let opts = RunOptions {
+        tools: vec![tool],
+        gate: Some(Gate::new(move |_| {
+            let _ = wait.lock().unwrap().recv();
+            let _ = allowed.lock().unwrap().send(());
+            Ok(true)
+        })),
+        // A backstop only: the gate's wait ends at the tool's limit long before it.
+        deadline: Some(Duration::from_secs(30)),
+        stdin: frames(&[&call(1, "move", "{}")]),
+        ..RunOptions::default()
+    };
+    let done = wv.run_wasm(&frames_program(), &["frames"], opts);
+    drop(release);
+    let record = done.unwrap().tools.unwrap();
+    assert_eq!(
+        outcomes(&record),
+        [(1, "timeout", Some("move timed out after 0.02 s"), true)]
+    );
+    allowed_seen
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the gate returns once released");
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
+/// A stepped run's gate that allows once the tool's time is spent: no tool event is handed out,
+/// and the call is answered as timed out, with nothing left running.
+#[test]
+fn a_stepped_runs_gate_that_allows_after_its_tools_time_runs_no_tool() {
+    let wv = front_door();
+    let (tool, ran) = counted(Duration::from_millis(1));
+    let opts = RunOptions {
+        tools: vec![tool],
+        gate: Some(Gate::new(|_| Ok(true))),
+        stdin: frames(&[&call(1, "move", "{}")]),
+        ..RunOptions::default()
+    };
+    let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
+    let mut events = Vec::new();
+    let done = loop {
+        match run.step().unwrap() {
+            Next::Done(done) => break done,
+            Next::Event(Event::Gate { .. }) => {
+                events.push("gate");
+                // Wait out the tool's time, as a caller whose gate is slow would.
+                while run.wait_limit().is_some_and(|left| !left.is_zero()) {
+                    std::thread::yield_now();
+                }
+                run.answer(Answer::Gate(Ok(true))).unwrap();
+            }
+            Next::Event(Event::Tool { .. }) => {
+                events.push("tool");
+                run.answer(Answer::Tool(Ok(Value::Null))).unwrap();
+            }
+            Next::Event(_) => {}
+        }
+    };
+    assert_eq!(events, ["gate"]);
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        outcomes(&done.tools.unwrap()),
+        [(1, "timeout", Some("move timed out after 0.001 s"), false)]
+    );
+    assert_eq!(run.running_calls().count(), 0);
+}
+
+/// How long the caller may wait on the call it was handed: what is left of the tool's own limit,
+/// which the gate and the tool share from the call's start, or the run's deadline less a margin,
+/// whichever is sooner.
 #[test]
 fn a_stepped_run_says_how_long_its_caller_may_wait_on_a_call() {
     let wv = front_door();
@@ -739,12 +831,12 @@ fn a_stepped_run_says_how_long_its_caller_may_wait_on_a_call() {
             Next::Event(_) => {}
         }
     }
-    let gate = limits[0].unwrap();
+    let (gate, tool) = (limits[0].unwrap(), limits[1].unwrap());
     assert!(
-        gate > Duration::from_secs(50) && gate < Duration::from_secs(60),
+        gate > Duration::from_secs(4) && gate <= Duration::from_secs(5),
         "{gate:?}"
     );
-    assert_eq!(limits[1], Some(Duration::from_secs(5)));
+    assert!(tool > Duration::from_secs(4) && tool <= gate, "{tool:?}");
 }
 
 #[test]
