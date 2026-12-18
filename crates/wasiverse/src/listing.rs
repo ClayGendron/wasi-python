@@ -36,23 +36,37 @@ impl std::fmt::Display for Package {
 
 /// The packages `program` (a name or an alias) carries, by name, read from the store without
 /// writing. An unknown name and a program with no listing are refused before any file is read;
-/// a Python set not in the store is [`Error::NotInstalled`].
+/// a Python set not in the store is [`Error::NotInstalled`], and one whose standard-library zip
+/// does not match its pin is [`Error::Prepare`] at [`crate::PrepareStep::Verify`], as a run says.
 pub fn packages(store: &ArtifactStore, program: &str) -> Result<Vec<Package>, Error> {
     check_listed(store.manifest(), program)?;
-    let verified = store
-        .verify_program_readonly(LISTED)
-        .map_err(|_| Error::NotInstalled {
-            program: LISTED.to_string(),
-        })?;
     let failed = |reason: String| Error::Prepare {
         program: LISTED.to_string(),
         step: crate::PrepareStep::Library,
         reason,
     };
-    let stdlib = verified
-        .iter()
-        .find(|f| f.role == "stdlib")
+    // The set is found as a run finds it: its guest and its standard-library zip must be in the
+    // store, and the zip the listing reads must match its pin.
+    let not_installed = || Error::NotInstalled {
+        program: LISTED.to_string(),
+    };
+    let entry = store
+        .manifest()
+        .resolve_program(LISTED)
+        .ok_or_else(not_installed)?;
+    if !crate::program::installed(store, entry) {
+        return Err(not_installed());
+    }
+    let zip_file = entry
+        .file_by_role("stdlib")
         .ok_or_else(|| failed("the Python set has no standard-library zip".to_string()))?;
+    let stdlib = store
+        .verify_file_readonly(entry, zip_file)
+        .map_err(|e| Error::Prepare {
+            program: LISTED.to_string(),
+            step: crate::PrepareStep::Verify,
+            reason: e.to_string(),
+        })?;
     let shown = stdlib.path.display();
     let file = std::fs::File::open(&stdlib.path)
         .map_err(|e| failed(format!("{shown} cannot be read ({e})")))?;
