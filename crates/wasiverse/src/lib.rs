@@ -53,3 +53,8 @@ pub use tools::{Gate, Tool, ToolCall, ToolOutcome, ToolRecord};
 pub use wasiverse_catalog::VerifiedFile;
 pub use wasiverse_core::snapshot::{Snapshot, SnapshotOrigin};
 pub use wasiverse_wasi_p1::{Errno, FileRecord, FsError, FsReply, FsRequest};
+// The parts of a file request and of its reply, which a `MountProvider` reads and writes.
+pub use wasiverse_wasi_p1::{
+    AccessMode, DirEntry, DirPage, FdFlags, FileStat, FileType, OpenFlags, OpenedHandle, TimeSpec,
+    WriteTarget,
+};

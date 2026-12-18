@@ -564,8 +564,15 @@ impl Wasiverse {
 
     /// The process's counters, shared by every `Wasiverse` in it.
     pub fn stats(&self) -> Stats {
+        Stats::now()
+    }
+}
+
+impl Stats {
+    /// The process's counters as they stand.
+    pub(crate) fn now() -> Self {
         let s = wasiverse_core::process::stats();
-        Stats {
+        Self {
             compiled: s.compiled,
             loaded: s.loaded,
             written: s.written,

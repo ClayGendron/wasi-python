@@ -94,7 +94,7 @@ impl Error {
                 EngineErrorKind::DisallowedImport => "DISALLOWED_IMPORT",
                 EngineErrorKind::PoolExhausted => "POOL_EXHAUSTED",
                 EngineErrorKind::Protocol => "PROTOCOL",
-                EngineErrorKind::Other => "RUNTIME",
+                EngineErrorKind::Io | EngineErrorKind::Config | EngineErrorKind::Other => "RUNTIME",
             },
             _ => "RUNTIME",
         }
@@ -114,6 +114,10 @@ pub enum EngineErrorKind {
     PoolExhausted,
     /// A step or an answer came out of turn.
     Protocol,
+    /// The host's file system failed under the engine: a file it could not read or write.
+    Io,
+    /// The engine refused a setting it was given.
+    Config,
     /// Any other failure.
     Other,
 }
@@ -125,16 +129,21 @@ impl EngineError {
             CoreError::DisallowedImport { .. } => EngineErrorKind::DisallowedImport,
             CoreError::PoolExhausted => EngineErrorKind::PoolExhausted,
             CoreError::ProtocolViolation(_) => EngineErrorKind::Protocol,
+            CoreError::Io(_) => EngineErrorKind::Io,
+            CoreError::EngineConfig(_) => EngineErrorKind::Config,
             _ => EngineErrorKind::Other,
         }
     }
 
-    /// The engine's own error, for the crate's bindings, which give each kind its own code.
-    ///
-    /// Serves the crate's own command and bindings; it may change in any release.
-    #[doc(hidden)]
-    pub fn into_core(self) -> CoreError {
-        self.0
+    /// The failure without the words its message puts first to name its kind: the system's own
+    /// message for [`EngineErrorKind::Io`], and what was refused for [`EngineErrorKind::Config`].
+    /// For every other kind it is the whole message.
+    pub(crate) fn detail(&self) -> String {
+        match &self.0 {
+            CoreError::Io(e) => e.to_string(),
+            CoreError::EngineConfig(refused) => refused.clone(),
+            other => other.to_string(),
+        }
     }
 }
 
@@ -433,6 +442,50 @@ mod snapshot_failed_tests {
             }
             other => panic!("not SnapshotFailed: {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod engine_kind_tests {
+    use super::*;
+
+    fn engine(e: CoreError) -> EngineError {
+        match Error::from(e) {
+            Error::Engine(e) => e,
+            other => panic!("not an engine error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_host_file_failure_is_its_own_kind_and_its_detail_is_the_systems_message() {
+        let system = std::io::Error::from_raw_os_error(2);
+        let said = system.to_string();
+        let e = engine(CoreError::Io(system));
+        assert_eq!(e.kind(), EngineErrorKind::Io);
+        assert_eq!(e.detail(), said);
+        assert_eq!(e.to_string(), format!("I/O error: {said}"));
+        assert_eq!(Error::Engine(e).code(), "RUNTIME");
+    }
+
+    #[test]
+    fn a_refused_setting_is_its_own_kind_and_its_detail_is_what_was_refused() {
+        let e = engine(CoreError::EngineConfig("too small".to_string()));
+        assert_eq!(e.kind(), EngineErrorKind::Config);
+        assert_eq!(e.detail(), "too small");
+        assert_eq!(e.to_string(), "engine configuration error: too small");
+        assert_eq!(Error::Engine(e).code(), "RUNTIME");
+    }
+
+    #[test]
+    fn every_other_kind_keeps_its_code_and_its_detail_is_its_whole_message() {
+        let pool = engine(CoreError::PoolExhausted);
+        assert_eq!(pool.kind(), EngineErrorKind::PoolExhausted);
+        assert_eq!(pool.detail(), pool.to_string());
+        assert_eq!(Error::Engine(pool).code(), "POOL_EXHAUSTED");
+        let other = engine(CoreError::Wasmtime("trap".to_string()));
+        assert_eq!(other.kind(), EngineErrorKind::Other);
+        assert_eq!(other.detail(), "Wasmtime error: trap");
+        assert_eq!(Error::Engine(other).code(), "RUNTIME");
     }
 }
 

@@ -3,8 +3,16 @@
 //! engine a front door holds, the folder and cache a download fills, and the parts a front door
 //! is built from. Nothing here is the library's API; it may change in any release.
 
-use crate::Error;
-use crate::front_door::Wasiverse;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use wasiverse_core::error::CoreError;
+use wasiverse_manifest::CatalogManifest;
+
+use crate::front_door::{Stats, Wasiverse};
+use crate::{Catalogue, EngineError, Error};
 
 pub use crate::store::{EngineCache, default_store, system_cache_folder};
 pub use wasiverse_catalog::ArtifactStore;
@@ -13,14 +21,127 @@ pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
 pub use wasiverse_core::grants::check_unattested_cache_dir;
 
-/// A catalogue the bindings parsed themselves, from the form they were given.
-pub fn catalogue(manifest: wasiverse_manifest::CatalogManifest) -> crate::Catalogue {
-    crate::Catalogue::from_manifest(manifest)
+/// A catalogue a caller parsed itself, from the form it was given.
+pub fn catalogue(manifest: CatalogManifest) -> Catalogue {
+    Catalogue::from_manifest(manifest)
+}
+
+/// The built-in catalogue as the TOML the crate was built with.
+pub fn built_in_catalogue_toml() -> &'static str {
+    wasiverse_manifest::EMBEDDED_MANIFEST_TOML
+}
+
+/// The manual built into the crate under the file name `file`, such as `jq.txt`, or `None` when
+/// no manual has that file name. A catalogue names the file of each of its manuals;
+/// [`Wasiverse::manual`] finds one by a program's name.
+pub fn manual_text(file: &str) -> Option<&'static str> {
+    wasiverse_manifest::manual_text(file)
+}
+
+/// The catalogue `text` writes as TOML, checked as the built-in one is, for a binding that
+/// words a refusal itself: the error is why the text is refused, with no words before it.
+pub fn catalogue_from_toml(text: &str) -> Result<Catalogue, String> {
+    CatalogManifest::from_toml_str(text)
+        .map(Catalogue::from_manifest)
+        .map_err(|e| e.to_string())
+}
+
+/// The catalogue `json` writes, in the shape of the built-in one and checked as it is: it is
+/// read, written again as TOML, and read as [`catalogue_from_toml`] reads one. The error is why
+/// it is refused, with no words before it.
+pub fn catalogue_from_json(json: &str) -> Result<Catalogue, String> {
+    let parsed: CatalogManifest = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let text = toml::to_string(&parsed).map_err(|e| e.to_string())?;
+    catalogue_from_toml(&text)
+}
+
+/// A store in the folder `root` that reads `catalogue`, to make a front door of with
+/// [`from_parts`].
+pub fn store_of(root: PathBuf, catalogue: Catalogue) -> ArtifactStore {
+    ArtifactStore::new(root, catalogue.into_manifest())
 }
 
 /// What a store error is, for the bindings that name each kind with an error of their own.
 pub fn store_error(e: &crate::StoreError) -> &wasiverse_catalog::CatalogError {
     &e.0
+}
+
+/// An engine error without the words its message puts first to name its kind, for a binding
+/// that names the kind with an error type of its own: the system's own message when the host's
+/// file system failed, and what was refused when a setting was. For every other kind it is the
+/// whole message.
+pub fn engine_error_detail(e: &EngineError) -> String {
+    e.detail()
+}
+
+/// The front door's error for what a snapshot's own `load`, `save` or `check` refused. It is
+/// what [`Error::from`] makes of the engine's error, but for a folder refused because a live
+/// session may write to it, whose message here is the reason alone: the Python library has
+/// always raised it so, and [`Error::from`] puts the engine's words for a refused grant first.
+pub fn snapshot_file_error(e: CoreError) -> Error {
+    match e {
+        CoreError::InvalidGrant(message) => Error::InvalidGrant { message },
+        other => Error::from(other),
+    }
+}
+
+/// The engine's rule for a working directory, for a binding that checks one before it prepares
+/// a program, so that a refused one costs no work: the spelling of `cwd`, then `PWD` among the
+/// names in `env`, then whether one of `served`, the sandbox paths of the call's root, grants
+/// and mounts, serves it. A run and a session check again when they start.
+pub fn check_cwd<'a>(
+    cwd: Option<&str>,
+    env: &BTreeMap<String, String>,
+    served: impl IntoIterator<Item = &'a str>,
+) -> Result<(), Error> {
+    wasiverse_core::cwd::check_cwd(cwd, env, served).map_err(Error::from)
+}
+
+/// The process's counters, as [`Wasiverse::stats`] gives them, for a binding that reads them
+/// with no front door at hand.
+pub fn stats() -> Stats {
+    Stats::now()
+}
+
+/// Add `delta` to the count of threads running a tool call, and return the count after it. A
+/// binding that runs tools on threads of its own counts them here, so that the process's
+/// counters hold every binding's. The count stops at zero.
+pub fn adjust_tool_threads(delta: i64) -> u64 {
+    let counter = &wasiverse_core::process::process()
+        .stats
+        .tool_threads_running;
+    let change = delta.unsigned_abs();
+    if delta >= 0 {
+        return counter.fetch_add(change, Ordering::Relaxed) + change;
+    }
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = current.saturating_sub(change);
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+/// Set every one of the process's counters to zero, for a test that counts from there.
+pub fn reset_stats_for_test() {
+    wasiverse_core::process::process().stats.reset();
+}
+
+/// What [`on_warning`] calls with a warning's category and its message.
+pub type OnWarning = Box<dyn Fn(&str, &str) + Send + Sync>;
+
+/// Call `f` with the category and the message of each warning the engine gives, whatever its
+/// category, where [`Wasiverse::on_cache_warning`] passes on the cache's alone; `None` stops
+/// the calls. The process has one such function: a later call, or a call of
+/// [`Wasiverse::on_cache_warning`], replaces it. No lock of the engine is held while `f` runs.
+pub fn on_warning(f: Option<OnWarning>) {
+    wasiverse_core::process::set_warning_sink(f.map(|f| {
+        Arc::new(move |warning: wasiverse_core::process::Warning| {
+            f(warning.category, &warning.message);
+        }) as wasiverse_core::process::WarningSink
+    }));
 }
 
 /// The package listing over a store, for the command, which reads a store without a front door.

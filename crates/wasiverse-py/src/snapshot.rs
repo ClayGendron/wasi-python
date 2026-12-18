@@ -1,10 +1,24 @@
 #![deny(unsafe_code)]
-//! PyO3 wrapper around `wasiverse_core::snapshot::Snapshot`.
+//! The front door's snapshot, bound for Python.
 
-use crate::convert::{core_err_to_py, origin_to_py};
+use crate::NativeSnapshotMismatch;
+use crate::convert::origin_to_py;
+use crate::front::error_to_py;
 use pyo3::prelude::*;
 use std::path::PathBuf;
-use wasiverse_core::snapshot::Snapshot;
+use wasiverse::internal::snapshot_file_error;
+use wasiverse::{Error, Snapshot};
+
+/// What a snapshot's own `load`, `save` or `check` refused, as the Python exception the library
+/// raises for it. These three say a file that does not match by the reason alone, as they
+/// always have; the front door's message, which a start from a snapshot raises, names the kind
+/// first. Every other error is raised as the front door's is anywhere.
+fn refused(err: Error) -> PyErr {
+    match err {
+        Error::SnapshotMismatch { reason } => NativeSnapshotMismatch::new_err(reason),
+        other => error_to_py(other),
+    }
+}
 
 #[pyclass(name = "NativeSnapshot", module = "wasiverse._native")]
 #[derive(Clone)]
@@ -36,7 +50,8 @@ impl NativeSnapshot {
         let target = PathBuf::from(path);
         let snap = self.inner.clone();
         py.allow_threads(move || snap.save(&target))
-            .map_err(core_err_to_py)
+            .map_err(snapshot_file_error)
+            .map_err(refused)
     }
 
     #[staticmethod]
@@ -45,7 +60,8 @@ impl NativeSnapshot {
         let target = PathBuf::from(path);
         let snap = py
             .allow_threads(move || Snapshot::load_with_max_bytes(&target, max_bytes))
-            .map_err(core_err_to_py)?;
+            .map_err(snapshot_file_error)
+            .map_err(refused)?;
         Ok(Self { inner: snap })
     }
 
@@ -59,6 +75,7 @@ impl NativeSnapshot {
     ) -> PyResult<()> {
         self.inner
             .check(program, snapshot_sha256, stdlib_zip_sha256, memory_limit)
-            .map_err(core_err_to_py)
+            .map_err(snapshot_file_error)
+            .map_err(refused)
     }
 }

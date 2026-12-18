@@ -948,3 +948,7 @@ Defaults the agent took while building it, for the owner to confirm or reverse:
 - `fuel=None` on `run`, `open_session` and `make_snapshot` is sent as "not named", since the front door's default is also no budget. If that default ever became a number, a way to lift it would be the owner's to add.
 - The binding has one function only the checks call, `native_settled_limits`, which reads back the options the binding builds. It holds that each omitted limit becomes the front door's number at every place the binding reads one.
 - Left in Python, each for a later part: the session's phases and idle timer (a front-door timer is a structural change and waits for the owner), the refusals Python makes from the catalogue it reads, its copies of the front door's argument checks, the 4 GiB ceiling on memory, and the binding's uses of the crates below the front door.
+
+## Thin Python, its second part: the binding names the front door alone (2026-12-18)
+
+**The owner's ruling, 2026-12-18: the types a mount provider answers with are public.** Asked whether `FileStat`, `DirPage` and the other parts of `FsReply` and `FsRequest` stay hidden in `wasiverse::internal` or become public names of the Rust crate before 0.1.0, the owner answered "make them public". A Rust caller's `MountProvider` answers with `FsReply`, and without these names it needed a second dependency on the system-call crate. Specification 236 builds it. Their fields are part of what the crate promises from 0.1.0 on.

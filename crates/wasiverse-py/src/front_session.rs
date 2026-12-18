@@ -16,7 +16,6 @@ use wasiverse::{
     Answer, CancelHandle, Errno, FsError, FsReply, FsRequest, MountProvider, OnOutput, Session,
     SessionOptions, TurnOptions,
 };
-use wasiverse_core::step::HostRequest;
 
 /// A mount Python serves, asked directly while a session opens or closes. A turn hands each of
 /// its file operations to Python as an event instead.
@@ -30,7 +29,7 @@ impl MountProvider for PythonMount {
             return Err(FsError::errno(Errno::NoSys));
         };
         Python::with_gil(|py| -> PyResult<Result<FsReply, FsError>> {
-            let req = host_request_to_py(py, HostRequest::Fs(request))?;
+            let req = host_request_to_py(py, request)?;
             let reply = serve.call1(py, (req,))?;
             parse_fs_reply(reply.bind(py).downcast::<PyDict>()?)
         })

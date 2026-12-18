@@ -59,6 +59,7 @@ wasiverse-catalog = { version = "0.1.0", path = "../wasiverse-catalog", default-
 wasiverse-manifest = { version = "0.1.0", path = "../wasiverse-manifest" }
 wasiverse-wasi-p1 = { version = "0.1.0", path = "../wasiverse-wasi-p1", features = ["os-fs"] }
 serde_json.workspace = true
+toml.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

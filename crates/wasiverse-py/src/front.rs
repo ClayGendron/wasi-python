@@ -3,15 +3,15 @@
 //! released. Python answers only what needs the caller's own code: a raw request, a file
 //! operation under a mount it serves, and output as it is written.
 
-use crate::convert::{core_err_to_py, file_record_to_py, host_request_to_py, parse_fs_reply};
+use crate::convert::{file_record_to_py, host_request_to_py, parse_fs_reply};
 use crate::front_session::{self, NativeDoorSession};
 use crate::front_tools;
 use crate::snapshot::NativeSnapshot;
 use crate::{
-    NativeArtifactsMissing, NativeNotSupported, NativeSessionEnded, NativeSnapshotFailed,
-    NativeSnapshotMismatch, NativeUnknownProgram,
+    NativeArtifactsMissing, NativeNotSupported, NativePoolExhausted, NativeSessionEnded,
+    NativeSnapshotFailed, NativeSnapshotMismatch, NativeUnknownProgram,
 };
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 use std::collections::BTreeMap;
@@ -20,12 +20,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wasiverse::results::{DisplayData, Results};
 use wasiverse::{
-    Answer, Cache, CancelHandle, Completed, DeterminismConfig, Errno, Error, Event, FsError,
-    FsReply, FsRequest, Grant, Mount, MountProvider, MountSource, Next, OnOutput, OutputKeep,
-    OutputStream, RawHost, Root, Run, RunOptions, SnapshotFrom, Wasiverse, WasiverseOptions,
+    Answer, Cache, CancelHandle, Catalogue, Completed, DeterminismConfig, EngineErrorKind, Errno,
+    Error, Event, FsError, FsReply, FsRequest, Grant, Mount, MountProvider, MountSource, Next,
+    OnOutput, OutputKeep, OutputStream, RawHost, Root, Run, RunOptions, SnapshotFrom, Wasiverse,
+    WasiverseOptions,
 };
-use wasiverse_core::step::HostRequest;
-use wasiverse_manifest::CatalogManifest;
 
 /// A mount Python serves. A run stepped by hand hands each of its file operations to Python, so
 /// this provider is never asked.
@@ -63,8 +62,20 @@ pub fn error_to_py(err: Error) -> PyErr {
             })
         }
         // An error of the host's file system is the host's own, which Python names OSError.
-        (_, Error::Io(_)) => pyo3::exceptions::PyOSError::new_err(message),
-        (_, Error::Engine(e)) => core_err_to_py(e.into_core()),
+        (_, Error::Io(_)) => PyOSError::new_err(message),
+        // An engine error is a RuntimeError with the engine's message, but for three kinds that
+        // Python names with a type of its own. A failure of the host's file system is OSError
+        // and a setting the engine refused is ValueError, each in its own words alone, without
+        // the words the engine's message puts first to name the kind. A pool with every
+        // instance in use is the library's own error for it, with the engine's message.
+        (_, Error::Engine(e)) => match e.kind() {
+            EngineErrorKind::Io => PyOSError::new_err(wasiverse::internal::engine_error_detail(&e)),
+            EngineErrorKind::Config => {
+                PyValueError::new_err(wasiverse::internal::engine_error_detail(&e))
+            }
+            EngineErrorKind::PoolExhausted => NativePoolExhausted::new_err(message),
+            _ => PyRuntimeError::new_err(message),
+        },
         ("NOT_INSTALLED", _) => NativeArtifactsMissing::new_err(message),
         ("UNKNOWN_PROGRAM", _) => NativeUnknownProgram::new_err(message),
         ("NOT_SUPPORTED", _) => NativeNotSupported::new_err(message),
@@ -75,12 +86,9 @@ pub fn error_to_py(err: Error) -> PyErr {
 }
 
 /// A catalogue given as JSON, in the shape of the built-in one, checked as the built-in one is.
-pub(crate) fn parse_catalogue(json: &str) -> PyResult<CatalogManifest> {
-    let refused =
-        |e: &dyn std::fmt::Display| PyValueError::new_err(format!("the catalogue given: {e}"));
-    let parsed: CatalogManifest = serde_json::from_str(json).map_err(|e| refused(&e))?;
-    let text = toml::to_string(&parsed).map_err(|e| refused(&e))?;
-    CatalogManifest::from_toml_str(&text).map_err(|e| refused(&e))
+pub(crate) fn parse_catalogue(json: &str) -> PyResult<Catalogue> {
+    wasiverse::internal::catalogue_from_json(json)
+        .map_err(|e| PyValueError::new_err(format!("the catalogue given: {e}")))
 }
 
 /// A store and an engine that runs its programs.
@@ -110,7 +118,6 @@ impl NativeWasiverse {
             (false, None) => Cache::Default,
         };
         let catalogue = catalogue.map(|json| parse_catalogue(&json)).transpose()?;
-        let catalogue = catalogue.map(wasiverse::internal::catalogue);
         let door = Wasiverse::with_options(WasiverseOptions {
             store: store.map(PathBuf::from),
             catalogue,
@@ -441,7 +448,7 @@ pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
         Next::Event(Event::File { mount, request }) => {
             d.set_item("kind", "fs")?;
             d.set_item("mount", mount)?;
-            d.set_item("request", host_request_to_py(py, HostRequest::Fs(request))?)?;
+            d.set_item("request", host_request_to_py(py, request)?)?;
         }
         Next::Event(Event::Output(chunk)) => {
             d.set_item("kind", "output")?;

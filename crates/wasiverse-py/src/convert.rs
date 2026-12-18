@@ -1,94 +1,20 @@
 #![deny(unsafe_code)]
-//! Type conversions between Python objects and `wasiverse-core` / `wasiverse-wasi-p1` types,
-//! plus deterministic `CoreError` to typed Python exception mapping.
+//! Conversions between Python objects and the front door's types: a file request as the dict a
+//! Python mount reads, the dict it answers with as a reply, and a run's record of its files.
 
-use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
-use wasiverse_core::error::CoreError;
-use wasiverse_core::snapshot::SnapshotOrigin;
-use wasiverse_core::step::{HostRequest, RunOutput};
-use wasiverse_wasi_p1::{
-    AccessMode, DirEntry, DirPage, Errno, FdFlags, FileRecord, FileStat, FileType, FsError,
-    FsReply, FsRequest, OpenFlags, OpenedHandle, OutputStream, TimeSpec, WriteTarget,
+use wasiverse::{
+    AccessMode, DirEntry, DirPage, Errno, FileRecord, FileStat, FileType, FsError, FsReply,
+    FsRequest, OpenedHandle, SnapshotOrigin, TimeSpec, WriteTarget,
 };
 
-use crate::{
-    NativeArtifactsMissing, NativeSessionEnded, NativeSnapshotFailed, NativeSnapshotMismatch,
-};
-
-/// Map every `CoreError` variant deterministically to its promised Python exception type.
-pub fn core_err_to_py(err: CoreError) -> PyErr {
-    match err {
-        CoreError::InvalidGrant(msg) => PyValueError::new_err(msg),
-        CoreError::InvalidCwd(msg) => PyValueError::new_err(msg),
-        CoreError::SnapshotMismatch(msg) => NativeSnapshotMismatch::new_err(msg),
-        CoreError::SnapshotFailed {
-            reason,
-            message,
-            output,
-        } => {
-            if let Some(out) = output {
-                Python::with_gil(|py| match run_output_to_py(py, *out) {
-                    Ok(d) => NativeSnapshotFailed::new_err((message, reason, d)),
-                    Err(_) => NativeSnapshotFailed::new_err((message, reason)),
-                })
-            } else {
-                NativeSnapshotFailed::new_err((message, reason))
-            }
-        }
-        CoreError::SessionEnded { reason } => NativeSessionEnded::new_err(reason),
-        CoreError::Artifact(msg) => NativeArtifactsMissing::new_err(msg),
-        CoreError::Io(e) => PyOSError::new_err(e.to_string()),
-        CoreError::EngineConfig(msg) => PyValueError::new_err(msg),
-        CoreError::PoolExhausted => {
-            crate::NativePoolExhausted::new_err(CoreError::PoolExhausted.to_string())
-        }
-        other => PyRuntimeError::new_err(other.to_string()),
-    }
-}
-
-pub fn host_request_to_py(py: Python<'_>, req: HostRequest) -> PyResult<PyObject> {
+/// A file operation under a mount Python serves, as the dict its mount reads.
+pub fn host_request_to_py(py: Python<'_>, req: FsRequest) -> PyResult<PyObject> {
     let d = PyDict::new(py);
-    match req {
-        HostRequest::ToolCall { frame } => {
-            d.set_item("kind", "tool_call")?;
-            d.set_item("frame", PyBytes::new(py, &frame))?;
-        }
-        HostRequest::ToolCallOversize { len } => {
-            d.set_item("kind", "tool_call_oversize")?;
-            d.set_item("length", len)?;
-        }
-        HostRequest::OutputFlush { stream, bytes } => {
-            d.set_item("kind", "output_flush")?;
-            let s = match stream {
-                OutputStream::Stdout => "stdout",
-                OutputStream::Stderr => "stderr",
-            };
-            d.set_item("stream", s)?;
-            d.set_item("data", PyBytes::new(py, &bytes))?;
-        }
-        HostRequest::Sleep { duration_ns } => {
-            d.set_item("kind", "sleep")?;
-            d.set_item("duration_ns", duration_ns)?;
-        }
-        HostRequest::ClockTimeGet {
-            clock_id,
-            precision,
-        } => {
-            d.set_item("kind", "clock_time_get")?;
-            d.set_item("clock_id", clock_id)?;
-            d.set_item("precision", precision)?;
-        }
-        HostRequest::RandomGet { len } => {
-            d.set_item("kind", "random_get")?;
-            d.set_item("length", len)?;
-        }
-        HostRequest::Fs(fs_req) => {
-            d.set_item("kind", "fs")?;
-            populate_fs_request(py, &d, fs_req)?;
-        }
-    }
+    d.set_item("kind", "fs")?;
+    populate_fs_request(py, &d, req)?;
     Ok(d.into_any().unbind())
 }
 
@@ -398,22 +324,6 @@ fn str_to_file_type(s: &str) -> FileType {
     }
 }
 
-pub fn run_output_to_py(py: Python<'_>, out: RunOutput) -> PyResult<PyObject> {
-    let d = PyDict::new(py);
-    d.set_item("exit_code", out.termination.exit_code())?;
-    d.set_item("trapped", out.termination.trapped_string())?;
-    d.set_item("stdout", PyBytes::new(py, &out.stdout))?;
-    d.set_item("stderr", PyBytes::new(py, &out.stderr))?;
-    d.set_item("stdout_truncated", out.stdout_truncated)?;
-    d.set_item("stderr_truncated", out.stderr_truncated)?;
-    d.set_item("stdout_dropped_bytes", out.stdout_dropped_bytes)?;
-    d.set_item("stderr_dropped_bytes", out.stderr_dropped_bytes)?;
-    d.set_item("fuel_used", out.fuel_used)?;
-    d.set_item("peak_memory_bytes", out.peak_memory_bytes)?;
-    d.set_item("file_record", file_record_to_py(py, out.file_record)?)?;
-    Ok(d.into_any().unbind())
-}
-
 pub fn file_record_to_py(py: Python<'_>, rec: FileRecord) -> PyResult<PyObject> {
     let d = PyDict::new(py);
     let calls = PyDict::new(py);
@@ -472,6 +382,3 @@ fn req_val<'py, T: FromPyObject<'py>>(d: &Bound<'py, PyDict>, key: &str) -> PyRe
 fn req_str(d: &Bound<'_, PyDict>, key: &str) -> PyResult<String> {
     req_val::<String>(d, key)
 }
-
-#[allow(dead_code)]
-fn _keep_types_in_scope(_: OpenFlags, _: FdFlags) {}

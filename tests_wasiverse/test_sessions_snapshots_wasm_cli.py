@@ -40,6 +40,12 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
         assert ckpt.origin.kind == "checkpoint"
         snap_path = tmp_path / "ckpt.wpsnap"
         ckpt.save(snap_path)
+        # A failure of the host's file system is OSError in the system's own words, with no
+        # words of the engine's before them.
+        with pytest.raises(OSError) as too_long:
+            ckpt.save(tmp_path / ("n" * 300))
+        assert "os error" in str(too_long.value)
+        assert not str(too_long.value).startswith("I/O error")
         reloaded = wasiverse.Snapshot.load(snap_path)
         reloaded.check()
 

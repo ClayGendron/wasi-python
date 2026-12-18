@@ -1605,6 +1605,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "toml",
  "wasiverse-catalog",
  "wasiverse-core",
  "wasiverse-manifest",
@@ -1683,12 +1684,7 @@ name = "wasiverse-py"
 version = "0.1.0"
 dependencies = [
  "pyo3",
- "serde_json",
- "toml",
  "wasiverse",
- "wasiverse-core",
- "wasiverse-manifest",
- "wasiverse-wasi-p1",
 ]
 
 [[package]]
