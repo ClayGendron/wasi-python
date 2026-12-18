@@ -54,7 +54,7 @@ with wasiverse.open_session("js") as session:
 12
 ```
 
-A static `import` is refused, with a message that says to write `const m = await import("node:fs")` instead. A turn exits with status 1 for an uncaught error or an unhandled rejection, and with `process.exitCode` when the turn sets it. `process.exit(n)` ends the session. Open the session as `bun` to run TypeScript turns, where `const n: number = 6; n * 7` prints `42`.
+A static `import` is refused, with a message that says to write `const m = await import("node:fs")` instead. A turn exits with status 1 for an uncaught error or an unhandled rejection, and with `process.exitCode` when the turn sets it. A timer that throws prints its error and gives the turn status 1, and the turn's other timers still run. `process.exit(n)` ends the session. A top-level `await` that never settles ends it too, with status 13. A turn reads its own standard input with `require("fs").readFileSync(0, "utf8")` or `process.stdin.readAllSync()`. Open the session as `bun` to run TypeScript turns, where `const n: number = 6; n * 7` prints `42`.
 
 A Perl turn is code in package `main`, as with `perl -e`. Subs, `our` variables, package variables, loaded modules, and open handles carry to later turns. A top-level `my` lasts one turn, and so does a `package` statement. Use `our` or a package variable to keep a value. Nothing is echoed. Print what you want to see.
 
@@ -115,6 +115,8 @@ fork     4.0 million instructions 210
 A session started from a snapshot is a fork. Each fork has its own copy of the memory. The second fork prints 210 because it never sees the first fork's change.
 
 A fork of a JavaScript or Perl session works the same way. Each fork also gets a new random seed and a fresh clock, and the arguments, environment, grants, and working folder it was opened with.
+
+A Perl session cannot be snapshotted while a file it opened is still open. The snapshot is refused with `SnapshotFailed`. Close the file, and the next snapshot is taken.
 
 A snapshot belongs to the program that made it. Python's snapshot cannot start a Perl session, and a snapshot from a program whose files have since changed is refused. Each is refused with `SnapshotMismatch`.
 

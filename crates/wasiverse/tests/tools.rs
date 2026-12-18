@@ -182,6 +182,59 @@ fn a_call_answered_by_hand_with_timeout_or_cancelled_is_recorded_as_left_running
 }
 
 #[test]
+fn a_call_ended_by_hand_keeps_the_callers_kind_message_and_fault() {
+    let wv = front_door();
+    let opts = RunOptions {
+        tools: vec![echo()],
+        stdin: frames(&[
+            &call(1, "echo", r#"{"text":"a"}"#),
+            &call(2, "echo", r#"{"text":"b"}"#),
+        ]),
+        ..RunOptions::default()
+    };
+    let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
+    let mut answers_given = vec![
+        Answer::Ended {
+            kind: "denied".into(),
+            message: "echo was refused".into(),
+            fault: Some("ValueError: no".into()),
+            abandoned: false,
+        },
+        Answer::Ended {
+            kind: "timeout".into(),
+            message: "echo timed out after 0.1 s".into(),
+            fault: None,
+            abandoned: true,
+        },
+    ]
+    .into_iter();
+    let done = loop {
+        match run.step().unwrap() {
+            Next::Done(done) => break done,
+            Next::Event(Event::Tool { .. }) => run.answer(answers_given.next().unwrap()).unwrap(),
+            Next::Event(_) => {}
+        }
+    };
+    assert_eq!(
+        answers(&done.stdout),
+        [
+            r#"{"v":1,"id":1,"ok":false,"error":{"kind":"denied","message":"echo was refused"}}"#,
+            r#"{"v":1,"id":2,"ok":false,"error":{"kind":"timeout","message":"echo timed out after 0.1 s"}}"#,
+        ]
+    );
+    let record = done.tools.unwrap();
+    assert_eq!(record.abandoned, 1);
+    assert_eq!(record.outcomes[0].fault.as_deref(), Some("ValueError: no"));
+    assert_eq!(
+        outcomes(&record),
+        [
+            (1, "denied", Some("echo was refused"), false),
+            (2, "timeout", Some("echo timed out after 0.1 s"), true),
+        ]
+    );
+}
+
+#[test]
 fn an_answer_of_the_wrong_kind_is_refused_and_the_call_still_waits() {
     let wv = front_door();
     let opts = RunOptions {

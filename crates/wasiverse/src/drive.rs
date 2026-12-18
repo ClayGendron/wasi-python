@@ -63,6 +63,16 @@ pub enum Answer {
     Timeout,
     /// The call was cancelled: answered `cancelled`.
     Cancelled,
+    /// The call, ended by the caller with an outcome of its own: `kind`, one of the protocol's
+    /// kinds of failure, the message the program reads, the fault the record keeps, and whether
+    /// the tool was left running. A binding that runs the gate and the tool in its own language
+    /// answers so, to keep its own words.
+    Ended {
+        kind: String,
+        message: String,
+        fault: Option<String>,
+        abandoned: bool,
+    },
 }
 
 /// What a step came to: an event for the caller, or the end.
@@ -433,6 +443,16 @@ impl HostSide {
                 let message = tools.cancelled_message();
                 tool_reply(seq, tools.interrupted("cancelled", message, true))
             }
+            (
+                Some((seq, Waiting::Gate | Waiting::Tool)),
+                Answer::Ended {
+                    kind,
+                    message,
+                    fault,
+                    abandoned,
+                },
+                Some(tools),
+            ) => tool_reply(seq, tools.ended(&kind, message, fault, abandoned)),
             (None, _, _) => return Err(invalid("no event waits for an answer")),
             (Some(_), _, _) => return Err(invalid("the answer is not of the event's kind")),
         };

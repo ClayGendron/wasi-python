@@ -93,6 +93,59 @@
       ]
     },
     {
+      "id": "js-reads-standard-input",
+      "program": "js",
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "require('fs').readFileSync(0, 'utf8')",
+          "stdin": "one\ntwo\n",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "one\ntwo\n\n"
+          }
+        },
+        {
+          "turn": "require('fs').readFileSync('/dev/stdin').length",
+          "stdin": "12345",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "5\n"
+          }
+        },
+        {
+          "turn": "const b = Buffer.alloc(6, 46); [require('fs').readSync(0, b, 1, 3), b.toString(), require('fs').readFileSync(0, 'utf8')].join(' ')",
+          "stdin": "abcdef",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "3 .abc.. def\n"
+          }
+        },
+        {
+          "turn": "require('fs').readFileSync(0, 'utf8') === ''",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "true\n"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
+    },
+    {
       "id": "js-bun-takes-typescript",
       "program": "js",
       "steps": [
@@ -821,6 +874,135 @@
           "session": "west",
           "expect": {
             "ended": "closed"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "python-readme-tools",
+      "program": "python",
+      "readme_tools": true,
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "from host import tools\n\noverdue = [row for row in tools.list_invoices(\"EMEA\") if row[\"overdue\"]]\nprint(len(overdue), \"overdue,\", sum(row[\"amount\"] for row in overdue), \"owed\")\n",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "2 overdue, 1500 owed\n"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "js-a-tool-named-help",
+      "program": "js",
+      "readme_tools": true,
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "const { tools } = require('wasiverse:host')",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "tools.call('help', { topic: 'invoices' })",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "help on invoices\n"
+          }
+        },
+        {
+          "turn": "tools.help()",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "list_invoices({ region: string })\n    List the invoices of a region.\n    region: The region's name, such as \"EMEA\".\n\nhelp({ topic: string })\n    Answer a question about a topic.\n"
+          }
+        },
+        {
+          "turn": "tools.list_invoices({ region: 'APAC' }).map((r) => r.amount).join(' ')",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "450\n"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "perl-a-tool-named-help",
+      "program": "perl",
+      "readme_tools": true,
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "use Host::Tools;",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "print Host::Tools->call('help', topic => 'invoices'), qq(\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "help on invoices\n"
+          }
+        },
+        {
+          "turn": "print Host::Tools->help",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "list_invoices(region => string)\n    List the invoices of a region.\n    region: The region's name, such as \"EMEA\".\n\nhelp(topic => string)\n    Answer a question about a topic.\n"
+          }
+        },
+        {
+          "turn": "print join(qq( ), map { $_->{amount} } @{ Host::Tools->list_invoices(region => 'APAC') }), qq(\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "450\n"
           }
         },
         {
