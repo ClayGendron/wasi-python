@@ -5,6 +5,8 @@
 - **Researcher:** an agent (Claude), the session of 2026-12-17 that rewrote the README with the owner.
 - **Stands on:** [the architecture of wasiverse before 0.1.0](2026-12-17-the-architecture-of-wasiverse-before-0-1-0.md).
 
+Labels: what this memo says of the code as it stood (the "Today" columns, the crates' present names) is **READ** at commit `4d74badf`. The names, layers, layout, and order of work are a proposal, **INFERRED** from that reading and the owner's rulings. Nothing here was EXECUTED.
+
 ## The short version
 
 The owner ruled three things on 2026-12-17. One Rust front door, with Python and Node as thin layers. wasi-python moves to a side folder and can be released on its own. Each concept gets one name in every library.
