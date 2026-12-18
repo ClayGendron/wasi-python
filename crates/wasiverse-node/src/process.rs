@@ -1,6 +1,7 @@
 #![deny(unsafe_code)]
 //! Single owner for Node-API process and environment state: the dedicated worker pool's lifecycle
-//! and the environment cleanup hooks (`worker_threads` and a clean exit).
+//! and the environment cleanup hooks (`worker_threads` and a clean exit), and the first warning
+//! about the compiled-module cache, kept for JavaScript to take.
 //!
 //! Lock order: `NODE_STATE` holds one `Mutex<NodeProcessInner>` covering registered environments
 //! and the shared `WorkerPool`. This mutex is NEVER held while calling Node-API
@@ -192,4 +193,42 @@ fn on_env_cleanup(env_key: usize) {
     if let Some(pool) = taken_pool {
         pool.shutdown();
     }
+}
+
+/// The first warning about the compiled-module cache in this process, kept until JavaScript
+/// takes it. A cache folder that others may open is not used and each module is compiled again
+/// in memory; this is how a Node program learns why, once.
+struct CacheWarning {
+    said: bool,
+    pending: Option<String>,
+}
+
+static CACHE_WARNING: Mutex<CacheWarning> = Mutex::new(CacheWarning {
+    said: false,
+    pending: None,
+});
+static CACHE_WARNING_SINK: std::sync::Once = std::sync::Once::new();
+
+/// Keep the engine's first cache warning for JavaScript to take; the first call installs it.
+pub fn listen_for_cache_warnings() {
+    CACHE_WARNING_SINK.call_once(|| {
+        wasiverse_core::process::set_warning_sink(Some(Arc::new(
+            |warning: wasiverse_core::process::Warning| {
+                if warning.category != "cache" {
+                    return;
+                }
+                if let Ok(mut kept) = CACHE_WARNING.lock()
+                    && !kept.said
+                {
+                    kept.said = true;
+                    kept.pending = Some(warning.message);
+                }
+            },
+        )));
+    });
+}
+
+/// The cache warning not yet taken, if any.
+pub fn take_cache_warning() -> Option<String> {
+    CACHE_WARNING.lock().ok()?.pending.take()
 }

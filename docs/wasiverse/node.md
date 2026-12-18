@@ -248,7 +248,7 @@ process.stdout.write(done.stdout);
 7
 ```
 
-`new Wasiverse()` takes `storeDir`, `cacheDir`, `disableCache`, and `pooling`. A pooled front door keeps instances ready for many runs at once.
+`new Wasiverse()` takes `storeDir`, `cacheDir`, `disableCache`, and `pooling`. A pooled front door keeps instances ready for many runs at once. A cache folder that others can open is not used, and the first such refusal emits one `WasiverseWarning` with the code `WASIVERSE_CACHE_NOT_USED`.
 
 ## Errors
 

@@ -62,7 +62,16 @@ function rethrow(fn) {
     return fn();
   } catch (err) {
     throw normalizeError(err);
+  } finally {
+    sayCacheWarning();
   }
+}
+
+// A cache folder that others may open is not used, and each module is compiled in memory. The
+// first such warning in the process is emitted once, with a code a listener can match.
+function sayCacheWarning() {
+  const message = cachedNative?.takeCacheWarning?.();
+  if (message) process.emitWarning(message, "WasiverseWarning", "WASIVERSE_CACHE_NOT_USED");
 }
 
 // ---------------------------------------------------------------------------------------------
