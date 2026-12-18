@@ -278,7 +278,8 @@ impl HostSide {
     /// The door's cap once the displays moved it, which outranks the tools' while results
     /// share the door.
     fn results_cap(&mut self) {
-        if let Some(cap) = self.results.as_ref().and_then(ResultHost::pre_copy_cap) {
+        let tool_cap = self.tools.as_ref().map(ToolHost::pre_copy_cap);
+        if let Some(cap) = self.results.as_ref().and_then(|r| r.pre_copy_cap(tool_cap)) {
             self.door_cap = Some(cap);
         }
     }
@@ -463,7 +464,13 @@ impl HostSide {
                 }
             }
             HostRequest::ToolCallOversize { len } if self.results.is_some() => {
-                let response = self.results.as_mut().and_then(|r| r.admit(len));
+                // Past the larger of the two caps: with tools, a request too large for the
+                // protocol or past its budget, or a display too large for any room; the tool
+                // host counts it and answers with the protocol's own kind.
+                let response = match self.tools.as_mut() {
+                    Some(tools) => Some(tools.admit_uncopied(len)),
+                    None => self.results.as_mut().and_then(|r| r.admit(len)),
+                };
                 self.results_cap();
                 (Some(HostReply::ToolCall { seq, response }), None)
             }
@@ -625,26 +632,7 @@ impl Drop for HostSide {
 }
 
 fn mount_of(request: &FsRequest) -> u32 {
-    match request {
-        FsRequest::Open { mount_id, .. }
-        | FsRequest::ReadAt { mount_id, .. }
-        | FsRequest::Write { mount_id, .. }
-        | FsRequest::SetSize { mount_id, .. }
-        | FsRequest::SetFlags { mount_id, .. }
-        | FsRequest::StatHandle { mount_id, .. }
-        | FsRequest::Sync { mount_id, .. }
-        | FsRequest::Close { mount_id, .. }
-        | FsRequest::ReaddirPage { mount_id, .. }
-        | FsRequest::StatPath { mount_id, .. }
-        | FsRequest::Mkdir { mount_id, .. }
-        | FsRequest::Unlink { mount_id, .. }
-        | FsRequest::Rmdir { mount_id, .. }
-        | FsRequest::Rename { mount_id, .. }
-        | FsRequest::SetTimes { mount_id, .. }
-        | FsRequest::Readlink { mount_id, .. }
-        | FsRequest::Symlink { mount_id, .. }
-        | FsRequest::Link { mount_id, .. } => *mount_id,
-    }
+    request.mount_id()
 }
 
 /// A run in progress, made by [`crate::Wasiverse::start`] or [`crate::Wasiverse::start_wasm`].

@@ -33,6 +33,7 @@ pub trait PrecompiledCache {
 
 /// Verification status for one catalog file on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct VerifiedFile {
     pub program: String,
     pub role: String,

@@ -613,7 +613,7 @@ fn packages_takes_the_program_and_refuses_one_with_no_listing() {
             text(&out.stderr)
         );
         assert!(
-            text(&out.stderr).starts_with("error: the Python set is not downloaded ("),
+            text(&out.stderr).starts_with("error: the Python set is not downloaded; run "),
             "{args:?}: {}",
             text(&out.stderr)
         );

@@ -8,7 +8,8 @@ use crate::output::{self, errln, outln};
 use serde_json::json;
 use std::path::PathBuf;
 use wasiverse::Error;
-use wasiverse::listing::{self, Package};
+use wasiverse::Package;
+use wasiverse::internal::listing;
 use wasiverse_catalog::ArtifactStore;
 
 const USAGE: &str =
@@ -87,13 +88,15 @@ fn load_and_list(
         resolve_store_dir(dir.as_deref()).map_err(|e| (1, e))?,
         manifest,
     );
-    store.verify_program_readonly("python").map_err(|e| {
-        (
-            3,
-            format!("the Python set is not downloaded ({e}); run 'wasiverse download python'"),
-        )
-    })?;
     listing::packages(&store, program).map_err(|e| match e {
+        Error::NotInstalled { .. } => (
+            3,
+            "the Python set is not downloaded; run 'wasiverse download python'".to_string(),
+        ),
+        Error::Prepare {
+            step: wasiverse::PrepareStep::Verify,
+            ..
+        } => (3, e.to_string()),
         Error::Prepare { reason, .. } => (1, reason),
         other => (1, other.to_string()),
     })

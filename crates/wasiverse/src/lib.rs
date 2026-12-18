@@ -15,12 +15,13 @@
 //! wasiverse = { version = "0.1", default-features = false, features = ["cranelift", "download"] }
 //! ```
 
+mod catalogue;
 mod drive;
 mod error;
 mod front_door;
 #[doc(hidden)]
 pub mod internal;
-pub mod listing;
+mod listing;
 mod lower;
 mod options;
 mod program;
@@ -29,20 +30,22 @@ mod session;
 mod store;
 pub mod tools;
 
+pub use catalogue::Catalogue;
 pub use drive::{Answer, Event, Next, Run};
 pub use error::{
-    EngineError, EngineErrorKind, Error, Feature, KnownNames, PrepareStep, SnapshotOutput,
-    SnapshotUse,
+    EngineError, EngineErrorKind, Error, Feature, SnapshotOutput, SnapshotUse, StoreError,
 };
-pub use front_door::{
-    Cache, Catalogue, Completed, Program, SnapshotFrom, Stats, Wasiverse, WasiverseOptions,
-};
+// The fields of two errors, which the command and the bindings read; not a promise.
+#[doc(hidden)]
+pub use error::{KnownNames, PrepareStep};
+pub use front_door::{Cache, Completed, SnapshotFrom, Stats, Wasiverse, WasiverseOptions};
 pub use listing::Package;
 pub use options::{
-    CancelHandle, DEFAULT_TOOL_CALLS, DEFAULT_TOOL_REQUEST_BYTES, DeterminismConfig, Entrypoint,
-    Grant, Mount, MountProvider, MountSource, OnOutput, OutputChunk, OutputKeep, OutputStream,
-    RawHost, Root, RunOptions, SessionOptions, TurnOptions,
+    CancelHandle, DeterminismConfig, Entrypoint, Grant, Mount, MountProvider, MountSource,
+    OnOutput, OutputChunk, OutputKeep, OutputStream, RawHost, Root, RunOptions, SessionOptions,
+    TurnOptions,
 };
+pub use program::Program;
 pub use session::Session;
 pub use tools::{Gate, Tool, ToolCall, ToolOutcome, ToolRecord};
 pub use wasiverse_catalog::VerifiedFile;

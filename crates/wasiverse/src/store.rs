@@ -11,8 +11,8 @@ use wasiverse_core::cache::{ModuleCache, PinnedPrecompiled};
 /// catalogue.
 pub fn default_store() -> Result<ArtifactStore, Error> {
     let root = wasiverse_core::platform::default_artifacts_dir().ok_or_else(|| {
-        Error::Store(wasiverse_catalog::CatalogError::Artifact(
-            "cannot find the default store folder; set $WASIVERSE_ARTIFACTS or pass --dir"
+        Error::from(wasiverse_catalog::CatalogError::Artifact(
+            "cannot find the default store folder; set $WASIVERSE_ARTIFACTS or name a store folder"
                 .to_string(),
         ))
     })?;
@@ -43,12 +43,9 @@ impl PrecompiledCache for EngineCache<'_> {
                     program.name
                 )
             })?;
-        let guest = program.primary_guest_file().ok_or_else(|| {
-            format!(
-                "program '{}' has no program file's digest in the catalogue",
-                program.name
-            )
-        })?;
+        let guest = program
+            .primary_guest_file()
+            .ok_or_else(|| format!("the catalogue pins no file to run for '{}'", program.name))?;
         let pin = PinnedPrecompiled {
             program: &program.name,
             sha256: &cwasm.sha256,

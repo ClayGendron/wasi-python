@@ -101,7 +101,7 @@ fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
     }
     let wv = Wasiverse::with_options(WasiverseOptions {
         store: Some(tmp.path().to_path_buf()),
-        catalogue: Some(catalogue),
+        catalogue: Some(wasiverse::internal::catalogue(catalogue)),
         cache: Cache::Folder(repo_root().join("build").join("wasiverse-test-cache")),
         ..WasiverseOptions::default()
     })

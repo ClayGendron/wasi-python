@@ -242,7 +242,7 @@ export interface CommonOptions {
    * memory. By default the smaller of `memoryBytes` and 64 MiB. A number named here is not
    * bounded by `memoryBytes`. Unlike other limits, `null` gives the default, not no bound. */
   maxStagedBytes?: number | bigint | null;
-  /** The raw callback: the function answers each request the program sends, or `null` for none. */
+  /** The raw host: the function answers each request the program sends, or `null` for none. */
   host?: (
     frame: Buffer
   ) => Buffer | Uint8Array | string | null | undefined | Promise<Buffer | Uint8Array | string | null | undefined>;

@@ -12,6 +12,28 @@ pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
 
+/// A catalogue the bindings parsed themselves, from the form they were given.
+pub fn catalogue(manifest: wasiverse_manifest::CatalogManifest) -> crate::Catalogue {
+    crate::Catalogue::from_manifest(manifest)
+}
+
+/// What a store error is, for the bindings that name each kind with an error of their own.
+pub fn store_error(e: &crate::StoreError) -> &wasiverse_catalog::CatalogError {
+    &e.0
+}
+
+/// The package listing over a store, for the command, which reads a store without a front door.
+pub mod listing {
+    pub use crate::listing::{check_listed, packages};
+}
+
+/// Let a catalogue other than the built-in one put the compiled modules it pins into `wv`'s
+/// cache, for tests; the cache must be a folder of the caller's own.
+#[cfg(feature = "download")]
+pub fn allow_unattested_test_manifest(wv: &mut Wasiverse) -> Result<(), Error> {
+    wv.allow_unattested_test_manifest()
+}
+
 /// A front door over `store`, with an engine made from `pool` and `cache` as the command and the
 /// bindings choose them; it protects the store's folder as every front door does.
 pub fn from_parts(

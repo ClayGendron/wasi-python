@@ -7,7 +7,6 @@ guarded `save()`/`load()`/`check()` verification.
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, NamedTuple
 
@@ -25,7 +24,6 @@ from wasiverse._types import (
 
 MAX_CODE_BYTES = 16 * 1024 * 1024
 PACKAGE_LINE = "x-snapshot-package"
-_DISTRIBUTION = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\Z")
 
 
 def _origin_from_dict(d: dict[str, Any]) -> SnapshotOrigin:
@@ -138,13 +136,7 @@ def _check_snapshot_source(code: Any, packages: Any) -> tuple[str | None, list[s
         raise TypeError(
             f"packages must be an iterable of str or True, not {type(packages).__name__}"
         )
-    wanted = [_check_text("package", p) for p in packages]
-    if not wanted:
-        raise ValueError("packages must not be empty; pass packages=True for every package")
-    for raw in wanted:
-        if not _DISTRIBUTION.match(raw):
-            raise ValueError(f"invalid package distribution name {raw!r}")
-    return None, wanted
+    return None, [_check_text("package", p) for p in packages]
 
 
 def _raw_host(

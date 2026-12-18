@@ -3,15 +3,13 @@
 //! caller's own, open a session of a program, make a snapshot, and list the packages a program
 //! carries.
 
-use crate::drive::{Callbacks, HostSetup, Run};
+use crate::drive::Run;
 use crate::error::Error;
 use crate::listing::{self, Package};
-use crate::lower::{self, PythonOptions};
+use crate::lower::{PythonOptions, Started};
 use crate::options::{OutputStream, RunOptions, SessionOptions};
 use crate::program;
-use crate::results::ResultHost;
 use crate::session::Session;
-use crate::tools::ToolHost;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -20,14 +18,14 @@ use wasiverse_catalog::ArtifactStore;
 use wasiverse_catalog::VerifiedFile;
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::{Entrypoint, OutputConfig, PoolConfig, RunConfig};
+use wasiverse_core::config::{Entrypoint, PoolConfig};
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_core::snapshot::Snapshot;
 #[cfg(feature = "download")]
 use wasiverse_manifest::CatalogManifest;
 use wasiverse_wasi_p1::FileRecord;
 
-pub use wasiverse_manifest::CatalogManifest as Catalogue;
+use crate::{Catalogue, Program};
 
 /// The instances a pooled front door keeps ready.
 const POOLED_INSTANCES: u32 = 16;
@@ -91,27 +89,6 @@ pub struct Completed {
     /// The most memory the program held, for the crate's own command.
     #[doc(hidden)]
     pub peak_memory_bytes: usize,
-}
-
-/// One catalogue program, with the same fields in every library.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Program {
-    pub name: String,
-    pub aliases: Vec<String>,
-    pub version: String,
-    pub licence: String,
-    pub description: String,
-    /// Whether every file a run of the program reads is in the store.
-    pub installed: bool,
-    /// Whether the program keeps a live instance across turns.
-    pub sessions: bool,
-    /// Whether a session of the program can be saved and started from.
-    pub snapshots: bool,
-    /// Whether the program can call the host's tools.
-    pub tools: bool,
-    /// Whether the program lists the packages it carries.
-    pub packages: bool,
 }
 
 /// Where a front door keeps programs and compiled modules, and how it makes instances.
@@ -195,7 +172,9 @@ impl Wasiverse {
             None => crate::store::default_store()?,
         };
         let store = match opts.catalogue {
-            Some(catalogue) => ArtifactStore::new(store.root().to_path_buf(), catalogue),
+            Some(catalogue) => {
+                ArtifactStore::new(store.root().to_path_buf(), catalogue.into_manifest())
+            }
             None => store,
         };
         let protected = opts.protected;
@@ -290,7 +269,7 @@ impl Wasiverse {
     /// every default cache; without this, a download with such a catalogue compiles nothing
     /// ahead.
     #[cfg(feature = "download")]
-    pub fn allow_unattested_test_manifest(&mut self) -> Result<(), Error> {
+    pub(crate) fn allow_unattested_test_manifest(&mut self) -> Result<(), Error> {
         let Some(dir) = self.engine.module_cache().cache_dir() else {
             return Err(crate::options::invalid(
                 "allow_unattested_test_manifest needs an engine with a cache folder of its own",
@@ -568,97 +547,7 @@ fn with_snapshot_deadline(mut opts: SessionOptions) -> SessionOptions {
     opts
 }
 
-/// A run's options, lowered for the engine, until the module is prepared.
-struct Started {
-    cfg: RunConfig,
-    grants: Vec<wasiverse_core::config::HostGrant>,
-    snapshot: Option<Snapshot>,
-    writable_home: bool,
-    setup: HostSetup,
-    callbacks: Callbacks,
-    scratch: Option<lower::Scratch>,
-}
-
 impl Started {
-    fn new(opts: RunOptions, args: Vec<String>) -> Result<Self, Error> {
-        crate::options::check_tools(&opts.tools, opts.gate.as_ref(), opts.host.as_ref())?;
-        crate::results::check(opts.results, opts.host.is_some())?;
-        let results = opts
-            .results
-            .is_on()
-            .then(|| ResultHost::new(opts.output_bytes, !opts.tools.is_empty()));
-        let tools = (!opts.tools.is_empty()).then(|| {
-            ToolHost::new(
-                opts.tools.clone(),
-                opts.gate.is_some(),
-                opts.max_tool_calls,
-                opts.max_tool_request_bytes,
-            )
-        });
-        let (mounts, providers) = lower::mounts(&opts.mounts, opts.staged_bytes_limit())?;
-        let writable_home = lower::root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
-        let (root_grant, scratch) = lower::root(opts.root.as_ref())?;
-        let mut grants: Vec<_> = root_grant.into_iter().collect();
-        grants.extend(lower::grants(&opts.grants));
-        let cfg = RunConfig {
-            entrypoint: Entrypoint::Command,
-            args,
-            env: opts.env,
-            stdin: opts.stdin,
-            mounts,
-            memory_bytes: opts.memory_bytes,
-            deadline: opts.deadline,
-            fuel_limit: opts.fuel_limit,
-            output: OutputConfig {
-                limit_bytes: opts.output_bytes,
-                keep: opts.output_keep,
-                stream_to_host: opts.on_output.is_some(),
-            },
-            max_file_calls: opts.max_file_calls,
-            max_open_files: opts.max_open_files,
-            host_door_enabled: opts.host.is_some() || tools.is_some() || results.is_some(),
-            max_host_request_bytes: match (&results, &tools) {
-                (Some(r), _) => r.pre_copy_cap().or(opts.max_host_request_bytes),
-                (None, Some(t)) => Some(t.pre_copy_cap()),
-                (None, None) => opts.max_host_request_bytes,
-            },
-            yield_oversize_door: tools.is_some() || results.is_some(),
-            determinism: opts.determinism.lower(),
-            cwd: opts.cwd,
-            ..RunConfig::default()
-        };
-        let image_sha256 = opts
-            .snapshot
-            .as_ref()
-            .map(|s| s.origin().image_sha256.clone());
-        let setup = HostSetup {
-            deadline_at: None,
-            providers: providers.clone(),
-            stream_cap: opts.on_output.is_some().then_some(opts.output_bytes),
-            image_sha256,
-            cancel: opts.cancel,
-            tools,
-            results,
-            ..HostSetup::default()
-        };
-        let callbacks = Callbacks {
-            host: opts.host,
-            on_output: opts.on_output,
-            providers,
-            gate: opts.gate,
-            ..Callbacks::default()
-        };
-        Ok(Self {
-            cfg,
-            grants,
-            snapshot: opts.snapshot,
-            writable_home,
-            setup,
-            callbacks,
-            scratch,
-        })
-    }
-
     fn into_run(
         mut self,
         engine: &SandboxEngine,
@@ -688,7 +577,7 @@ mod tests {
         let store = tempfile::TempDir::new().unwrap();
         Wasiverse::with_options(WasiverseOptions {
             store: Some(store.path().to_path_buf()),
-            catalogue: Some(manifest),
+            catalogue: Some(Catalogue::from_manifest(manifest)),
             cache: cache_dir.map_or(Cache::Off, |d| Cache::Folder(d.to_path_buf())),
             ..WasiverseOptions::default()
         })

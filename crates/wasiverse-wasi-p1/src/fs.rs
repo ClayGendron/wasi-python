@@ -80,6 +80,7 @@ pub struct OpenedHandle {
 /// Error returned by a filesystem backend or host mount.
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
 #[error("{errno:?}: {message}")]
+#[non_exhaustive]
 pub struct FsError {
     pub errno: Errno,
     pub message: String,
@@ -191,6 +192,7 @@ pub trait HandleFs: Send + Sync {
 
 /// 1-to-1 isomorphic request enum yielded to host-driven mounts over the step machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum FsRequest {
     Open {
         mount_id: MountId,
@@ -292,6 +294,30 @@ pub enum FsRequest {
 }
 
 impl FsRequest {
+    /// The mount the request is for.
+    pub fn mount_id(&self) -> u32 {
+        match self {
+            Self::Open { mount_id, .. }
+            | Self::ReadAt { mount_id, .. }
+            | Self::Write { mount_id, .. }
+            | Self::SetSize { mount_id, .. }
+            | Self::SetFlags { mount_id, .. }
+            | Self::StatHandle { mount_id, .. }
+            | Self::Sync { mount_id, .. }
+            | Self::Close { mount_id, .. }
+            | Self::ReaddirPage { mount_id, .. }
+            | Self::StatPath { mount_id, .. }
+            | Self::Mkdir { mount_id, .. }
+            | Self::Unlink { mount_id, .. }
+            | Self::Rmdir { mount_id, .. }
+            | Self::Rename { mount_id, .. }
+            | Self::SetTimes { mount_id, .. }
+            | Self::Readlink { mount_id, .. }
+            | Self::Symlink { mount_id, .. }
+            | Self::Link { mount_id, .. } => *mount_id,
+        }
+    }
+
     pub fn method_name(&self) -> &'static str {
         match self {
             Self::Open { .. } => "open",
@@ -318,6 +344,7 @@ impl FsRequest {
 
 /// Reply returned by a host mount for an `FsRequest`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum FsReply {
     Opened(OpenedHandle),
     Bytes(Vec<u8>),
