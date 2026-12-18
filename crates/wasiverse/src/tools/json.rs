@@ -139,7 +139,7 @@ impl std::ops::Index<usize> for Value {
 impl From<Value> for serde_json::Value {
     /// The value as `serde_json` holds it. Bytes become `{"$bytes": "<base64>"}`, as the protocol
     /// writes them, an integer wider than 64 bits becomes the nearest float, a float with no JSON
-    /// spelling becomes `null`, and an object's keys take `serde_json`'s order.
+    /// spelling becomes `null`, and an object keeps its keys in order.
     fn from(value: Value) -> Self {
         let number = |f: f64| serde_json::Number::from_f64(f).map_or(Self::Null, Self::Number);
         match value {
@@ -159,7 +159,7 @@ impl From<Value> for serde_json::Value {
 }
 
 impl From<serde_json::Value> for Value {
-    /// A `serde_json` value, whose objects hold their keys in name order.
+    /// A `serde_json` value, whose objects keep their keys in the order written.
     fn from(v: serde_json::Value) -> Self {
         match v {
             serde_json::Value::Null => Value::Null,
