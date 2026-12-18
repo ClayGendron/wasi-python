@@ -648,14 +648,34 @@ fn determinism(d: &Bound<'_, PyDict>) -> PyResult<DeterminismConfig> {
         ),
         None => None,
     };
+    let d0 = DeterminismConfig::default();
     Ok(DeterminismConfig {
         seed,
         realtime_start_ns: get(d, "realtime_start_ns")?,
         monotonic_start_ns: get(d, "monotonic_start_ns")?,
-        tick_per_call_ns: get(d, "tick_per_call_ns")?.unwrap_or(0),
-        advance_on_poll_sleep: get(d, "advance_on_poll_sleep")?.unwrap_or(true),
-        sort_readdir: get(d, "sort_readdir")?.unwrap_or(false),
-        normalize_filestat: get(d, "normalize_filestat")?.unwrap_or(false),
-        canonicalize_nans: get(d, "canonicalize_nans")?.unwrap_or(false),
+        tick_per_call_ns: get(d, "tick_per_call_ns")?.unwrap_or(d0.tick_per_call_ns),
+        advance_on_poll_sleep: get(d, "advance_on_poll_sleep")?.unwrap_or(d0.advance_on_poll_sleep),
+        sort_readdir: get(d, "sort_readdir")?.unwrap_or(d0.sort_readdir),
+        normalize_filestat: get(d, "normalize_filestat")?.unwrap_or(d0.normalize_filestat),
+        canonicalize_nans: get(d, "canonicalize_nans")?.unwrap_or(d0.canonicalize_nans),
     })
+}
+
+/// The library's deterministic preset for a 32-byte seed, as the fields `DeterminismConfig`
+/// takes.
+#[pyfunction]
+pub fn deterministic_preset(py: Python<'_>, seed: Vec<u8>) -> PyResult<PyObject> {
+    let seed = <[u8; 32]>::try_from(seed)
+        .map_err(|_| PyValueError::new_err("determinism seed must be 32 bytes"))?;
+    let p = DeterminismConfig::deterministic(seed);
+    let d = PyDict::new(py);
+    d.set_item("seed", PyBytes::new(py, &seed))?;
+    d.set_item("realtime_start_ns", p.realtime_start_ns)?;
+    d.set_item("monotonic_start_ns", p.monotonic_start_ns)?;
+    d.set_item("tick_per_call_ns", p.tick_per_call_ns)?;
+    d.set_item("advance_on_poll_sleep", p.advance_on_poll_sleep)?;
+    d.set_item("sort_readdir", p.sort_readdir)?;
+    d.set_item("normalize_filestat", p.normalize_filestat)?;
+    d.set_item("canonicalize_nans", p.canonicalize_nans)?;
+    Ok(d.into_any().unbind())
 }

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Wasiverse, Mount } from "../crates/wasiverse-node/index.mjs";
+import { Wasiverse, Mount, deterministic } from "../crates/wasiverse-node/index.mjs";
 import { namedGate, namedTools } from "./node_tools.mjs";
 
 const args = process.argv.slice(2);
@@ -135,13 +135,16 @@ for (const c of suite.cases) {
     };
   }
 
-  if (c.determinism) {
+  if (c.determinism?.preset) {
+    opts.determinism = deterministic(Buffer.from(c.determinism.preset, "hex"));
+  } else if (c.determinism) {
+    const clock = Boolean(c.determinism.virtual_clock);
     opts.determinism = {
-      seedHex: c.determinism.seed_hex,
-      virtualClock: Boolean(c.determinism.virtual_clock),
-      realtimeStartNs: c.determinism.realtime_start_ns,
-      monotonicStartNs: c.determinism.monotonic_start_ns,
-      tickPerCallNs: c.determinism.tick_per_call_ns,
+      seed: c.determinism.seed_hex ? Buffer.from(c.determinism.seed_hex, "hex") : null,
+      realtimeStartNs: clock ? c.determinism.realtime_start_ns : null,
+      monotonicStartNs: clock ? c.determinism.monotonic_start_ns : null,
+      tickPerCallNs: c.determinism.tick_per_call_ns ?? 1000,
+      advanceOnPollSleep: true,
     };
   }
 

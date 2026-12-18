@@ -434,6 +434,5 @@ function prepareMounts(mounts) {
 
 module.exports = {
   Mount,
-  PathMountAdapter,
   prepareMounts,
 };

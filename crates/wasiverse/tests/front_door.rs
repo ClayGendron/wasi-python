@@ -109,6 +109,15 @@ fn an_unknown_name_and_an_empty_download_are_refused_naming_the_catalogue() {
     assert!(err.to_string().contains("jq"), "{err}");
     let err = wv.download(&[]).unwrap_err();
     assert!(matches!(err, Error::UnknownProgram { ref name, .. } if name.is_empty()));
+    assert_eq!(err.code(), "UNKNOWN_PROGRAM");
+    let err = wv
+        .run_wasm(b"\0asm\x01\0\0\0", &[], RunOptions::default())
+        .unwrap_err();
+    assert_eq!(err.code(), "RUNTIME", "{err}");
+    let ended = Error::SessionEnded {
+        reason: "idle".into(),
+    };
+    assert_eq!(ended.code(), "SESSION_ENDED");
 }
 
 /// A download installs a compiled module only where it may keep one: the built-in catalogue's

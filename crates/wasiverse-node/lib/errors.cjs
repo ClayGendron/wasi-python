@@ -34,8 +34,8 @@ function addDetail(err, detail) {
   err.reason = detail.reason;
   err.completed = detail.output
     ? Object.freeze({
-        exitCode: null,
-        trapped: null,
+        exitCode: detail.output.exitCode ?? null,
+        trapped: detail.output.trapped ?? null,
         stdout: Buffer.from(detail.output.stdoutB64, "base64"),
         stderr: Buffer.from(detail.output.stderrB64, "base64"),
         fuelUsed: null,

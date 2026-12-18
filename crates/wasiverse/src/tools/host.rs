@@ -194,7 +194,7 @@ impl ToolHost {
         let (kind, message) = if let Some(most) = self.max_calls.filter(|m| seq > *m) {
             (
                 "budget_exceeded",
-                format!("this run allows {most} tool frames; this was frame {seq}"),
+                format!("this run allows {most} tool requests; this was request {seq}"),
             )
         } else if length > REQUEST_BYTES {
             (
@@ -256,7 +256,7 @@ impl ToolHost {
         };
         if admitted != frame.len() {
             let message = format!(
-                "the door admitted {admitted} bytes but passed {}",
+                "the request was admitted at {admitted} bytes but {} arrived",
                 frame.len()
             );
             let answer = error_answer(None, "protocol", &units(&message));

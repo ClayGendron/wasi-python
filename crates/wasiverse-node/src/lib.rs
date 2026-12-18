@@ -38,6 +38,12 @@ pub fn staged_bytes_limit(options: Value) -> Result<f64> {
     options::staged_bytes_limit(&options).map(|n| n as f64)
 }
 
+/// The library's deterministic preset for a seed given as 64 hexadecimal characters.
+#[napi]
+pub fn deterministic(seed_hex: String) -> Result<Value> {
+    options::deterministic(&seed_hex)
+}
+
 /// The first warning about the compiled-module cache that JavaScript has not yet taken.
 #[napi]
 pub fn take_cache_warning() -> Option<String> {
@@ -234,11 +240,6 @@ impl NativeWasiverse {
             "sessionsOpen": s.sessions_open,
         })
     }
-
-    #[napi]
-    pub fn store_dir(&self) -> String {
-        self.inner.store_dir().to_string_lossy().into_owned()
-    }
 }
 
 /// One file a download checked against its pin, as JavaScript sees it.
@@ -286,6 +287,8 @@ trait Stepper: Send + 'static {
     /// End it, as a close asked for during a step does once the step returns. `true` when the
     /// value is spent and is dropped.
     fn close_now(&mut self) -> bool;
+    /// Apply its time bounds now, as every use from JavaScript does first.
+    fn touch(&mut self) {}
 }
 
 impl Stepper for Run {
@@ -315,6 +318,18 @@ impl Stepper for Session {
         self.close();
         false
     }
+
+    fn touch(&mut self) {
+        let _ = self.check();
+    }
+}
+
+/// The error of a step or a use after a run ended, as the library gives it: the run is dropped
+/// once it ends, so its memory goes back at once, and its own answer is said here.
+fn ran_out() -> napi::Error {
+    lib_err(wasiverse::Error::Invalid {
+        message: "the run has ended".to_string(),
+    })
 }
 
 fn poisoned() -> napi::Error {
@@ -365,15 +380,19 @@ impl<T: Stepper> Stepped<T> {
     }
 
     /// Use the value between steps. During a step it is refused at once, never waited for, so
-    /// JavaScript's thread does not block.
+    /// JavaScript's thread does not block. A close the last step could not do is done first.
     fn with<R>(&self, f: impl FnOnce(&mut T) -> Result<R>) -> Result<R> {
         if self.in_flight.load(Ordering::Acquire) {
             return Err(invalid("a step is in flight; wait for it"));
         }
         let mut guard = self.inner.lock().map_err(|_| poisoned())?;
+        close_if_asked(&mut guard, &self.close_requested);
+        if let Some(v) = guard.as_mut() {
+            v.touch();
+        }
         match guard.as_mut() {
             Some(v) => f(v),
-            None => Err(coded_error("ERR_WASIVERSE_PROTOCOL", "it has ended")),
+            None => Err(ran_out()),
         }
     }
 
@@ -436,8 +455,9 @@ fn step_locked<T: Stepper>(
     close: &AtomicBool,
 ) -> Result<Value> {
     let mut guard = inner.lock().map_err(|_| poisoned())?;
+    close_if_asked(&mut guard, close);
     let Some(value) = guard.as_mut() else {
-        return Err(coded_error("ERR_WASIVERSE_PROTOCOL", "it has ended"));
+        return Err(ran_out());
     };
     let next = value.step_once();
     if done_ends && matches!(&next, Ok(Next::Done(_)) | Err(_)) {
@@ -448,7 +468,7 @@ fn step_locked<T: Stepper>(
 }
 
 /// Mark the step over, then do a close asked for after the step looked for one and before it was
-/// marked over. A step that holds the value by then does the close itself.
+/// marked over. Whatever holds the value by then, a step or a use, does the close itself.
 fn step_ended<T: Stepper>(inner: &Mutex<Option<T>>, in_flight: &AtomicBool, close: &AtomicBool) {
     in_flight.store(false, Ordering::Release);
     if close.load(Ordering::Acquire)
@@ -708,5 +728,22 @@ mod tests {
         step_ended(&stepped.inner, &stepped.in_flight, &stepped.close_requested);
         assert_eq!(closes.load(Ordering::SeqCst), 1);
         assert!(stepped.inner.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_close_the_step_could_not_do_is_done_by_the_next_use() {
+        let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stepped = Stepped::new(Toy(Arc::clone(&closes)));
+        stepped.claim().unwrap();
+        let _ = step_locked(&stepped.inner, false, &stepped.close_requested);
+        stepped.close();
+        {
+            // JavaScript reads a getter at the instant the step ends.
+            let _held = stepped.inner.lock().unwrap();
+            step_ended(&stepped.inner, &stepped.in_flight, &stepped.close_requested);
+        }
+        assert_eq!(closes.load(Ordering::SeqCst), 0);
+        assert!(stepped.with(|_| Ok(())).is_err(), "it reads as ended");
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
     }
 }

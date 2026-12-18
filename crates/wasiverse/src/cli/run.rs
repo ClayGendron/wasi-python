@@ -340,18 +340,21 @@ fn read_bounded_stdin(max_bytes: usize) -> Result<Vec<u8>, String> {
 /// The run's options from the command's, with its standard input: no host import, no tools, and
 /// output taken whole.
 fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
+    // The library's preset, with the random source and the clocks only as the flags ask.
     let mut determinism = DeterminismConfig::default();
     if opts.seed.is_some() || opts.virtual_clock {
-        determinism.seed = opts.seed;
-        if opts.virtual_clock {
-            determinism.realtime_start_ns = Some(1_767_225_600_000_000_000);
-            determinism.monotonic_start_ns = Some(0);
-            determinism.tick_per_call_ns = 1_000;
-            determinism.advance_on_poll_sleep = true;
+        let preset = DeterminismConfig::deterministic([0; 32]);
+        determinism = DeterminismConfig {
+            seed: opts.seed,
+            ..preset.clone()
+        };
+        if !opts.virtual_clock {
+            let d = DeterminismConfig::default();
+            determinism.realtime_start_ns = d.realtime_start_ns;
+            determinism.monotonic_start_ns = d.monotonic_start_ns;
+            determinism.tick_per_call_ns = d.tick_per_call_ns;
+            determinism.advance_on_poll_sleep = d.advance_on_poll_sleep;
         }
-        determinism.sort_readdir = true;
-        determinism.normalize_filestat = true;
-        determinism.canonicalize_nans = true;
     }
     RunOptions {
         stdin,

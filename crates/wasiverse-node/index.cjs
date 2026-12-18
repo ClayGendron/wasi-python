@@ -30,15 +30,12 @@ let testCatalogPath = null;
 
 function loadNative() {
   if (cachedNative) return cachedNative;
-  const candidates = [];
-  if (process.env.WASIVERSE_NATIVE_ADDON) candidates.push(process.env.WASIVERSE_NATIVE_ADDON);
-  candidates.push(path.join(__dirname, "wasiverse.node"));
-  for (const file of candidates) {
-    if (fs.existsSync(file)) {
-      cachedNative = require(file);
-      nativeDir = path.dirname(path.resolve(file));
-      return cachedNative;
-    }
+  // An addon built into this folder, as a checkout builds it, comes before the platform's package.
+  const local = path.join(__dirname, "wasiverse.node");
+  if (fs.existsSync(local)) {
+    cachedNative = require(local);
+    nativeDir = __dirname;
+    return cachedNative;
   }
   const dir = nativePackageDir();
   try {
@@ -92,13 +89,34 @@ function checkGrants(grants) {
   });
 }
 
-function bigintToText(determinism) {
+// The determinism fields as JSON carries them: the seed's bytes as hex, a BigInt as text.
+function determinismToNative(determinism) {
   if (!determinism || typeof determinism !== "object") return undefined;
   const out = { ...determinism };
+  if (out.seed !== undefined && out.seed !== null) {
+    if (!(out.seed instanceof Uint8Array)) throw invalid("determinism.seed must be 32 bytes");
+    out.seed = Buffer.from(out.seed.buffer, out.seed.byteOffset, out.seed.byteLength).toString("hex");
+  }
   for (const k of ["realtimeStartNs", "monotonicStartNs", "tickPerCallNs"]) {
     if (typeof out[k] === "bigint") out[k] = out[k].toString();
   }
   return out;
+}
+
+// The library's deterministic preset for `seed`, 32 bytes: seeded random bytes, virtual clocks,
+// stable listings and file details, and one bit pattern for every NaN.
+function deterministic(seed) {
+  const { seed: hex } = determinismToNative({ seed }) ?? {};
+  if (hex === undefined) throw invalid("determinism.seed must be 32 bytes");
+  const raw = rethrow(() => loadNative().deterministic(hex));
+  const big = (v) => (v === null ? null : BigInt(v));
+  return {
+    ...raw,
+    seed: Buffer.from(raw.seed, "hex"),
+    realtimeStartNs: big(raw.realtimeStartNs),
+    monotonicStartNs: big(raw.monotonicStartNs),
+    tickPerCallNs: BigInt(raw.tickPerCallNs),
+  };
 }
 
 // What a run or a session's options carry to the native layer, and what stays here to answer
@@ -137,7 +155,9 @@ function prepareOptions(options, kind) {
     host: handlers.host !== null,
     tools: tools.native,
     gate: handlers.gate !== null,
-    determinism: bigintToText(o.determinism),
+    determinism: determinismToNative(o.determinism),
+    results: o.results,
+    figures: o.figures,
   };
   if (kind === "session") {
     for (const key of ["idleMs", "lifetimeMs", "shutdownMs"]) {
@@ -208,6 +228,22 @@ function fileRecord(raw) {
 }
 
 // How a run or a session's turn ended.
+// One display Python sent: its content by MIME type, the types it cut to fit, and how many
+// bytes of each output stream were written before it.
+class Display {
+  constructor(raw) {
+    this.data = Object.freeze(
+      Object.fromEntries(
+        raw.data.map(([mime, c]) => [mime, c.b64 === undefined ? c.text : Buffer.from(c.b64, "base64")])
+      )
+    );
+    this.truncated = Object.freeze(raw.truncated);
+    this.stdoutAt = raw.stdoutAt;
+    this.stderrAt = raw.stderrAt;
+    Object.freeze(this);
+  }
+}
+
 class Completed {
   constructor(raw) {
     this.exitCode = raw.exitCode;
@@ -219,6 +255,9 @@ class Completed {
     this.imageSha256 = raw.imageSha256;
     this.files = fileRecord(raw.files);
     this.tools = raw.tools;
+    this.value = raw.value ? new Display(raw.value) : null;
+    this.displays = Object.freeze((raw.displays ?? []).map((d) => new Display(d)));
+    this.displaysTruncated = Boolean(raw.displaysTruncated);
     Object.freeze(this);
   }
 }
@@ -725,12 +764,14 @@ module.exports = {
   Session,
   Snapshot,
   Completed,
+  Display,
   Mount,
   Tool,
   ToolError,
   ToolDenied,
   ERROR_CODES,
   tool,
+  deterministic,
   download: (names) => front().download(names),
   run: (program, args, options) => front().run(program, args, options),
   runAsync: (program, args, options) => front().runAsync(program, args, options),
