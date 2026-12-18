@@ -2,14 +2,20 @@
 //! How the caller's options become the engine's: grants, mounts and the caller's providers, the
 //! private root folder, and Python's import path and local imports.
 
+use crate::drive::{Callbacks, HostSetup};
 use crate::error::Error;
+use crate::options::RunOptions;
 use crate::options::{Grant, Mount, MountProvider, MountSource, Root, invalid};
+use crate::results::ResultHost;
+use crate::tools::ToolHost;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use wasiverse_catalog::{ArtifactStore, CatalogError};
 use wasiverse_core::config::HostGrant;
+use wasiverse_core::config::{Entrypoint, OutputConfig, RunConfig};
 use wasiverse_core::grants::GrantJudgeContext;
+use wasiverse_core::snapshot::Snapshot;
 use wasiverse_manifest::ProgramEntry;
 use wasiverse_wasi_p1::{MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs};
 
@@ -435,6 +441,112 @@ pub(crate) fn root_serves_tmp(root: Option<&Root>, grants: &[Grant], mounts: &[M
     root.is_some()
         && !grants.iter().any(|g| under(&g.sandbox_path, "/tmp"))
         && !mounts.iter().any(|m| under(&m.sandbox_path, "/tmp"))
+}
+
+/// The largest request the engine copies out of the program before the host side reads it:
+/// what results allow when they are on, else what the tools allow, else the caller's own limit.
+pub(crate) fn pre_copy_cap(
+    results: Option<&ResultHost>,
+    tools: Option<&ToolHost>,
+    own: Option<usize>,
+) -> Option<usize> {
+    match (results, tools) {
+        (Some(r), _) => r.pre_copy_cap().or(own),
+        (None, Some(t)) => Some(t.pre_copy_cap()),
+        (None, None) => own,
+    }
+}
+
+/// A run's options, lowered for the engine, until the module is prepared.
+pub(crate) struct Started {
+    pub(crate) cfg: RunConfig,
+    pub(crate) grants: Vec<wasiverse_core::config::HostGrant>,
+    pub(crate) snapshot: Option<Snapshot>,
+    pub(crate) writable_home: bool,
+    pub(crate) setup: HostSetup,
+    pub(crate) callbacks: Callbacks,
+    pub(crate) scratch: Option<Scratch>,
+}
+
+impl Started {
+    pub(crate) fn new(opts: RunOptions, args: Vec<String>) -> Result<Self, Error> {
+        crate::options::check_tools(&opts.tools, opts.gate.as_ref(), opts.host.as_ref())?;
+        crate::results::check(opts.results, opts.host.is_some())?;
+        let results = opts
+            .results
+            .is_on()
+            .then(|| ResultHost::new(opts.output_bytes, !opts.tools.is_empty()));
+        let tools = (!opts.tools.is_empty()).then(|| {
+            ToolHost::new(
+                opts.tools.clone(),
+                opts.gate.is_some(),
+                opts.max_tool_calls,
+                opts.max_tool_request_bytes,
+            )
+        });
+        let (mounts, providers) = crate::lower::mounts(&opts.mounts, opts.staged_bytes_limit())?;
+        let writable_home = root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
+        let (root_grant, scratch) = crate::lower::root(opts.root.as_ref())?;
+        let mut grants: Vec<_> = root_grant.into_iter().collect();
+        grants.extend(crate::lower::grants(&opts.grants));
+        let cfg = RunConfig {
+            entrypoint: Entrypoint::Command,
+            args,
+            env: opts.env,
+            stdin: opts.stdin,
+            mounts,
+            memory_bytes: opts.memory_bytes,
+            deadline: opts.deadline,
+            fuel_limit: opts.fuel_limit,
+            output: OutputConfig {
+                limit_bytes: opts.output_bytes,
+                keep: opts.output_keep,
+                stream_to_host: opts.on_output.is_some(),
+            },
+            max_file_calls: opts.max_file_calls,
+            max_open_files: opts.max_open_files,
+            host_door_enabled: opts.host.is_some() || tools.is_some() || results.is_some(),
+            max_host_request_bytes: pre_copy_cap(
+                results.as_ref(),
+                tools.as_ref(),
+                opts.max_host_request_bytes,
+            ),
+            yield_oversize_door: tools.is_some() || results.is_some(),
+            determinism: opts.determinism.lower(),
+            cwd: opts.cwd,
+            ..RunConfig::default()
+        };
+        let image_sha256 = opts
+            .snapshot
+            .as_ref()
+            .map(|s| s.origin().image_sha256.clone());
+        let setup = HostSetup {
+            deadline_at: None,
+            providers: providers.clone(),
+            stream_cap: opts.on_output.is_some().then_some(opts.output_bytes),
+            image_sha256,
+            cancel: opts.cancel,
+            tools,
+            results,
+            ..HostSetup::default()
+        };
+        let callbacks = Callbacks {
+            host: opts.host,
+            on_output: opts.on_output,
+            providers,
+            gate: opts.gate,
+            ..Callbacks::default()
+        };
+        Ok(Self {
+            cfg,
+            grants,
+            snapshot: opts.snapshot,
+            writable_home,
+            setup,
+            callbacks,
+            scratch,
+        })
+    }
 }
 
 #[cfg(test)]

@@ -38,13 +38,14 @@ pub use error::{
 // The fields of two errors, which the command and the bindings read; not a promise.
 #[doc(hidden)]
 pub use error::{KnownNames, PrepareStep};
-pub use front_door::{Cache, Completed, Program, SnapshotFrom, Stats, Wasiverse, WasiverseOptions};
+pub use front_door::{Cache, Completed, SnapshotFrom, Stats, Wasiverse, WasiverseOptions};
 pub use listing::Package;
 pub use options::{
     CancelHandle, DeterminismConfig, Entrypoint, Grant, Mount, MountProvider, MountSource,
     OnOutput, OutputChunk, OutputKeep, OutputStream, RawHost, Root, RunOptions, SessionOptions,
     TurnOptions,
 };
+pub use program::Program;
 pub use session::Session;
 pub use tools::{Gate, Tool, ToolCall, ToolOutcome, ToolRecord};
 pub use wasiverse_catalog::VerifiedFile;

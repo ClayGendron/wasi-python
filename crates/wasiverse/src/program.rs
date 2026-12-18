@@ -1,15 +1,13 @@
 #![forbid(unsafe_code)]
-//! How a catalogue name becomes a run: the one piece of code the command, the Rust front door and
-//! the Node binding share.
+//! How a catalogue name becomes something to run, for the front door's runs and sessions.
 //!
-//! [`prepare`] resolves the name, checks the program's files in the store without writing, loads
-//! or compiles its guest against the pin, judges the grants, mounts the program's own library and
-//! sets the entry point and the guest's first argument. [`drive`] runs what it prepared, answering
-//! a sleep itself and passing every other request to the caller. Neither ever downloads.
+//! [`prepare_run_judged`] resolves the name, checks the program's files in the store without
+//! writing, loads or compiles its module against the pin, judges the grants, mounts the
+//! program's own library, and sets the entry point and the program's first argument.
 //! [`prepare_session_judged`] does the same for a session, and either takes a starting image,
-//! which the engine checks names the same program and files.
+//! which the engine checks names the same program and files. Neither ever downloads. [`catalog`]
+//! lists the catalogue's programs as [`Program`]s.
 
-use crate::Program;
 use crate::error::{Error, Feature, KnownNames, PrepareStep, SnapshotUse};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,6 +30,27 @@ const PYTHON_HOME: &str = "/tmp/.home-wasiverse";
 
 /// The most a writable home in memory may hold.
 const HOME_BYTES: usize = 64 * 1024 * 1024;
+
+/// One catalogue program, with the same fields in every library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Program {
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub version: String,
+    pub licence: String,
+    pub description: String,
+    /// Whether every file a run of the program reads is in the store.
+    pub installed: bool,
+    /// Whether the program keeps a live instance across turns.
+    pub sessions: bool,
+    /// Whether a session of the program can be saved and started from.
+    pub snapshots: bool,
+    /// Whether the program can call the host's tools.
+    pub tools: bool,
+    /// Whether the program lists the packages it carries.
+    pub packages: bool,
+}
 
 /// A catalogue program ready to run: its catalogue entry, its module bound to the sandbox's
 /// imports, and the guard that keeps its writable grants registered. The guard must live until
