@@ -993,3 +993,12 @@ Four more rulings the same day, for the idle timer's specification, 244:
 - **Reading `ended` applies the bounds**, in every library. Rust's `check()` goes.
 
 The owner's wider word, that no legacy check needs to be maintained before the release, was given for this one choice. The agent has not taken it as leave to change the legacy parity run elsewhere; a change to that run stays a change of its own, with its reason.
+
+## The words of wasiverse, assessed whole (2026-12-18)
+
+The builder of 239 found that the rename the owner had ruled, the snapshot origin's `image_sha256` to `snapshot_sha256`, cannot be made: the origin already has a field of that name, which holds the SHA-256 of the program's WebAssembly file. The agent had missed it when it asked. Asked what the two fields should be called, and whether the builder's rename of a snapshot's raw bytes from `image` to `memory` stands, the owner answered in their own words:
+
+- "can you provide a recommendation for both? What is most true honest to the wording?"
+- "keep memory, but assess what words are write to use for everything, I really care about this, and then update the classes and functions in our code to match the glossary terms we agree on"
+
+So `memory` stands for a snapshot's bytes, in Rust and in Node. The two digest names, and every other public word, wait for a glossary the owner agrees to: the agent assesses every public name and every word a user reads, in the three libraries, the command, the messages and the pages, proposes one true word for each concept, and changes the code only after the owner has agreed. The ruling of 2026-12-17, one name per concept with a glossary approved before any code changes, is the same rule; this widens it from the first fourteen words to everything.
