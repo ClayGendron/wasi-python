@@ -128,7 +128,7 @@ def test_a_library_run_never_fetches_and_names_the_command(
     with serving() as server:
         monkeypatch.setenv("WASIVERSE_BASE_URL", server.url)
         with pytest.raises(wasiverse.ArtifactsMissing, match="`wasiverse download jq`"):
-            wasiverse.run(["-n", "1"], program="jq")
+            wasiverse.run("jq", ["-n", "1"])
         assert server.hits == 0
 
 

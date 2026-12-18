@@ -118,9 +118,9 @@ def _entries(provider: SyncProvider) -> dict[str, Callable[..., Any]]:
             return s.run(code)
 
     return {
-        "run": lambda **kw: wasiverse.run(["-c", code], mounts=mounts, **kw),
+        "run": lambda **kw: wasiverse.run("python", ["-c", code], mounts=mounts, **kw),
         "run_async": lambda **kw: asyncio.run(
-            wasiverse.run_async(["-c", code], mounts=mounts, **kw)
+            wasiverse.run_async("python", ["-c", code], mounts=mounts, **kw)
         ),
         "Session": session,
     }

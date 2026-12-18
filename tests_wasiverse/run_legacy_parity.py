@@ -77,6 +77,20 @@ FAST_LEGACY_NODES: tuple[str, ...] = (
 )
 
 _RUN_IDS = itertools.count()
+
+# wasi_python's `run` and `run_async` take the argv first and run Python; wasiverse's take the
+# program's name first. The legacy checks call the first form, so the shim turns it into the second.
+_LEGACY_RUN_SOURCE = """
+import wasiverse as _wasiverse
+
+
+def run(argv, **kwargs):
+    return _wasiverse.run("python", argv, **kwargs)
+
+
+async def run_async(argv, **kwargs):
+    return await _wasiverse.run_async("python", argv, **kwargs)
+"""
 _SHA_CACHE: dict[tuple[str, int, int], str] = {}
 
 
@@ -94,6 +108,7 @@ def install_wasi_python_shim() -> None:
     shim.__all__ = list(wasiverse.__all__)
     for name in wasiverse.__all__:
         setattr(shim, name, getattr(wasiverse, name))
+    exec(compile(_LEGACY_RUN_SOURCE, "<wasi_python shim>", "exec"), shim.__dict__)
     shim.tools = wv_tools  # type: ignore[attr-defined]
     shim.cli = wv_cli  # type: ignore[attr-defined]
     shim.runner = shim  # type: ignore[attr-defined]
@@ -119,7 +134,7 @@ def _write_subprocess_shim_package(parent: Path) -> Path:
         "from wasiverse import cli as cli\n"
         "from wasiverse import tools as tools\n"
         "import sys as _sys\n"
-        "runner = _sys.modules[__name__]\n",
+        "runner = _sys.modules[__name__]\n" + _LEGACY_RUN_SOURCE,
         encoding="utf-8",
     )
     (pkg / "tools.py").write_text(
@@ -132,7 +147,8 @@ def _write_subprocess_shim_package(parent: Path) -> Path:
         encoding="utf-8",
     )
     (pkg / "runner.py").write_text(
-        "from wasiverse import *  # noqa: F403\nfrom wasiverse import __all__ as __all__\n",
+        "from wasiverse import *  # noqa: F403\nfrom wasiverse import __all__ as __all__\n"
+        + _LEGACY_RUN_SOURCE,
         encoding="utf-8",
     )
     (pkg / "_process.py").write_text(
@@ -271,6 +287,7 @@ def install_guest_driver_shim() -> None:
             peak_mem_tls.last = 0
             watch = litter.Watch(_watched(root, True, preopens, preopens_first))
             completed = wasiverse.run(
+                "python",
                 argv,
                 root=str(root),
                 grants=pub_grants,

@@ -32,6 +32,36 @@ def test_lazy_import_does_not_load_native_extension() -> None:
     assert proc.stdout.strip() == "False"
 
 
+def test_run_takes_the_program_first(artifacts_ready: Path) -> None:
+    done = wasiverse.run("python", ["-c", "print(1 + 2)"])
+    assert (done.exit_code, done.stdout) == (0, b"3\n"), done.stderr
+    by_name = wasiverse.run(program="python", argv=["-c", "print(4)"])
+    assert by_name.stdout == b"4\n", by_name.stderr
+    awaited = asyncio.run(wasiverse.run_async("python", ["-c", "print(5)"]))
+    assert awaited.stdout == b"5\n", awaited.stderr
+
+
+@pytest.mark.parametrize("program", [["-c", "pass"], ("-c", "pass"), b"python", None, 3, ""])
+def test_a_program_that_is_not_a_name_is_refused_before_any_work(program: object) -> None:
+    # The name is checked before the artifact search, so the error is the same whether or not a
+    # Python set is staged.
+    with pytest.raises(TypeError) as sync_error:
+        wasiverse.run(program, ["-c", "pass"])  # type: ignore[arg-type]
+    assert 'as in run("python", ["-c", "pass"])' in str(sync_error.value)
+    with pytest.raises(TypeError) as async_error:
+        asyncio.run(wasiverse.run_async(program, ["-c", "pass"]))  # type: ignore[arg-type]
+    assert 'as in await run_async("python", ["-c", "pass"])' in str(async_error.value)
+
+
+def test_the_argv_alone_is_refused_and_shows_the_program_first() -> None:
+    with pytest.raises(TypeError) as error:
+        wasiverse.run(["-c", "pass"])  # type: ignore[arg-type]
+    assert str(error.value) == (
+        'run() takes the program name first and its arguments second, as in run("python", '
+        '["-c", "pass"]); got list'
+    )
+
+
 def test_artifacts_packages_and_defaults_round_trip(artifacts_ready: Path) -> None:
     arts = wasiverse.artifacts()
     assert arts.snapshot == artifacts_ready / "python-snapshot.wasm"
@@ -57,6 +87,7 @@ def test_artifacts_packages_and_defaults_round_trip(artifacts_ready: Path) -> No
 
 def test_run_basic_stdin_env_and_numpy(artifacts_ready: Path) -> None:
     done = wasiverse.run(
+        "python",
         [
             "-c",
             "import os, sys, numpy as np; "
@@ -73,17 +104,18 @@ def test_run_basic_stdin_env_and_numpy(artifacts_ready: Path) -> None:
 
 
 def test_run_limits_fuel_output_keep_and_memory(artifacts_ready: Path) -> None:
-    zero_fuel = wasiverse.run(["-c", "print(1)"], fuel=0)
+    zero_fuel = wasiverse.run("python", ["-c", "print(1)"], fuel=0)
     assert zero_fuel.exit_code is None
     assert zero_fuel.trapped == "out of fuel"
     assert zero_fuel.fuel_used == 0
 
-    tight_fuel = wasiverse.run(["-c", "while True: pass"], fuel=500_000)
+    tight_fuel = wasiverse.run("python", ["-c", "while True: pass"], fuel=500_000)
     assert tight_fuel.exit_code is None
     assert tight_fuel.trapped == "out of fuel"
     assert tight_fuel.fuel_used is not None and tight_fuel.fuel_used <= 500_000
 
     head = wasiverse.run(
+        "python",
         ["-c", "import sys; sys.stdout.write('A' * 200)"],
         output_bytes=32,
         output_keep="head",
@@ -93,6 +125,7 @@ def test_run_limits_fuel_output_keep_and_memory(artifacts_ready: Path) -> None:
     assert "stdout" in head.truncated
 
     tail = wasiverse.run(
+        "python",
         ["-c", "import sys; sys.stdout.write('0123456789' * 20)"],
         output_bytes=40,
         output_keep="tail",
@@ -103,6 +136,7 @@ def test_run_limits_fuel_output_keep_and_memory(artifacts_ready: Path) -> None:
     assert "stdout" in tail.truncated
 
     mem_cap = wasiverse.run(
+        "python",
         ["-c", "x = bytearray(200 * 1024 * 1024)"],
         memory_bytes=128 * 1024 * 1024,
     )
@@ -112,8 +146,8 @@ def test_run_limits_fuel_output_keep_and_memory(artifacts_ready: Path) -> None:
 def test_determinism_replay_produces_identical_output_and_fuel(artifacts_ready: Path) -> None:
     det = wasiverse.DeterminismConfig.deterministic(bytes(range(32)))
     code = "import os, time; print(os.urandom(16).hex(), int(time.time()), time.monotonic_ns())"
-    r1 = wasiverse.run(["-c", code], determinism=det)
-    r2 = wasiverse.run(["-c", code], determinism=det)
+    r1 = wasiverse.run("python", ["-c", code], determinism=det)
+    r2 = wasiverse.run("python", ["-c", code], determinism=det)
     assert r1.exit_code == 0 and r2.exit_code == 0
     assert r1.stdout == r2.stdout
     assert r1.fuel_used == r2.fuel_used
@@ -122,7 +156,7 @@ def test_determinism_replay_produces_identical_output_and_fuel(artifacts_ready: 
 def test_cancel_event_pre_set_and_mid_loop(artifacts_ready: Path) -> None:
     ev = threading.Event()
     ev.set()
-    pre_cancelled = wasiverse.run(["-c", "print('never')"], cancel=ev)
+    pre_cancelled = wasiverse.run("python", ["-c", "print('never')"], cancel=ev)
     assert pre_cancelled.exit_code is None
     assert pre_cancelled.trapped == "cancelled"
 
@@ -135,6 +169,7 @@ def test_cancel_event_pre_set_and_mid_loop(artifacts_ready: Path) -> None:
         return b"ok"
 
     mid = wasiverse.run(
+        "python",
         [
             "-c",
             "import _host; _host.call(b'go');\nwhile True:\n    pass\n",
@@ -152,7 +187,7 @@ def test_run_async_concurrency_executor_and_cancelled_error_draining(artifacts_r
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as custom_pool:
             results = await asyncio.gather(
                 *[
-                    wasiverse.run_async(["-c", f"print({i} * 10)"], executor=custom_pool)
+                    wasiverse.run_async("python", ["-c", f"print({i} * 10)"], executor=custom_pool)
                     for i in range(4)
                 ]
             )
@@ -168,6 +203,7 @@ def test_run_async_concurrency_executor_and_cancelled_error_draining(artifacts_r
 
         task = asyncio.create_task(
             wasiverse.run_async(
+                "python",
                 ["-c", "import _host; _host.call(b'hi');\nwhile True:\n    pass\n"],
                 host=_signal_started,
             )
@@ -179,7 +215,7 @@ def test_run_async_concurrency_executor_and_cancelled_error_draining(artifacts_r
             await task
 
         # Subsequent run must succeed immediately, proving the slot & guard were released.
-        after = await wasiverse.run_async(["-c", "print('recovered')"])
+        after = await wasiverse.run_async("python", ["-c", "print('recovered')"])
         assert after.exit_code == 0
         assert after.stdout.strip() == b"recovered"
 
@@ -190,7 +226,7 @@ def test_fuel_parity_within_two_percent_against_wasi_python(artifacts_ready: Pat
     import wasi_python
 
     code = "import numpy as np; print(int(np.arange(10000, dtype=np.int64).sum()))"
-    wv = wasiverse.run(["-c", code], fuel=5_000_000_000)
+    wv = wasiverse.run("python", ["-c", code], fuel=5_000_000_000)
     wp = wasi_python.run(["-c", code], fuel=5_000_000_000)
     assert wv.exit_code == 0, wv.stderr.decode("utf-8", "replace")
     assert wp.exit_code == 0, wp.stderr.decode("utf-8", "replace")

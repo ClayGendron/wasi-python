@@ -1922,7 +1922,7 @@ jobs:
           import wasiverse
           wasiverse.download("python", base_url=os.environ["W3_BASE_URL"])
           before = wasiverse.stats()
-          r = wasiverse.run(["-c", "print(6 * 7)"])
+          r = wasiverse.run("python", ["-c", "print(6 * 7)"])
           after = wasiverse.stats()
           assert r.exit_code == 0 and r.stdout == b"42\n", (r.exit_code, r.stdout, r.stderr)
           assert after["compiled"] == before["compiled"] == 0, (before, after)

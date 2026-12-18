@@ -82,6 +82,9 @@ from wasiverse._validate import (
     _check_output_keep as _check_output_keep,
 )
 from wasiverse._validate import (
+    _check_program as _check_program,
+)
+from wasiverse._validate import (
     _check_root as _check_root,
 )
 from wasiverse._validate import (
@@ -981,10 +984,8 @@ def _validate_and_prepare_run(
     asynchronous: bool,
     loop: asyncio.AbstractEventLoop | None,
 ) -> dict[str, Any]:
+    program = _check_program(p["program"], entry="run_async" if asynchronous else "run")
     checked_argv = _check_argv(p["argv"])
-    program = p["program"]
-    if not isinstance(program, str) or not program:
-        raise TypeError("program must be a non-empty str")
     is_python = program in ("python", "python3")
     local = _check_local_imports(p["local_imports"], python=is_python, argv=checked_argv)
     checked_root = _check_root(p["root"])
@@ -1268,9 +1269,9 @@ async def _run_async_impl(
 
 
 def run(
-    argv: Iterable[str],
+    program: str,
+    argv: Iterable[str] = (),
     *,
-    program: str = "python",
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
     mounts: Iterable[Mount | HandleMount] = (),
@@ -1301,14 +1302,15 @@ def run(
     figures: bool = False,
     determinism: DeterminismConfig | None = None,
 ) -> Completed:
-    """Run one sandboxed program synchronously and return its `Completed` result."""
+    """Run the program named `program` with `argv` in a sandbox, synchronously, and return its
+    `Completed` result."""
     return _run_sync_impl(locals())
 
 
 async def run_async(
-    argv: Iterable[str],
+    program: str,
+    argv: Iterable[str] = (),
     *,
-    program: str = "python",
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
     mounts: Iterable[Mount | HandleMount] = (),
@@ -1339,7 +1341,8 @@ async def run_async(
     figures: bool = False,
     determinism: DeterminismConfig | None = None,
 ) -> Completed:
-    """Run one sandboxed program asynchronously without holding worker threads across awaits."""
+    """Run the program named `program` with `argv` in a sandbox, asynchronously, without holding
+    worker threads across awaits."""
     params = dict(locals())
     exec_arg = params.pop("executor")
     return await _run_async_impl(params, exec_arg)

@@ -41,7 +41,7 @@ The same program in each world: jq is downloaded once, checked against its pinne
 import wasiverse
 
 wasiverse.download("jq")
-done = wasiverse.run(["-n", "[1,2]|add"], program="jq")
+done = wasiverse.run("jq", ["-n", "[1,2]|add"])
 print(done.stdout.decode(), end="")
 ```
 

@@ -257,6 +257,7 @@ def test_root_grants_import_path_and_cache_overlap_refusal(
     rw_dir.mkdir()
 
     done = wasiverse.run(
+        "python",
         [
             "-c",
             "import mymod\n"
@@ -277,6 +278,7 @@ def test_root_grants_import_path_and_cache_overlap_refusal(
     # Writable import_path must be refused.
     with pytest.raises(ValueError, match="writable"):
         wasiverse.run(
+            "python",
             ["-c", "pass"],
             grants=[wasiverse.Grant(rw_dir, "/work", writable=True)],
             import_path=["/work"],
@@ -285,12 +287,14 @@ def test_root_grants_import_path_and_cache_overlap_refusal(
     # Writable grant overlapping artifacts_dir must be refused with ValueError.
     with pytest.raises(ValueError, match="overlap"):
         wasiverse.run(
+            "python",
             ["-c", "pass"],
             grants=[wasiverse.Grant(artifacts_ready, "/bad", writable=True)],
         )
 
     # root=True creates a writable private root that works inside the guest and cleans up after.
     priv = wasiverse.run(
+        "python",
         ["-c", "open('/hello.txt', 'w').write('ok'); print(open('/hello.txt').read())"],
         root=True,
     )
@@ -306,6 +310,7 @@ def test_mount_provider_reads_writes_faults_refusals_and_max_file_calls(
     prov.refuse_write.add("/denied.txt")
 
     done = wasiverse.run(
+        "python",
         [
             "-c",
             "import errno, os\n"
@@ -340,6 +345,7 @@ def test_mount_provider_reads_writes_faults_refusals_and_max_file_calls(
 
     # max_file_calls cap stops the guest cleanly with "out of file calls".
     capped = wasiverse.run(
+        "python",
         ["-c", "for i in range(50): open('/m/a.txt').close()"],
         mounts=[wasiverse.Mount(prov, "/m")],
         max_file_calls=3,
@@ -352,6 +358,7 @@ def test_async_mount_and_handle_mount(artifacts_ready: Path) -> None:
     async def _run_async_mount() -> None:
         aprov = _AsyncMemProvider()
         done = await wasiverse.run_async(
+            "python",
             [
                 "-c",
                 "data = open('/am/hello.txt').read()\n"
@@ -369,6 +376,7 @@ def test_async_mount_and_handle_mount(artifacts_ready: Path) -> None:
 
     hprov: Any = _SimpleHandleProvider()
     hdone = wasiverse.run(
+        "python",
         [
             "-c",
             "data = open('/hm/data.bin', 'rb').read()\n"
@@ -389,6 +397,7 @@ def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_
 ) -> None:
     # Default root=False grants nothing writable: neither /tmp nor $HOME may be written.
     ro_check = wasiverse.run(
+        "python",
         [
             "-c",
             "import os\n"
@@ -399,7 +408,7 @@ def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_
             "    except OSError:\n"
             "        pass\n"
             "print('nothing-writable')\n",
-        ]
+        ],
     )
     assert ro_check.exit_code == 0, ro_check.stderr.decode("utf-8", "replace")
     assert ro_check.stdout.strip() == b"nothing-writable"
@@ -410,12 +419,12 @@ def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_
     sym_root = tmp_path / "sym_root"
     sym_root.symlink_to(real_target)
     with pytest.raises(ValueError, match="symlink|root"):
-        wasiverse.run(["-c", "pass"], root=sym_root)
+        wasiverse.run("python", ["-c", "pass"], root=sym_root)
     assert list(real_target.iterdir()) == []
 
     # Reserved _PYTHON_* env keys must be rejected.
     with pytest.raises(ValueError, match="reserved"):
-        wasiverse.run(["-c", "pass"], env={"_PYTHON_SYSCONFIGDATA_PATH": "/bad"})
+        wasiverse.run("python", ["-c", "pass"], env={"_PYTHON_SYSCONFIGDATA_PATH": "/bad"})
 
 
 @pytest.mark.parametrize("snapshot", [False, True])
@@ -427,6 +436,7 @@ def test_a_guest_sees_only_its_root(artifacts_ready: Path, tmp_path: Path, snaps
     (root / "data").mkdir(parents=True)
     (root / "data" / "x.txt").write_text("x", encoding="utf-8")
     done = wasiverse.run(
+        "python",
         [
             "-c",
             "import os\n"
@@ -456,6 +466,7 @@ def test_mount_staging_cap_refuses_oversize_ftruncate_and_sparse_write(
     prov = _MemProvider()
     cap_bytes = 64 * 1024 * 1024
     done = wasiverse.run(
+        "python",
         [
             "-c",
             "import errno, os\n"
@@ -492,6 +503,7 @@ def test_missing_host_root_overlap_and_atomic_validation(
 
     # Non-existent root= under a shared parent with cache must succeed (pre-warmed cache).
     res = wasiverse.run(
+        "python",
         ["-c", "open('/ok.txt', 'w').write('yes'); print(open('/ok.txt').read())"],
         root=missing_root_ok,
     )
@@ -503,6 +515,7 @@ def test_missing_host_root_overlap_and_atomic_validation(
     uncreated_root = sib_parent / "should_not_exist"
     with pytest.raises(ValueError, match="overlap"):
         wasiverse.run(
+            "python",
             ["-c", "pass"],
             root=uncreated_root,
             grants=[wasiverse.Grant(artifacts_ready, "/bad", writable=True)],

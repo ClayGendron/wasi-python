@@ -87,7 +87,7 @@ def _run_jq(
     if surface == "python":
         code = (
             "import sys, wasiverse\n"
-            f"done = wasiverse.run({JQ_ARGS!r}, program='jq')\n"
+            f"done = wasiverse.run('jq', {JQ_ARGS!r})\n"
             "sys.stdout.buffer.write(done.stdout)\n"
             "sys.stderr.buffer.write(done.stderr)\n"
             "raise SystemExit(done.exit_code)\n"

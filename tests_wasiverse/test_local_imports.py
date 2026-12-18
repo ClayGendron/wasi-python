@@ -86,13 +86,15 @@ def _on_disk(root: Path, files: dict[str, bytes]) -> None:
 
 def _stdlib() -> list[str]:
     """The guest's import path as it starts: the standard library alone."""
-    done = wasiverse.run(["-c", PATH])
+    done = wasiverse.run("python", ["-c", PATH])
     return eval(done.stdout)  # noqa: S307 -- a list of str the guest printed
 
 
-def _run(argv: list[str], files: dict[str, bytes], **kw: Any) -> tuple[Any, SyncProvider]:
+def _run(
+    argv: list[str], files: dict[str, bytes], *, program: str = "python", **kw: Any
+) -> tuple[Any, SyncProvider]:
     provider = SyncProvider(files)
-    return wasiverse.run(argv, mounts=[Mount(provider, "/")], **kw), provider
+    return wasiverse.run(program, argv, mounts=[Mount(provider, "/")], **kw), provider
 
 
 def _bytecode(source_path: str, files: dict[str, bytes], body: str, *, sourceless: bool) -> bytes:
@@ -135,7 +137,7 @@ def test_the_layout_imports_from_every_kind_of_place(
     else:
         _on_disk(tmp_path, LAYOUT)
         kw["root"] = str(tmp_path)
-    done = wasiverse.run(["/work/main.py"], **kw)
+    done = wasiverse.run("python", ["/work/main.py"], **kw)
     assert (done.exit_code, done.stderr) == (0, b"")
     assert done.stdout == PRINTED
 
@@ -151,7 +153,9 @@ def test_a_script_named_relatively_under_cwd_imports_from_its_folder(
 def test_run_async_takes_the_switch(python_from_this_tree: Path) -> None:
     provider = SyncProvider(LAYOUT)
     done = asyncio.run(
-        wasiverse.run_async(["/work/main.py"], mounts=[Mount(provider, "/")], local_imports=True)
+        wasiverse.run_async(
+            "python", ["/work/main.py"], mounts=[Mount(provider, "/")], local_imports=True
+        )
     )
     assert (done.exit_code, done.stdout) == (0, PRINTED), done.stderr
 
@@ -183,11 +187,13 @@ def test_an_entry_under_the_folder_that_holds_only_bytecode_still_imports(
     python_from_this_tree: Path, tmp_path: Path
 ) -> None:
     grants, entry = _sourceless_entry(tmp_path)
-    off = wasiverse.run(["-c", "import emb; print(emb.VALUE)"], grants=grants, import_path=entry)
+    off = wasiverse.run(
+        "python", ["-c", "import emb; print(emb.VALUE)"], grants=grants, import_path=entry
+    )
     assert (off.exit_code, off.stdout) == (0, b"emb from bytecode\n"), off.stderr
     code = "import emb, helper; print(emb.VALUE, helper.double(21))"
     on = wasiverse.run(
-        ["-c", code], grants=grants, import_path=entry, cwd="/work", local_imports=True
+        "python", ["-c", code], grants=grants, import_path=entry, cwd="/work", local_imports=True
     )
     assert (on.exit_code, on.stdout) == (0, b"emb from bytecode 42\n"), on.stderr
     with wasiverse.Session(
@@ -265,7 +271,7 @@ def test_the_folder_comes_after_the_import_path_in_every_mode(
     kw: dict[str, Any] = {"grants": grants, "mounts": mounts, "import_path": ["/lib"]}
     want = [*_stdlib(), "/lib", "/work"]
     for argv in (["/work/show.py"], ["-c", f"{PATH}\nimport random, same; print(same.WHERE)"]):
-        done = wasiverse.run(argv, cwd="/work", local_imports=True, **kw)
+        done = wasiverse.run("python", argv, cwd="/work", local_imports=True, **kw)
         assert done.exit_code == 0, done.stderr
         path, where = done.stdout.splitlines()
         assert (eval(path), where) == (want, b"entry")  # noqa: S307
@@ -281,7 +287,11 @@ def test_results_given_with_an_import_path_return_the_value(
 ) -> None:
     grants = _lib(tmp_path, {"same.py": b"WHERE = 'entry'\n"})
     done = wasiverse.run(
-        ["-c", "import same; same.WHERE"], grants=grants, import_path=["/lib"], results=True
+        "python",
+        ["-c", "import same; same.WHERE"],
+        grants=grants,
+        import_path=["/lib"],
+        results=True,
     )
     assert done.exit_code == 0, done.stderr
     assert done.value is not None and done.value.data["text/plain"] == "'entry'"
@@ -294,7 +304,9 @@ def test_results_and_the_folder_together_keep_the_order_and_the_value(
     mounts = [Mount(SyncProvider(LAYOUT), "/")]
     kw: dict[str, Any] = {"grants": grants, "mounts": mounts, "import_path": ["/lib"]}
     code = "import sys, helper; sys.path"
-    done = wasiverse.run(["-c", code], cwd="/work", local_imports=True, results=True, **kw)
+    done = wasiverse.run(
+        "python", ["-c", code], cwd="/work", local_imports=True, results=True, **kw
+    )
     assert done.exit_code == 0, done.stderr
     assert done.value is not None
     assert eval(done.value.data["text/plain"]) == [*_stdlib(), "/lib", "/work"]  # noqa: S307
@@ -420,8 +432,8 @@ def test_with_the_switch_off_the_hooks_and_bytecode_are_todays(
     files = {**LAYOUT}
     files["/other/kept.pyc"] = _bytecode("/other/kept.py", files, "VALUE = 7\n", sourceless=True)
     mounts = [Mount(SyncProvider(files), "/")]
-    assert wasiverse.run(["-c", HOOKS]).stdout == STOCK_HOOKS
-    assert wasiverse.run(["-c", ADDED], mounts=mounts).stdout == b"7\n"
+    assert wasiverse.run("python", ["-c", HOOKS]).stdout == STOCK_HOOKS
+    assert wasiverse.run("python", ["-c", ADDED], mounts=mounts).stdout == b"7\n"
     with wasiverse.Session(mounts=mounts) as s:
         assert s.run(HOOKS).stdout == STOCK_HOOKS
         assert s.run(ADDED).stdout == b"7\n"
@@ -434,7 +446,7 @@ def test_with_the_switch_off_the_hooks_and_bytecode_are_todays(
         done = restored.run(f"{PATH}\n{ADDED}")
         path, value = done.stdout.splitlines()
         assert ("/work" not in eval(path), value) == (True, b"7")  # noqa: S307
-    from_image = wasiverse.run(["-c", HOOKS], mounts=mounts, snapshot=image)
+    from_image = wasiverse.run("python", ["-c", HOOKS], mounts=mounts, snapshot=image)
     assert from_image.stdout == STOCK_HOOKS
 
 
@@ -447,7 +459,10 @@ def test_the_layout_costs_three_lists_and_one_read_of_each_module(
 ) -> None:
     provider = WritableProvider(LAYOUT) if writable else SyncProvider(LAYOUT)
     done = wasiverse.run(
-        ["/work/main.py"], mounts=[Mount(provider, "/", writable=writable)], local_imports=True
+        "python",
+        ["/work/main.py"],
+        mounts=[Mount(provider, "/", writable=writable)],
+        local_imports=True,
     )
     assert done.stdout == PRINTED, done.stderr
     calls = Counter(provider.calls)
@@ -480,17 +495,19 @@ def test_the_switch_is_checked_before_any_work(artifacts_ready: Path) -> None:
     mounts = [Mount(provider, "/")]
     for bad in (1, None, "yes"):
         with pytest.raises(TypeError, match="local_imports must be True or False"):
-            wasiverse.run(["-c", "1"], mounts=mounts, local_imports=bad)
+            wasiverse.run("python", ["-c", "1"], mounts=mounts, local_imports=bad)
         with pytest.raises(TypeError, match="local_imports must be True or False"):
             wasiverse.Session(mounts=mounts, local_imports=bad)
     for program in ("perl", "jq", "utils"):
         with pytest.raises(ValueError, match="local_imports= is for the Python program"):
-            wasiverse.run(["x"], program=program, mounts=mounts, local_imports=True)
+            wasiverse.run(program, ["x"], mounts=mounts, local_imports=True)
     for on in (False, True):
         with pytest.raises(ValueError, match=f"argv may not begin with {FLAG}"):
-            wasiverse.run([FLAG, "/work/main.py"], mounts=mounts, local_imports=on)
+            wasiverse.run("python", [FLAG, "/work/main.py"], mounts=mounts, local_imports=on)
         with pytest.raises(ValueError, match=f"argv may not begin with {FLAG}"):
-            asyncio.run(wasiverse.run_async([FLAG, "-c", "1"], mounts=mounts, local_imports=on))
+            asyncio.run(
+                wasiverse.run_async("python", [FLAG, "-c", "1"], mounts=mounts, local_imports=on)
+            )
     assert provider.calls == []
 
 

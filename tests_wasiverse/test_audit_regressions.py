@@ -97,13 +97,13 @@ def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tam
     assert _artifacts.canonical_program_name("diff") == "utils"
 
     # Run canonical name ("awk"), multicall alias ("base64" -> utils), and host-door ("node").
-    r_awk = wasiverse.run(["BEGIN { print 6 * 7 }"], program="awk")
+    r_awk = wasiverse.run("awk", ["BEGIN { print 6 * 7 }"])
     assert r_awk.exit_code == 0 and r_awk.stdout == b"42\n"
 
-    r_b64 = wasiverse.run([], program="base64", stdin=b"hello")
+    r_b64 = wasiverse.run("base64", [], stdin=b"hello")
     assert r_b64.exit_code == 0 and r_b64.stdout.strip() == b"aGVsbG8="
 
-    r_node = wasiverse.run(["-e", "console.log(21 * 2)"], program="node")
+    r_node = wasiverse.run("node", ["-e", "console.log(21 * 2)"])
     assert r_node.exit_code == 0 and r_node.stdout.strip() == b"42"
 
     # Tampering a staged guest binary must fail pinned SHA-256 verification cleanly.
@@ -113,13 +113,13 @@ def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tam
     tampered_awk.write_bytes(bytes(data))
     process()._pre_modules.clear()
     with pytest.raises(wasiverse.ArtifactsMissing):
-        wasiverse.run(["BEGIN { print 1 }"], program="awk")
+        wasiverse.run("awk", ["BEGIN { print 1 }"])
 
 
 def test_perl_program_mounts_stdlib_and_runs_from_catalog(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Running program='perl' uses perl-reactor.wasm and verifies + mounts perl-lib.zip."""
+    """A run of perl uses perl-reactor.wasm and verifies + mounts perl-lib.zip."""
     perl_rx = GUESTS_DIR / "perl-reactor.wasm"
     perl_lib = GUESTS_DIR / "perl-lib.zip"
     if not (perl_rx.is_file() and perl_lib.is_file()):
@@ -137,7 +137,7 @@ def test_perl_program_mounts_stdlib_and_runs_from_catalog(
     monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store_root))
     monkeypatch.setattr(_artifacts, "_REPO_ROOT", None)
 
-    r = wasiverse.run(["-e", "use Cpanel::JSON::XS; print encode_json([6*7]);"], program="perl")
+    r = wasiverse.run("perl", ["-e", "use Cpanel::JSON::XS; print encode_json([6*7]);"])
     assert r.exit_code == 0 and not r.trapped and r.stdout == b"[42]"
 
 
@@ -183,6 +183,7 @@ def test_sync_sleep_enforces_deadline() -> None:
     except wasiverse.ArtifactsMissing:
         pytest.skip("Python guest artifacts not staged")
     res = wasiverse.run(
+        "python",
         ["-c", "from time import sleep as _guest_sleep; _guest_sleep(10)"],
         deadline_s=0.15,
     )
@@ -238,6 +239,7 @@ def test_readonly_grant_and_mount_raise_eperm_and_colon_allowed_on_posix(tmp_pat
             "open('/rw/f:1.txt', 'w').write('yes')\nassert open('/rw/f:1.txt').read() == 'yes'\n"
         )
     res = wasiverse.run(
+        "python",
         ["-c", code],
         grants=[
             wasiverse.Grant(ro_dir, "/ro", writable=False),
@@ -260,6 +262,7 @@ def test_builtin_stdlib_mounts_excluded_from_max_file_calls(tmp_path: Path) -> N
 
     # Importing stdlib modules and reading one granted file must fit within a small call budget.
     ok = wasiverse.run(
+        "python",
         ["-c", "import json; print(json.loads(open('/data/f.txt').read()))"],
         grants=[wasiverse.Grant(data, "/data", writable=False)],
         max_file_calls=10,
@@ -268,6 +271,7 @@ def test_builtin_stdlib_mounts_excluded_from_max_file_calls(tmp_path: Path) -> N
 
     # Exceeding max_file_calls on the user grant must still trap.
     trapped = wasiverse.run(
+        "python",
         ["-c", "for _ in range(20): open('/data/f.txt').read()"],
         grants=[wasiverse.Grant(data, "/data", writable=False)],
         max_file_calls=5,

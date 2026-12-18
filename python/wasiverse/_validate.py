@@ -298,6 +298,20 @@ def _check_stdin(stdin: Any) -> bytes:
     return bytes(stdin)
 
 
+def _check_program(program: Any, *, entry: str) -> str:
+    """The program's name, the first argument of `run` and `run_async`. A list in its place is
+    an argv given without the name, so the message shows the order the call takes."""
+    if isinstance(program, str) and program:
+        return program
+    shown = 'run("python", ["-c", "pass"])'
+    if entry == "run_async":
+        shown = 'await run_async("python", ["-c", "pass"])'
+    got = "an empty str" if isinstance(program, str) else type(program).__name__
+    raise TypeError(
+        f"{entry}() takes the program name first and its arguments second, as in {shown}; got {got}"
+    )
+
+
 def _check_argv(argv: Any) -> tuple[str, ...]:
     if isinstance(argv, (str, bytes, bytearray)) or not isinstance(argv, Iterable):
         raise TypeError(f"argv must be an iterable of str, not {type(argv).__name__}")

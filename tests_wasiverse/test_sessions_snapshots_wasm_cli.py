@@ -44,7 +44,7 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
         reloaded.check()
 
         # Verify restored checkpoint preserves x == 50 and image_sha256.
-        restored = wasiverse.run(["-c", "print(x)"], snapshot=reloaded)
+        restored = wasiverse.run("python", ["-c", "print(x)"], snapshot=reloaded)
         assert restored.exit_code == 0
         assert restored.stdout.strip() == b"50"
         assert restored.image_sha256 == reloaded.origin.image_sha256
@@ -93,7 +93,7 @@ def test_make_snapshot_and_make_package_snapshot(artifacts_ready: Path, tmp_path
     assert snap.origin.kind == "prelude"
     assert snap.origin.prelude_fuel is not None and snap.origin.prelude_fuel > 0
 
-    out = wasiverse.run(["-c", "print(PRELUDE_N)"], snapshot=snap)
+    out = wasiverse.run("python", ["-c", "print(PRELUDE_N)"], snapshot=snap)
     assert out.exit_code == 0 and out.stdout.strip() == b"77"
     assert out.image_sha256 == snap.origin.image_sha256
 
@@ -106,7 +106,7 @@ def test_make_snapshot_and_make_package_snapshot(artifacts_ready: Path, tmp_path
 
     # make_package_snapshot with a fast pure-Python package.
     pkg_snap = wasiverse.make_package_snapshot(["json"])
-    out2 = wasiverse.run(["-c", "print(json.dumps([1, 2]))"], snapshot=pkg_snap)
+    out2 = wasiverse.run("python", ["-c", "print(json.dumps([1, 2]))"], snapshot=pkg_snap)
     assert out2.exit_code == 0 and out2.stdout.strip() == b"[1, 2]"
 
 
@@ -227,7 +227,7 @@ def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
 
 def test_multi_program_dispatch_validation_and_cli(artifacts_ready: Path) -> None:
     with pytest.raises(ValueError, match="unknown program"):
-        wasiverse.run(["--version"], program="not-a-real-guest")
+        wasiverse.run("not-a-real-guest", ["--version"])
 
     res = _run_cli(["run", "--", "-c", "print(2+2)"])
     assert res.returncode == 0, res.stderr
@@ -255,7 +255,7 @@ def test_typed_exception_translation_for_snapshot_mismatch_and_missing_artifacts
 ) -> None:
     snap = wasiverse.make_snapshot("M = 1\n")
     with pytest.raises(wasiverse.SnapshotMismatch):
-        wasiverse.run(["-c", "print(M)"], snapshot=snap, memory_bytes=1024 * 1024)
+        wasiverse.run("python", ["-c", "print(M)"], snapshot=snap, memory_bytes=1024 * 1024)
     with pytest.raises(wasiverse.SnapshotMismatch):
         wasiverse.Session(snapshot=snap, memory_bytes=1024 * 1024)
 
