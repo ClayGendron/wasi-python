@@ -35,7 +35,7 @@ exports:
     __init__()
     def follow(task)
   dataclass Package (frozen): name, version, imports
-  dataclass Program (frozen): name, aliases, tier, version, licence, description, exec_model, has_host_door, supports_sessions, supports_snapshots, installed
+  dataclass Program (frozen): name, aliases, version, licence, description, installed, sessions, snapshots, tools, packages
   dataclass RefusedWrite (frozen): mount, method, paths, errno, at, cause
   class Session
     __init__(program, kw:root=False, kw:grants=(), kw:mounts=(), kw:import_path=(), kw:local_imports=False, kw:env=None, kw:cwd=None, kw:host=None, kw:snapshot=True, kw:fuel=None, kw:deadline_s=<unset>, kw:memory_bytes=<unset>, kw:output_bytes=<unset>, kw:cache_dir=None, kw:artifacts=None, kw:max_file_calls=<unset>, kw:tools=None, kw:gate=None, kw:max_tool_calls=<unset>, kw:max_host_request_bytes=<unset>, kw:max_tool_request_bytes=<unset>, kw:max_open_files=<unset>, kw:idle_s=<unset>, kw:lifetime_s=<unset>, kw:shutdown_s=<unset>, kw:results=False, kw:figures=False, kw:determinism=None)

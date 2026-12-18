@@ -628,36 +628,30 @@ def _resolve_session_file(program: str) -> _ProgramSpec:
 
 
 def catalog() -> tuple[Program, ...]:
-    """Return every catalogue program, by tier and then name, as the command line lists them.
+    """Every catalogue program, by tier and then name, as the command line lists them.
 
-    `installed` is true when a default `run` of the program would find its files. Finding them
-    takes no network, opens and hashes no file, and compiles nothing; `run` still verifies digests.
+    `installed` is true when the store holds the files a run of the program reads. Finding them
+    takes no network, opens and hashes no file, and compiles nothing; a run still checks them
+    against their pins.
     """
-    programs = sorted(_catalog().programs, key=lambda p: (int(str(p["tier"])), str(p["name"])))
     from wasiverse import _run
 
     door = _run.front_door(None, None, None)
-    installed = {str(p["name"]): bool(p["installed"]) for p in door.catalog()}
-    out: list[Program] = []
-    for p in programs:
-        name = str(p["name"])
-        aliases = p.get("aliases", [])
-        out.append(
-            Program(
-                name=name,
-                aliases=tuple(str(a) for a in aliases) if isinstance(aliases, list) else (),
-                tier=int(str(p["tier"])),
-                version=str(p["version"]),
-                licence=str(p["licence"]),
-                description=str(p["description"]),
-                exec_model=str(p["exec_model"]),
-                has_host_door=bool(p.get("has_host_door", False)),
-                supports_sessions=bool(p.get("supports_sessions", False)),
-                supports_snapshots=bool(p.get("supports_snapshots", False)),
-                installed=installed[name],
-            )
+    return tuple(
+        Program(
+            name=str(p["name"]),
+            aliases=tuple(str(a) for a in p["aliases"]),
+            version=str(p["version"]),
+            licence=str(p["licence"]),
+            description=str(p["description"]),
+            installed=bool(p["installed"]),
+            sessions=bool(p["sessions"]),
+            snapshots=bool(p["snapshots"]),
+            tools=bool(p["tools"]),
+            packages=bool(p["packages"]),
         )
-    return tuple(out)
+        for p in door.catalog()
+    )
 
 
 def manual(name: str) -> str:

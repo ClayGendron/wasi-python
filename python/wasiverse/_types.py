@@ -333,22 +333,20 @@ class SnapshotOrigin:
 
 @dataclass(frozen=True)
 class Program:
-    """One catalogue program, named as the manifest names its fields.
-
-    `installed` is true when a default `run` of the program would find its files on this machine.
-    """
+    """One catalogue program: its names, version, licence and description, whether the store
+    holds the files a run of it reads, and whether it has sessions, snapshots, tools and a
+    package listing."""
 
     name: str
     aliases: tuple[str, ...]
-    tier: int
     version: str
     licence: str
     description: str
-    exec_model: str
-    has_host_door: bool
-    supports_sessions: bool
-    supports_snapshots: bool
     installed: bool
+    sessions: bool
+    snapshots: bool
+    tools: bool
+    packages: bool
 
 
 @dataclass(frozen=True)

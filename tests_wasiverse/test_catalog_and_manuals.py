@@ -139,13 +139,19 @@ def test_catalog_returns_the_manifest_programs_in_the_command_line_order(
     )
     assert [p.name for p in progs] == [p["name"] for p in json.loads(out.stdout)["programs"]]
     by_name = {p["name"]: p for p in _manifest()["programs"]}
+    flags = {
+        "sessions": "supports_sessions",
+        "snapshots": "supports_snapshots",
+        "tools": "has_host_door",
+    }
     for p in progs:
         want = by_name[p.name]
         assert p.aliases == tuple(want["aliases"])
-        for field in ("tier", "version", "licence", "description", "exec_model"):
+        for field in ("version", "licence", "description"):
             assert getattr(p, field) == want[field], (p.name, field)
-        for field in ("has_host_door", "supports_sessions", "supports_snapshots"):
-            assert getattr(p, field) is bool(want.get(field, False)), (p.name, field)
+        for field, key in flags.items():
+            assert getattr(p, field) is bool(want.get(key, False)), (p.name, field)
+        assert p.packages is (p.name == "python")
         assert p.installed is False
     assert hash(progs[0]) == hash(progs[0])
 
