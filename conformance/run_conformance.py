@@ -217,6 +217,11 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
             extra_kw["output_keep"] = case["output_keep"]
         if "max_file_calls" in case:
             extra_kw["max_file_calls"] = case["max_file_calls"]
+        if "max_host_request_bytes" in case:
+            extra_kw["max_host_request_bytes"] = case["max_host_request_bytes"]
+        streamed = bytearray()
+        if case.get("stream_output"):
+            extra_kw["on_output"] = lambda chunk, sink=streamed: sink.extend(chunk.data)
 
         completed = _run_case(
             wasiverse.run_wasm,
@@ -246,18 +251,19 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
                 for k, v in sorted(writable_providers[0]._files.items())
             }
 
-        results.append(
-            {
-                "id": case["id"],
-                "exit_code": completed.exit_code,
-                "trapped": completed.trapped,
-                "stdout_b64": base64.b64encode(completed.stdout).decode("ascii"),
-                "stderr_b64": base64.b64encode(completed.stderr).decode("ascii"),
-                "fuel_used": completed.fuel_used,
-                "output_truncated": bool(completed.truncated),
-                "fs_after": fs_after,
-            }
-        )
+        row: dict[str, Any] = {
+            "id": case["id"],
+            "exit_code": completed.exit_code,
+            "trapped": completed.trapped,
+            "stdout_b64": base64.b64encode(completed.stdout).decode("ascii"),
+            "stderr_b64": base64.b64encode(completed.stderr).decode("ascii"),
+            "fuel_used": completed.fuel_used,
+            "output_truncated": bool(completed.truncated),
+            "fs_after": fs_after,
+        }
+        if case.get("stream_output"):
+            row["streamed_b64"] = base64.b64encode(bytes(streamed)).decode("ascii")
+        results.append(row)
     return results
 
 
@@ -313,6 +319,11 @@ def _check_expected(case: dict[str, Any], host: str, row: dict[str, Any]) -> Non
         got_t = row["output_truncated"]
         exp_t = exp["output_truncated"]
         raise AssertionError(f"{host}/{case['id']}: output_truncated {got_t!r} != {exp_t!r}")
+    if "streamed_b64" in exp and row.get("streamed_b64") != exp["streamed_b64"]:
+        raise AssertionError(
+            f"{host}/{case['id']}: streamed_b64 {row.get('streamed_b64')!r} != "
+            f"{exp['streamed_b64']!r}"
+        )
     if "fs_after" in exp and row["fs_after"] != exp["fs_after"]:
         raise AssertionError(
             f"{host}/{case['id']}: fs_after {row['fs_after']!r} != {exp['fs_after']!r}"
@@ -346,11 +357,12 @@ def main() -> int:
                 "output_truncated",
                 "fs_after",
                 "refused",
+                "streamed_b64",
             ):
                 if row.get(field) != baseline.get(field):
                     raise AssertionError(
                         f"parity mismatch on {case['id']}.{field}: "
-                        f"rust={baseline[field]!r} vs {host}={row[field]!r}"
+                        f"rust={baseline.get(field)!r} vs {host}={row.get(field)!r}"
                     )
 
     print(

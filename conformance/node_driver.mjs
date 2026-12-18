@@ -103,6 +103,17 @@ for (const c of suite.cases) {
   if (c.output_keep !== undefined) opts.outputKeep = c.output_keep;
   if (c.max_file_calls !== undefined) opts.maxFileCalls = c.max_file_calls;
   if (c.cwd !== undefined) opts.cwd = c.cwd;
+  if (c.max_host_request_bytes !== undefined) opts.maxHostRequestBytes = c.max_host_request_bytes;
+  const streamed = [];
+  if (c.stream_output) {
+    opts.streamOutput = true;
+    opts.onStdout = (chunk) => {
+      streamed.push(Buffer.from(chunk));
+    };
+    opts.onStderr = (chunk) => {
+      streamed.push(Buffer.from(chunk));
+    };
+  }
 
   if (c.determinism) {
     opts.determinism = {
@@ -184,7 +195,7 @@ for (const c of suite.cases) {
     }
   }
 
-  results.push({
+  const row = {
     id: c.id,
     exit_code: res.exitCode,
     trapped: res.trapped,
@@ -193,7 +204,9 @@ for (const c of suite.cases) {
     fuel_used: res.fuelUsed,
     output_truncated: Boolean(res.stdoutTruncated || res.stderrTruncated),
     fs_after: fsAfter,
-  });
+  };
+  if (c.stream_output) row.streamed_b64 = Buffer.concat(streamed).toString("base64");
+  results.push(row);
 }
 
 engine.close();
