@@ -62,17 +62,46 @@ def test_the_argv_alone_is_refused_and_shows_the_program_first() -> None:
     )
 
 
+def test_packages_of_a_program_with_no_listing_are_refused_before_any_work() -> None:
+    for name in ("jq", "node"):
+        with pytest.raises(ValueError) as none_kept:
+            wasiverse.packages(name)
+        assert str(none_kept.value) == (
+            f"{name!r} has no package listing; only 'python' has one today"
+        )
+    with pytest.raises(ValueError) as unknown:
+        wasiverse.packages("nope")
+    assert str(unknown.value).startswith("unknown name 'nope'; known names: ")
+    assert ", python, python3, " in str(unknown.value)
+
+
+@pytest.mark.parametrize("program", [None, b"python", ["python"]])
+def test_packages_takes_the_program_name_as_a_str(program: object) -> None:
+    with pytest.raises(TypeError) as error:
+        wasiverse.packages(program)  # type: ignore[arg-type]
+    assert str(error.value) == (
+        f'packages() takes a program name, as in packages("python"); got {type(program).__name__}'
+    )
+
+
+def test_packages_with_no_program_names_the_missing_argument() -> None:
+    with pytest.raises(TypeError, match="missing 1 required positional argument: 'program'"):
+        wasiverse.packages()  # type: ignore[call-arg]
+
+
 def test_artifacts_packages_and_defaults_round_trip(artifacts_ready: Path) -> None:
     arts = wasiverse.artifacts()
     assert arts.snapshot == artifacts_ready / "python-snapshot.wasm"
     assert arts.stdlib_zip == artifacts_ready / "python-stdlib.zip"
     assert wasiverse.artifact_dir() == artifacts_ready
 
-    pkgs = wasiverse.packages()
+    pkgs = wasiverse.packages("python")
     names = {p.name.lower() for p in pkgs}
     assert "numpy" in names
     assert "pandas" in names
     assert all(str(p) for p in pkgs)
+    assert wasiverse.packages("python3") == pkgs
+    assert wasiverse.packages("python", arts) == pkgs
 
     old = wasiverse.set_defaults(dataclasses.replace(wasiverse.defaults(), async_workers=2))
     try:

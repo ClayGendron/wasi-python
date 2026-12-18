@@ -365,7 +365,7 @@ def _select_package_imports(found: Artifacts, packages: list[str] | None) -> lis
     if not available:
         from wasiverse import _packages
 
-        for pkg in _packages.packages(found):
+        for pkg in _packages.packages("python", found):
             if pkg.imports:
                 available[_normalize_dist(pkg.name)] = pkg.imports
     if not available:

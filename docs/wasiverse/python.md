@@ -26,6 +26,8 @@ Downloaded files are verified against the SHA-256 digests embedded in the wheel'
 
 `wasiverse.manual(name)` returns the manual of any name the catalogue answers to, programs and aliases alike, as a `str`. It works whether or not the program is installed. An unknown name raises `ValueError` listing every name.
 
+`wasiverse.packages("python")` returns the packages the Python program carries, as a tuple of `Package` with `name`, `version`, and `imports`. It reads them from the standard library zip and starts no guest. Only `python` and its alias `python3` have a package listing today. Any other catalogue name raises `ValueError`, and so does an unknown name.
+
 ```python
 import wasiverse
 

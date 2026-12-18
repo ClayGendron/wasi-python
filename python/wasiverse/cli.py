@@ -173,7 +173,7 @@ def _packages_main(args: list[str]) -> int:
     except SystemExit as e:
         return int(e.code or 0)
     try:
-        found = _packages.packages()
+        found = _packages.packages("python")
     except Exception as e:
         if ns.json:
             _write({"error": str(e), "kind": type(e).__name__})

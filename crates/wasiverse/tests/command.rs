@@ -532,3 +532,61 @@ fn two_downloads_at_once_both_end_with_the_pinned_file() {
     assert!(!has_temp_files(&demo.store()));
     assert!(server.hits() <= 2);
 }
+
+#[test]
+fn packages_takes_the_program_and_refuses_one_with_no_listing() {
+    let usage = "Usage: wasiverse packages <program> [--json] [--dir <path>] [--manifest <path>]\n";
+    let bare = cmd().arg("packages").output().unwrap();
+    assert_eq!(bare.status.code(), Some(2));
+    assert!(bare.stdout.is_empty());
+    assert_eq!(text(&bare.stderr), usage);
+    let options_alone = cmd().args(["packages", "--json"]).output().unwrap();
+    assert_eq!(options_alone.status.code(), Some(2));
+    assert_eq!(text(&options_alone.stderr), usage);
+
+    for name in ["jq", "node"] {
+        let out = cmd().args(["packages", name]).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{name}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            text(&out.stderr),
+            format!("error: '{name}' has no package listing; only 'python' has one today\n")
+        );
+    }
+    let unknown = cmd().args(["packages", "nope"]).output().unwrap();
+    assert_eq!(unknown.status.code(), Some(2));
+    let err = text(&unknown.stderr);
+    assert!(
+        err.starts_with("error: unknown name 'nope'; known names: "),
+        "{err}"
+    );
+    assert!(err.contains(", python, python3, "), "{err}");
+
+    let two = cmd().args(["packages", "python", "jq"]).output().unwrap();
+    assert_eq!(two.status.code(), Some(2));
+    assert_eq!(
+        text(&two.stderr),
+        format!("error: unexpected argument 'jq' for packages\n{usage}")
+    );
+
+    // Python and its alias reach the store, which is empty here, wherever the options stand.
+    let empty = TempDir::new().unwrap();
+    let dir = empty.path().to_str().unwrap();
+    for args in [
+        vec!["packages", "python", "--dir", dir],
+        vec!["packages", "--json", "--dir", dir, "python3"],
+    ] {
+        let out = cmd().args(&args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert!(
+            text(&out.stderr).starts_with("error: the Python set is not downloaded ("),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+    }
+}

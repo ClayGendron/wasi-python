@@ -27,7 +27,7 @@ Subcommands:
     download    Download and verify catalogue programs: download jq python
     catalog     List the catalogue's programs, aliases and sizes
     manual      Print the manual of a catalogue program
-    packages    List the Python packages of the Python set
+    packages    List the packages a program carries (Python only): packages python
     compile     Compile a verified program into the cache, or for another target
     verify      Verify downloaded programs and the compiled-module cache
 
