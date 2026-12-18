@@ -29,7 +29,7 @@ curl -LsSf https://github.com/ClayGendron/wasiverse/releases/download/wasiverse-
 
 ## The First Program
 
-Each example downloads Python, checks it against its pinned SHA-256, and runs the same program. It sums a year of daily sales by quarter with NumPy and pandas. `run` never downloads, so `download` comes first.
+Each example downloads Python, checks it against its pinned SHA-256, and runs the same program. It sums a year of daily sales by quarter with NumPy and pandas. `run` never downloads. Call `download` first.
 
 ### Python
 
@@ -170,11 +170,11 @@ A program does not run in a container. It runs in a WebAssembly sandbox inside y
 
 WebAssembly is an instruction format built to run untrusted code in web browsers. Most languages that compile programs can compile them to it. Every program in wasiverse has been compiled to WebAssembly. That includes Python, which has NumPy, pandas, and its other native packages compiled into a single file.
 
-wasiverse runs each program with Wasmtime, inside your application's process. There is no second operating system, no image, and no service to call. The program's memory is one block of its own, so it cannot read or write your application's memory. If the program crashes, the call returns an error and your application keeps running.
+wasiverse runs each program with Wasmtime, which runs inside your application's process. There is no second operating system, no image, and no external service. The program's memory is one block of its own, and it cannot read or write your application's memory. If the program crashes, the call returns an error and your application keeps running.
 
-A WebAssembly program cannot call the operating system. It can call only the functions its host gives it. The standard set of those functions is named WASI, and wasiverse gives a program the WASI calls for clocks, random numbers, and files. A file call reaches only the folders you grant. Every socket call is refused, so a program cannot reach the network.
+A program on your machine reads a file or opens a connection by making calls to the operating system. WebAssembly has no instructions that can make these calls. The only thing a WebAssembly program can do beyond its own memory is call a function that its host handed it at the start, and the host chooses which functions exist. WASI is a standard list of such functions that stands in for an operating system, and every program here was compiled against it. When Python code opens a file, the interpreter calls WASI's open function, and that call arrives in wasiverse. wasiverse checks the path against the folders you granted before it touches the disk. A path outside them does not exist as far as the program can tell. A network call arrives the same way, and wasiverse refuses it every time.
 
-WebAssembly code is a sequence of simple instructions, so the host can count each one as it runs. wasiverse names that count fuel, and it stops a program that passes the fuel limit you set. The memory block has a size cap for the same reason, and a program cannot grow past it.
+WebAssembly code is a sequence of simple instructions. The host counts each one as it runs. wasiverse names that count fuel, and it stops a program that passes the fuel limit you set. The memory block has a size cap for the same reason, and a program cannot grow past it.
 
 ### Files and Network
 
@@ -221,7 +221,7 @@ read /etc/passwd -> FileNotFoundError
 open a URL -> URLError
 ```
 
-The program has its own file tree, so your `/etc/passwd` is not in it. After the run, `out/report.txt` is on your machine and `data/sales.csv` is unchanged.
+The program has its own file tree. Your `/etc/passwd` is not in it. After the run, `out/report.txt` is on your machine and `data/sales.csv` is unchanged.
 
 ### Compute, Memory, and Time
 
@@ -270,7 +270,7 @@ Every host has the same grants and limits, with the same defaults.
 
 ## Your Own Tools
 
-A tool is a function from your application that a program can call. Decorate the function, pass it in `tools=`, and the program imports it from `host`. The program sees the function's name, signature, and docstring, so a model can read `help(tools)` to learn what it can call.
+A tool is a function from your application that a program can call. Decorate the function, pass it in `tools=`, and the program imports it from `host`. The program sees the function's name, signature, and docstring. A model can read `help(tools)` to learn what it can call.
 
 ```python
 import wasiverse
@@ -315,7 +315,7 @@ Each argument is checked against the function's signature before the function ru
 
 ## Sessions
 
-A `Session` keeps one interpreter alive across calls, so a later turn can use what an earlier turn loaded or defined. Sessions are supported by Python, JavaScript, and Perl. The other programs start fresh on every call.
+A `Session` keeps one interpreter alive across calls. A later turn can use what an earlier turn loaded or defined. Sessions are supported by Python, JavaScript, and Perl. The other programs start fresh on every call.
 
 ```python
 import wasiverse
@@ -378,11 +378,11 @@ fork     3.9 million instructions 125
 fork     4.0 million instructions 210
 ```
 
-The load runs once. Each fork starts with pandas imported and the full `sales` table, so the second fork prints 210 and does not see the first fork's change. `snapshot.save(path)` writes a checkpoint to disk, and `Snapshot.load(path)` reads it in a later process.
+The load runs once. Each fork starts with pandas imported and the full `sales` table. The second fork prints 210 because it does not see the first fork's change. `snapshot.save(path)` writes a checkpoint to disk, and `Snapshot.load(path)` reads it in a later process.
 
 ### When a Session Ends
 
-A session holds its interpreter's memory until it ends. Close it when you are done, or use `with` as above. wasiverse also ends a session that has had no call for 15 minutes by default, so a forgotten session does not hold memory. A call on an ended session raises `SessionEnded`.
+A session holds its interpreter's memory until it ends. Close it when you are done, or use `with` as above. wasiverse also ends a session that has had no call for 15 minutes by default. This keeps a forgotten session from holding memory. A call on an ended session raises `SessionEnded`.
 
 ## The Things it Does Not Do
 
@@ -396,23 +396,25 @@ wasiverse is not a container or a virtual machine. A program in the sandbox cann
 
 ## Platforms
 
-The command and the npm package are published for each platform below. The Python wheel is published for each but Android.
+The command and the npm package are prebuilt for each platform below, and installing one compiles nothing. The Python wheel is published for each but Android.
 
 - Linux x86-64 and aarch64, with glibc 2.28 or later or musl 1.2 or later
 - macOS x86-64 and aarch64
 - Windows x86-64 and aarch64
 - Android x86-64 and aarch64
 
-The Rust crate builds from source on each of these. On another platform that Rust and Wasmtime support, `cargo install wasiverse` builds the command from source.
+On Android, wasiverse runs in Termux through the npm package or the command.
+
+`cargo install wasiverse` and the Rust crate compile from source. They build on each platform above, and on any other that Rust and Wasmtime support.
 
 ## Documentation
 
-The documentation is at [claygendron.github.io/wasiverse](https://claygendron.github.io/wasiverse/).
+The documentation is at [claygendron.github.io/wasiverse](https://claygendron.github.io/wasiverse/). Start with the page for the library you use.
 
 - [Install](https://claygendron.github.io/wasiverse/install/) covers every way to install and how to check a download.
 - [Python](https://claygendron.github.io/wasiverse/python/), [Node and Bun](https://claygendron.github.io/wasiverse/node/), and [The command](https://claygendron.github.io/wasiverse/cli/) describe each library and the command.
 - [Programs](https://claygendron.github.io/wasiverse/guests/) describes each program and how it differs from the native tool.
 - [Security model](https://claygendron.github.io/wasiverse/security/) says what the sandbox guards and how.
-- [Security policy](SECURITY.md) says how to report a vulnerability.
+- [Tool protocol](https://claygendron.github.io/wasiverse/tool-protocol/) describes the messages a program and your application exchange when a program calls a tool.
 
-wasiverse is licensed under the [Apache License 2.0](LICENSE).
+To report a vulnerability, follow the [security policy](SECURITY.md). wasiverse is licensed under the [Apache License 2.0](LICENSE).
