@@ -39,8 +39,6 @@ const ENVELOPE: usize = 1024;
 const VALUES: i64 = 64;
 /// The protocol's nesting bound, the envelope included.
 const NESTING: i64 = 64;
-/// A tool request frame's cap, when the run serves tools as well.
-const TOOL_REQUEST_BYTES: usize = 1 << 20;
 /// The longest message the program is told.
 const MESSAGE_CHARS: usize = 4096;
 /// The flag that turns results on.
@@ -179,14 +177,16 @@ impl ResultHost {
     }
 
     /// The largest frame the engine copies before it asks: room for the display's every byte
-    /// escaped, and the envelope; a tool request's cap when that is larger; `None` while there
-    /// is no limit.
-    pub(crate) fn pre_copy_cap(&self) -> Option<usize> {
+    /// escaped, and the envelope; `tool_cap`, the tool host's own, when that is larger, since a
+    /// frame's kind is not known before it is copied and no display that fits its room may be
+    /// lost; `None` while displays have no limit. With tools the copy is so bounded by the larger
+    /// of a display's room and a tool request's cap of 1 MiB.
+    pub(crate) fn pre_copy_cap(&self, tool_cap: Option<usize>) -> Option<usize> {
         let spent = self.records >= RECORDS;
         if self.room.is_none() && !spent {
             return None;
         }
-        Some(self.bound(spent).max(self.tool_cap()))
+        Some(self.bound(spent).max(tool_cap.unwrap_or(0)))
     }
 
     fn bound(&self, spent: bool) -> usize {
@@ -196,27 +196,18 @@ impl ResultHost {
         }
     }
 
-    fn tool_cap(&self) -> usize {
-        if self.tools { TOOL_REQUEST_BYTES } else { 0 }
-    }
-
-    /// A frame the engine did not copy, by its length alone: the answer, or `None` to fail the
-    /// call.
+    /// A frame the engine did not copy, by its length alone, in a run without tools: the answer,
+    /// or `None` to fail the call. With tools the tool host answers such a frame.
     pub(crate) fn admit(&mut self, length: usize) -> Option<Vec<u8>> {
         let spent = self.records >= RECORDS;
         if self.room.is_none() && !spent {
             return None;
         }
-        let (bound, cap) = (self.bound(spent), self.tool_cap());
-        if length <= bound.max(cap) {
+        let bound = self.bound(spent);
+        if length <= bound {
             return None;
         }
         self.records += 1;
-        if cap > 0 {
-            let most = bound.max(cap);
-            let said = format!("the frame is {length} bytes; at most {most}");
-            return Some(self.too_large(None, &said, false));
-        }
         self.kept.cut = true;
         if spent {
             return Some(answer(None, true, &[("kept", Value::Bool(false))]));
@@ -231,7 +222,7 @@ impl ResultHost {
         if values <= VALUES
             && let Some(room) = self.room.filter(|r| *r > 0)
             && text > most_text(room)
-            && (!self.tools || frame.len() > TOOL_REQUEST_BYTES)
+            && !self.tools
         {
             self.records += 1;
             self.kept.cut = true;
@@ -563,7 +554,7 @@ mod tests {
         assert_eq!(kept.displays.len(), 1);
         assert_eq!(kept.displays[0].stdout_at, 7);
         assert_eq!(kept.displays[0].stderr_at, 2);
-        assert_eq!(host.pre_copy_cap(), Some(6 * 98 + 1024));
+        assert_eq!(host.pre_copy_cap(None), Some(6 * 98 + 1024));
         assert!(!kept.cut);
     }
 
@@ -582,14 +573,14 @@ mod tests {
     #[test]
     fn a_frame_past_the_cap_is_refused_from_its_length() {
         let mut host = ResultHost::new(Some(10), false);
-        assert_eq!(host.pre_copy_cap(), Some(1084));
+        assert_eq!(host.pre_copy_cap(None), Some(1084));
         assert_eq!(
             text(&host.admit(5000).unwrap()),
             r#"{"v":1,"id":null,"ok":false,"error":{"kind":"too_large","message":"the frame is 5000 bytes; a display has room for 10"},"room":10}"#
         );
-        let mut both = ResultHost::new(Some(10), true);
-        assert_eq!(both.pre_copy_cap(), Some(1 << 20));
-        assert!(text(&both.admit(2 << 20).unwrap()).contains("at most 1048576\""));
+        let both = ResultHost::new(Some(10), true);
+        assert_eq!(both.pre_copy_cap(Some(1 << 20)), Some(1 << 20));
+        assert_eq!(both.pre_copy_cap(Some(0)), Some(1084));
     }
 
     #[test]

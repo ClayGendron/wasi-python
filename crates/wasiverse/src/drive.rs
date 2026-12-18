@@ -278,7 +278,8 @@ impl HostSide {
     /// The door's cap once the displays moved it, which outranks the tools' while results
     /// share the door.
     fn results_cap(&mut self) {
-        if let Some(cap) = self.results.as_ref().and_then(ResultHost::pre_copy_cap) {
+        let tool_cap = self.tools.as_ref().map(ToolHost::pre_copy_cap);
+        if let Some(cap) = self.results.as_ref().and_then(|r| r.pre_copy_cap(tool_cap)) {
             self.door_cap = Some(cap);
         }
     }
@@ -463,7 +464,13 @@ impl HostSide {
                 }
             }
             HostRequest::ToolCallOversize { len } if self.results.is_some() => {
-                let response = self.results.as_mut().and_then(|r| r.admit(len));
+                // Past the larger of the two caps: with tools, a request too large for the
+                // protocol or past its budget, or a display too large for any room; the tool
+                // host counts it and answers with the protocol's own kind.
+                let response = match self.tools.as_mut() {
+                    Some(tools) => Some(tools.admit_uncopied(len)),
+                    None => self.results.as_mut().and_then(|r| r.admit(len)),
+                };
                 self.results_cap();
                 (Some(HostReply::ToolCall { seq, response }), None)
             }

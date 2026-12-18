@@ -220,6 +220,30 @@ impl ToolHost {
         Some(answer)
     }
 
+    /// Count and answer a frame the engine did not copy: past the frame budget, over the cap, or
+    /// past the byte budget. A length the budgets would let in is still refused, as too large
+    /// for the cap the engine was given, since no body follows it.
+    pub(crate) fn admit_uncopied(&mut self, length: usize) -> Vec<u8> {
+        if let Some(answer) = self.admit(length) {
+            return answer;
+        }
+        self.admitted -= length;
+        let seq = self.pending.take().map_or(self.frames, |(s, _)| s);
+        let message = format!("the frame is {length} bytes; more than this run copies");
+        let answer = error_answer(None, "too_large", &units(&message));
+        self.noted(
+            seq,
+            None,
+            None,
+            "too_large",
+            Some(message),
+            length,
+            &answer,
+            None,
+        );
+        answer
+    }
+
     /// The answer to a frame, or the gate or the tool to ask before there is one.
     pub(crate) fn frame(&mut self, frame: &[u8]) -> Step {
         if self.pending.is_none()

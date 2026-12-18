@@ -375,3 +375,51 @@ def test_a_tool_that_returns_bytes_hands_the_program_bytes(artifacts_ready: Path
     done = wasiverse.run("python", ["-c", code], tools=[flip])
     assert done.exit_code == 0, done
     assert done.stdout == b"{'flipped': b'ba\\xff\\x00', 'parts': [b'\\x00', b'']}\n", done
+
+
+@tool
+def measure(text: str) -> int:
+    """Say how long the text is."""
+    return len(text)
+
+
+_SEND = (
+    "from host import tools\n"
+    "try:\n"
+    "    tools.measure(text='x' * SIZE)\n"
+    "    print('served')\n"
+    "except Exception as e:\n"
+    "    print(type(e).__name__, getattr(e, 'kind', None))\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("size", "options", "kind"),
+    [
+        # Past the larger of the two caps: refused from its length, before it is copied.
+        (1_500_000, {"output_bytes": 1000}, "too_large"),
+        # Under that cap, for a display's room is larger, but over the tool request's own.
+        (1_500_000, {"output_bytes": 1 << 20}, "too_large"),
+        # Under both caps, and past the run's budget of tool request bytes.
+        (3000, {"output_bytes": 1 << 20, "max_tool_request_bytes": 2000}, "budget_exceeded"),
+    ],
+    ids=["past-both-caps", "past-the-tool-cap", "past-the-byte-budget"],
+)
+def test_a_tool_frame_is_the_tool_hosts_while_results_are_on(
+    artifacts_ready: Path, size: int, options: dict[str, Any], kind: str
+) -> None:
+    """With results on, a tool request too large for the protocol or past its budget is answered
+    with the tool protocol's own kind and counted in the tool record, as with results off."""
+    done = wasiverse.run(
+        "python",
+        ["-c", _SEND.replace("SIZE", str(size))],
+        tools=[measure],
+        results=True,
+        **options,
+    )
+    assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
+    assert done.stdout.decode().split()[-1] == kind, done.stdout
+    assert done.tools is not None
+    # The program lists the tools first, then sends the call.
+    assert [o.outcome for o in done.tools.outcomes] == ["ok", kind]
+    assert done.tools.frames == 2

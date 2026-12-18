@@ -138,7 +138,9 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
         max_open_files: opts.max_open_files,
         host_door_enabled: opts.host.is_some() || serves_tools || first_results.is_some(),
         max_host_request_bytes: match (&first_results, turn_defaults.tool_host(false)) {
-            (Some(r), _) => r.pre_copy_cap().or(opts.max_host_request_bytes),
+            (Some(r), t) => r
+                .pre_copy_cap(t.as_ref().map(crate::tools::ToolHost::pre_copy_cap))
+                .or(opts.max_host_request_bytes),
             (None, Some(t)) => Some(t.pre_copy_cap()),
             (None, None) => opts.max_host_request_bytes,
         },
@@ -295,8 +297,10 @@ impl Session {
         let running = defaults.running.clone();
         let machine = self.machine.start_turn_step(turn)?;
         match (&results, &tools) {
-            (Some(r), _) => {
-                if let Some(cap) = r.pre_copy_cap() {
+            (Some(r), t) => {
+                if let Some(cap) =
+                    r.pre_copy_cap(t.as_ref().map(crate::tools::ToolHost::pre_copy_cap))
+                {
                     machine.set_max_host_request_bytes(Some(cap));
                 }
             }

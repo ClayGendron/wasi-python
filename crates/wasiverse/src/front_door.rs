@@ -618,7 +618,9 @@ impl Started {
             max_open_files: opts.max_open_files,
             host_door_enabled: opts.host.is_some() || tools.is_some() || results.is_some(),
             max_host_request_bytes: match (&results, &tools) {
-                (Some(r), _) => r.pre_copy_cap().or(opts.max_host_request_bytes),
+                (Some(r), t) => r
+                    .pre_copy_cap(t.as_ref().map(ToolHost::pre_copy_cap))
+                    .or(opts.max_host_request_bytes),
                 (None, Some(t)) => Some(t.pre_copy_cap()),
                 (None, None) => opts.max_host_request_bytes,
             },
