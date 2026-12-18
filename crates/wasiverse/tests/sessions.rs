@@ -703,14 +703,25 @@ fn an_answer_to_an_ended_session_says_it_ended() {
 
 /// A session idle past its bound reads as ended at its next touch, and its memory goes back then.
 #[test]
-fn an_idle_session_ends_at_its_next_touch_and_frees_its_memory() {
+fn an_idle_session_ends_at_its_next_touch_and_skips_its_shutdown() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let opts = SessionOptions {
+    let zero = SessionOptions {
         idle: Some(std::time::Duration::ZERO),
         ..SessionOptions::default()
     };
+    let err = wv
+        .open_session("toy", zero)
+        .err()
+        .expect("a zero idle bound is refused");
+    assert!(matches!(err, wasiverse::Error::Invalid { .. }), "{err}");
+    let opts = SessionOptions {
+        idle: Some(std::time::Duration::from_millis(1)),
+        ..SessionOptions::default()
+    };
     let mut s = wv.open_session("toy", opts).unwrap();
+    // a short wait past the one-millisecond bound
+    std::thread::sleep(std::time::Duration::from_millis(20));
     assert_eq!(s.ended(), None, "a read alone changes nothing");
     assert_eq!(s.check(), Some("idle"));
     assert_eq!(s.shutdown_outcome(), Some("skipped"));

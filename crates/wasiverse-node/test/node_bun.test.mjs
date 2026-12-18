@@ -311,19 +311,37 @@ testCase("js_virtual_mounts_writable_writes_rollback_ebadf_fbig_and_fault_contai
   assert.equal(bigWrite.exitCode, 0);
   assert.equal(bigWrite.stdout.readInt32LE(0), 22, "expected WASI Errno::Fbig (22)");
 
-  // EBADF maps to a valid errno rather than a protocol failure.
-  const ebadfMount = new Mount(
-    {
-      stat: () => {
-        throw Object.assign(new Error("bad fd"), { code: "EBADF" });
+  // A named errno, EBADF and ELOOP among them, reaches the program as that error and is no
+  // fault; a code outside the set is EIO and is recorded as a fault.
+  const throwing = (code) =>
+    new Mount(
+      {
+        stat: () => {
+          throw Object.assign(new Error(code), { code });
+        },
+        list: () => [],
+        read: () => Buffer.alloc(0),
       },
-      list: () => [],
-      read: () => Buffer.alloc(0),
-    },
-    "/"
-  );
-  const ebadfRes = await runWasmAsync(fsWasm, ["fs"], { mounts: [ebadfMount] });
-  assert.equal(ebadfRes.exitCode, 0);
+      "/"
+    );
+  for (const code of [Errno.EBADF, Errno.ELOOP, Errno.EACCES]) {
+    const res = await runWasmAsync(fsWasm, ["fs"], { mounts: [throwing(code)] });
+    assert.equal(res.exitCode, 0, code);
+    assert.deepEqual(res.files.faults, [], code);
+  }
+  const unnamed = await runWasmAsync(fsWasm, ["fs"], { mounts: [throwing("EWHATEVER")] });
+  assert.ok(unnamed.files.faults.length >= 1, "a code outside the set is a fault");
+
+  // A stat whose kind is neither "file" nor "dir", or that names it the old way, is a fault
+  // that says so, not a file.
+  for (const [stat, said] of [
+    [{ kind: "folder" }, 'not "folder"'],
+    [{ fileType: "dir" }, "not fileType"],
+  ]) {
+    const odd = new Mount({ stat: () => stat, list: () => [], read: () => Buffer.alloc(0) }, "/");
+    const res = await runWasmAsync(fsWasm, ["fs"], { mounts: [odd] });
+    assert.ok(res.files.faults.some((f) => f.error.includes(said)), JSON.stringify(res.files));
+  }
 
   // Thrown JS error or non-object (`throw null`) records a FileFault without crashing native code.
   const brokenMount = new Mount(
@@ -1195,7 +1213,7 @@ function throwsWith(fn, code, message) {
 testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switch", async () => {
   const native = createRequire(import.meta.url)("../wasiverse.node");
   assert.equal(PROTOCOL, native.PROTOCOL);
-  assert.equal(Object.keys(Errno).length, 21);
+  assert.equal(Object.keys(Errno).length, 23);
   assert.equal(Errno.EXDEV, "EXDEV");
   for (const [call, message] of [
     [() => runWasm(loadWasm("exit_code"), ["0"], { fuel: 10 }), "unknown option 'fuel'"],
@@ -1209,12 +1227,47 @@ testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switc
     wv.download(["jq"], { fromDir: path.join(os.tmpdir(), "wasiverse-no-such-folder") }),
     (err) => typeof err.code === "string" && err.code.startsWith("ERR_WASIVERSE_")
   );
-  await assert.rejects(wv.download(["jq"], { fromDir: 1 }), (err) => err.code === ERROR_CODES.INVALID);
+  for (const options of [{ fromDir: 1 }, { fromDir: "" }, { fromdir: "/mirror" }]) {
+    await assert.rejects(wv.download(["jq"], options), (err) => err.code === ERROR_CODES.INVALID);
+  }
+  // A release's files in a folder install a program into an empty store, with no network.
+  const staged = sessionStore();
+  const release = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-release-"));
+  fs.renameSync(path.join(staged.dir, "v0.1.0", "plain", "plain.wasm"), path.join(release, "plain.wasm"));
+  const fresh = new Wasiverse({ store: staged.dir, [TEST_CATALOG]: staged.manifestPath });
+  assert.throws(() => fresh.run("plain"), (err) => err.code === ERROR_CODES.NOT_INSTALLED);
+  const got = await fresh.download(["plain"], { fromDir: release });
+  assert.equal(got.length, 1);
+  assert.equal(fresh.run("plain").trapped, null);
+  assert.throws(() => new Wasiverse({ storeDir: "x" }), (err) => err.message === "unknown option 'storeDir'");
+  for (const [determinism, message] of [
+    [{ sortReadDir: true }, "unknown option 'determinism.sortReadDir'"],
+    [true, "determinism must be an object"],
+  ]) {
+    assert.throws(
+      () => runWasm(loadWasm("exit_code"), ["0"], { determinism }),
+      (err) => err.code === ERROR_CODES.INVALID && err.message === message
+    );
+  }
+  assert.throws(
+    () => runWasm(loadWasm("exit_code"), ["0"], { snapshot: null }),
+    (err) => err.code === ERROR_CODES.INVALID && err.message === "unknown option 'snapshot'"
+  );
   const door = loadWasm("host_door");
   assert.throws(() => runWasm(door, ["x"]), (err) => typeof err.code === "string");
   const told = runWasm(door, ["x"], { allowHostDoor: true });
   assert.equal(typeof told.exitCode, "number");
   assert.throws(() => runWasm(door, ["x"], { allowHostDoor: 1 }), (err) => err.code === ERROR_CODES.INVALID);
+});
+
+testCase("on_output_says_the_stream_and_where_it_was_cut", () => {
+  const chunks = [];
+  const done = runWasm(loadWasm("stderr_burst"), [], {
+    outputBytes: 8,
+    onOutput: (chunk) => chunks.push([chunk.stream, chunk.data.toString("utf8"), chunk.cut]),
+  });
+  assert.equal(done.stderr.toString("utf8"), "01234567");
+  assert.deepEqual(chunks, [["stderr", "01234567", true]]);
 });
 
 testCase("results_are_python_s_and_figures_come_with_them", () => {
@@ -1274,15 +1327,28 @@ testCase("a_close_during_a_step_closes_after_it_and_nothing_waits_on_the_step", 
   const wv = storeFront(sessionStore());
   const sess = wv.openSession("toy");
   const pending = sess.runAsync("s;", { stdin: Buffer.alloc(8 * 1024 * 1024, 120), outputBytes: 16 });
-  // While the step runs, a getter answers at once (null) and a use is refused at once; a fast
-  // step may already be over, and then they read the ended session.
-  for (const value of [sess.endedReason, sess.shutdownOutcome]) {
-    assert.ok(value === null || typeof value === "string");
+  // The getters are read first, and the refused snapshot then says whether the step was still
+  // under way. A step that was answers both getters with null at once. How long a step takes is
+  // not the test's to fix, so either case may come, and each is checked exactly.
+  const read = [sess.endedReason, sess.shutdownOutcome];
+  let refusal = null;
+  try {
+    sess.snapshot();
+  } catch (err) {
+    refusal = [err.code, err.message];
   }
-  assert.throws(() => sess.snapshot());
+  if (refusal && refusal[1] === "a step is in flight; wait for it") {
+    assert.deepEqual(read, [null, null]);
+    assert.equal(refusal[0], ERROR_CODES.INVALID);
+  } else {
+    assert.equal(refusal[0], ERROR_CODES.SESSION_ENDED, JSON.stringify([read, refusal]));
+  }
   sess.close();
   await pending.catch(() => {});
-  assert.notEqual(sess.endedReason, null, "the close took effect once the step returned");
+  // The close interrupts the step, which may end first by its own cut output, by the interrupt,
+  // or by the close: which one wins is the scheduler's. No shutdown runs after any of them.
+  assert.ok(["error", "cancelled", "closed"].includes(sess.endedReason), sess.endedReason);
+  assert.equal(sess.shutdownOutcome, "skipped");
   assert.throws(() => sess.run("i"), (err) => err.code === ERROR_CODES.SESSION_ENDED);
 });
 

@@ -560,6 +560,11 @@ impl HostSide {
     }
 
     pub(crate) fn answer(&mut self, answer: Answer) -> Result<(), Error> {
+        // The gate allowed a call whose tool event the next step hands out; until then nothing
+        // waits for an answer.
+        if self.next_event.is_some() {
+            return Err(invalid("an event waits to be handed out; step to take it"));
+        }
         let deadline_passed = self.bound().at_deadline();
         let tool_reply = |seq, response: Vec<u8>| HostReply::ToolCall {
             seq,

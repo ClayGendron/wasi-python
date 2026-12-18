@@ -773,3 +773,38 @@ fn a_call_ended_by_hand_takes_only_the_protocols_kinds() {
         }
     }
 }
+
+/// Once the gate allows a call, the tool's event waits to be handed out by the next step; an
+/// answer before that step is refused, and counts no call as left running.
+#[test]
+fn an_answer_before_the_allowed_tool_is_handed_out_is_refused() {
+    let wv = front_door();
+    let opts = RunOptions {
+        tools: vec![echo()],
+        gate: Some(Gate::new(|_| Ok(true))),
+        stdin: frames(&[&call(1, "echo", r#"{"text":"hi"}"#)]),
+        ..RunOptions::default()
+    };
+    let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
+    let mut tools_seen = 0;
+    let done = loop {
+        match run.step().unwrap() {
+            Next::Done(done) => break done,
+            Next::Event(Event::Gate { .. }) => {
+                run.answer(Answer::Gate(Ok(true))).unwrap();
+                assert!(run.answer(Answer::Timeout).is_err());
+                assert_eq!(run.running_calls().count(), 0);
+            }
+            Next::Event(Event::Tool { .. }) => {
+                tools_seen += 1;
+                run.answer(Answer::Tool(Ok(Value::Int(5)))).unwrap();
+            }
+            Next::Event(_) => {}
+        }
+    };
+    assert_eq!(tools_seen, 1);
+    assert_eq!(
+        answers(&done.stdout),
+        [r#"{"v":1,"id":1,"ok":true,"value":5}"#]
+    );
+}
