@@ -295,7 +295,9 @@ impl Session {
         Ok(())
     }
 
-    /// Run the turn [`Session::start`] began until its next event or its end.
+    /// Run the turn [`Session::start`] began until its next event or its end. A first turn whose
+    /// working folder cannot be entered ran no code: it ends the session and is refused with
+    /// [`Error::SessionEnded`], the program's one line as the reason.
     pub fn step(&mut self) -> Result<Next, Error> {
         let Some((machine, host)) = self.turn.as_mut() else {
             return Err(invalid("no turn is running in this session"));
@@ -320,6 +322,11 @@ impl Session {
                     let tools = host.tool_record();
                     self.turn = None;
                     let out = self.machine.finish_turn_step(finished);
+                    if out.cwd_not_entered {
+                        return Err(Error::SessionEnded {
+                            reason: String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
+                        });
+                    }
                     return Ok(Next::Done(completed(
                         wasiverse_core::step::RunOutput {
                             termination: out.termination,

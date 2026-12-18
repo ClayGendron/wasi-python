@@ -114,6 +114,9 @@ pub struct TurnOutput {
     pub file_record: FileRecord,
     /// True if the turn called `quit`/`exit` (`turn()` returned `256..=511`), ending the session.
     pub ended_session: bool,
+    /// True if the program could not enter its working directory at its first turn: no code
+    /// ran, and the session ended with the program's one line as its reason.
+    pub cwd_not_entered: bool,
 }
 
 /// Outcome of running a session's guest `shutdown` export.
@@ -397,7 +400,7 @@ impl SessionMachine {
             return Err(CoreError::SnapshotFailed {
                 reason: "open file".to_string(),
                 message: format!(
-                    "cannot checkpoint session: left {open_fds} {noun} open; close them first"
+                    "cannot snapshot the session: left {open_fds} {noun} open; close them first"
                 ),
                 output: None,
             });
@@ -436,7 +439,9 @@ impl SessionMachine {
                     Err(e) => {
                         return Err(CoreError::SnapshotFailed {
                             reason: "trapped".to_string(),
-                            message: format!("checkpoint(1) trapped: {e:#}"),
+                            message: format!(
+                                "cannot snapshot the session: the program trapped as it got ready: {e:#}"
+                            ),
                             output: None,
                         });
                     }
@@ -448,7 +453,9 @@ impl SessionMachine {
                         live_owned,
                         Err(CoreError::SnapshotFailed {
                             reason: "exit".to_string(),
-                            message: format!("checkpoint(1) returned non-zero status {rc}"),
+                            message: format!(
+                                "cannot snapshot the session: the program could not get ready (status {rc})"
+                            ),
                             output: None,
                         }),
                     ));
@@ -466,7 +473,9 @@ impl SessionMachine {
                 if let Err(e) = restore_rc {
                     return Err(CoreError::SnapshotFailed {
                         reason: "trapped".to_string(),
-                        message: format!("checkpoint(0) trapped: {e:#}"),
+                        message: format!(
+                            "cannot snapshot the session: the program trapped as it resumed: {e:#}"
+                        ),
                         output: None,
                     });
                 }
@@ -478,7 +487,7 @@ impl SessionMachine {
         let (live_back, capture_res) = match poll_res {
             Ok(pair) => pair,
             Err(e) => {
-                self.mark_ended_and_drop("checkpoint error", ShutdownOutcome::Skipped);
+                self.mark_ended_and_drop("snapshot error", ShutdownOutcome::Skipped);
                 return Err(e);
             }
         };
@@ -691,6 +700,7 @@ impl SessionMachine {
                     peak_memory_bytes: live.store.data().limiter.peak_memory_bytes(),
                     file_record: live.store.data_mut().wasi.take_file_record(),
                     ended_session: true,
+                    cwd_not_entered: false,
                 };
                 return Ok(TurnStepFinished {
                     live,
@@ -789,6 +799,7 @@ impl SessionMachine {
                 peak_memory_bytes: live.store.data().limiter.peak_memory_bytes(),
                 file_record: live.store.data_mut().wasi.take_file_record(),
                 ended_session: ended_reason.is_some(),
+                cwd_not_entered: false,
             };
             Ok(TurnStepFinished {
                 live,
@@ -835,19 +846,22 @@ impl SessionMachine {
             self.mark_ended_and_drop("closed", outcome);
             return finished.output;
         }
+        let mut output = finished.output;
         if let Some(reason) = finished.fatal_reason {
             if reason == "quit" {
                 let outcome = self.run_shutdown_internal(host_handler);
-                let out = &finished.output;
-                let reason = if entering_cwd.as_deref().is_some_and(|dir| {
+                output.cwd_not_entered = entering_cwd.as_deref().is_some_and(|dir| {
                     crate::cwd::is_cannot_enter(
                         dir,
-                        out.termination.exit_code(),
-                        &out.stdout,
-                        &out.stderr,
+                        output.termination.exit_code(),
+                        &output.stdout,
+                        &output.stderr,
                     )
-                }) {
-                    String::from_utf8_lossy(&out.stderr).trim_end().to_string()
+                });
+                let reason = if output.cwd_not_entered {
+                    String::from_utf8_lossy(&output.stderr)
+                        .trim_end()
+                        .to_string()
                 } else {
                     reason
                 };
@@ -858,7 +872,7 @@ impl SessionMachine {
         } else {
             self.phase = SessionPhase::Open;
         }
-        finished.output
+        output
     }
 
     /// Mark the session ended after an aborted/dropped `TurnStepMachine` that did not return its store.
