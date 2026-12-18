@@ -115,10 +115,10 @@ def _finalize_door_session(owner_pid: int, native: Any) -> None:
         pass
 
 
-def _at_front_door(p: Mapping[str, Any], results_mode: str | None) -> bool:
-    """Whether the front door runs the session. Results, a Python set given by its files, and
-    Python's plain file still take the engine directly."""
-    return results_mode is None and p["artifacts"] is None and p["snapshot"] is not False
+def _at_front_door(p: Mapping[str, Any]) -> bool:
+    """Whether the front door runs the session. A Python set given by its files, and Python's
+    plain file, still take the engine directly."""
+    return p["artifacts"] is None and p["snapshot"] is not False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -284,9 +284,10 @@ class Session:
             )
         cl = _runner._check_limits(p)
         eff_idle, eff_life, eff_shut = _session_bounds(p)
-        self._door = _at_front_door(p, results_mode)
+        self._door = _at_front_door(p)
         if self._door:
             self._tools, self._gate = checked_tools, checked_gate
+            self._results_mode = results_mode
             return self._open_at_front_door(
                 _run.Layout(checked_root, checked_grants, checked_mounts),
                 (eff_idle, eff_life, eff_shut),
@@ -351,6 +352,7 @@ class Session:
             local_imports=self._local_imports,
             snapshot=snapshot._native if isinstance(snapshot, Snapshot) else None,
             tools=self._tools,
+            results_mode=self._results_mode,
         )
         opts.update(idle_s=idle, lifetime_s=life, shutdown_s=shut)
         if self._tools is not None:

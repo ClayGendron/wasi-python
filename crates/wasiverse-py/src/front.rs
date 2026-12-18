@@ -84,6 +84,7 @@ pub fn error_to_py(err: Error) -> PyErr {
         | Error::InvalidGrant { .. } => PyValueError::new_err(message),
         Error::Store(CatalogError::Artifact(_)) => NativeArtifactsMissing::new_err(message),
         Error::Engine(e) => core_err_to_py(e.into_core()),
+        Error::Io(_) => pyo3::exceptions::PyOSError::new_err(message),
         _ => PyRuntimeError::new_err(message),
     }
 }

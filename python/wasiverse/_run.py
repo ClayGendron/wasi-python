@@ -20,6 +20,7 @@ from wasiverse._types import (
     MAX_MEMORY_BYTES,
     Completed,
     DeterminismConfig,
+    Display,
     Grant,
     Mount,
     OutputChunk,
@@ -74,6 +75,7 @@ def options(
     local_imports: bool = False,
     snapshot: Any = None,
     tools: tuple[Tool, ...] | None = None,
+    results_mode: str | None = None,
 ) -> dict[str, Any]:
     """The front door's options for a run, from the caller's checked arguments."""
     det = determinism
@@ -113,6 +115,7 @@ def options(
         "tools": _door_tools.descriptors(tools),
         "max_tool_calls": limits.tool_calls,
         "max_tool_request_bytes": limits.tool_request_bytes,
+        "results": results_mode,
     }
 
 
@@ -171,17 +174,26 @@ def completed(out: Mapping[str, Any], dispatch: Any) -> Completed:
         if dispatch.active
         else None
     )
+    value = out.get("value")
     return Completed(
         exit_code=out["exit_code"],
         stdout=bytes(out["stdout"]),
         stderr=bytes(out["stderr"]),
         trapped=out["trapped"],
         fuel_used=out["fuel_used"],
-        truncated=tuple(out["truncated"]),
+        truncated=(*out["truncated"], *(("displays",) if out.get("displays_truncated") else ())),
         files=files,
         tools=_door_tools.record(out.get("tools")),
         image_sha256=out["image_sha256"],
+        value=None if value is None else _display(value),
+        displays=tuple(_display(d) for d in out.get("displays", ())),
     )
+
+
+def _display(raw: tuple[list[tuple[str, str | bytes]], list[str], int, int]) -> Display:
+    """A display the front door kept, as Python's `Display`."""
+    data, truncated, stdout_at, stderr_at = raw
+    return Display(dict(data), tuple(truncated), stdout_at, stderr_at)
 
 
 def open_session(door: Any, program: str, opts: dict[str, Any], serve: Any) -> Any:
@@ -326,9 +338,9 @@ def check_run(p: Mapping[str, Any], *, asynchronous: bool) -> CheckedRun:
 
 
 def through_front_door(c: CheckedRun, p: Mapping[str, Any]) -> bool:
-    """Whether the front door runs the call. Results, a Python set given by its files, and
-    Python's plain file still take the engine directly."""
-    return c.results_mode is None and p["artifacts"] is None and p["snapshot"] is not False
+    """Whether the front door runs the call. A Python set given by its files, and Python's
+    plain file, still take the engine directly."""
+    return p["artifacts"] is None and p["snapshot"] is not False
 
 
 def front_call(c: CheckedRun, p: Mapping[str, Any], *, asynchronous: bool = False) -> Call:
@@ -366,6 +378,7 @@ def front_call(c: CheckedRun, p: Mapping[str, Any], *, asynchronous: bool = Fals
         local_imports=c.local_imports,
         snapshot=snapshot._native if isinstance(snapshot, Snapshot) else None,
         tools=c.tools,
+        results_mode=c.results_mode,
     )
     tools = None
     if c.tools is not None:
