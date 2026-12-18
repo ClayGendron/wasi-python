@@ -5,7 +5,7 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString};
 use std::time::Duration;
 use wasiverse::tools::{Tool, ToolCall, ToolRecord, Value};
 use wasiverse::{Answer, Error};
@@ -82,10 +82,55 @@ pub(crate) fn call_to_py(py: Python<'_>, d: &Bound<'_, PyDict>, call: &ToolCall)
     Ok(())
 }
 
-/// The tool's value, as JSON, for the call that waits.
-pub(crate) fn value_answer(json: &str) -> PyResult<Answer> {
-    let value = Value::parse(json).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(Answer::Tool(Ok(value)))
+/// The tool's value for the call that waits: None, a bool, an int, a float, a str, bytes, a
+/// list or a dict with str keys, which Python's layer has already checked has a JSON form.
+pub(crate) fn value_answer(value: &Bound<'_, PyAny>) -> PyResult<Answer> {
+    Ok(Answer::Tool(Ok(value_of(value)?)))
+}
+
+fn value_of(v: &Bound<'_, PyAny>) -> PyResult<Value> {
+    if v.is_none() {
+        return Ok(Value::Null);
+    }
+    if let Ok(b) = v.downcast::<PyBool>() {
+        return Ok(Value::Bool(b.is_true()));
+    }
+    if v.is_instance_of::<PyInt>() {
+        return Ok(match v.extract::<i64>() {
+            Ok(i) => Value::Int(i),
+            Err(_) => Value::BigInt(v.str()?.to_string()),
+        });
+    }
+    if let Ok(f) = v.downcast::<PyFloat>() {
+        return Ok(Value::Float(f.value()));
+    }
+    if let Ok(s) = v.downcast::<PyString>() {
+        return Ok(Value::String(s.to_str()?.to_string()));
+    }
+    if let Ok(b) = v.downcast::<PyBytes>() {
+        return Ok(Value::Bytes(b.as_bytes().to_vec()));
+    }
+    if let Ok(items) = v.downcast::<PyList>() {
+        return items
+            .iter()
+            .map(|i| value_of(&i))
+            .collect::<PyResult<_>>()
+            .map(Value::Array);
+    }
+    if let Ok(d) = v.downcast::<PyDict>() {
+        let mut pairs = Vec::with_capacity(d.len());
+        for (k, i) in d.iter() {
+            pairs.push((
+                k.downcast::<PyString>()?.to_str()?.to_string(),
+                value_of(&i)?,
+            ));
+        }
+        return Ok(Value::Object(pairs));
+    }
+    Err(PyValueError::new_err(format!(
+        "a tool's value has no JSON form: {}",
+        v.get_type().name()?
+    )))
 }
 
 /// The call that waits, ended as Python's tool host ended it.

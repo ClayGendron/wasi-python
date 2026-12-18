@@ -324,6 +324,10 @@ pub struct RunOptions {
     pub max_staged_bytes: Option<usize>,
     /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
     pub host: Option<RawHost>,
+    /// Whether a module of the caller's own that imports the raw door may start with no `host`
+    /// and no `tools`: its calls are then told there is no host. Off, such a module is refused
+    /// before it starts. A catalogue program's entry decides this for it.
+    pub allow_host_door: bool,
     /// The tools the program may call through the tool protocol; none turns the protocol off.
     pub tools: Vec<Tool>,
     /// Allows or refuses each tool call before its tool runs; `None` allows every call.
@@ -366,6 +370,7 @@ impl Default for RunOptions {
             max_host_request_bytes: d.max_host_request_bytes,
             max_staged_bytes: None,
             host: None,
+            allow_host_door: false,
             tools: Vec::new(),
             gate: None,
             max_tool_calls: Some(DEFAULT_TOOL_CALLS),

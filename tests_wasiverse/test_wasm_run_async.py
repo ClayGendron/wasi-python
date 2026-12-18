@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse import Mount, _runner, _wasm_run
+from wasiverse import Mount, _drive, _runner, _wasm_run
 
 from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
 from tests_wasiverse._stored_modules import (
@@ -68,7 +68,7 @@ def test_the_read_and_the_compile_run_off_the_loop_thread(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     seen: list[tuple[str, int]] = []
-    for name in ("_prepare_wasm_target", "_load_wasm_bytes"):
+    for name in ("_start_wasm", "_load_wasm_bytes"):
         real = getattr(_wasm_run, name)
 
         def wrapper(*args: Any, _real: Any = real, _name: str = name, **kwargs: Any) -> Any:
@@ -86,7 +86,7 @@ def test_the_read_and_the_compile_run_off_the_loop_thread(
     for wasm in (with_nonce(spin_module()), stored, str(stored)):
         seen.clear()
         loop_thread = asyncio.run(_run(wasm))
-        assert {name for name, _ in seen} == {"_prepare_wasm_target", "_load_wasm_bytes"}
+        assert {name for name, _ in seen} == {"_start_wasm", "_load_wasm_bytes"}
         assert all(ident != loop_thread for _, ident in seen)
 
 
@@ -193,22 +193,22 @@ def test_a_cancel_during_the_compile_waits_for_it_and_starts_nothing(
 ) -> None:
     entered = threading.Event()
     release = threading.Event()
-    real_prepare = _wasm_run._prepare_wasm_target
+    real_start = _wasm_run._start_wasm
 
-    def held_prepare(*args: Any, **kwargs: Any) -> Any:
+    def held_start(*args: Any, **kwargs: Any) -> Any:
         entered.set()
         release.wait(60.0)
-        return real_prepare(*args, **kwargs)
+        return real_start(*args, **kwargs)
 
-    monkeypatch.setattr(_wasm_run, "_prepare_wasm_target", held_prepare)
+    monkeypatch.setattr(_wasm_run, "_start_wasm", held_start)
     starts: list[int] = []
-    real_start = _runner._start_prepared_run
+    real_drive = _drive.drive_async
 
-    def counted_start(**kwargs: Any) -> Any:
+    async def counted_drive(*args: Any, **kwargs: Any) -> Any:
         starts.append(1)
-        return real_start(**kwargs)
+        return await real_drive(*args, **kwargs)
 
-    monkeypatch.setattr(_runner, "_start_prepared_run", counted_start)
+    monkeypatch.setattr(_drive, "drive_async", counted_drive)
     # A module importing a function the sandbox does not offer fails its compile.
     wasm = with_nonce(spin_module()) if compiles else with_nonce(_bad_import_module())
     pool = CountingExecutor()
