@@ -613,14 +613,14 @@ def test_home_names_a_folder_jq_searches(tmp_path: Path, monkeypatch: pytest.Mon
 
 def test_the_security_page_names_every_variable_that_names_code() -> None:
     page = (REPO_ROOT / "docs" / "wasiverse" / "security.md").read_text(encoding="utf-8")
-    section = page.partition("## A call's environment")[2].split("\n## ")[0]
+    section = page.partition("## A Call's Environment")[2].split("\n## ")[0]
     for variable in ("PERL5LIB", "PERLLIB", "PERL5OPT", "HOME"):
         assert f"`{variable}`" in section, variable
 
 
-# The table on the guest page: each row is run, and loads the file it names.
+# The table on the programs page: each row is run, and loads the file it names.
 
-GUESTS_PAGE = REPO_ROOT / "docs" / "wasiverse" / "guests.md"
+PROGRAMS_PAGE = REPO_ROOT / "docs" / "wasiverse" / "programs.md"
 FROM_HELPER = b"from helper\n"
 
 
@@ -691,9 +691,9 @@ ROWS = {
 
 
 def _table_rows() -> list[tuple[str, str]]:
-    """The (line, file it loads) of each row of the table under "Files beside a program"."""
-    page = GUESTS_PAGE.read_text(encoding="utf-8")
-    section = page.partition("## Files beside a program")[2].split("\n## ")[0]
+    """The (line, file it loads) of each row of the table under "Files Beside a Program"."""
+    page = PROGRAMS_PAGE.read_text(encoding="utf-8")
+    section = page.partition("## Files Beside a Program")[2].split("\n## ")[0]
     rows = []
     for line in section.splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]

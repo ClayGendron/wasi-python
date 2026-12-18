@@ -1,82 +1,147 @@
-# Wasiverse CLI
+# The Command
 
-Install with `pip install wasiverse`, `npm install wasiverse` or `cargo install wasiverse`; every route is on [Install](install.md).
+`wasiverse` is a command that runs the catalogue's programs in the sandbox from your shell. It also downloads and checks programs, lists them, and prints their manuals. It is one native binary with nothing else to install. Every install route puts it on your path, the Python wheel and the npm package included. [Install](install.md) lists the routes.
 
-The `wasiverse` executable is a standalone native binary that inspects the guest catalog, downloads SHA-256-verified guest programs, precompiles native modules, verifies local stores, and executes guests inside the sandbox. The Linux binaries need glibc 2.28 or later; the `-musl` binaries need no glibc.
+```sh
+wasiverse run jq -c '.a + 1' <<< '{"a": 41}'
+```
 
-`wasiverse --help` and `wasiverse <subcommand> --help` print help on standard output. A usage error prints it on standard error and exits 2. `wasiverse --version` prints the version, the build target and the catalogue release.
+```text
+42
+```
+
+The first time you run a program, the command downloads it, checks every file against the SHA-256 the release pins, and keeps it for later runs. The libraries never download during a run. The command does, because a person at a shell expects it to.
 
 ## Subcommands
 
-### `wasiverse catalog`
+| Subcommand | What it does |
+|---|---|
+| `run` | Runs a program in the sandbox |
+| `download` | Downloads programs and checks them against their pins |
+| `catalog` | Lists the programs, their aliases, and their sizes |
+| `manual` | Prints a program's manual |
+| `packages` | Lists the packages a program carries. Only `python` has a listing |
+| `compile` | Compiles a program to native code ahead of time |
+| `verify` | Checks every downloaded file against its pin |
 
-Lists every guest program in the embedded release manifest, including aliases, execution model, Host Door availability, and supported precompiled platforms. Pass `--json` for machine-readable output.
+`wasiverse --help` and `wasiverse <subcommand> --help` print help on standard output. A usage error prints it on standard error and exits 2. `wasiverse --version` prints the version, the build's platform, and the catalogue's release.
 
-```bash
-wasiverse catalog
-wasiverse catalog --json
+## Run
+
+`wasiverse run` takes options for itself, then the program's name, then the program's own arguments. Every word after the name goes to the program, options included.
+
+```sh
+# read a granted folder, and write in another
+wasiverse run --grant ./data:/data python -c 'import os; print(os.listdir("/data"))'
+wasiverse run --grant-rw ./work:/work sed -i 's/draft/final/g' /work/notes.txt
 ```
 
-### `wasiverse manual`
+Standard input is passed to the program when it is a pipe or a file.
 
-Prints the manual of a catalogue program or alias. Every name has one, whether or not the program is downloaded. An unknown name lists every name on standard error and exits 2.
+| Option | What it does |
+|---|---|
+| `--grant <host>:<sandbox>` | Grants a folder from your machine, read-only, at a path in the sandbox |
+| `--grant-rw <host>:<sandbox>` | Grants a folder the program may write |
+| `--cwd <path>` | Starts the program in this sandbox folder, which a grant must serve |
+| `--deadline-s <seconds>` | Time limit |
+| `--fuel <n>` | Compute limit, in instructions |
+| `--memory-mib <n>` | Memory limit, from 1 to 4096 MiB |
+| `--output-bytes <n>` | Bytes kept of standard output and of standard error |
+| `--max-stdin-bytes <n>` | Bytes read from standard input |
+| `--max-file-calls <n>` | File-call limit |
+| `--max-open-files <n>` | Limit on files open at once |
+| `--seed <64 hex digits>` | Seeds the random bytes the program reads |
+| `--virtual-clock` | Gives the program a clock that only it moves |
+| `--no-download` | Runs only a program already downloaded |
+| `--wasm <path>` | Runs a WebAssembly file of your own instead of a catalogue program |
+| `--json` | Prints one JSON object with the output and the counters |
 
-```bash
+A program that is not downloaded is fetched first. The command prints one line on standard error before the first request and one when the files are checked. With `--no-download`, or `WASIVERSE_NO_DOWNLOAD=1`, a missing program exits 3 and says how to get it.
+
+When the command cannot write the program's output, it says so and exits 1. A closed pipe ends it quietly with status 1.
+
+### Exit Status
+
+The command exits with the program's own exit status. A program stopped at a limit, or one that could not enter its working folder, exits 125, and one line on standard error says why.
+
+### JSON Output
+
+`--json` prints the run as one object. `stdout` and `stderr` hold the program's output, and `trapped` says why the program was stopped, or is `null`. `fuel_used` and `peak_memory_bytes` measure the run, and `stats` holds the process's counters.
+
+```sh
+# the run and its counters as one object
+wasiverse run --json jq -n '[1,2]|add'
+```
+
+```text
+{
+  "exit_code": 0,
+  "fuel_used": 4551080,
+  "peak_memory_bytes": 1716736,
+  "program": "jq",
+  "stats": {
+    "compiled": 1,
+    "loaded": 0,
+    "sessions_open": 0,
+    "snapshots_made": 0,
+    "snapshots_restored": 0,
+    "tool_threads_running": 0,
+    "written": 0
+  },
+  "stderr": "",
+  "stdout": "3\n",
+  "trapped": null
+}
+```
+
+## Download
+
+`wasiverse download` fetches programs ahead of time and checks every file against its pin before it keeps it. A program already downloaded and checked costs no request.
+
+```sh
+# fetch three programs now, or every one
+wasiverse download python jq rg
+wasiverse download --all
+```
+
+With no program named, it lists the catalogue on standard error and exits 2.
+
+| Option | What it does |
+|---|---|
+| `--all` | Downloads every program |
+| `--from <folder>` | Reads the release's files from a folder and opens no connection |
+| `--base-url <url>` | Downloads from a mirror. `WASIVERSE_BASE_URL` does the same |
+| `--dir <path>` | Keeps the programs in another store. `WASIVERSE_ARTIFACTS` does the same |
+| `--cache-dir <path>` | Keeps compiled modules in another folder. `WASIVERSE_CACHE` does the same |
+| `--compile` | Compiles each program into the cache when the release has no compiled module for this platform |
+| `--json` | Prints the files it checked as JSON |
+
+A mirror must be `https://`, or `http://` on a loopback address. A release has compiled modules for Linux, macOS, and Windows on x86-64 and aarch64. On those platforms, a download includes the compiled module, and the first run compiles nothing.
+
+## Catalog, Manual, and Packages
+
+`wasiverse catalog` lists every program, its aliases, and its download size. `--json` prints the list as JSON.
+
+`wasiverse manual <name>` prints the manual of a program or an alias, whether or not it is downloaded. Each manual says how the program differs from the tool you know. An unknown name lists every name on standard error and exits 2.
+
+`wasiverse packages python` lists the packages the Python program carries, one per line, with its version and the names it is imported by. `--json` prints them as JSON. Another program exits 2 with one line that says it has no listing.
+
+```sh
+# read jq's manual and list Python's packages
 wasiverse manual jq
-wasiverse manual sha256sum
-```
-
-### `wasiverse packages`
-
-Lists the packages a program carries, one per line with its version and the names it imports as. Only `python` (or its alias `python3`) has a package listing today, read from its standard library zip. Any other catalogue name exits 2 with one line that says so, and an unknown name lists every name. With no program named, the command prints its usage on standard error and exits 2. Pass `--json` for machine-readable output.
-
-```bash
-wasiverse packages python
 wasiverse packages python --json
 ```
 
-### `wasiverse download`
+## Compile and Verify
 
-Downloads one or more guest programs from the pinned release and verifies every file's SHA-256 digest before placing it in the local artifact store. When a portable precompiled module (`.cwasm`) matches the current platform and engine compatibility hash, it is verified and placed into the private cache directory automatically.
+`wasiverse compile --program <name>` compiles a downloaded program into the cache. With `--target <triple>` and `--out <path>`, it compiles a WebAssembly file for another platform.
 
-```bash
-wasiverse download python jq rg
-wasiverse download --all
-wasiverse download --dir /path/to/store --cache-dir /path/to/cache --json awk
-wasiverse download --from ./release-files jq
-```
+`wasiverse verify` checks every downloaded file against the catalogue's SHA-256 digests. It exits non-zero on any missing or changed byte.
 
-With no program named, it lists the catalogue on standard error and exits 2. `--from <folder>` reads the release's files from a folder and opens no connection. `$WASIVERSE_BASE_URL` names a mirror, `https://` or `http://` on a loopback address.
+## The Store
 
-Repeated downloads against an already verified store make zero network requests. Pass `--compile` to compile any downloaded `.wasm` locally into the cache when no precompiled module is published for your target.
+The store is the folder where downloaded programs are kept. The command, Python, Node, Bun, and Rust share one store. A program one of them downloaded is found by the others with no request. `WASIVERSE_ARTIFACTS` or `--dir` names another one.
 
-### `wasiverse run`
+## In One Line
 
-Runs a verified catalog program or an explicit module (`--wasm <path>`) with no ambient host access. The first word that is not an option names the program; every word after it goes to the program. Options for `wasiverse` itself come before the program's name.
-
-```bash
-wasiverse run jq -c '.a + 1' <<< '{"a": 41}'
-wasiverse run --grant ./data:/data python -c 'import os; print(os.listdir("/data"))'
-wasiverse run --grant-rw ./work:/work sed -i 's/foo/bar/g' /work/notes.txt
-```
-
-A program that is not downloaded is fetched first, with one line on standard error before the first request and one once its files are verified. `--no-download`, or `WASIVERSE_NO_DOWNLOAD=1`, turns this off; a missing program then exits 3. Standard input is read only when it is a pipe or a file. When writing the program's output fails, the command says so and exits 1; a closed pipe ends it quietly with status 1.
-
-Key flags:
-
-- `<program>`, `--program <name>` or `--wasm <path>` — selects a catalog program (or alias) from the local store, or an arbitrary `.wasm` module executed in memory. With `--program` or `--wasm`, every word that is not an option goes to the program.
-- `--no-download` — runs only a program already downloaded.
-- `--grant <host>:<guest>` and `--grant-rw <host>:<guest>` — grants a host directory read-only or read-write at `<guest>`.
-- `--cwd <guest_path>` — names the working directory, an absolute guest path a grant serves. The guest gets `PWD` set to it, and a catalogue program reads relative names there.
-- `--dir <path>`, `--cache-dir <path>`, `--system-cache`, `--cpu-profile portable|native` — selects the artifact store, private `.cwasm` cache, and CPU profile.
-- `--fuel <n>` — caps WebAssembly instruction fuel.
-- `--deadline-s <seconds>` — caps wall-clock execution time.
-- `--memory-mib <MiB>` — caps guest linear memory (1 to 4096 MiB).
-- `--output-bytes <bytes>` and `--max-stdin-bytes <bytes>` — caps combined captured stdout/stderr and piped stdin size.
-- `--max-file-calls <n>` and `--max-open-files <n>` — caps WASI filesystem calls and simultaneously open descriptors.
-- `--seed <64-hex>` and `--virtual-clock` — pins deterministic random bytes and virtual WASI clocks.
-- `--json` — writes structured execution metadata (`program`, `exit_code`, `trapped`, `stdout`, `stderr`, `fuel_used`, `peak_memory_bytes`, and nested `stats.{compiled,loaded,written,snapshots_made,snapshots_restored,sessions_open,tool_threads_running}`) to stdout.
-
-### `wasiverse compile` and `wasiverse verify`
-
-`wasiverse compile` precompiles a verified catalog program into the local cache or cross-compiles a `.wasm` file for a target triple (`--target <triple> --cpu-profile portable --out <path>`). `wasiverse verify` checks every file in the local store against the embedded manifest's SHA-256 digests and fails non-zero on any missing or altered byte.
+`wasiverse run` runs a program from your shell with the same grants and limits as the libraries, and downloads it on first use.

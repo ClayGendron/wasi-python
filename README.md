@@ -413,7 +413,7 @@ The documentation is at [claygendron.github.io/wasiverse](https://claygendron.gi
 
 - [Install](https://claygendron.github.io/wasiverse/install/) covers every way to install and how to check a download.
 - [Python](https://claygendron.github.io/wasiverse/python/), [Node and Bun](https://claygendron.github.io/wasiverse/node/), and [The command](https://claygendron.github.io/wasiverse/cli/) describe each library and the command.
-- [Programs](https://claygendron.github.io/wasiverse/guests/) describes each program and how it differs from the native tool.
+- [Programs](https://claygendron.github.io/wasiverse/programs/) describes each program and how it differs from the native tool.
 - [Security model](https://claygendron.github.io/wasiverse/security/) says what the sandbox guards and how.
 - [Tool protocol](https://claygendron.github.io/wasiverse/tool-protocol/) describes the messages a program and your application exchange when a program calls a tool.
 

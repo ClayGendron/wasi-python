@@ -1,0 +1,237 @@
+# Sessions and Snapshots
+
+A run starts a program, runs it to the end, and throws its memory away. That suits a one-off task. An agent that works in steps wants more. It loads data in one step, looks at it in the next, and builds on what it found. If every step starts from nothing, every step pays to load the data again.
+
+A session keeps one interpreter alive across calls. Each call is a turn, one piece of code run in the session. A turn sees every variable, import, and function that earlier turns left in memory.
+
+Sessions work with `python`, `js`, and `perl`. The other programs start fresh on every run.
+
+## Turns
+
+Open a session, run turns, and close it. Here three turns add to one running total.
+
+```python
+import wasiverse
+
+with wasiverse.open_session("python") as session:
+    session.run("total = 0")
+    for amount in [120, 80, 45]:
+        session.run(f"total += {amount}")
+    done = session.run("total")
+    print(done.stdout.decode(), end="")
+    # an error ends the turn, not the session
+    done = session.run("total / undefined_name")
+    print(done.exit_code, done.stderr.decode().strip().splitlines()[-1])
+    done = session.run("print(total)")
+    print(done.stdout.decode(), end="")
+```
+
+```text
+245
+1 NameError: name 'undefined_name' is not defined
+245
+```
+
+A turn returns the same result as a run, with its output, its exit code, and the fuel it used. In Python, a turn that ends in a bare expression prints its value, as the interactive interpreter does. A turn whose code raises an error exits with code 1, and the session carries on with its memory intact.
+
+A turn can take its own time and output limits. A limit you leave out takes the session's value.
+
+
+## JavaScript and Perl
+
+A JavaScript turn is a global script, and it may use top-level `await`. `let`, `const`, `class`, and `function` declarations carry to later turns. The last expression's value prints as `console.log` prints it, and a declaration prints nothing. Timers and promises finish inside the turn.
+
+```python
+import wasiverse
+
+# declarations carry, and the last value prints
+with wasiverse.open_session("js") as session:
+    session.run("const prices = [3, 4, 5]")
+    print(session.run("prices.reduce((a, b) => a + b, 0)").stdout.decode(), end="")
+```
+
+```text
+12
+```
+
+A static `import` is refused, with a message that says to write `const m = await import("node:fs")` instead. A turn exits with status 1 for an uncaught error or an unhandled rejection, and with `process.exitCode` when the turn sets it. `process.exit(n)` ends the session. Open the session as `bun` to run TypeScript turns, where `const n: number = 6; n * 7` prints `42`.
+
+A Perl turn is code in package `main`, as with `perl -e`. Subs, `our` variables, package variables, loaded modules, and open handles carry to later turns. A top-level `my` lasts one turn, and so does a `package` statement. Use `our` or a package variable to keep a value. Nothing is echoed. Print what you want to see.
+
+```python
+import wasiverse
+
+# our carries to the next turn, and my does not
+with wasiverse.open_session("perl") as session:
+    session.run("our $kept = 41; my $gone = 1; sub inc { $_[0] + 1 }")
+    for code in ["print inc($kept)", "print defined($gone) ? 'seen' : 'gone'"]:
+        print(session.run(code).stdout.decode())
+```
+
+```text
+42
+gone
+```
+
+`strict` and `warnings` are off unless a turn turns them on. `die` prints its error and gives Perl's exit status, 255 by default, and the session goes on. `exit` ends the session, and `END` blocks run when the session closes.
+
+## Snapshots
+
+A snapshot is a session's memory, saved. `session.snapshot()` takes one between turns. Opening a session with `snapshot=` starts it from that memory, with every import and variable already in place.
+
+The load runs once. The start from a snapshot is fast, because nothing in it runs again.
+
+```python
+import wasiverse
+
+setup = """
+import numpy as np
+import pandas as pd
+
+sales = pd.Series({'east': 165, 'west': 80, 'north': 45})
+"""
+
+# load once, then keep the snapshot
+with wasiverse.open_session("python") as base:
+    loaded = base.run(setup)
+    snapshot = base.snapshot()
+
+print(f"load {loaded.fuel_used / 1e6:>7,.1f} million instructions")
+
+# each fork sets one region to zero and prints the new total
+for region in ["east", "west"]:
+    with wasiverse.open_session("python", snapshot=snapshot) as fork:
+        done = fork.run(f"sales['{region}'] = 0\nprint(sales.sum())")
+    used = f"{done.fuel_used / 1e6:>7,.1f} million instructions"
+    print("fork", used, done.stdout.decode().strip())
+```
+
+```text
+load 4,493.7 million instructions
+fork     3.9 million instructions 125
+fork     4.0 million instructions 210
+```
+
+A session started from a snapshot is a fork. Each fork has its own copy of the memory. The second fork prints 210 because it never sees the first fork's change.
+
+A fork of a JavaScript or Perl session works the same way. Each fork also gets a new random seed and a fresh clock, and the arguments, environment, grants, and working folder it was opened with.
+
+A snapshot belongs to the program that made it. Python's snapshot cannot start a Perl session, and a snapshot from a program whose files have since changed is refused. Each is refused with `SnapshotMismatch`.
+
+### Keep a Snapshot
+
+`snapshot.save(path)` writes a snapshot to a file, readable by your user alone. `Snapshot.load(path)` reads it back, in this process or a later one.
+
+```python
+# reuse yesterday's load
+snapshot.save("sales.snapshot")
+later = wasiverse.Snapshot.load("sales.snapshot")
+```
+
+`make_snapshot` makes a snapshot from code without a session you manage. It runs the code once in a fresh program and saves the memory, ready to ship with your application.
+
+```python
+# build the snapshot once, at deploy time
+snapshot = wasiverse.make_snapshot("python", setup)
+snapshot.save("sales.snapshot")
+```
+
+## One Session per Conversation
+
+Put the pieces together for an agent that serves many conversations.
+
+1. When your application starts, open one session, load everything each conversation needs, and take a snapshot.
+2. When a conversation starts, open a session from the snapshot. It begins loaded, in a moment.
+3. Run each of the conversation's code turns in its own session. Variables carry from one turn to the next.
+4. Before a turn, check that the session has not ended. If it has, open a new one from the snapshot.
+
+```python
+import wasiverse
+
+SETUP = """
+import pandas as pd
+
+sales = pd.DataFrame({
+    "region": ["east", "west", "north", "east", "west"],
+    "amount": [120, 80, 45, 45, 30],
+})
+"""
+
+# at startup, load once and keep the snapshot
+with wasiverse.open_session("python") as loader:
+    loader.run(SETUP)
+    loaded = loader.snapshot()
+
+conversations = {}
+
+
+def turn(conversation_id: str, code: str) -> str:
+    session = conversations.get(conversation_id)
+    if session is None or session.ended:
+        session = wasiverse.open_session("python", snapshot=loaded)
+        conversations[conversation_id] = session
+    done = session.run(code)
+    return (done.stdout + done.stderr).decode()
+
+
+print(turn("alice", "by_region = sales.groupby('region').amount.sum()"), end="")
+print(turn("bob", "print(len(sales))"), end="")
+print(turn("alice", "print(by_region.idxmax())"), end="")
+print(turn("bob", "print('by_region' in globals())"), end="")
+```
+
+```text
+5
+east
+False
+```
+
+Alice's second turn uses `by_region` from her first. Bob's session never sees it. Both started from the same loaded data, which was loaded once.
+
+## When a Session Ends
+
+A session holds its interpreter's memory until it ends. It ends for one of these reasons.
+
+- **You close it.** Call `close()`, or leave a `with` block.
+- **It sits idle.** A session with no turn for 15 minutes ends. This keeps a forgotten session from holding memory. Set the idle limit when you open the session, or turn it off.
+- **It reaches its lifetime.** A session has no lifetime limit unless you set one.
+- **A turn is stopped.** A turn that hits its time, fuel, or file-call limit is stopped where it stands, and the session ends with it. A turn whose code only raises an error does not end the session.
+
+The session records why it ended. A turn on an ended session raises `SessionEnded`, which gives the reason.
+
+```python
+import time
+
+import wasiverse
+
+# end the session after one second with no turn
+session = wasiverse.open_session("python", idle_s=1)
+session.run("x = 1")
+time.sleep(2)
+try:
+    session.run("print(x)")
+except wasiverse.SessionEnded as error:
+    print(error)
+```
+
+```text
+the session has ended: idle
+```
+
+An ended session is gone, with its memory. A snapshot is not. Keep the snapshot, and you can always start again from it.
+
+## In Every Library
+
+| | Python | Node and Bun | Rust |
+|---|---|---|---|
+| Open a session | `open_session(program)` | `openSession(program)` | `wv.open_session(program, SessionOptions)` |
+| Run a turn | `session.run(code)` | `session.run(code)` | `session.run(code, TurnOptions)` |
+| Take a snapshot | `session.snapshot()` | `session.snapshot()` | `session.snapshot()` |
+| Start from one | `snapshot=` | `{ snapshot }` | `SessionOptions { snapshot, .. }` |
+| Idle limit | `idle_s` | `idleMs` | `idle` |
+| Lifetime limit | `lifetime_s` | `lifetimeMs` | `lifetime` |
+| End it | `session.close()` | `session.close()` | `session.close()` |
+
+## In One Line
+
+A session keeps an interpreter alive across turns, a snapshot saves its memory, and a fork from the snapshot starts a new session already loaded.
