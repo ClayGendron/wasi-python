@@ -128,6 +128,8 @@ class Place(NamedTuple):
 
     store: str | None = None
     cache_dir: str | os.PathLike[str] | bool | None = None
+    disable_cache: bool = False
+    pooling: bool = False
 
 
 def call_params(p: Mapping[str, Any], place: Place | None = None) -> dict[str, Any]:
@@ -143,22 +145,19 @@ def call_params(p: Mapping[str, Any], place: Place | None = None) -> dict[str, A
         q["snapshot"] = True if snap is None else snap
     where = place or Place()
     q["store"], q["cache_dir"] = where.store, where.cache_dir
+    q["disable_cache"], q["pooling"] = where.disable_cache, where.pooling
     return q
 
 
-def front_door(
-    p: Mapping[str, Any] | None, determinism: DeterminismConfig | None, memory_bytes: int | None
-) -> Any:
-    """The process's front door for this call's store, cache folder and memory limit."""
-    store = None if p is None else p.get("store")
-    cache_path, disable_cache = _artifacts.resolve_cache_dir(
-        None if p is None else p.get("cache_dir")
-    )
+def front_door(p: Mapping[str, Any] | None) -> Any:
+    """The process's front door for this call's store, cache folder and pooling."""
+    q: Mapping[str, Any] = {} if p is None else p
+    cache_path, disable_cache = _artifacts.resolve_cache_dir(q.get("cache_dir"))
     return process().front_door(
-        store=store,
+        store=q.get("store"),
         cache_dir=cache_path,
-        disable_cache=disable_cache,
-        memory_bytes=memory_bytes,
+        disable_cache=disable_cache or bool(q.get("disable_cache")),
+        pooling=bool(q.get("pooling")),
         catalogue=_artifacts.catalogue_override(),
     )
 
@@ -393,7 +392,7 @@ def front_call(c: CheckedRun, p: Mapping[str, Any], *, asynchronous: bool = Fals
                 results_mode=None,
                 snapshot=snapshot,
             )
-        door = front_door(p, c.determinism, c.limits.memory_bytes)
+        door = front_door(p)
     opts = options(
         layout=c.layout,
         env=c.env,

@@ -22,7 +22,6 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from wasiverse._types import (
-    DEFAULT_MEMORY_BYTES,
     Completed,
     NotInstalled,
     NotSupported,
@@ -98,16 +97,15 @@ class _Process:
         store: str | None,
         cache_dir: str | None,
         disable_cache: bool,
-        memory_bytes: int | None = DEFAULT_MEMORY_BYTES,
+        pooling: bool = False,
         catalogue: str | None = None,
     ) -> Any:
         """Return the front door over the store at `store`, else the one `$WASIVERSE_ARTIFACTS`
-        names, else the default one, kept for the process. A run of at most 1 GiB uses a pooled
-        engine; a larger one, or one with no memory limit, an engine that makes each instance on
-        demand. `catalogue`, as JSON, stands in for the built-in catalogue."""
+        names, else the default one, kept for the process. It keeps instances ready in a pool
+        only when `pooling` asks. `catalogue`, as JSON, stands in for the built-in catalogue."""
         native = self.load_native()
         store = store or os.environ.get("WASIVERSE_ARTIFACTS") or None
-        pooled = memory_bytes is not None and memory_bytes <= DEFAULT_MEMORY_BYTES
+        pooled = pooling
         key = (store, cache_dir, disable_cache, pooled, catalogue)
         with self.lock:
             door = self._front_doors.get(key)

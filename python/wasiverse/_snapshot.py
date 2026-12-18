@@ -80,7 +80,7 @@ class Snapshot:
         so a session or a run can start from it."""
         from wasiverse import _run
 
-        door = _run.front_door(None, None, None)
+        door = _run.front_door(None)
         try:
             door.check_snapshot(self._native)
         except BaseException as exc:
@@ -207,7 +207,7 @@ def _make_snapshot(p: Mapping[str, Any]) -> Snapshot:
         return dispatcher.handle_sync(0, req)
 
     source = (checked_code, wanted, packages is True)
-    door = _run.front_door(p, None, None)
+    door = _run.front_door(p)
     native = _run.make_snapshot(door, program, source, opts, serve, _raw_host(checked.host))
     return Snapshot(native)
 

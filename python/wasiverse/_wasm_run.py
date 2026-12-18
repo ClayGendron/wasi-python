@@ -134,7 +134,7 @@ def wasm_call(
 ) -> _run.Call:
     """The checked call as the front door runs it. Tools are for a harness that serves them to
     a module of its own; the public entries take none."""
-    door = _run.front_door(p, call.determinism, call.limits.memory_bytes)
+    door = _run.front_door(p)
     opts = _run.options(
         layout=_run.Layout(call.root, call.grants, call.mounts),
         env=call.env,

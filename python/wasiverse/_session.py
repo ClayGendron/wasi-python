@@ -287,7 +287,7 @@ class Session:
         if self._tools is not None:
             self._tool_loop = _door_tools._ToolLoop()
         dispatcher = _run.dispatcher(layout.mounts, cl)
-        door = _run.front_door(p, determinism, None)
+        door = _run.front_door(p)
 
         def serve(req: dict[str, Any]) -> dict[str, Any]:
             return dispatcher.handle_sync(0, req)

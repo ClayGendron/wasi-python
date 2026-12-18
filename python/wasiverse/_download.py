@@ -28,7 +28,7 @@ def _normalize_program_list(programs: str | Iterable[str]) -> list[str]:
 
 
 def download(
-    programs: str | Iterable[str] = "python",
+    programs: str | Iterable[str],
     *,
     from_dir: str | os.PathLike[str] | None = None,
 ) -> list[dict[str, Any]]:

@@ -147,7 +147,7 @@ def catalog() -> tuple[Program, ...]:
 def _catalog_of(p: Mapping[str, Any] | None) -> tuple[Program, ...]:
     from wasiverse import _run
 
-    door = _run.front_door(p, None, None)
+    door = _run.front_door(p)
     return tuple(
         Program(
             name=str(p["name"]),

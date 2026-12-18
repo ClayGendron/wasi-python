@@ -44,7 +44,7 @@ def _packages(p: Mapping[str, Any]) -> tuple[Package, ...]:
             f'packages() takes a program name, as in packages("{LISTED}"); '
             f"got {type(program).__name__}"
         )
-    door = _run.front_door(p, None, None)
+    door = _run.front_door(p)
     try:
         listed = door.packages(program)
     except BaseException as exc:

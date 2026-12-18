@@ -230,11 +230,11 @@ out of fuel fuel=10,000.0 million instructions out=0B err=0B cut=- tools=0/0
 
 One process can run many programs at the same time, on threads. How many depends on the kind of call.
 
-- **A run.** A run with a memory limit of 1 GiB or less takes one of 16 slots that the process keeps ready for its store. A slot is a block of memory set aside for one program, reused from run to run. A seventeenth run at the same moment raises `RuntimeError` with `pooling allocator exhausted: no free instance slot available`. A run with a larger memory limit makes its memory when it starts, and takes no slot.
+- **A run.** A run makes its memory when it starts, and there is no fixed number of runs. A `Wasiverse` made with `pooling=True` instead keeps 16 slots ready. A slot is a block of memory set aside for one run of at most 1 GiB, reused from run to run. A seventeenth run at the same moment raises `PoolExhausted`.
 - **A session.** A session makes its memory when it opens, and takes no slot. There is no fixed number of sessions. Each one holds its memory until it ends, and an idle session ends after 15 minutes by default.
 - **An async call.** `run_async` and a session's `run_async` run on a pool of worker threads, one for each processor `os.cpu_count()` reports, and at most 8. A call waits for a free worker. Pass `executor=` with a pool of your own to change the number.
 
-Put a bound of your own in front of the runs, at 16 or fewer, and a request waits for room instead of failing.
+Put a bound of your own in front of the runs, and a request waits for room instead of failing. With pooling, keep the bound at 16 or fewer.
 
 ```python
 import asyncio

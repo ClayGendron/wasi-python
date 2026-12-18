@@ -219,7 +219,7 @@ A session ends when you close it, after `idle_s` seconds with no turn (900 by de
 
 ## A Store of Your Own
 
-The functions above use the default store, `$WASIVERSE_ARTIFACTS` or your platform's folder for it. `Wasiverse(store=None, cache_dir=None)` holds a store and a compiled-module cache of your choosing, and offers every function above as a method.
+The functions above use the default store, `$WASIVERSE_ARTIFACTS` or your platform's folder for it. `Wasiverse(store=None, cache_dir=None, disable_cache=False, pooling=False)` holds a store and a compiled-module cache of your choosing, and offers every function above as a method. `disable_cache=True` compiles each program afresh and keeps nothing. `pooling=True` keeps memory for 16 runs of at most 1 GiB ready, and a seventeenth run at the same moment raises `PoolExhausted`.
 
 ```python
 # keep this application's programs in its own folder
@@ -254,7 +254,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 
 | Function | What it does |
 |---|---|
-| `download(programs="python", *, from_dir=None)` | Downloads programs, a name or a list of names, and checks each file. `from_dir` reads the release's files from a folder |
+| `download(programs, *, from_dir=None)` | Downloads programs, a name or a list of names, and checks each file. `from_dir` reads the release's files from a folder |
 | `run(program, args=(), **options)` | Runs a program and returns a `Completed` |
 | `run_async(program, args=(), *, executor=None, **options)` | The same, without blocking. `executor` is the `concurrent.futures.Executor` that starts the run |
 | `run_wasm(wasm, args=(), **options)` | Runs a WebAssembly module of your own, from its bytes or a path |

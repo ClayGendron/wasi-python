@@ -39,21 +39,27 @@ def _bound(fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
 
 class Wasiverse:
     """Programs kept in the store folder `store`, and the modules compiled from them in
-    `cache_dir`, or nowhere with `cache_dir=False`. `None` is the default for each:
+    `cache_dir`, or nowhere with `disable_cache=True`. `None` is the default for each:
     `$WASIVERSE_ARTIFACTS` or the platform's folder for the store, `$WASIVERSE_CACHE` or the
-    platform's cache folder for the modules. Each method takes what the function of the same name
-    takes."""
+    platform's cache folder for the modules. `pooling=True` keeps instances of at most 1 GiB
+    ready in a pool, and a run past the pool's size raises `PoolExhausted`. Each method takes
+    what the function of the same name takes."""
 
     def __init__(
         self,
         store: str | os.PathLike[str] | None = None,
         cache_dir: str | os.PathLike[str] | bool | None = None,
+        disable_cache: bool = False,
+        pooling: bool = False,
     ) -> None:
         if store is not None and not isinstance(store, (str, os.PathLike)):
             raise TypeError(f"store must be a path or None, not {type(store).__name__}")
+        for name, flag in (("disable_cache", disable_cache), ("pooling", pooling)):
+            if type(flag) is not bool:
+                raise TypeError(f"{name} must be True or False, not {type(flag).__name__}")
         _artifacts.resolve_cache_dir(cache_dir)
         folder = None if store is None else os.path.abspath(os.fspath(store))
-        self._place = _run.Place(folder, cache_dir)
+        self._place = _run.Place(folder, cache_dir, disable_cache, pooling)
 
     @property
     def store(self) -> str | None:
@@ -61,12 +67,16 @@ class Wasiverse:
         return self._place.store
 
     def __repr__(self) -> str:
-        return f"Wasiverse(store={self._place.store!r}, cache_dir={self._place.cache_dir!r})"
+        p = self._place
+        return (
+            f"Wasiverse(store={p.store!r}, cache_dir={p.cache_dir!r}, "
+            f"disable_cache={p.disable_cache!r}, pooling={p.pooling!r})"
+        )
 
     def _params(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
         return _run.call_params(_bound(fn, args, kwargs), self._place)
 
-    def download(self, programs: str | Iterable[str] = "python", **options: Any) -> Any:
+    def download(self, programs: str | Iterable[str], **options: Any) -> Any:
         """Download programs into this store."""
         return _download.fetch(self._params(_download.download, programs, **options))
 
