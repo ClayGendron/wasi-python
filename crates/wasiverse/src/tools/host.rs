@@ -500,8 +500,20 @@ impl ToolHost {
     /// The call that waits, answered without its tool's result: `timeout` or `cancelled`, with
     /// `message`, and whether the tool was left running.
     pub(crate) fn interrupted(&mut self, kind: &str, message: String, abandoned: bool) -> Vec<u8> {
+        self.ended(kind, message, None, abandoned)
+    }
+
+    /// The call that waits, ended with `kind` and `message` as the caller chose, `fault` kept in
+    /// the record, and whether the tool was left running.
+    pub(crate) fn ended(
+        &mut self,
+        kind: &str,
+        message: String,
+        fault: Option<String>,
+        abandoned: bool,
+    ) -> Vec<u8> {
         let seq = self.call.as_ref().map(|f| f.seq);
-        let answer = self.finish(kind, Some(message), None);
+        let answer = self.finish(kind, Some(message), fault);
         if abandoned {
             self.abandoned += 1;
             if let Some(last) = self.outcomes.last_mut().filter(|o| Some(o.seq) == seq) {
