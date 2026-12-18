@@ -44,6 +44,21 @@ PAGES: dict[str, list[tuple[str, str, str | None]]] = {
         ("f62183ef8eaf", AFTER, None),
         ("0f11f4315afd", AFTER, None),
     ],
+    "agent-loop.md": [
+        ("82a8d3db3f3e", NEW, None),
+        ("7ab75a42b99e", AFTER, None),
+        ("9413673a197e", AFTER, None),
+        ("dea34db7ca93", AFTER, None),
+        ("4ffb9e00136c", AFTER, None),
+        ("cf101d8bafaf", AFTER, None),
+        ("cf101d8bafaf", AFTER, None),
+        ("4bcc5d2a10ad", AFTER, None),
+        ("75b000d1f6d9", AFTER, None),
+        ("93d239bff780", AFTER, None),
+        ("cf101d8bafaf", AFTER, None),
+        ("a3c0d9465212", AFTER, None),
+        ("f6ecc24b0c89", AFTER, None),
+    ],
     "when-a-run-fails.md": [
         ("ea4ef34426b2", NEW, None),
         ("284f01319c23", NEW, None),
@@ -58,6 +73,7 @@ PAGES: dict[str, list[tuple[str, str, str | None]]] = {
 # The programs each page's blocks run.
 PROGRAMS: dict[str, tuple[str, ...]] = {
     "run-or-session.md": ("python",),
+    "agent-loop.md": ("python",),
     "when-a-run-fails.md": ("python", "js", "perl"),
 }
 

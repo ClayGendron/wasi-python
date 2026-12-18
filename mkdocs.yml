@@ -60,6 +60,7 @@ nav:
       - Tools: tools.md
       - Sessions and Snapshots: sessions.md
       - A Run or a Session: run-or-session.md
+      - Build an Agent Loop: agent-loop.md
       - When a Run Fails: when-a-run-fails.md
   - Libraries:
       - Python: python.md
