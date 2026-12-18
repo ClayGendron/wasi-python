@@ -785,8 +785,8 @@ impl Parser<'_> {
 
     fn hex4(&self, from: usize, end: usize) -> Result<u16, Fail> {
         let mut c: u16 = 0;
-        for i in from..end {
-            let d = self.s[i]
+        for digit in &self.s[from..end] {
+            let d = digit
                 .to_digit(16)
                 .ok_or(Fail::At("Invalid \\uXXXX escape", end - 5))?;
             c = (c << 4) | d as u16;

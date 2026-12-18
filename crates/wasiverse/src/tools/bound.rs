@@ -38,14 +38,16 @@ impl RunningCalls {
 
     /// Say that one call left running has ended.
     pub fn ended(&self) {
-        let mut n = self.0.load(Ordering::Acquire);
-        while n > 0 {
+        // Take one away unless none is left, in a loop that holds on every toolchain the crate
+        // builds with.
+        let mut now = self.0.load(Ordering::Acquire);
+        while now > 0 {
             match self
                 .0
-                .compare_exchange_weak(n, n - 1, Ordering::AcqRel, Ordering::Acquire)
+                .compare_exchange_weak(now, now - 1, Ordering::AcqRel, Ordering::Acquire)
             {
                 Ok(_) => return,
-                Err(now) => n = now,
+                Err(seen) => now = seen,
             }
         }
     }
