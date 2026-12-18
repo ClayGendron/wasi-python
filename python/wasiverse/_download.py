@@ -1,9 +1,9 @@
-"""Pinned catalog artifact downloader backed by the native Rust ArtifactStore."""
+"""Download catalogue programs into the store, each file checked against its pin."""
 
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -30,32 +30,32 @@ def _normalize_program_list(programs: str | Iterable[str]) -> list[str]:
 def download(
     programs: str | Iterable[str] = "python",
     *,
-    dir: str | os.PathLike[str] | None = None,
-    cache_dir: str | os.PathLike[str] | None | bool = None,
+    from_dir: str | os.PathLike[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Download the named programs (a name, a comma-separated list, a list, or "all") into the
+    store and check every file against its pin. A program already in place is checked and left
+    alone, with no request. `from_dir` reads the release's files by name from a folder instead,
+    and opens no socket. `$WASIVERSE_BASE_URL` names a mirror when it is set."""
+    return fetch({"programs": programs, "from_dir": from_dir, "store": None, "cache_dir": None})
+
+
+def fetch(
+    p: Mapping[str, Any],
+    *,
     cpu_profile: str = "portable",
     base_url: str | None = None,
     manifest: str | os.PathLike[str] | None = None,
     allow_unattested_test_manifest: bool = False,
-    from_dir: str | os.PathLike[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Download and SHA-256 verify pinned catalog programs and matching precompiled modules.
-
-    Uses the exact same versioned store layout (`<store>/<release_tag>/<local_path>`) and
-    guarded `.cwasm` module cache as the `wasiverse download` command, with a zero-write,
-    zero-HTTP read-only fast-path when files are already verified on disk. With no `base_url`,
-    `$WASIVERSE_BASE_URL` names a mirror when it is set. `from_dir` reads the release's files by
-    name from a folder instead, and opens no socket.
-    """
+    """Download into the store `p` names, with the knobs the command line and the tests turn:
+    the CPU profile of the precompiled modules, a mirror, and a catalogue of the caller's."""
+    from_dir = p["from_dir"]
     if from_dir is not None and base_url is not None:
         raise ValueError("from_dir and base_url cannot be combined")
-    selected = _normalize_program_list(programs)
-    resolved_store: str | None
-    if dir is not None:
-        resolved_store = str(Path(os.fspath(dir)).resolve())
-    else:
-        env_store = os.environ.get("WASIVERSE_ARTIFACTS")
-        resolved_store = str(Path(env_store).resolve()) if env_store else None
-    resolved_cache, disable_cache = _artifacts.resolve_cache_dir(cache_dir)
+    selected = _normalize_program_list(p["programs"])
+    store = p.get("store") or os.environ.get("WASIVERSE_ARTIFACTS")
+    resolved_store = str(Path(store).resolve()) if store else None
+    resolved_cache, disable_cache = _artifacts.resolve_cache_dir(p.get("cache_dir"))
     manifest_str = str(Path(os.fspath(manifest)).resolve()) if manifest is not None else None
     from_str = str(Path(os.fspath(from_dir)).resolve()) if from_dir is not None else None
     native = process().load_native()

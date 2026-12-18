@@ -94,7 +94,6 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--stream", action="store_true")
     p.add_argument("--fuel", type=_limit(int), metavar="N", default=unset)
     p.add_argument("--max-open-files", type=_limit(int), metavar="N", default=unset)
-    p.add_argument("--no-snapshot", action="store_true")
     p.add_argument("--grant", dest="grants", action="append", default=[], type=lambda v: ("ro", v))
     p.add_argument("--grant-writable", dest="grants", action="append", type=lambda v: ("rw", v))
     p.add_argument("--import-path", dest="import_path", action="append", default=[])
@@ -225,7 +224,6 @@ def _run_main(args: list[str]) -> int:
         "import_path": ns.import_path,
         "env": env,
         "stdin": stdin_bytes,
-        "snapshot": not ns.no_snapshot,
     }
     for attr in (
         "deadline_s",
@@ -295,10 +293,8 @@ def _download_main(args: list[str]) -> int:
         return 2
     target = "all" if ns.all else (ns.programs or "python")
     try:
-        files = _download.download(
-            target,
-            dir=ns.dir,
-            cache_dir=ns.cache_dir,
+        files = _download.fetch(
+            {"programs": target, "from_dir": None, "store": ns.dir, "cache_dir": ns.cache_dir},
             cpu_profile=ns.cpu_profile,
             base_url=ns.base_url,
             manifest=ns.manifest,

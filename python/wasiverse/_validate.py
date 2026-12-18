@@ -23,7 +23,6 @@ from wasiverse._types import (
     MAX_MEMORY_BYTES,
     DeterminismConfig,
     Grant,
-    HandleMount,
     Mount,
     OutputChunk,
     OutputFeed,
@@ -43,16 +42,16 @@ def _check_guest_path(
     where: str, value: Any, *, allow_root: bool = False, reserve_stdlib: bool = True
 ) -> str:
     if not isinstance(value, str):
-        raise TypeError(f"{where}: guest path must be a str, not {type(value).__name__}")
-    path = _check_text(f"{where}: guest path", value)
+        raise TypeError(f"{where}: sandbox path must be a str, not {type(value).__name__}")
+    path = _check_text(f"{where}: sandbox path", value)
     if not path.startswith("/"):
-        raise ValueError(f"{where}: guest path must be absolute; got {path!r}")
+        raise ValueError(f"{where}: sandbox path must be absolute; got {path!r}")
     if path == "/":
         if allow_root:
             return path
-        raise ValueError(f"{where}: guest path '/' is reserved for root=")
+        raise ValueError(f"{where}: sandbox path '/' is reserved for root=")
     if any(part in ("", ".", "..") for part in path.split("/")[1:]):
-        raise ValueError(f"{where}: invalid guest path {path!r}")
+        raise ValueError(f"{where}: invalid sandbox path {path!r}")
     if reserve_stdlib and (path == ZIP_GUEST or path.startswith(ZIP_GUEST + "/")):
         raise ValueError(f"{where}: {path!r} is reserved for the runtime ({ZIP_GUEST})")
     return path
@@ -92,34 +91,34 @@ def _check_grants(grants: Any, *, reserve_stdlib: bool = True) -> tuple[Grant, .
         if not isinstance(g, Grant):
             raise TypeError(f"grants[{i}] must be a Grant, not {type(g).__name__}")
         guest = _check_guest_path(
-            f"grants[{i}]", g.guest, allow_root=False, reserve_stdlib=reserve_stdlib
+            f"grants[{i}]", g.sandbox_path, allow_root=False, reserve_stdlib=reserve_stdlib
         )
         if type(g.writable) is not bool:
             raise TypeError(f"grants[{i}]: writable must be bool")
         if guest in seen:
-            raise ValueError(f"grants[{i}]: duplicate guest path {guest!r}")
+            raise ValueError(f"grants[{i}]: duplicate sandbox path {guest!r}")
         seen.add(guest)
-        out.append(Grant(_check_host_path(f"grants[{i}].host", g.host), guest, writable=g.writable))
+        out.append(
+            Grant(
+                _check_host_path(f"grants[{i}].host_path", g.host_path), guest, writable=g.writable
+            )
+        )
     return tuple(out)
 
 
 def _check_mounts(
     mounts: Any, grants: tuple[Grant, ...], root: str | bool | None, *, reserve_stdlib: bool = True
-) -> tuple[Mount | HandleMount, ...]:
-    if isinstance(mounts, (str, bytes, bytearray, Mount, HandleMount)) or not isinstance(
-        mounts, Iterable
-    ):
-        raise TypeError(
-            f"mounts must be an iterable of Mount/HandleMount, not {type(mounts).__name__}"
-        )
-    grant_guests = {g.guest for g in grants}
+) -> tuple[Mount, ...]:
+    if isinstance(mounts, (str, bytes, bytearray, Mount)) or not isinstance(mounts, Iterable):
+        raise TypeError(f"mounts must be an iterable of Mount, not {type(mounts).__name__}")
+    grant_guests = {g.sandbox_path for g in grants}
     seen: set[str] = set()
-    out: list[Mount | HandleMount] = []
+    out: list[Mount] = []
     for i, m in enumerate(mounts):
-        if not isinstance(m, (Mount, HandleMount)):
-            raise TypeError(f"mounts[{i}] must be Mount or HandleMount, not {type(m).__name__}")
+        if not isinstance(m, Mount):
+            raise TypeError(f"mounts[{i}] must be a Mount, not {type(m).__name__}")
         guest = _check_guest_path(
-            f"mounts[{i}]", m.guest, allow_root=True, reserve_stdlib=reserve_stdlib
+            f"mounts[{i}]", m.sandbox_path, allow_root=True, reserve_stdlib=reserve_stdlib
         )
         if type(m.writable) is not bool:
             raise TypeError(f"mounts[{i}]: writable must be bool")
@@ -128,11 +127,11 @@ def _check_mounts(
                 "a mount at '/' serves the whole filesystem and cannot be combined with root="
             )
         if guest in grant_guests:
-            raise ValueError(f"mounts[{i}]: guest path {guest!r} collides with a Grant")
+            raise ValueError(f"mounts[{i}]: sandbox path {guest!r} collides with a Grant")
         if guest in seen:
-            raise ValueError(f"mounts[{i}]: duplicate guest path {guest!r}")
+            raise ValueError(f"mounts[{i}]: duplicate sandbox path {guest!r}")
         seen.add(guest)
-        if isinstance(m, Mount):
+        if not m.serves_handles:
             for req in _MOUNT_READ_METHODS:
                 if not callable(getattr(m.provider, req, None)):
                     raise TypeError(f"mounts[{i}].provider is missing method {req!r}")
@@ -144,14 +143,14 @@ def _check_mounts(
     return tuple(out)
 
 
-def _check_sync_providers(mounts: tuple[Mount | HandleMount, ...], *, async_entry: str) -> None:
+def _check_sync_providers(mounts: tuple[Mount, ...], *, async_entry: str) -> None:
     """Refuse a provider method that a synchronous run can reach but can never await.
 
     Every call of such a method would fail, so the run is refused before any work, naming the
     entry that awaits it. A method that is optional, or one the mount cannot reach, is not read.
     """
     for i, m in enumerate(mounts):
-        if isinstance(m, HandleMount):
+        if m.serves_handles:
             names = _HANDLE_READ_METHODS + (_HANDLE_WRITE_METHODS if m.writable else ())
         else:
             names = _MOUNT_READ_METHODS + (_MOUNT_WRITE_METHODS if m.writable else ())
@@ -159,7 +158,7 @@ def _check_sync_providers(mounts: tuple[Mount | HandleMount, ...], *, async_entr
             fn = getattr(m.provider, name, None)
             if callable(fn) and _is_async_callable(fn):
                 raise TypeError(
-                    f"mounts[{i}] at {m.guest!r}: provider method {name!r} is async, and a "
+                    f"mounts[{i}] at {m.sandbox_path!r}: provider method {name!r} is async, and a "
                     f"synchronous call cannot await it; use {async_entry}"
                 )
 
@@ -167,31 +166,31 @@ def _check_sync_providers(mounts: tuple[Mount | HandleMount, ...], *, async_entr
 def _match_import_server(
     entry: str,
     grants: tuple[Grant, ...],
-    mounts: tuple[Mount | HandleMount, ...],
+    mounts: tuple[Mount, ...],
     root: str | bool | None,
 ) -> tuple[str, bool, str] | None:
     best: tuple[int, str, bool, str] | None = None
     if root is not False:
         best = (1, "root", True, "root")
     for j, g in enumerate(grants):
-        if entry == g.guest or entry.startswith(g.guest + "/"):
-            if best is None or len(g.guest) > best[0]:
-                best = (len(g.guest), "grant", g.writable, f"grants[{j}]")
+        if entry == g.sandbox_path or entry.startswith(g.sandbox_path + "/"):
+            if best is None or len(g.sandbox_path) > best[0]:
+                best = (len(g.sandbox_path), "grant", g.writable, f"grants[{j}]")
     for j, m in enumerate(mounts):
         if (
-            entry == m.guest
-            or (m.guest == "/" and entry.startswith("/"))
-            or entry.startswith(m.guest + "/")
+            entry == m.sandbox_path
+            or (m.sandbox_path == "/" and entry.startswith("/"))
+            or entry.startswith(m.sandbox_path + "/")
         ):
-            if best is None or len(m.guest) > best[0]:
-                best = (len(m.guest), "mount", m.writable, f"mounts[{j}]")
+            if best is None or len(m.sandbox_path) > best[0]:
+                best = (len(m.sandbox_path), "mount", m.writable, f"mounts[{j}]")
     return None if best is None else (best[1], best[2], best[3])
 
 
 def _check_import_path(
     import_path: Any,
     grants: tuple[Grant, ...],
-    mounts: tuple[Mount | HandleMount, ...],
+    mounts: tuple[Mount, ...],
     root: str | bool | None = False,
 ) -> tuple[str, ...]:
     if isinstance(import_path, (str, bytes, bytearray)) or not isinstance(import_path, Iterable):
@@ -221,10 +220,10 @@ def _check_import_path(
             )
         prefix = entry + "/"
         for j, g in enumerate(grants):
-            if g.writable and g.guest.startswith(prefix):
+            if g.writable and g.sandbox_path.startswith(prefix):
                 raise ValueError(f"import_path[{i}] {entry!r}: writable grants[{j}] lies under it")
         for j, m in enumerate(mounts):
-            if m.guest.startswith(prefix):
+            if m.sandbox_path.startswith(prefix):
                 raise ValueError(f"import_path[{i}] {entry!r}: mounts[{j}] lies under it")
         entries.append(str.__str__(entry))
     return tuple(entries)
@@ -238,13 +237,15 @@ def _import_path_protected_dirs(
     for i, entry in enumerate(import_path):
         best: tuple[int, int, Grant] | None = None
         for j, g in enumerate(grants):
-            if not g.writable and (entry == g.guest or entry.startswith(g.guest + "/")):
-                if best is None or len(g.guest) > best[0]:
-                    best = (len(g.guest), j, g)
+            if not g.writable and (
+                entry == g.sandbox_path or entry.startswith(g.sandbox_path + "/")
+            ):
+                if best is None or len(g.sandbox_path) > best[0]:
+                    best = (len(g.sandbox_path), j, g)
         if best is not None:
             _, j, g = best
             label = f"import_path[{i}] {entry!r} (served by grants[{j}], whose folder holds it)"
-            out.append((label, str(g.host)))
+            out.append((label, str(g.host_path)))
     return out
 
 
@@ -268,7 +269,7 @@ def _check_cwd(
     cwd: Any,
     env: Mapping[str, str],
     grants: tuple[Grant, ...],
-    mounts: tuple[Mount | HandleMount, ...],
+    mounts: tuple[Mount, ...],
     root: str | bool | None,
     *,
     reserve_stdlib: bool,
@@ -279,8 +280,8 @@ def _check_cwd(
     if cwd is not None and not isinstance(cwd, str):
         raise TypeError(f"cwd must be a str or None, not {type(cwd).__name__}")
     checked = None if cwd is None else _check_text("cwd", cwd)
-    served = (["/"] if root is not False else []) + [g.guest for g in grants]
-    served += [m.guest for m in mounts]
+    served = (["/"] if root is not False else []) + [g.sandbox_path for g in grants]
+    served += [m.sandbox_path for m in mounts]
     from wasiverse._process import process, translate_native_error
 
     native = process().load_native()
@@ -314,6 +315,11 @@ def _check_program(program: Any, *, entry: str) -> str:
     if entry == "Session":
         raise TypeError(
             f'open_session() takes the program name first, as in open_session("python"); got {got}'
+        )
+    if entry == "make_snapshot":
+        raise TypeError(
+            "make_snapshot() takes the program name first, as in "
+            f'make_snapshot("python", "import json"); got {got}'
         )
     shown = 'run("python", ["-c", "pass"])'
     if entry == "run_async":

@@ -120,11 +120,11 @@ def _installed() -> dict[str, bool]:
 
 
 def _run_gets_past_lookup(name: str) -> bool:
-    """True unless `run` raises `ArtifactsMissing` saying the program is not downloaded."""
+    """True unless `run` raises `NotInstalled` saying the program is not downloaded."""
     argv = ["-c", "pass"] if name == "python" else []
     try:
         wasiverse.run(name, argv)
-    except wasiverse.ArtifactsMissing as exc:
+    except wasiverse.NotInstalled as exc:
         return "is not downloaded" not in str(exc)
     return True
 
@@ -139,13 +139,19 @@ def test_catalog_returns_the_manifest_programs_in_the_command_line_order(
     )
     assert [p.name for p in progs] == [p["name"] for p in json.loads(out.stdout)["programs"]]
     by_name = {p["name"]: p for p in _manifest()["programs"]}
+    flags = {
+        "sessions": "supports_sessions",
+        "snapshots": "supports_snapshots",
+        "tools": "has_host_door",
+    }
     for p in progs:
         want = by_name[p.name]
         assert p.aliases == tuple(want["aliases"])
-        for field in ("tier", "version", "licence", "description", "exec_model"):
+        for field in ("version", "licence", "description"):
             assert getattr(p, field) == want[field], (p.name, field)
-        for field in ("has_host_door", "supports_sessions", "supports_snapshots"):
-            assert getattr(p, field) is bool(want.get(field, False)), (p.name, field)
+        for field, key in flags.items():
+            assert getattr(p, field) is bool(want.get(key, False)), (p.name, field)
+        assert p.packages is (p.name == "python")
         assert p.installed is False
     assert hash(progs[0]) == hash(progs[0])
 
@@ -214,7 +220,7 @@ def test_installed_is_true_exactly_when_a_default_run_finds_its_files(
             assert installed[name] is _run_gets_past_lookup(name), (label, name)
             if label == "every needed file, wrong bytes":
                 assert installed[name] is True
-                with pytest.raises(wasiverse.ArtifactsMissing):
+                with pytest.raises(wasiverse.NotInstalled):
                     wasiverse.run(name, ["-c", "pass"] if name == "python" else [])
 
 
@@ -252,7 +258,7 @@ def test_the_catalogue_is_parsed_once_across_runs_catalog_and_manual_calls(
     names = sorted(n for m in manual_examples.manual_map().values() for n in m)
     for i in range(100):
         wasiverse.manual(names[i % len(names)])
-        with pytest.raises(wasiverse.ArtifactsMissing):
+        with pytest.raises(wasiverse.NotInstalled):
             wasiverse.run("python" if i % 2 else "rev", ["-c", "pass"] if i % 2 else [])
         wasiverse.catalog()
     assert parses["n"] == 1

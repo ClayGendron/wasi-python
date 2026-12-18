@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse import HandleMount, Mount, _runner, _wasm_run
+from wasiverse import Mount, _runner, _wasm_run
 
 from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
 from tests_wasiverse._stored_modules import (
@@ -419,17 +419,17 @@ def _handle_provider_with_async(name: str) -> Any:
 
 @pytest.mark.parametrize("name", _HANDLE_ALWAYS)
 def test_a_handle_mount_refuses_an_async_method_it_always_reaches(name: str) -> None:
-    mount = HandleMount(_handle_provider_with_async(name), "/h")
+    mount = Mount(_handle_provider_with_async(name), "/h")
     with pytest.raises(TypeError, match=f"'{name}'.*run_wasm_async"):
         wasiverse.run_wasm(spin_module(), mounts=[mount], fuel=1_000)
 
 
 @pytest.mark.parametrize("name", _HANDLE_WRITE)
 def test_a_handle_mount_refuses_an_async_write_method_only_when_writable(name: str) -> None:
-    read_only = HandleMount(_handle_provider_with_async(name), "/h")
+    read_only = Mount(_handle_provider_with_async(name), "/h")
     done = wasiverse.run_wasm(spin_module(), mounts=[read_only], fuel=1_000)
     assert done.trapped == "out of fuel"
-    writable = HandleMount(_handle_provider_with_async(name), "/h", writable=True)
+    writable = Mount(_handle_provider_with_async(name), "/h", writable=True)
     with pytest.raises(TypeError, match=f"'{name}'.*run_wasm_async"):
         wasiverse.run_wasm(spin_module(), mounts=[writable], fuel=1_000)
 

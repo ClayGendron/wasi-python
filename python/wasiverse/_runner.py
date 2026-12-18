@@ -3,7 +3,7 @@
 Implements `run`, `run_async`, `run_wasm`, `run_wasm_async` and `stats` with full argument
 checking, host-door routing (`host=` / `tools=` / `results=` / `figures=`), streaming
 `OutputChunk` / `OutputFeed` delivery, `cancel` / `Ctrl-C` / `asyncio.CancelledError` draining,
-and virtual mount dispatch (`Mount` / `HandleMount`).
+and virtual mount dispatch (`Mount`).
 """
 
 from __future__ import annotations
@@ -30,14 +30,14 @@ from wasiverse._types import (
     _UNSET,
     MAX_MEMORY_BYTES,
     Artifacts,
-    ArtifactsMissing,
     Completed,
     DeterminismConfig,
     Display,
     FileRecord,
     Grant,
-    HandleMount,
     Mount,
+    NotInstalled,
+    NotSupported,
     OutputChunk,
     OutputFeed,
 )
@@ -405,7 +405,7 @@ def _configure_root_and_home(
     *,
     root: str | bool | None,
     grants: tuple[Grant, ...],
-    mounts: tuple[Mount | HandleMount, ...],
+    mounts: tuple[Mount, ...],
     memory_bytes: int | None,
     fixed_home: str | None,
     inject_home: bool = True,
@@ -420,8 +420,8 @@ def _configure_root_and_home(
     inline_mounts: list[dict[str, Any]] = []
     private_root: _PrivateRoot | None = None
     guest_home = fixed_home or f"/tmp/.home-{secrets.token_hex(8)}"
-    has_tmp_mount = any(m.guest == "/tmp" for m in mounts)
-    tmp_grant = next((g for g in grants if g.guest == "/tmp"), None)
+    has_tmp_mount = any(m.sandbox_path == "/tmp" for m in mounts)
+    tmp_grant = next((g for g in grants if g.sandbox_path == "/tmp"), None)
     writable_tmp = not has_tmp_mount and (
         tmp_grant.writable if tmp_grant is not None else (root is None or isinstance(root, str))
     )
@@ -448,7 +448,7 @@ def _prepare_filesystem_layout(
     *,
     root: str | bool | None,
     grants: tuple[Grant, ...],
-    mounts: tuple[Mount | HandleMount, ...],
+    mounts: tuple[Mount, ...],
     python_stdlib_zip: Path | None,
     python_version_tag: str | None,
     memory_bytes: int | None,
@@ -472,7 +472,7 @@ def _prepare_filesystem_layout(
         inject_home=inject_home,
     )
     for g in grants:
-        native_grants.append((str(g.host), g.guest, g.writable))
+        native_grants.append((str(g.host_path), g.sandbox_path, g.writable))
     if python_stdlib_zip is not None and python_version_tag is not None:
         zip_name = f"python{python_version_tag}.zip"
         inline_mounts.append(
@@ -495,7 +495,7 @@ def _prepare_filesystem_layout(
             }
         )
     if perl_stdlib_zip is not None:
-        occupied = {g.guest for g in grants} | {m.guest for m in mounts}
+        occupied = {g.sandbox_path for g in grants} | {m.sandbox_path for m in mounts}
         if "/usr/local" not in occupied:
             inline_mounts.append(
                 {
@@ -864,7 +864,7 @@ def _resolve_python_target(
         native_snap = snapshot._native
         image_sha = snapshot.origin.image_sha256
     if tools is not None and not _artifacts._has_guest_package(found.manifest):
-        raise ArtifactsMissing(
+        raise NotInstalled(
             f"{found.manifest} has no guest tools package; tools= requires a set built with it"
         )
     if local_imports:
@@ -1006,7 +1006,7 @@ def _refuse_what_python_alone_has(
     if snapshot is False:
         raise ValueError(f"snapshot=False is for the Python program alone, not {program!r}")
     if isinstance(snapshot, Snapshot) and not _artifacts.has_snapshots(program):
-        raise ValueError(
+        raise NotSupported(
             f"{program!r} has no snapshots, so a {entry} of it cannot start from one; "
             f"programs with snapshots: {', '.join(_artifacts.programs_with('supports_snapshots'))}"
         )
@@ -1317,20 +1317,18 @@ def run(
     *,
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
-    mounts: Iterable[Mount | HandleMount] = (),
+    mounts: Iterable[Mount] = (),
     import_path: Iterable[str] = (),
     local_imports: bool = False,
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-    snapshot: bool | Snapshot = True,
+    snapshot: Snapshot | None = None,
     fuel: int | None = None,
     deadline_s: float | None = _UNSET,
     memory_bytes: int | None = _UNSET,
     output_bytes: int | None = _UNSET,
-    cache_dir: str | os.PathLike[str] | None | bool = None,
-    artifacts: Artifacts | None = None,
     cancel: threading.Event | None = None,
     max_file_calls: int | None = _UNSET,
     tools: Iterable[Tool | Callable[..., Any]] | None = None,
@@ -1347,7 +1345,7 @@ def run(
 ) -> Completed:
     """Run the program named `program` with `argv` in a sandbox, synchronously, and return its
     `Completed` result."""
-    return _run_sync_impl(locals())
+    return _run_sync_impl(_run.call_params(locals()))
 
 
 async def run_async(
@@ -1356,20 +1354,18 @@ async def run_async(
     *,
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
-    mounts: Iterable[Mount | HandleMount] = (),
+    mounts: Iterable[Mount] = (),
     import_path: Iterable[str] = (),
     local_imports: bool = False,
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-    snapshot: bool | Snapshot = True,
+    snapshot: Snapshot | None = None,
     fuel: int | None = None,
     deadline_s: float | None = _UNSET,
     memory_bytes: int | None = _UNSET,
     output_bytes: int | None = _UNSET,
-    cache_dir: str | os.PathLike[str] | None | bool = None,
-    artifacts: Artifacts | None = None,
     executor: concurrent.futures.Executor | None = None,
     max_file_calls: int | None = _UNSET,
     tools: Iterable[Tool | Callable[..., Any]] | None = None,
@@ -1386,7 +1382,7 @@ async def run_async(
 ) -> Completed:
     """Run the program named `program` with `argv` in a sandbox, asynchronously, without holding
     worker threads across awaits."""
-    params = dict(locals())
+    params = _run.call_params(locals())
     exec_arg = params.pop("executor")
     return await _run_async_impl(params, exec_arg)
 

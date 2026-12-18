@@ -312,7 +312,11 @@ jobs:
                 python_set="1"
               fi
               WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_TREE_PYTHON_SET="$python_set" \
-                uv run --no-sync pytest tests_wasiverse/test_cwd.py tests_wasiverse/test_files_beside_a_program.py -q
+                uv run --no-sync pytest tests_wasiverse/test_cwd.py tests_wasiverse/test_files_beside_a_program.py \
+                tests_wasiverse/test_program_sessions.py -q
+              # The catalogue's programs run by name through the Rust front door, from the bytes
+              # this job built: sessions, snapshots, and tools in JavaScript and Perl among them.
+              WASIVERSE_REQUIRE_BUILT_GUESTS=1 cargo test --locked -p wasiverse --test real_programs
             fi
             while IFS= read -r art; do
               [ -f "$art" ] || continue
@@ -703,6 +707,8 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+      # Read only: a lane without Stage 1 checks the attestations of the releases it names.
+      attestations: read
     env:
       UV_PYTHON_DOWNLOADS: never
     strategy:
@@ -827,6 +833,35 @@ jobs:
                       f"'{prog.get('name')}' lacks pinned .cwasm platforms: {', '.join(missing)}"
                   )
           PY
+      - name: Refuse committed pins the named releases did not publish when Stage 1 is skipped
+        if: needs.stage1-manifest-and-attest.result != 'success' && vars.ENABLE_WASIVERSE_PUBLISH == 'true' && matrix.platform == 'linux-x86_64'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Without Stage 1 the manifest is the committed one. Each of its program files must be
+          # pinned as the release it names published it: that release's SHA256SUMS and
+          # artifacts.toml, both attested by this workflow at that release's tag, must hold it.
+          py() { uv run --no-project python -I "$@"; }
+          releases=()
+          while IFS= read -r tag; do
+            dir="incoming/named-releases/${tag}"
+            mkdir -p "$dir"
+            gh release download "$tag" --repo "$REPO" --pattern SHA256SUMS --pattern artifacts.toml --dir "$dir"
+            for f in SHA256SUMS artifacts.toml; do
+              gh attestation verify "${dir}/${f}" \
+                --repo "$REPO" \
+                --signer-workflow "${REPO}/.github/workflows/wasiverse-release.yml" \
+                --source-ref "refs/tags/${tag}" \
+                --deny-self-hosted-runners
+            done
+            releases+=(--release "${tag}=${dir}")
+          done < <(py release/committed_pins.py tags --manifest manifests/artifacts.toml \
+            --manifest crates/wasiverse-manifest/artifacts.toml)
+          py release/committed_pins.py check --manifest manifests/artifacts.toml \
+            --manifest crates/wasiverse-manifest/artifacts.toml "${releases[@]}"
       - name: Build the command, the Node addon, the wheel without the command, and their notices
         shell: bash
         env:

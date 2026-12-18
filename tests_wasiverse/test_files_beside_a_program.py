@@ -752,6 +752,7 @@ def test_the_manual_example_loads_a_file_beside_it(
 
 RELEASE = REPO_ROOT / ".github" / "workflows" / "wasiverse-release.yml"
 GUEST_CHECKS = "tests_wasiverse/test_cwd.py tests_wasiverse/test_files_beside_a_program.py"
+SESSION_CHECKS = "tests_wasiverse/test_program_sessions.py"
 
 
 def _all_guests_branch() -> str:
@@ -765,9 +766,14 @@ def test_the_release_runs_the_guest_checks_with_absence_a_failure() -> None:
     branch = _all_guests_branch()
     run = (
         f'{REQUIRE_BUILT_GUESTS}=1 {REQUIRE_TREE_SET}="$python_set" \\\n'
-        f"                uv run --no-sync pytest {GUEST_CHECKS} -q"
+        f"                uv run --no-sync pytest {GUEST_CHECKS} \\\n"
+        f"                {SESSION_CHECKS} -q"
     )
     assert run in branch
+    # The sessions of the programs this job built run from Rust too, by name.
+    assert (
+        f"{REQUIRE_BUILT_GUESTS}=1 cargo test --locked -p wasiverse --test real_programs" in branch
+    )
     # The Python variants require the tree's set exactly when this job built one.
     assert 'python_set=""\n              if [ "$BUILD_PYTHON" = "true" ]; then\n' in branch
     assert '                python_set="1"\n              fi\n' in branch

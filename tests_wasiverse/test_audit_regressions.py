@@ -19,6 +19,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 GUESTS_DIR = REPO_ROOT / "build" / "guests"
 
 
+def _skip_without_python() -> None:
+    if not {p.name: p.installed for p in wasiverse.catalog()}.get("python"):
+        pytest.skip("Python guest artifacts not staged")
+
+
 def _minimal_wasm_with_initial_pages(pages: int) -> bytes:
     """Encode a minimal valid WASI command module requesting `pages` initial 64 KiB memory pages."""
 
@@ -112,7 +117,7 @@ def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tam
     data[-1] ^= 0xFF
     tampered_awk.write_bytes(bytes(data))
     process()._pre_modules.clear()
-    with pytest.raises(wasiverse.ArtifactsMissing):
+    with pytest.raises(wasiverse.NotInstalled):
         wasiverse.run("awk", ["BEGIN { print 1 }"])
 
 
@@ -153,35 +158,9 @@ def test_run_wasm_above_one_gib_routes_to_on_demand_engine() -> None:
     assert r_uncapped.exit_code == 0 and r_uncapped.trapped is None
 
 
-def test_python_artifact_dir_discovers_artifact_store_layout(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """artifact_dir() and artifacts() discover <store>/<python_tag>/python layouts."""
-    store = tmp_path / "store"
-    py_dir = store / "wasiverse-v0.1.0" / "python"
-    py_dir.mkdir(parents=True)
-    (py_dir / "MANIFEST").write_text("python 3.15.2\n", encoding="utf-8")
-
-    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store))
-    monkeypatch.delenv("WASI_PYTHON_ARTIFACTS", raising=False)
-    monkeypatch.setattr(_artifacts, "_REPO_ROOT", None)
-    monkeypatch.setattr(_artifacts, "_CHECKOUT_ARTIFACT_DIR", None)
-    assert _artifacts.artifact_dir() == py_dir.resolve()
-    assert wasiverse.artifacts().manifest == (py_dir / "MANIFEST").resolve()
-
-    # Unset env vars must still fall back to default_artifacts_dir()/<python_tag>/python.
-    monkeypatch.delenv("WASIVERSE_ARTIFACTS", raising=False)
-    monkeypatch.setattr(_artifacts, "_default_store_dir", lambda: store.resolve())
-    assert _artifacts.artifact_dir() == py_dir.resolve()
-    assert wasiverse.artifacts().manifest == (py_dir / "MANIFEST").resolve()
-
-
 def test_sync_sleep_enforces_deadline() -> None:
     """Synchronous wasiverse.run() bounds HostRequest::Sleep by deadline_s and reports deadline."""
-    try:
-        wasiverse.artifacts()
-    except wasiverse.ArtifactsMissing:
-        pytest.skip("Python guest artifacts not staged")
+    _skip_without_python()
     res = wasiverse.run(
         "python",
         ["-c", "from time import sleep as _guest_sleep; _guest_sleep(10)"],
@@ -193,10 +172,7 @@ def test_sync_sleep_enforces_deadline() -> None:
 
 def test_readonly_grant_and_mount_raise_eperm_and_colon_allowed_on_posix(tmp_path: Path) -> None:
     """Read-only grants/mounts return EPERM; virtual mounts refuse ':', POSIX grants allow ':'."""
-    try:
-        wasiverse.artifacts()
-    except wasiverse.ArtifactsMissing:
-        pytest.skip("Python guest artifacts not staged")
+    _skip_without_python()
     import os
 
     ro_dir = tmp_path / "ro"
@@ -252,10 +228,7 @@ def test_readonly_grant_and_mount_raise_eperm_and_colon_allowed_on_posix(tmp_pat
 
 def test_builtin_stdlib_mounts_excluded_from_max_file_calls(tmp_path: Path) -> None:
     """Built-in Python stdlib mounts do not consume the caller's max_file_calls budget."""
-    try:
-        wasiverse.artifacts()
-    except wasiverse.ArtifactsMissing:
-        pytest.skip("Python guest artifacts not staged")
+    _skip_without_python()
     data = tmp_path / "data"
     data.mkdir()
     (data / "f.txt").write_text("42", encoding="utf-8")
@@ -282,10 +255,7 @@ def test_builtin_stdlib_mounts_excluded_from_max_file_calls(tmp_path: Path) -> N
 
 def test_unclosed_session_cleans_up_private_root_on_gc() -> None:
     """An abandoned open_session("python", root=True) removes its temporary root directory on GC."""
-    try:
-        wasiverse.artifacts()
-    except wasiverse.ArtifactsMissing:
-        pytest.skip("Python guest artifacts not staged")
+    _skip_without_python()
     import gc
 
     sess = wasiverse.open_session("python", root=True)
@@ -301,10 +271,7 @@ def test_unclosed_session_cleans_up_private_root_on_gc() -> None:
 
 def test_session_turn_none_overrides_and_lifetime_cap() -> None:
     """Explicit None on Session.run() lifts session defaults while lifetime_s still caps turns."""
-    try:
-        wasiverse.artifacts()
-    except wasiverse.ArtifactsMissing:
-        pytest.skip("Python guest artifacts not staged")
+    _skip_without_python()
 
     with wasiverse.open_session("python", deadline_s=0.15) as sess:
         # Default turn inherits session deadline_s=0.15 and traps.
@@ -339,10 +306,7 @@ def test_session_turn_none_overrides_and_lifetime_cap() -> None:
 
 def test_abandoned_session_runs_guest_shutdown_on_gc(tmp_path: Path) -> None:
     """Garbage-collecting an unclosed Session runs guest shutdown so atexit handlers flush."""
-    try:
-        wasiverse.artifacts()
-    except wasiverse.ArtifactsMissing:
-        pytest.skip("Python guest artifacts not staged")
+    _skip_without_python()
     import gc
 
     out = tmp_path / "out"
@@ -383,9 +347,8 @@ def test_post_fork_refuses_inherited_step_machine_and_session(tmp_path: Path) ->
 
     sess: wasiverse.Session | None = None
     try:
-        wasiverse.artifacts()
         sess = wasiverse.open_session("python")
-    except wasiverse.ArtifactsMissing:
+    except wasiverse.NotInstalled:
         sess = None
 
     pid = os.fork()

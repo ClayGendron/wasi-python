@@ -102,7 +102,6 @@ class Variant:
 
 def _variants() -> list[Variant]:
     out = [Variant(name, READS[name], guest_files=GUEST_FILES.get(name, ())) for name in NINE]
-    out.append(Variant("python-plain", READS["python"], {"snapshot": False}))
     out.append(Variant("python-import-path", READS["python"], {"import_path": ["/lib"]}))
     out.append(
         Variant(
@@ -423,6 +422,7 @@ def module_work(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(_runner, "_resolve_run_target", spy("run target"))
     monkeypatch.setattr(_run, "start", spy("front door start"))
     monkeypatch.setattr(_run, "open_session", spy("front door session"))
+    monkeypatch.setattr(_run, "make_snapshot", spy("front door snapshot"))
     monkeypatch.setattr(_wasm_run, "_prepare_wasm_target", spy("module compile"))
     return reached
 
@@ -469,8 +469,10 @@ def test_the_reserved_runtime_path_is_refused_for_python() -> None:
 
 
 MAKERS = {
-    "make_snapshot": lambda **kw: wasiverse.make_snapshot("x = 1", **kw),
-    "make_package_snapshot": lambda **kw: wasiverse.make_package_snapshot(None, **kw),
+    "make_snapshot": lambda **kw: wasiverse.make_snapshot("python", "x = 1", **kw),
+    "make_snapshot of packages": lambda **kw: wasiverse.make_snapshot(
+        "python", packages=True, **kw
+    ),
 }
 
 
@@ -490,7 +492,7 @@ def test_the_spies_sit_on_the_path_a_snapshot_maker_takes(
 ) -> None:
     with pytest.raises(_Reached):
         MAKERS[maker](env={"HOME_ALIKE": "/work"})
-    assert module_work == ["python set lookup"]
+    assert module_work == ["front door snapshot"]
 
 
 # Criterion 6: a session's directory is set once, at its opening.
@@ -691,7 +693,7 @@ def test_with_no_other_guest_built_only_the_python_variants_run(
         done = _start(v, v.read.argv, folder, mounts=[Mount(provider, "/")], cwd="/work")
         assert (done.exit_code, done.stdout) == (0, v.read.stdout), (v.name, done.stderr)
         ran.append(v.name)
-    assert sorted(ran) == ["python", "python-import-path", "python-plain"]
-    assert len(skipped) == len(VARIANTS) - 3 == 9
+    assert sorted(ran) == ["python", "python-import-path"]
+    assert len(skipped) == len(VARIANTS) - 2 == 9
     for name, (guest, reason) in skipped.items():
         assert reason.startswith(f"the {guest} guest is not built: "), (name, reason)

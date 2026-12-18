@@ -83,23 +83,57 @@ _RUN_IDS = itertools.count()
 # shim turns it into the second.
 _LEGACY_RUN_SOURCE = """
 import wasiverse as _wasiverse
+from wasiverse._artifacts import artifact_dir, artifacts
+from wasiverse._types import Artifacts
+
+ArtifactsMissing = _wasiverse.NotInstalled
+HandleMount = _wasiverse.Mount
+
+
+def _legacy(fn, args, kwargs):
+    # wasi_python's calls name the Python set's files, its plain binary and a cache folder, which
+    # wasiverse's public calls no longer take, so they go to the layer below.
+    from wasiverse import _run
+    from wasiverse._wasiverse import _bound
+
+    legacy = {k: kwargs.pop(k) for k in ("snapshot", "artifacts", "cache_dir") if k in kwargs}
+    params = _run.call_params(_bound(fn, ("python", *args), kwargs))
+    snapshot = legacy.pop("snapshot", None)
+    params["snapshot"] = True if snapshot is None else snapshot
+    params.update(legacy)
+    return params
 
 
 def run(argv, **kwargs):
-    return _wasiverse.run("python", argv, **kwargs)
+    from wasiverse import _runner
+
+    return _runner._run_sync_impl(_legacy(_wasiverse.run, (argv,), kwargs))
 
 
 async def run_async(argv, **kwargs):
-    return await _wasiverse.run_async("python", argv, **kwargs)
+    from wasiverse import _runner
+
+    params = _legacy(_wasiverse.run_async, (argv,), kwargs)
+    executor = params.pop("executor")
+    return await _runner._run_async_impl(params, executor)
 
 
 def packages(artifacts=None):
-    return _wasiverse.packages("python", artifacts)
+    return _wasiverse.packages("python")
+
+
+def make_snapshot(code, **kwargs):
+    return _wasiverse.make_snapshot("python", code, **kwargs)
+
+
+def make_package_snapshot(packages=None, **kwargs):
+    wanted = True if packages is None else packages
+    return _wasiverse.make_snapshot("python", packages=wanted, **kwargs)
 
 
 class Session(_wasiverse.Session):
     def __init__(self, **kwargs):
-        super().__init__("python", **kwargs)
+        self._init_from_params(_legacy(_wasiverse.open_session, (), kwargs))
 
     def checkpoint(self):
         return self.snapshot()
@@ -186,8 +220,9 @@ def install_guest_driver_shim() -> None:
     import threading
 
     import wasiverse
-    from wasiverse import _artifacts, _runner
+    from wasiverse import _artifacts, _run, _runner
     from wasiverse._process import process
+    from wasiverse._wasiverse import _bound
 
     from harness import guest as legacy_guest
     from harness import litter
@@ -222,8 +257,8 @@ def install_guest_driver_shim() -> None:
             if guest_path == "/usr/local/lib" or guest_path.startswith("/usr/local/lib/"):
                 return False, False, None
         try:
-            found = wasiverse.artifacts()
-        except wasiverse.ArtifactsMissing:
+            found = _artifacts.artifacts()
+        except wasiverse.NotInstalled:
             return False, False, None
         if stdlib.resolve() != found.stdlib_zip.resolve():
             return False, False, None
@@ -299,24 +334,30 @@ def install_guest_driver_shim() -> None:
             ]
             peak_mem_tls.last = 0
             watch = litter.Watch(_watched(root, True, preopens, preopens_first))
-            completed = wasiverse.run(
-                "python",
-                argv,
-                root=str(root),
-                grants=pub_grants,
-                env=dict(sorted((env or {}).items())),
-                host=host,
-                snapshot=use_snap,
-                fuel=fuel,
-                deadline_s=None,
-                memory_bytes=mem_cap,
-                output_bytes=None,
-                artifacts=found_art,
-                max_file_calls=None,
-                max_host_request_bytes=16 * 1024 * 1024,
-                max_open_files=4096,
-                determinism=det,
+            # The legacy suite names the Python set's files and its plain binary, which the
+            # public call no longer takes, so the call goes to the layer below it.
+            params = _run.call_params(
+                _bound(
+                    wasiverse.run,
+                    ("python", argv),
+                    {
+                        "root": str(root),
+                        "grants": pub_grants,
+                        "env": dict(sorted((env or {}).items())),
+                        "host": host,
+                        "fuel": fuel,
+                        "deadline_s": None,
+                        "memory_bytes": mem_cap,
+                        "output_bytes": None,
+                        "max_file_calls": None,
+                        "max_host_request_bytes": 16 * 1024 * 1024,
+                        "max_open_files": 4096,
+                        "determinism": det,
+                    },
+                )
             )
+            params["snapshot"], params["artifacts"] = use_snap, found_art
+            completed = _runner._run_sync_impl(params)
             if not had_tmp and (root / "tmp").is_dir():
                 try:
                     (root / "tmp").rmdir()
@@ -633,13 +674,14 @@ def run_pytest_on_wasiverse(pytest_args: list[str], *, fail_on_skip: bool = Fals
     import tempfile
 
     import pytest
-    import wasiverse
     from wasiverse._process import process
 
     os.environ.setdefault("WASIVERSE_ARTIFACTS", str(REPO_ROOT / "build" / "artifacts"))
     if "WASI_PYTHON_ARTIFACTS" not in os.environ:
         try:
-            resolved_py_dir = wasiverse.artifact_dir()
+            from wasiverse import _artifacts
+
+            resolved_py_dir = _artifacts.artifact_dir()
             os.environ["WASI_PYTHON_ARTIFACTS"] = str(resolved_py_dir)
         except Exception:
             os.environ["WASI_PYTHON_ARTIFACTS"] = str(REPO_ROOT / "build" / "artifacts")

@@ -7,7 +7,8 @@ use crate::convert::{core_err_to_py, file_record_to_py, host_request_to_py, pars
 use crate::front_session::{self, NativeDoorSession};
 use crate::snapshot::NativeSnapshot;
 use crate::{
-    NativeArtifactsMissing, NativeSessionEnded, NativeSnapshotFailed, NativeSnapshotMismatch,
+    NativeArtifactsMissing, NativeNotSupported, NativeSessionEnded, NativeSnapshotFailed,
+    NativeSnapshotMismatch, NativeUnknownProgram,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -17,18 +18,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wasiverse::{
-    Answer, CancelHandle, Completed, DeterminismConfig, Errno, Error, Event, FsError, FsReply,
-    FsRequest, Grant, Mount, MountProvider, MountSource, Next, OnOutput, OutputKeep, OutputStream,
-    PrepareStep, RawHost, Root, Run, RunOptions, Wasiverse,
+    Answer, Cache, CancelHandle, Completed, DeterminismConfig, Errno, Error, Event, FsError,
+    FsReply, FsRequest, Grant, Mount, MountProvider, MountSource, Next, OnOutput, OutputKeep,
+    OutputStream, PrepareStep, RawHost, Root, Run, RunOptions, SnapshotFrom, Wasiverse,
+    WasiverseOptions,
 };
-use wasiverse_catalog::{ArtifactStore, CatalogError};
-use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::PoolConfig;
+use wasiverse_catalog::CatalogError;
 use wasiverse_core::step::HostRequest;
 use wasiverse_manifest::CatalogManifest;
-
-/// The most memory one instance of the pooled engine may have.
-const POOLED_MEMORY_BYTES: usize = 1024 * 1024 * 1024;
 
 /// A mount Python serves. A run stepped by hand hands each of its file operations to Python, so
 /// this provider is never asked.
@@ -70,12 +67,12 @@ pub fn error_to_py(err: Error) -> PyErr {
             step: PrepareStep::Verify | PrepareStep::Guest | PrepareStep::Load(_),
             ..
         } => NativeArtifactsMissing::new_err(message),
+        Error::UnknownProgram { .. } => NativeUnknownProgram::new_err(message),
+        Error::NotSupported { .. } => NativeNotSupported::new_err(message),
         Error::Prepare {
             step: PrepareStep::Reserved,
             ..
         }
-        | Error::UnknownProgram { .. }
-        | Error::NotSupported { .. }
         | Error::Invalid { .. }
         | Error::InvalidGrant { .. } => PyValueError::new_err(message),
         Error::Store(CatalogError::Artifact(_)) => NativeArtifactsMissing::new_err(message),
@@ -101,50 +98,57 @@ pub struct NativeWasiverse {
 
 #[pymethods]
 impl NativeWasiverse {
-    /// The store at `store`, else the default one, and an engine with the compile cache at
-    /// `cache_dir`, else the default one, or none with `disable_cache`. A pooled engine keeps
-    /// instances of at most 1 GiB ready; an engine that is not pooled makes each on demand.
+    /// The store at `store`, else `$WASIVERSE_ARTIFACTS` or the platform's folder, and the
+    /// compile cache at `cache_dir`, else the default one, or none with `disable_cache`. A pooled
+    /// front door keeps instances of at most 1 GiB ready; one that is not pooled makes each on
+    /// demand. `catalogue`, as JSON, stands in for the built-in catalogue.
     #[new]
-    #[pyo3(signature = (store=None, cache_dir=None, disable_cache=false, pooling=false, canonicalize_nans=false, catalogue=None))]
+    #[pyo3(signature = (store=None, cache_dir=None, disable_cache=false, pooling=false, catalogue=None))]
     fn new(
         store: Option<String>,
         cache_dir: Option<String>,
         disable_cache: bool,
         pooling: bool,
-        canonicalize_nans: bool,
         catalogue: Option<String>,
     ) -> PyResult<Self> {
-        let store = match store {
-            Some(root) => ArtifactStore::embedded_at(PathBuf::from(root))
-                .map_err(|e| error_to_py(Error::Store(e)))?,
-            None => wasiverse::internal::default_store().map_err(error_to_py)?,
+        let cache = match (disable_cache, cache_dir) {
+            (true, _) => Cache::Off,
+            (false, Some(dir)) => Cache::Folder(PathBuf::from(dir)),
+            (false, None) => Cache::Default,
         };
-        let store = match catalogue {
-            Some(json) => ArtifactStore::new(store.root().to_path_buf(), parse_catalogue(&json)?),
-            None => store,
-        };
-        let mut pool = if pooling {
-            PoolConfig::default()
-        } else {
-            PoolConfig::on_demand()
-        };
-        pool.total_core_instances = 16;
-        pool.max_memory_size = POOLED_MEMORY_BYTES;
-        pool.canonicalize_nans = canonicalize_nans;
-        let default_cache = CacheConfig::default();
-        let cache = CacheConfig {
-            dir: if disable_cache {
-                None
-            } else {
-                cache_dir.map(PathBuf::from).or(default_cache.dir)
-            },
-            allow_system_cache: !disable_cache,
-            ..default_cache
-        };
-        let door = wasiverse::internal::from_parts(store, pool, cache).map_err(error_to_py)?;
+        let catalogue = catalogue.map(|json| parse_catalogue(&json)).transpose()?;
+        let door = Wasiverse::with_options(WasiverseOptions {
+            store_dir: store.map(PathBuf::from),
+            catalogue,
+            cache,
+            pooling,
+            protected: Vec::new(),
+        })
+        .map_err(error_to_py)?;
         Ok(Self {
             inner: Arc::new(door),
         })
+    }
+
+    /// The packages `program` carries, as (name, version, imports), read without starting it.
+    fn packages(
+        &self,
+        py: Python<'_>,
+        program: String,
+    ) -> PyResult<Vec<(String, String, Vec<String>)>> {
+        let wv = Arc::clone(&self.inner);
+        let listed = py
+            .allow_threads(move || wv.packages(&program))
+            .map_err(error_to_py)?;
+        Ok(listed
+            .into_iter()
+            .map(|p| (p.name, p.version, p.imports))
+            .collect())
+    }
+
+    /// The manual of any name the catalogue answers to, or None.
+    fn manual(&self, name: &str) -> Option<&'static str> {
+        self.inner.manual(name)
     }
 
     /// The folder of the store.
@@ -189,6 +193,53 @@ impl NativeWasiverse {
             .allow_threads(move || wv.open_session(&program, opts))
             .map_err(error_to_py)?;
         Ok(NativeDoorSession::new(session))
+    }
+
+    /// Run code, or the imports of `packages` (every listed package with `all_packages`), in a
+    /// new session of `program`, and keep its memory as a snapshot. `serve` answers the file
+    /// operations under the caller's mounts, and `host` the program's raw requests.
+    #[pyo3(signature = (program, code, packages, all_packages, options, serve=None, host=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn make_snapshot(
+        &self,
+        py: Python<'_>,
+        program: String,
+        code: Option<String>,
+        packages: Option<Vec<String>>,
+        all_packages: bool,
+        options: &Bound<'_, PyDict>,
+        serve: Option<Py<PyAny>>,
+        host: Option<Py<PyAny>>,
+    ) -> PyResult<NativeSnapshot> {
+        let from = match (code, packages) {
+            (Some(code), _) => SnapshotFrom::Code(code),
+            (None, Some(names)) => SnapshotFrom::Packages(names),
+            (None, None) if all_packages => SnapshotFrom::AllPackages,
+            (None, None) => SnapshotFrom::Code(String::new()),
+        };
+        let mut opts = front_session::session_options(options, serve)?;
+        if let Some(host) = host {
+            opts.host = Some(RawHost::new(move |frame| {
+                Python::with_gil(|py| {
+                    let reply = host.call1(py, (PyBytes::new(py, frame),)).ok()?;
+                    reply.extract::<Option<Vec<u8>>>(py).ok().flatten()
+                })
+            }));
+        }
+        let wv = Arc::clone(&self.inner);
+        let snap = py
+            .allow_threads(move || wv.make_snapshot(&program, from, opts))
+            .map_err(error_to_py)?;
+        Ok(NativeSnapshot::from_core(snap))
+    }
+
+    /// Check that `snapshot` can start a session or a run here: the program that made it is in
+    /// the store with the same files.
+    fn check_snapshot(&self, py: Python<'_>, snapshot: &NativeSnapshot) -> PyResult<()> {
+        let snap = snapshot.inner.clone();
+        let wv = Arc::clone(&self.inner);
+        py.allow_threads(move || wv.check_snapshot(&snap))
+            .map_err(error_to_py)
     }
 
     /// Start the catalogue program `program` with `args` after its name, to step by hand.

@@ -1,0 +1,905 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "js-turns-carry-state",
+      "program": "js",
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "const prices = [3, 4, 5]",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "prices.reduce((a, b) => a + b, 0)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "12\n"
+          }
+        },
+        {
+          "turn": "({ a: 1, b: [1, 2] })",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "{ a: 1, b: [ 1, 2 ] }\n"
+          }
+        },
+        {
+          "turn": "await new Promise((r) => setTimeout(() => r('done'), 10))",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "done\n"
+          }
+        },
+        {
+          "turn": "import fs from 'node:fs'",
+          "expect": {
+            "status": 1,
+            "stderr": "SyntaxError: a turn cannot use a static import; write const m = await import(\"node:fs\") instead\n",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "prices.length",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "3\n"
+          }
+        },
+        {
+          "turn": "process.stdin.readAllSync().toString()",
+          "stdin": "from stdin",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "from stdin\n"
+          }
+        },
+        {
+          "turn": "process.exit(2)",
+          "expect": {
+            "ended": "quit",
+            "status": 2,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "1",
+          "expect": {
+            "error": "SessionEnded",
+            "message": "the session has ended: quit"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "quit"
+          }
+        }
+      ]
+    },
+    {
+      "id": "js-bun-takes-typescript",
+      "program": "js",
+      "steps": [
+        {
+          "open": "bun",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "const n: number = 6; interface P { x: number }",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "const p: P = { x: n * 7 }; p.x",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "42\n"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "js-a-timer-that-throws",
+      "program": "js",
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "setTimeout(() => { throw new Error('late') }, 0); setTimeout(() => console.log('still ran'), 5); 'now'",
+          "expect": {
+            "status": 1,
+            "stderr": "Error: late\n    at <anonymous> (<turn>:1:30)\n    at __step_timers (<wasiverse-bootstrap>:373:28)\n\n",
+            "stdout": "now\nstill ran\n"
+          }
+        },
+        {
+          "turn": "'the session goes on'",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "the session goes on\n"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "js-tools",
+      "program": "js",
+      "tools": true,
+      "gate": {
+        "deny": [
+          "blob"
+        ],
+        "deny_with": {
+          "add": "adding is closed tonight"
+        }
+      },
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "const { tools, ToolError, ToolDenied } = require('wasiverse:host')",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "tools.echo({ text: 'EMEA' }).echo",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "EMEA\n"
+          }
+        },
+        {
+          "turn": "tools.echo({ text: 'EMEA' }).length",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "4\n"
+          }
+        },
+        {
+          "turn": "tools.help()",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "echo({ text: string })\n    Say the text back.\n\nadd({ a: number, b: number })\n    Add two numbers.\n\nblob({ data: Uint8Array })\n    Reverse the bytes.\n\nfail()\n    Fail with a message.\n\ncrash()\n    Fail inside.\n\nrefuse()\n    Refuse.\n"
+          }
+        },
+        {
+          "turn": "try { tools.fail() } catch (e) { `${e instanceof ToolError} ${e.kind} ${e.message}` }",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "true tool_error the ledger is closed\n"
+          }
+        },
+        {
+          "turn": "try { tools.add({ a: 1, b: 2 }) } catch (e) { `${e instanceof ToolDenied} ${e.kind} ${e.message}` }",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "true denied adding is closed tonight\n"
+          }
+        },
+        {
+          "turn": "try { tools.blob({ data: 'AAE=' }) } catch (e) { `${e instanceof ToolError} ${e.kind} ${e.message}` }",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "true invalid_arguments blob: argument data: expected bytes, got string\n"
+          }
+        },
+        {
+          "turn": "try { tools.blob({ data: new Uint8Array([1, 2]) }) } catch (e) { `${e instanceof ToolDenied} ${e.kind} ${e.message}` }",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "true denied blob was refused\n"
+          }
+        },
+        {
+          "turn": "try { tools.refuse() } catch (e) { `${e instanceof ToolDenied} ${e.kind} ${e.message}` }",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "true denied not for this run\n"
+          }
+        },
+        {
+          "turn": "tools.call('echo', { text: 'by call' }).echo",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "by call\n"
+          }
+        },
+        {
+          "turn": "try { tools.call('help', {}) } catch (e) { `${e instanceof ToolError} ${e.kind} ${e.message}` }",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "true unknown_tool no tool named help; this session offers: echo, add, blob, fail, crash, refuse\n"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "perl-turns-carry-state",
+      "program": "perl",
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "our @prices = (3, 4, 5); my $lost = 1;",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "my $sum = 0; $sum += $_ for @prices; print qq($sum\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "12\n"
+          }
+        },
+        {
+          "turn": "print defined $lost ? qq(kept\\n) : qq(gone\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "gone\n"
+          }
+        },
+        {
+          "turn": "die qq(nope\\n)",
+          "expect": {
+            "status": 255,
+            "stderr": "nope\n",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "print qq(alive\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "alive\n"
+          }
+        },
+        {
+          "turn": "my $l = <STDIN>; print $l",
+          "stdin": "from stdin\n",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "from stdin\n"
+          }
+        },
+        {
+          "turn": "exit 4",
+          "expect": {
+            "ended": "quit",
+            "status": 4,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "print 1",
+          "expect": {
+            "error": "SessionEnded",
+            "message": "the session has ended: quit"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "quit"
+          }
+        }
+      ]
+    },
+    {
+      "id": "perl-tools",
+      "program": "perl",
+      "tools": true,
+      "gate": {
+        "deny": [
+          "blob"
+        ],
+        "deny_with": {
+          "add": "adding is closed tonight"
+        }
+      },
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "use Host::Tools;",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "print Host::Tools->echo(text => 'EMEA')->{echo}, qq(\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "EMEA\n"
+          }
+        },
+        {
+          "turn": "print Host::Tools->help",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "echo(text => string)\n    Say the text back.\n\nadd(a => integer, b => number)\n    Add two numbers.\n\nblob(data => bytes)\n    Reverse the bytes.\n\nfail()\n    Fail with a message.\n\ncrash()\n    Fail inside.\n\nrefuse()\n    Refuse.\n"
+          }
+        },
+        {
+          "turn": "eval { Host::Tools->fail }; print ref($@), qq( ), $@->kind, qq( ), $@->message, qq(\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "Host::Tools::Error tool_error the ledger is closed\n"
+          }
+        },
+        {
+          "turn": "eval { Host::Tools->add(a => 1, b => 2) }; print ref($@), qq( ), $@->kind, qq( ), $@->message, qq(\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "Host::Tools::Error denied adding is closed tonight\n"
+          }
+        },
+        {
+          "turn": "eval { Host::Tools->blob(data => 'AAE=') }; print ref($@), qq( ), $@->kind, qq( ), $@->message, qq(\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "Host::Tools::Error invalid_arguments blob: argument data: expected bytes, got string\n"
+          }
+        },
+        {
+          "turn": "eval { Host::Tools->refuse }; print ref($@), qq( ), $@->kind, qq( ), $@->message, qq(\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "Host::Tools::Error denied not for this run\n"
+          }
+        },
+        {
+          "turn": "print Host::Tools->call('echo', { text => 'by call' })->{echo}, qq(\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "by call\n"
+          }
+        },
+        {
+          "turn": "eval { Host::Tools->call('help', {}) }; print ref($@), qq( ), $@->kind, qq( ), $@->message, qq(\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "Host::Tools::Error unknown_tool no tool named help; this session offers: echo, add, blob, fail, crash, refuse\n"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "js-snapshot-starts-sessions-apart",
+      "program": "js",
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "let total = 40; function add(x) { total += x; return total }",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "add(1)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "41\n"
+          }
+        },
+        {
+          "snapshot": "s",
+          "expect": {
+            "snapshot": true
+          }
+        },
+        {
+          "open": "",
+          "from": "s",
+          "session": "a",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "open": "",
+          "from": "s",
+          "session": "b",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "add(2)",
+          "session": "a",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "43\n"
+          }
+        },
+        {
+          "turn": "total",
+          "session": "b",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "41\n"
+          }
+        },
+        {
+          "turn": "total",
+          "session": "a",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "43\n"
+          }
+        },
+        {
+          "turn": "total",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "41\n"
+          }
+        },
+        {
+          "open": "bun",
+          "from": "s",
+          "session": "c",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "const more: number = total + 1; more",
+          "session": "c",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "42\n"
+          }
+        },
+        {
+          "close": true,
+          "session": "a",
+          "expect": {
+            "ended": "closed"
+          }
+        },
+        {
+          "close": true,
+          "session": "b",
+          "expect": {
+            "ended": "closed"
+          }
+        },
+        {
+          "close": true,
+          "session": "c",
+          "expect": {
+            "ended": "closed"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "perl-snapshot-starts-sessions-apart",
+      "program": "perl",
+      "grants": [
+        {
+          "host": "fixtures",
+          "guest": "/data"
+        }
+      ],
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "our $total = 40; sub add { $total += shift; $total }",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "print add(1), qq(\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "41\n"
+          }
+        },
+        {
+          "snapshot": "s",
+          "expect": {
+            "snapshot": true
+          }
+        },
+        {
+          "open": "",
+          "from": "s",
+          "session": "a",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "open": "",
+          "from": "s",
+          "session": "b",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "print add(2), qq(\\n)",
+          "session": "a",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "43\n"
+          }
+        },
+        {
+          "turn": "print $total, qq(\\n)",
+          "session": "b",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "41\n"
+          }
+        },
+        {
+          "turn": "open our $fh, '<', '/data/exit_code.wat' or die $!; print qq(open\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "open\n"
+          }
+        },
+        {
+          "snapshot": "refused",
+          "expect": {
+            "error": "SnapshotFailed",
+            "message": "snapshot failed (open file): cannot checkpoint session: left 1 file open; close them first"
+          }
+        },
+        {
+          "turn": "close $fh; print qq(closed\\n)",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "closed\n"
+          }
+        },
+        {
+          "snapshot": "after",
+          "expect": {
+            "snapshot": true
+          }
+        },
+        {
+          "close": true,
+          "session": "a",
+          "expect": {
+            "ended": "closed"
+          }
+        },
+        {
+          "close": true,
+          "session": "b",
+          "expect": {
+            "ended": "closed"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "python-readme-session",
+      "program": "python",
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "import pandas as pd",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "sales = pd.Series({'east': 165, 'west': 80, 'north': 45})",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "turn": "sales.idxmax()",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "'east'\n"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "python-readme-fork",
+      "program": "python",
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "import numpy as np\nimport pandas as pd\n\nsales = pd.Series({'east': 165, 'west': 80, 'north': 45})\n",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "snapshot": "s",
+          "expect": {
+            "snapshot": true
+          }
+        },
+        {
+          "open": "",
+          "from": "s",
+          "session": "east",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "sales['east'] = 0\nprint(sales.sum())",
+          "session": "east",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "125\n"
+          }
+        },
+        {
+          "open": "",
+          "from": "s",
+          "session": "west",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "sales['west'] = 0\nprint(sales.sum())",
+          "session": "west",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "210\n"
+          }
+        },
+        {
+          "close": true,
+          "session": "east",
+          "expect": {
+            "ended": "closed"
+          }
+        },
+        {
+          "close": true,
+          "session": "west",
+          "expect": {
+            "ended": "closed"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "js-missing-working-folder",
+      "program": "js",
+      "cwd": "/work/nowhere",
+      "grants": [
+        {
+          "host": "fixtures",
+          "guest": "/work"
+        }
+      ],
+      "pending": {
+        "rust": "the Rust front door returns a Completed with status 125 until its sessions raise SessionEnded at the first turn"
+      },
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "console.log('ran')",
+          "expect": {
+            "error": "SessionEnded",
+            "message": "the session has ended: wasiverse: cannot enter working directory /work/nowhere: No such file or directory"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "wasiverse: cannot enter working directory /work/nowhere: No such file or directory"
+          }
+        }
+      ]
+    },
+    {
+      "id": "perl-missing-working-folder",
+      "program": "perl",
+      "cwd": "/work/nowhere",
+      "grants": [
+        {
+          "host": "fixtures",
+          "guest": "/work"
+        }
+      ],
+      "pending": {
+        "rust": "the Rust front door returns a Completed with status 125 until its sessions raise SessionEnded at the first turn"
+      },
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "turn": "print qq(ran\\n)",
+          "expect": {
+            "error": "SessionEnded",
+            "message": "the session has ended: wasiverse: cannot enter working directory /work/nowhere: No such file or directory"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "wasiverse: cannot enter working directory /work/nowhere: No such file or directory"
+          }
+        }
+      ]
+    }
+  ]
+}

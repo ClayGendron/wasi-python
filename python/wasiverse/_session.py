@@ -30,8 +30,8 @@ from wasiverse._types import (
     Completed,
     DeterminismConfig,
     Grant,
-    HandleMount,
     Mount,
+    NotSupported,
     OutputChunk,
     OutputFeed,
     SessionEnded,
@@ -186,19 +186,17 @@ class Session:
         *,
         root: str | os.PathLike[str] | bool | None = False,
         grants: Iterable[Grant] = (),
-        mounts: Iterable[Mount | HandleMount] = (),
+        mounts: Iterable[Mount] = (),
         import_path: Iterable[str] = (),
         local_imports: bool = False,
         env: Mapping[str, str] | None = None,
         cwd: str | None = None,
         host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-        snapshot: bool | Snapshot = True,
+        snapshot: Snapshot | None = None,
         fuel: int | None = None,
         deadline_s: float | None = _UNSET,
         memory_bytes: int | None = _UNSET,
         output_bytes: int | None = _UNSET,
-        cache_dir: str | os.PathLike[str] | None | bool = None,
-        artifacts: Artifacts | None = None,
         max_file_calls: int | None = _UNSET,
         tools: Iterable[Tool | Callable[..., Any]] | None = None,
         gate: Callable[[ToolCall], Any] | None = None,
@@ -215,7 +213,7 @@ class Session:
     ) -> None:
         params = dict(locals())
         params.pop("self")
-        self._init_from_params(params)
+        self._init_from_params(_run.call_params(params))
 
     def _init_fields(self) -> None:
         """The session's state before it opens."""
@@ -350,7 +348,7 @@ class Session:
         )
         opts.update(idle_s=idle, lifetime_s=life, shutdown_s=shut)
         dispatcher = _run.dispatcher(layout.mounts, cl)
-        door = _run.front_door(p["cache_dir"], determinism, None)
+        door = _run.front_door(p, determinism, None)
 
         def serve(req: dict[str, Any]) -> dict[str, Any]:
             return dispatcher.handle_sync(0, req)
@@ -407,7 +405,7 @@ class Session:
         *,
         checked_root: str | bool | None,
         checked_grants: tuple[Grant, ...],
-        checked_mounts: tuple[Mount | HandleMount, ...],
+        checked_mounts: tuple[Mount, ...],
         checked_import_path: tuple[str, ...],
         checked_env: dict[str, str],
         host: Callable[[bytes], bytes | bytearray | memoryview] | None,
@@ -488,7 +486,7 @@ class Session:
         dispatcher: _mounts._MountDispatcher,
         guest_home: str,
         checked_grants: tuple[Grant, ...],
-        checked_mounts: tuple[Mount | HandleMount, ...],
+        checked_mounts: tuple[Mount, ...],
         checked_env: dict[str, str],
         snapshot_sha: str,
         stdlib_sha: str,
@@ -512,8 +510,8 @@ class Session:
             sorted(
                 {
                     _runner.ZIP_GUEST,
-                    *(g.guest for g in checked_grants),
-                    *(m.guest for m in checked_mounts),
+                    *(g.sandbox_path for g in checked_grants),
+                    *(m.sandbox_path for m in checked_mounts),
                 }
             )
         )
@@ -776,7 +774,7 @@ class Session:
         from wasiverse._snapshot import Snapshot
 
         if not _artifacts.has_snapshots(self._argv0):
-            raise ValueError(
+            raise NotSupported(
                 f"{self._argv0!r} has no snapshots, so its session cannot be snapshotted; "
                 "programs with snapshots: "
                 f"{', '.join(_artifacts.programs_with('supports_snapshots'))}"
@@ -1345,19 +1343,17 @@ def open_session(
     *,
     root: str | os.PathLike[str] | bool | None = False,
     grants: Iterable[Grant] = (),
-    mounts: Iterable[Mount | HandleMount] = (),
+    mounts: Iterable[Mount] = (),
     import_path: Iterable[str] = (),
     local_imports: bool = False,
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-    snapshot: bool | Snapshot = True,
+    snapshot: Snapshot | None = None,
     fuel: int | None = None,
     deadline_s: float | None = _UNSET,
     memory_bytes: int | None = _UNSET,
     output_bytes: int | None = _UNSET,
-    cache_dir: str | os.PathLike[str] | None | bool = None,
-    artifacts: Artifacts | None = None,
     max_file_calls: int | None = _UNSET,
     tools: Iterable[Tool | Callable[..., Any]] | None = None,
     gate: Callable[[ToolCall], Any] | None = None,
@@ -1389,8 +1385,6 @@ def open_session(
         deadline_s=deadline_s,
         memory_bytes=memory_bytes,
         output_bytes=output_bytes,
-        cache_dir=cache_dir,
-        artifacts=artifacts,
         max_file_calls=max_file_calls,
         tools=tools,
         gate=gate,

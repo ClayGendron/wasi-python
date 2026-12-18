@@ -76,7 +76,7 @@ def _gate(call: ToolCall) -> bool:
 def test_both_programs_say_they_have_sessions_and_snapshots() -> None:
     by_name = {p.name: p for p in wasiverse.catalog()}
     for name in ("python", "js", "perl"):
-        assert by_name[name].supports_sessions and by_name[name].supports_snapshots, name
+        assert by_name[name].sessions and by_name[name].snapshots, name
 
 
 # JavaScript

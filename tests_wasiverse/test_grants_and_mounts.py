@@ -1,4 +1,4 @@
-"""Tests for root=, Grant, import_path=, protected-dir refusal, Mount, and HandleMount."""
+"""Tests for root=, Grant, import_path=, protected-dir refusal, and Mount, by path and by handle."""
 
 from __future__ import annotations
 
@@ -384,7 +384,7 @@ def test_async_mount_and_handle_mount(artifacts_ready: Path) -> None:
             "    f.write(data + b'!')\n"
             "print(data.decode())\n",
         ],
-        mounts=[wasiverse.HandleMount(hprov, "/hm", writable=True)],
+        mounts=[wasiverse.Mount(hprov, "/hm", writable=True)],
     )
     assert hdone.exit_code == 0, hdone.stderr.decode("utf-8", "replace")
     assert hdone.stdout.strip() == b"handle-hello"
@@ -427,8 +427,7 @@ def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_
         wasiverse.run("python", ["-c", "pass"], env={"_PYTHON_SYSCONFIGDATA_PATH": "/bad"})
 
 
-@pytest.mark.parametrize("snapshot", [False, True])
-def test_a_guest_sees_only_its_root(artifacts_ready: Path, tmp_path: Path, snapshot: bool) -> None:
+def test_a_guest_sees_only_its_root(artifacts_ready: Path, tmp_path: Path) -> None:
     """A guest given a writable root lists exactly what that folder holds, cannot climb above it
     and sees nothing of the host. The runner makes `tmp` in a writable root, so the guest lists
     it and the folder keeps it; nothing else is added."""
@@ -449,7 +448,6 @@ def test_a_guest_sees_only_its_root(artifacts_ready: Path, tmp_path: Path, snaps
             "print(os.path.exists('/etc/hosts'))\n",
         ],
         root=root,
-        snapshot=snapshot,
     )
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
     root_listing = str(sorted(p.name for p in root.iterdir()))

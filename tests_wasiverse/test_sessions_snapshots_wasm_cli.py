@@ -88,8 +88,8 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
         s2.close()
 
 
-def test_make_snapshot_and_make_package_snapshot(artifacts_ready: Path, tmp_path: Path) -> None:
-    snap = wasiverse.make_snapshot("PRELUDE_N = 77\n")
+def test_make_snapshot_from_code_and_from_packages(artifacts_ready: Path, tmp_path: Path) -> None:
+    snap = wasiverse.make_snapshot("python", "PRELUDE_N = 77\n")
     assert snap.origin.kind == "prelude"
     assert snap.origin.prelude_fuel is not None and snap.origin.prelude_fuel > 0
 
@@ -104,8 +104,8 @@ def test_make_snapshot_and_make_package_snapshot(artifacts_ready: Path, tmp_path
     with pytest.raises(wasiverse.SnapshotMismatch):
         wasiverse.Snapshot.load(bad)
 
-    # make_package_snapshot with a fast pure-Python package.
-    pkg_snap = wasiverse.make_package_snapshot(["json"])
+    # A snapshot of a fast pure-Python package.
+    pkg_snap = wasiverse.make_snapshot("python", packages=["json"])
     out2 = wasiverse.run("python", ["-c", "print(json.dumps([1, 2]))"], snapshot=pkg_snap)
     assert out2.exit_code == 0 and out2.stdout.strip() == b"[1, 2]"
 
@@ -253,14 +253,14 @@ def test_multi_program_dispatch_validation_and_cli(artifacts_ready: Path) -> Non
 def test_typed_exception_translation_for_snapshot_mismatch_and_missing_artifacts(
     artifacts_ready: Path, tmp_path: Path
 ) -> None:
-    snap = wasiverse.make_snapshot("M = 1\n")
+    snap = wasiverse.make_snapshot("python", "M = 1\n")
     with pytest.raises(wasiverse.SnapshotMismatch):
         wasiverse.run("python", ["-c", "print(M)"], snapshot=snap, memory_bytes=1024 * 1024)
     with pytest.raises(wasiverse.SnapshotMismatch):
         wasiverse.open_session("python", snapshot=snap, memory_bytes=1024 * 1024)
 
     eng = process().run_engine(cache_dir=None, disable_cache=True)
-    with pytest.raises(wasiverse.ArtifactsMissing):
+    with pytest.raises(wasiverse.NotInstalled):
         process().load_pre_module(
             eng, str(tmp_path / "does-not-exist.wasm"), expected_sha256=None, allow_host_door=False
         )
