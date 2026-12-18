@@ -119,7 +119,6 @@ STILL_REACHING_PAST: dict[str, dict[str, list[str]]] = {
     "the command": {
         "wasiverse_catalog": [
             "crates/wasiverse/src/cli/compile.rs",
-            "crates/wasiverse/src/cli/download.rs",
             "crates/wasiverse/src/cli/packages.rs",
             "crates/wasiverse/src/cli/run.rs",
             "crates/wasiverse/src/cli/verify.rs",
@@ -127,7 +126,6 @@ STILL_REACHING_PAST: dict[str, dict[str, list[str]]] = {
         "wasiverse_core": [
             "crates/wasiverse/src/cli/args.rs",
             "crates/wasiverse/src/cli/compile.rs",
-            "crates/wasiverse/src/cli/download.rs",
             "crates/wasiverse/src/cli/main.rs",
             "crates/wasiverse/src/cli/run.rs",
             "crates/wasiverse/src/cli/verify.rs",
