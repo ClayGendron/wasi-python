@@ -85,7 +85,7 @@ def send_reminder(customer: str, amount: int) -> str:
 
 
 Packages you can import:
-attrs 26.1.0 (import attr, attrs)
+altair 6.3.0 (import altair)
 ```
 
 The list goes on with one line per package. The model now knows the one tool, its arguments, and every name it may import.

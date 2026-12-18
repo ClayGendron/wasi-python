@@ -648,12 +648,14 @@ fn verify_names_the_file_it_checked() {
     assert_eq!(out.status.code(), Some(1));
     let err = text(&out.stderr);
     assert!(err.starts_with("FAIL: program demo: "), "{err}");
+    // The catalogue names the file with a forward slash, which Windows shows as written.
+    let shown = |path: &Path| path.display().to_string().replace('\\', "/");
     let named = format!(
         "SHA-256 mismatch for '{}': expected {}, got ",
-        file.display(),
+        shown(&file),
         demo.wasm_sha
     );
-    assert!(err.contains(&named), "{err}");
+    assert!(err.replace('\\', "/").contains(&named), "{err}");
     assert!(!err.contains("demo.wasm.zst"), "{err}");
 
     std::fs::remove_file(&file).unwrap();
@@ -663,8 +665,8 @@ fn verify_names_the_file_it_checked() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     let err = text(&out.stderr);
-    let named = format!("missing file '{}': ", file.display());
-    assert!(err.contains(&named), "{err}");
+    let named = format!("missing file '{}': ", shown(&file));
+    assert!(err.replace('\\', "/").contains(&named), "{err}");
     assert!(!err.contains("demo.wasm.zst"), "{err}");
 }
 

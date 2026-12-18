@@ -217,7 +217,10 @@ def install_wasi_python_shim() -> None:
     shim.__all__ = list(wasiverse.__all__)
     for name in wasiverse.__all__:
         setattr(shim, name, getattr(wasiverse, name))
-    exec(compile(_LEGACY_RUN_SOURCE, "<wasi_python shim>", "exec"), shim.__dict__)
+    # Compiled without this file's future imports: with them the shim's dataclass would look
+    # its string annotations up in a module that is not in sys.modules yet.
+    source = compile(_LEGACY_RUN_SOURCE, "<wasi_python shim>", "exec", dont_inherit=True)
+    exec(source, shim.__dict__)
     shim.tools = wv_tools  # type: ignore[attr-defined]
     shim.cli = wv_cli  # type: ignore[attr-defined]
     shim.runner = shim  # type: ignore[attr-defined]
