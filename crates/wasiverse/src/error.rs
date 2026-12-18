@@ -60,7 +60,31 @@ pub enum Error {
 /// A failure of the engine that runs programs, with its message.
 pub struct EngineError(CoreError);
 
+/// What kind of engine failure an [`EngineError`] is, for a binding that gives each its own code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EngineErrorKind {
+    /// The module imports a function the engine does not offer.
+    DisallowedImport,
+    /// Every pooled instance is in use.
+    PoolExhausted,
+    /// A step or an answer came out of turn.
+    Protocol,
+    /// Any other failure.
+    Other,
+}
+
 impl EngineError {
+    /// What kind of failure this is.
+    pub fn kind(&self) -> EngineErrorKind {
+        match &self.0 {
+            CoreError::DisallowedImport { .. } => EngineErrorKind::DisallowedImport,
+            CoreError::PoolExhausted => EngineErrorKind::PoolExhausted,
+            CoreError::ProtocolViolation(_) => EngineErrorKind::Protocol,
+            _ => EngineErrorKind::Other,
+        }
+    }
+
     /// The engine's own error, for the crate's bindings, which give each kind its own code.
     ///
     /// Serves the crate's own command and bindings; it may change in any release.

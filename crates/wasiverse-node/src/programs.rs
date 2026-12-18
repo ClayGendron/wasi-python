@@ -9,7 +9,6 @@ use napi_derive::napi;
 use serde_json::{Value, json};
 use wasiverse::{Error as LibError, PrepareStep, Wasiverse};
 use wasiverse_catalog::{ArtifactStore, VerifiedFile};
-use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::PoolConfig;
 use wasiverse_manifest::ExecModel;
@@ -101,10 +100,9 @@ impl Task for DownloadTask {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let store = default_store()?;
-        let engine = SandboxEngine::new(PoolConfig::on_demand(), CacheConfig::default())
-            .map_err(core_err_to_napi)?;
         let names: Vec<&str> = self.names.iter().map(String::as_str).collect();
-        Wasiverse::from_parts(store, engine)
+        Wasiverse::from_parts(store, PoolConfig::on_demand(), CacheConfig::default())
+            .map_err(lib_err_to_napi)?
             .download(&names)
             .map_err(lib_err_to_napi)
     }

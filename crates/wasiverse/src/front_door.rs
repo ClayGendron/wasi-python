@@ -11,6 +11,8 @@ use crate::options::{OutputStream, RunOptions, SessionOptions};
 use crate::program;
 use crate::session::Session;
 use crate::tools::ToolHost;
+use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Instant;
 use wasiverse_catalog::ArtifactStore;
 #[cfg(feature = "download")]
@@ -23,6 +25,13 @@ use wasiverse_core::snapshot::Snapshot;
 #[cfg(feature = "download")]
 use wasiverse_manifest::CatalogManifest;
 use wasiverse_wasi_p1::FileRecord;
+
+pub use wasiverse_manifest::CatalogManifest as Catalogue;
+
+/// The instances a pooled front door keeps ready.
+const POOLED_INSTANCES: u32 = 16;
+/// The largest memory of a pooled instance: 1 GiB.
+const POOLED_MEMORY_BYTES: usize = 1 << 30;
 
 /// A store of downloaded programs and an engine that runs them.
 ///
@@ -38,6 +47,13 @@ use wasiverse_wasi_p1::FileRecord;
 pub struct Wasiverse {
     store: ArtifactStore,
     engine: SandboxEngine,
+    /// The engine of the runs that canonicalize NaNs, made at the first one.
+    nan_engine: OnceLock<SandboxEngine>,
+    /// What the engines are made from.
+    pool: PoolConfig,
+    cache: CacheConfig,
+    /// The caller's folders no writable grant may reach.
+    protected: Vec<PathBuf>,
     /// Whether a catalogue other than the built-in one may put compiled modules in the engine's
     /// cache, which the caller has said is a folder of its own.
     #[cfg(feature = "download")]
@@ -88,6 +104,57 @@ pub struct Program {
     pub packages: bool,
 }
 
+/// Where a front door keeps programs and compiled modules, and how it makes instances.
+#[derive(Debug, Clone, Default)]
+pub struct WasiverseOptions {
+    /// The store's folder; `None` is `$WASIVERSE_ARTIFACTS`, else the platform's folder.
+    pub store_dir: Option<PathBuf>,
+    /// A catalogue in place of the built-in one.
+    pub catalogue: Option<Catalogue>,
+    /// Where compiled modules are kept.
+    pub cache: Cache,
+    /// Keep instances ready in a pool, each of at most 1 GiB, rather than make each on demand.
+    pub pooling: bool,
+    /// Host folders no writable grant may reach, beside the store, the default store, and the
+    /// compile caches, which are always kept: a binding's own folder, for one.
+    pub protected: Vec<PathBuf>,
+}
+
+/// Where a front door keeps the modules it compiles.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Cache {
+    /// `$WASIVERSE_CACHE`, else the platform's cache folder.
+    #[default]
+    Default,
+    /// A folder of the caller's own.
+    Folder(PathBuf),
+    /// Nowhere: every module is compiled at its first use in the process.
+    Off,
+}
+
+/// What [`Wasiverse::make_snapshot`] makes a snapshot from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnapshotFrom {
+    /// Code the program runs once.
+    Code(String),
+    /// Python's packages, by distribution name, imported once.
+    Packages(Vec<String>),
+    /// Every package Python's listing names, imported once.
+    AllPackages,
+}
+
+impl From<&str> for SnapshotFrom {
+    fn from(code: &str) -> Self {
+        Self::Code(code.to_string())
+    }
+}
+
+impl From<String> for SnapshotFrom {
+    fn from(code: String) -> Self {
+        Self::Code(code)
+    }
+}
+
 /// The process's counters: modules compiled, loaded from the cache and written to it, snapshots
 /// made and started from, and sessions open now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,19 +173,105 @@ impl Wasiverse {
     /// catalogue, and an engine with the default compiled-module cache (`$WASIVERSE_CACHE`, else
     /// the platform's folder). A download reads `$WASIVERSE_BASE_URL` for a mirror.
     pub fn new() -> Result<Self, Error> {
-        let store = crate::store::default_store()?;
-        let engine = SandboxEngine::new(PoolConfig::on_demand(), CacheConfig::default())?;
-        Ok(Self::from_parts(store, engine))
+        Self::with_options(WasiverseOptions::default())
     }
 
-    /// A front door over a store and an engine made by the caller.
-    pub fn from_parts(store: ArtifactStore, engine: SandboxEngine) -> Self {
-        Self {
+    /// A front door over the store, the catalogue and the cache `opts` name.
+    pub fn with_options(opts: WasiverseOptions) -> Result<Self, Error> {
+        let store = match &opts.store_dir {
+            Some(dir) => ArtifactStore::embedded_at(dir.clone())?,
+            None => crate::store::default_store()?,
+        };
+        let store = match opts.catalogue {
+            Some(catalogue) => ArtifactStore::new(store.root().to_path_buf(), catalogue),
+            None => store,
+        };
+        let protected = opts.protected;
+        let mut pool = if opts.pooling {
+            PoolConfig::default()
+        } else {
+            PoolConfig::on_demand()
+        };
+        pool.total_core_instances = POOLED_INSTANCES;
+        pool.max_memory_size = POOLED_MEMORY_BYTES;
+        let default_cache = CacheConfig::default();
+        let cache = match opts.cache {
+            Cache::Default => default_cache,
+            Cache::Folder(dir) => CacheConfig {
+                dir: Some(dir),
+                ..default_cache
+            },
+            Cache::Off => CacheConfig {
+                dir: None,
+                allow_system_cache: false,
+                ..default_cache
+            },
+        };
+        let mut door = Self::from_parts(store, pool, cache)?;
+        door.protected = protected;
+        Ok(door)
+    }
+
+    /// A front door over a store, from the engine settings the command and the bindings choose.
+    #[doc(hidden)]
+    pub fn from_parts(
+        store: ArtifactStore,
+        pool: PoolConfig,
+        cache: CacheConfig,
+    ) -> Result<Self, Error> {
+        let engine = SandboxEngine::new(pool.clone(), cache.clone())?;
+        Ok(Self {
             store,
             engine,
+            nan_engine: OnceLock::new(),
+            pool,
+            cache,
+            protected: Vec::new(),
             #[cfg(feature = "download")]
             unattested_cache: false,
+        })
+    }
+
+    /// The engine a run with `determinism` uses: the one that canonicalizes NaNs when it asks.
+    pub(crate) fn engine_for(
+        &self,
+        determinism: &crate::DeterminismConfig,
+    ) -> Result<&SandboxEngine, Error> {
+        if !determinism.canonicalize_nans || self.pool.canonicalize_nans {
+            return Ok(&self.engine);
         }
+        if let Some(engine) = self.nan_engine.get() {
+            return Ok(engine);
+        }
+        let pool = PoolConfig {
+            canonicalize_nans: true,
+            ..self.pool.clone()
+        };
+        let made = SandboxEngine::new(pool, self.cache.clone())?;
+        Ok(self.nan_engine.get_or_init(|| made))
+    }
+
+    /// The judge of a run's grants: `base`, with the store, the default store, and the caller's
+    /// protected folders kept from writable grants.
+    pub(crate) fn judge(&self, mut base: GrantJudgeContext) -> GrantJudgeContext {
+        let store = self.store.root().to_path_buf();
+        let default = wasiverse_core::platform::default_artifacts_dir();
+        for dir in std::iter::once(store).chain(default) {
+            if !base.artifacts_dirs.contains(&dir) {
+                let label = format!("the program store ({})", dir.display());
+                base.extra_protected_dirs.push((label, dir));
+            }
+        }
+        for dir in &self.protected {
+            let label = format!("a folder the caller protects ({})", dir.display());
+            base.extra_protected_dirs.push((label, dir.clone()));
+        }
+        base
+    }
+
+    /// The folder of the store.
+    pub fn store_dir(&self) -> &std::path::Path {
+        self.store.root()
     }
 
     /// Let a catalogue other than the built-in one put the compiled modules it pins into the
@@ -198,6 +351,12 @@ impl Wasiverse {
     /// Start the catalogue program `program` as [`Wasiverse::run`] does, and hand back the run to
     /// step by hand.
     pub fn start(&self, program: &str, args: &[&str], opts: RunOptions) -> Result<Run, Error> {
+        if opts.entrypoint != crate::options::Entrypoint::Command {
+            return Err(crate::options::invalid(
+                "entrypoint is for a module of the caller's own; a catalogue program starts where \
+                 its catalogue says",
+            ));
+        }
         let entry = program::resolve(self.store.manifest(), program)?;
         let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         let python = PythonOptions {
@@ -207,10 +366,11 @@ impl Wasiverse {
         python.check(&self.store, &entry, &opts.grants, &opts.mounts, &argv)?;
         let mut guest_args = python.run_args();
         guest_args.extend(argv);
-        let judge = python.judge(&opts.grants);
+        let judge = self.judge(python.judge(&opts.grants));
+        let engine = self.engine_for(&opts.determinism)?;
         let mut started = Started::new(opts, guest_args)?;
         let prepared = program::prepare_run_judged(
-            &self.engine,
+            engine,
             &self.store,
             program,
             &started.grants,
@@ -219,7 +379,7 @@ impl Wasiverse {
             started.snapshot.as_ref(),
             started.writable_home,
         )?;
-        started.into_run(&self.engine, prepared.pre, Some(prepared.grant_guard))
+        started.into_run(engine, prepared.pre, Some(prepared.grant_guard))
     }
 
     /// Run a WebAssembly module of the caller's own and wait for it to end. `args` is the whole
@@ -246,16 +406,23 @@ impl Wasiverse {
                 "a snapshot starts a catalogue program, not a module of the caller's own",
             ));
         }
+        let entrypoint = match &opts.entrypoint {
+            crate::options::Entrypoint::Command => Entrypoint::Command,
+            crate::options::Entrypoint::Reactor => Entrypoint::ReactorRun,
+            crate::options::Entrypoint::Export(name) if name.is_empty() => {
+                return Err(crate::options::invalid("entrypoint must not be empty"));
+            }
+            crate::options::Entrypoint::Export(name) => Entrypoint::NamedExport(name.clone()),
+        };
         let argv = args.iter().map(|a| a.to_string()).collect();
+        let engine = self.engine_for(&opts.determinism)?;
         let mut started = Started::new(opts, argv)?;
-        let pre = self
-            .engine
-            .prepare_arbitrary_wasm(wasm, started.cfg.host_door_enabled)?;
-        let mut judge = GrantJudgeContext::default();
-        judge.artifacts_dirs.push(self.store.root().to_path_buf());
-        let (mounts, guard) = self.engine.prepare_host_grants(&started.grants, &judge)?;
+        started.cfg.entrypoint = entrypoint;
+        let pre = engine.prepare_arbitrary_wasm(wasm, started.cfg.host_door_enabled)?;
+        let judge = self.judge(GrantJudgeContext::default());
+        let (mounts, guard) = engine.prepare_host_grants(&started.grants, &judge)?;
         started.cfg.mounts.extend(mounts);
-        started.into_run(&self.engine, pre, Some(guard))
+        started.into_run(engine, pre, Some(guard))
     }
 
     /// Open a session of the catalogue program `program` (a name or an alias): one live instance
@@ -265,30 +432,32 @@ impl Wasiverse {
         Session::open(self, program, opts)
     }
 
-    /// Run `code` in a new session of `program` and keep its memory as a snapshot, for a session
-    /// or a run to start from. Code that fails is refused with [`Error::SnapshotFailed`].
+    /// Run code in a new session of `program` and keep its memory as a snapshot, for a session
+    /// or a run to start from. `from` is the code, or the packages to import: a `&str` is code.
+    /// Code that fails is refused with [`Error::SnapshotFailed`]. Packages are Python's alone,
+    /// named by distribution; a name its listing lacks that is a Python identifier is imported
+    /// as itself.
     pub fn make_snapshot(
         &self,
         program: &str,
-        code: &str,
+        from: impl Into<SnapshotFrom>,
         opts: SessionOptions,
     ) -> Result<Snapshot, Error> {
-        crate::session::make_snapshot(self, program, code, opts)
+        let code = match from.into() {
+            SnapshotFrom::Code(code) => code,
+            SnapshotFrom::Packages(names) => {
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                self.package_code(program, Some(&names))?
+            }
+            SnapshotFrom::AllPackages => self.package_code(program, None)?,
+        };
+        crate::session::make_snapshot(self, program, &code, opts)
     }
 
-    /// A snapshot of Python with `packages` imported, by distribution name, or every package
-    /// its listing names for `None`. A name the listing lacks that is a Python identifier is
-    /// imported as itself. Only Python has a listing; another program is refused.
-    pub fn make_package_snapshot(
-        &self,
-        program: &str,
-        packages: Option<&[&str]>,
-        opts: SessionOptions,
-    ) -> Result<Snapshot, Error> {
+    fn package_code(&self, program: &str, packages: Option<&[&str]>) -> Result<String, Error> {
         listing::check_listed(self.store.manifest(), program)?;
         listing::check_packages(packages)?;
-        let code = listing::package_imports(&self.packages(program)?, packages)?;
-        self.make_snapshot(program, &code, opts)
+        listing::package_imports(&self.packages(program)?, packages)
     }
 
     /// Check that `image` can start a session or a run here: the program it names is in the store
@@ -349,7 +518,7 @@ impl Started {
                 opts.max_tool_request_bytes,
             )
         });
-        let (mounts, providers) = lower::mounts(&opts.mounts)?;
+        let (mounts, providers) = lower::mounts(&opts.mounts, opts.max_staged_bytes)?;
         let writable_home = lower::root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
         let (root_grant, scratch) = lower::root(opts.root.as_ref())?;
         let mut grants: Vec<_> = root_grant.into_iter().collect();
@@ -438,15 +607,13 @@ mod tests {
 
     fn front_door(manifest: CatalogManifest, cache_dir: Option<&std::path::Path>) -> Wasiverse {
         let store = tempfile::TempDir::new().unwrap();
-        let cache = CacheConfig {
-            dir: cache_dir.map(|d| d.to_path_buf()),
-            ..CacheConfig::default()
-        };
-        let engine = SandboxEngine::new(PoolConfig::on_demand(), cache).unwrap();
-        Wasiverse::from_parts(
-            ArtifactStore::new(store.path().to_path_buf(), manifest),
-            engine,
-        )
+        Wasiverse::with_options(WasiverseOptions {
+            store_dir: Some(store.path().to_path_buf()),
+            catalogue: Some(manifest),
+            cache: cache_dir.map_or(Cache::Off, |d| Cache::Folder(d.to_path_buf())),
+            ..WasiverseOptions::default()
+        })
+        .unwrap()
     }
 
     #[test]

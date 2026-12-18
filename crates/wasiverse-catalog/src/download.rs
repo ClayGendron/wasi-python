@@ -61,7 +61,7 @@ pub fn validate_download_url(url: &str) -> Result<(), CatalogError> {
         }
     }
     Err(CatalogError::Artifact(format!(
-        "refusing non-HTTPS artifact URL '{url}'"
+        "refusing a download URL that is not HTTPS: '{url}'"
     )))
 }
 
@@ -410,7 +410,7 @@ fn temp_path_beside(dest: &Path, role: TempRole) -> PathBuf {
     let name = dest
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("artifact");
+        .unwrap_or("download");
     let role = match role {
         TempRole::Wire => "wire",
         TempRole::Out => "out",

@@ -63,6 +63,7 @@ pub(crate) fn session_options(
         max_file_calls: run.max_file_calls,
         max_open_files: run.max_open_files,
         max_host_request_bytes: run.max_host_request_bytes,
+        max_staged_bytes: run.max_staged_bytes,
         host: run.host,
         tools: run.tools,
         gate: run.gate,

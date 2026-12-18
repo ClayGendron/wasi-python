@@ -10,12 +10,12 @@
 
 use std::path::PathBuf;
 use tempfile::TempDir;
-use wasiverse::{Completed, Error, Grant, RunOptions, SessionOptions, TurnOptions, Wasiverse};
+use wasiverse::{
+    Cache, Completed, Error, Grant, RunOptions, SessionOptions, TurnOptions, Wasiverse,
+    WasiverseOptions,
+};
 use wasiverse_catalog::ArtifactStore;
 use wasiverse_catalog::download::DownloadSource;
-use wasiverse_core::SandboxEngine;
-use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::PoolConfig;
 use wasiverse_manifest::{CatalogManifest, sha256_hex};
 
 fn repo_root() -> PathBuf {
@@ -86,7 +86,8 @@ fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
         return None;
     }
     let tmp = TempDir::new().unwrap();
-    let store = ArtifactStore::new(tmp.path().to_path_buf(), pinned_to_built(manifest));
+    let catalogue = pinned_to_built(manifest);
+    let store = ArtifactStore::new(tmp.path().to_path_buf(), catalogue.clone());
     for name in names {
         store
             .download_program_from(
@@ -98,12 +99,14 @@ fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
             )
             .unwrap();
     }
-    let cache = CacheConfig {
-        dir: Some(repo_root().join("build").join("wasiverse-test-cache")),
-        ..CacheConfig::default()
-    };
-    let engine = SandboxEngine::new(PoolConfig::on_demand(), cache).unwrap();
-    Some((tmp, Wasiverse::from_parts(store, engine)))
+    let wv = Wasiverse::with_options(WasiverseOptions {
+        store_dir: Some(tmp.path().to_path_buf()),
+        catalogue: Some(catalogue),
+        cache: Cache::Folder(repo_root().join("build").join("wasiverse-test-cache")),
+        ..WasiverseOptions::default()
+    })
+    .unwrap();
+    Some((tmp, wv))
 }
 
 fn text(bytes: &[u8]) -> &str {

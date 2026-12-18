@@ -53,8 +53,11 @@ pub(crate) fn grants(grants: &[Grant]) -> Vec<HostGrant> {
 }
 
 /// The engine's mounts for the caller's, and the table of those the caller serves.
-pub(crate) fn mounts(mounts: &[Mount]) -> Result<(Vec<MountSpec>, ProviderTable), Error> {
-    let budget = StagedByteBudget::new(DEFAULT_MAX_STAGED_BYTES);
+pub(crate) fn mounts(
+    mounts: &[Mount],
+    max_staged_bytes: Option<usize>,
+) -> Result<(Vec<MountSpec>, ProviderTable), Error> {
+    let budget = StagedByteBudget::new(max_staged_bytes.unwrap_or(DEFAULT_MAX_STAGED_BYTES));
     let mut specs = Vec::with_capacity(mounts.len());
     let mut table = ProviderTable::default();
     for (i, m) in mounts.iter().enumerate() {
@@ -77,7 +80,10 @@ pub(crate) fn mounts(mounts: &[Mount]) -> Result<(Vec<MountSpec>, ProviderTable)
             MountSource::Memory(files) => {
                 let mem = MemFs::with_budget(m.writable, budget.clone());
                 for (path, bytes) in files {
-                    mem.add_file_bytes(path.trim_start_matches('/'), bytes.clone());
+                    match path.strip_suffix('/') {
+                        Some(dir) => mem.add_dir(dir.trim_start_matches('/')),
+                        None => mem.add_file_bytes(path.trim_start_matches('/'), bytes.clone()),
+                    }
                 }
                 MountBackend::Inline(mem.into_arc())
             }

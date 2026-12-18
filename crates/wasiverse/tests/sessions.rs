@@ -9,11 +9,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
+use wasiverse::{Cache, WasiverseOptions};
 use wasiverse::{Error, RunOptions, SessionOptions, Snapshot, TurnOptions, Wasiverse};
-use wasiverse_catalog::ArtifactStore;
-use wasiverse_core::SandboxEngine;
-use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::PoolConfig;
 use wasiverse_manifest::{CatalogManifest, sha256_hex};
 
 fn repo_root() -> PathBuf {
@@ -104,13 +101,13 @@ fn front_door(store: &Path) -> Wasiverse {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{name}.wasm")), bytes).unwrap();
     }
-    let manifest = CatalogManifest::from_toml_str(&toml).unwrap();
-    let cache = CacheConfig {
-        dir: None,
-        ..CacheConfig::default()
-    };
-    let engine = SandboxEngine::new(PoolConfig::on_demand(), cache).unwrap();
-    Wasiverse::from_parts(ArtifactStore::new(store.to_path_buf(), manifest), engine)
+    Wasiverse::with_options(WasiverseOptions {
+        store_dir: Some(store.to_path_buf()),
+        catalogue: Some(CatalogManifest::from_toml_str(&toml).unwrap()),
+        cache: Cache::Off,
+        ..WasiverseOptions::default()
+    })
+    .unwrap()
 }
 
 /// A front door over `store` whose one program, `doorman`, has sessions and the host door.
@@ -125,13 +122,13 @@ fn door_front_door(store: &Path) -> Wasiverse {
     let dir = store.join("v0.1.0").join("doorman");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("doorman.wasm"), &doorman).unwrap();
-    let manifest = CatalogManifest::from_toml_str(&toml).unwrap();
-    let cache = CacheConfig {
-        dir: None,
-        ..CacheConfig::default()
-    };
-    let engine = SandboxEngine::new(PoolConfig::on_demand(), cache).unwrap();
-    Wasiverse::from_parts(ArtifactStore::new(store.to_path_buf(), manifest), engine)
+    Wasiverse::with_options(WasiverseOptions {
+        store_dir: Some(store.to_path_buf()),
+        catalogue: Some(CatalogManifest::from_toml_str(&toml).unwrap()),
+        cache: Cache::Off,
+        ..WasiverseOptions::default()
+    })
+    .unwrap()
 }
 
 fn fork_of(image: &Snapshot) -> SessionOptions {
@@ -333,12 +330,11 @@ fn an_image_is_refused_once_its_programs_file_changes() {
 #[test]
 fn the_package_listing_is_pythons_and_refuses_another_name() {
     let store = TempDir::new().unwrap();
-    let manifest = CatalogManifest::embedded().unwrap();
-    let engine = SandboxEngine::new(PoolConfig::on_demand(), CacheConfig::default()).unwrap();
-    let wv = Wasiverse::from_parts(
-        ArtifactStore::new(store.path().to_path_buf(), manifest),
-        engine,
-    );
+    let wv = Wasiverse::with_options(WasiverseOptions {
+        store_dir: Some(store.path().to_path_buf()),
+        ..WasiverseOptions::default()
+    })
+    .unwrap();
     assert_eq!(
         wv.packages("jq").err().unwrap().to_string(),
         "'jq' has no package listing; only 'python' has one today"
@@ -542,6 +538,22 @@ fn a_program_is_installed_and_runs_with_only_the_files_a_run_reads() {
         wv.run("plain", &[], RunOptions::default()),
         Err(Error::NotInstalled { .. })
     ));
+}
+
+#[test]
+fn a_snapshot_of_packages_is_pythons_alone() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    for from in [
+        wasiverse::SnapshotFrom::AllPackages,
+        wasiverse::SnapshotFrom::Packages(vec!["numpy".into()]),
+    ] {
+        let refused = wv.make_snapshot("toy", from, SessionOptions::default());
+        assert!(
+            matches!(refused, Err(Error::NotSupported { .. })),
+            "{refused:?}"
+        );
+    }
 }
 
 #[test]
