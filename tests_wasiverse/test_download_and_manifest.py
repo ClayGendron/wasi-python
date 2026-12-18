@@ -223,11 +223,7 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
 
         # Copy any pre-warmed .cwasm from the local default cache into cache_dir so this test
         # verifies the downloaded store without repeating a 60s cold Cranelift compile of Python.
-        warm_cache_str = (
-            process()
-            .run_engine(cache_dir=None, disable_cache=False, canonicalize_nans=False)
-            .cache_dir()
-        )
+        warm_cache_str = process().load_native().native_default_cache_dir()
         if warm_cache_str:
             warm_cache = Path(warm_cache_str)
             if warm_cache.is_dir():
@@ -241,7 +237,6 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
         monkeypatch.setenv("WASIVERSE_CACHE", str(cache_dir))
         monkeypatch.setattr(_artifacts, "_REPO_ROOT", None)
         monkeypatch.setattr(_artifacts, "_CHECKOUT_ARTIFACT_DIR", None)
-        process()._pre_modules.clear()
 
         assert {p.name: p.installed for p in wasiverse.catalog()}["python"]
         done = wasiverse.run("python", ["-c", "print(6 * 7)"])
@@ -388,15 +383,18 @@ def test_python_download_precompiled_cwasm_runs_with_zero_compile(tmp_path: Path
             manifest=manifest_path,
             allow_unattested_test_manifest=True,
         )
-        # Fresh Python subprocess verifying compiled == 0 and loaded == 1 on first execution!
-        wasm_file = str(store_dir / "demo-v0" / "demo" / "demo.wasm")
+        # A fresh process runs the downloaded program at the front door, over this store, this
+        # cache folder and this catalogue: its compiled module is loaded, and nothing compiled.
         probe = (
-            "import wasiverse; "
+            "import json, sys, tomllib, wasiverse; "
             "from wasiverse import _native; "
-            f"eng = _native.NativeEngine(cache_dir={str(cache_dir)!r}); "
+            f"cat = json.dumps(tomllib.loads(open({str(manifest_path)!r}).read())); "
+            f"door = _native.NativeWasiverse(store={str(store_dir)!r}, "
+            f"cache_dir={str(cache_dir)!r}, disable_cache=False, pooling=False, catalogue=cat); "
             "before = wasiverse.stats(); "
-            f"pre = eng.load_or_compile_file({wasm_file!r}, {_sha256(wasm_bytes)!r}, False); "
+            "run = door.start('demo', [], {}); "
             "after = wasiverse.stats(); "
+            "run.close(); "
             "assert after['compiled'] == before['compiled'] == 0, (before, after); "
             "assert after['loaded'] == before['loaded'] + 1 == 1, (before, after); "
             "print('W3_ZERO_COMPILE_OK')"

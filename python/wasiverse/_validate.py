@@ -497,3 +497,30 @@ def _check_sync_host(host: Any) -> Callable[[bytes], bytes | bytearray | memoryv
         raise TypeError("raw host= callback must be synchronous; use tools= for async handlers")
     fn: Callable[[bytes], bytes | bytearray | memoryview] = host
     return fn
+
+
+_RESULTS_FLAG = "-Xhost-results"
+_FIGURES_FLAG = "-Xhost-results=figures"
+
+
+def _check_results(results: Any, figures: Any, host: Any, argv: tuple[str, ...]) -> str | None:
+    for name, flag in (("results", results), ("figures", figures)):
+        if type(flag) is not bool:
+            raise TypeError(f"{name} must be True or False; got {type(flag).__name__}")
+    if figures and not results:
+        raise TypeError("figures= without results= sends nothing: pass results=True too")
+    if results and host is not None:
+        raise TypeError(
+            "results= needs the runner's door, and host= hands the door to your code: pass one"
+        )
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in (_RESULTS_FLAG, _FIGURES_FLAG):
+            raise ValueError(f"argv may not pass {a} before the program: pass results= instead")
+        if a in ("-c", "-m") or a == "-" or not a.startswith("-"):
+            break
+        i += 2 if a == "-X" else 1
+    if not results:
+        return None
+    return "figures" if figures else "results"

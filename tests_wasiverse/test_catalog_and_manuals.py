@@ -172,7 +172,6 @@ def test_installed_reads_presence_only(
 
     monkeypatch.setattr(_artifacts, "_digest", counting_digest)
     monkeypatch.setattr(_artifacts, "_hash_stream", counting_hash)
-    engines = (len(process()._run_engines), len(process()._session_engines))
     _native.native_reset_stats_for_test()
     root = stub_roots
     cases: list[tuple[str, tuple[str, ...], set[str]]] = [
@@ -195,7 +194,6 @@ def test_installed_reads_presence_only(
     assert (_AUDIT["open"], _AUDIT["connect"], digests["n"]) == (0, 0, 0)
     stats = wasiverse.stats()
     assert stats["compiled"] == 0 and stats["loaded"] == 0
-    assert (len(process()._run_engines), len(process()._session_engines)) == engines
 
 
 def test_installed_is_true_exactly_when_a_default_run_finds_its_files(
@@ -216,7 +214,6 @@ def test_installed_is_true_exactly_when_a_default_run_finds_its_files(
         installed = _installed()
         assert set(installed) == set(NEEDED)
         for name in NEEDED:
-            process()._pre_modules.clear()
             assert installed[name] is _run_gets_past_lookup(name), (label, name)
             if label == "every needed file, wrong bytes":
                 assert installed[name] is True

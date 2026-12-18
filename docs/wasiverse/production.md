@@ -150,7 +150,7 @@ A snapshot belongs to the program files that made it. After you download a new r
 
 `import wasiverse` starts nothing. The engine, the part that runs programs, starts at the first call that needs it, and it belongs to the process that started it.
 
-A server that starts worker processes by forking must make its first wasiverse call in each worker, after the fork. A worker forked from a parent that already ran a program cannot run one. Its call raises `RuntimeError` with the message `process forked after a WebAssembly engine was created`.
+A server that starts worker processes by forking must make its first wasiverse call in each worker, after the fork. A worker forked from a parent that already ran a program cannot run one. Its call raises `RuntimeError`, whose message names the fork and says to make the first call after it or to start the worker with the spawn method.
 
 ## Limits for Untrusted Code
 

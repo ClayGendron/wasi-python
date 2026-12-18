@@ -103,16 +103,9 @@ def loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     the front door has loaded its module once it has started, and a session once it is open; a
     refusal starts nothing."""
     from wasiverse import _run
-    from wasiverse._process import process
 
-    proc = process()
-    real = proc.load_pre_module
     real_start = _run.start
     seen: list[str] = []
-
-    def spy(engine: Any, path: str, *args: Any, **kwargs: Any) -> Any:
-        seen.append(Path(path).name)
-        return real(engine, path, *args, **kwargs)
 
     def started(call: Any) -> Any:
         run = real_start(call)
@@ -126,7 +119,6 @@ def loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         seen.append("front door session")
         return session
 
-    monkeypatch.setattr(proc, "load_pre_module", spy)
     monkeypatch.setattr(_run, "start", started)
     monkeypatch.setattr(_run, "open_session", opened)
     return seen

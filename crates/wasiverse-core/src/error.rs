@@ -58,7 +58,7 @@ pub enum CoreError {
     #[error("pooling allocator exhausted: no free instance slot available")]
     PoolExhausted,
     #[error(
-        "process forked after a WebAssembly engine was created; fork is unsupported after engine initialization"
+        "this process was forked after its WebAssembly engine started, and a forked copy cannot run programs: make the first wasiverse call after the fork, or start the worker with the spawn method"
     )]
     ForkAfterEngine,
     #[error("disallowed guest import `{module}::{name}`: {reason}")]
