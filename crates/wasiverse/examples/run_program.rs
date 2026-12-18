@@ -7,7 +7,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use wasiverse::{Error, HostGrant, RunOptions, Wasiverse};
+use wasiverse::{Error, Grant, RunOptions, Wasiverse};
 
 fn main() -> ExitCode {
     let mut words: Vec<String> = std::env::args().skip(1).collect();
@@ -17,9 +17,9 @@ fn main() -> ExitCode {
             eprintln!("usage: run_program [--grant HOST:GUEST]... <program> [args...]");
             return ExitCode::from(2);
         };
-        options.grants.push(HostGrant {
+        options.grants.push(Grant {
             host_path: PathBuf::from(host),
-            guest_path: guest.to_string(),
+            sandbox_path: guest.to_string(),
             writable: false,
         });
         words.drain(..2);

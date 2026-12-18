@@ -259,6 +259,60 @@ impl ModuleCache {
         false
     }
 
+    /// Check a downloaded precompiled module of `program` for `cpu_profile` against its pin and
+    /// against this engine, and install it. `guest_path` is the program's module in the store,
+    /// read to learn whether it has a start section; when it is absent or does not match its pin,
+    /// the module is treated as having one, which keeps its fuel bound.
+    pub fn install_pinned_precompiled(
+        &self,
+        program: &wasiverse_manifest::ProgramEntry,
+        cpu_profile: &str,
+        guest_path: Option<&Path>,
+        cwasm_bytes: Vec<u8>,
+    ) -> Result<PathBuf, CoreError> {
+        let platform = current_host_platform();
+        let cwasm_entry = program
+            .precompiled_for(platform, cpu_profile)
+            .ok_or_else(|| {
+                CoreError::UnverifiedModule(format!(
+                    "no pinned precompiled module for program '{}' on '{platform}' ({cpu_profile})",
+                    program.name
+                ))
+            })?;
+        if let Some(expected_compat) = cwasm_entry.engine_compat_hash.as_deref()
+            && !expected_compat.is_empty()
+            && expected_compat != self.engine_compat_hash()
+        {
+            return Err(CoreError::UnverifiedModule(format!(
+                "precompiled module engine compatibility hash mismatch for '{}': manifest has {}, host engine has {}",
+                program.name,
+                expected_compat,
+                self.engine_compat_hash()
+            )));
+        }
+        let guest_entry = program.primary_guest_file().ok_or_else(|| {
+            CoreError::Artifact(format!(
+                "program '{}' has no guest wasm digest in manifest",
+                program.name
+            ))
+        })?;
+        let has_start_section = match guest_path.map(std::fs::read) {
+            Some(Ok(bytes)) if sha256_hex(&bytes) == guest_entry.sha256 => {
+                crate::imports::wasm_has_start_section(&bytes)
+            }
+            _ => true,
+        };
+        let verified = VerifiedCompiledBytes::from_pinned_download(
+            cwasm_bytes,
+            &cwasm_entry.sha256,
+            guest_entry.sha256.clone(),
+            cpu_profile.to_string(),
+            &cwasm_entry.asset_name,
+            has_start_section,
+        )?;
+        self.install_verified_cwasm(&verified)
+    }
+
     /// Store a pinned, SHA-256-verified `.cwasm` artifact atomically into the guarded cache.
     pub(crate) fn install_verified_cwasm(
         &self,

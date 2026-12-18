@@ -1,20 +1,35 @@
 #![forbid(unsafe_code)]
-//! Persistent artifact store with read-only verification fast-path and feature-gated pinned
-//! download (`download` feature) from a release URL, a mirror or a folder.
+//! The store: a folder of programs' files, checked against their pins without writing, and
+//! downloaded from a release URL, a mirror or a folder.
 
-use crate::cache::{ModuleCache, VerifiedCompiledBytes};
+use crate::CatalogError;
 #[cfg(feature = "download")]
 use crate::download::{
     BASE_URL_ENV, DownloadSource, Progress, STALE_TEMP_AGE, Source, effective_base_url,
     fetch_to_path, fetch_to_vec, remove_stale_temps, validate_download_url,
 };
-use crate::error::CoreError;
-use crate::platform::default_artifacts_dir;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use wasiverse_manifest::{
     ArtifactFile, CatalogManifest, ProgramEntry, current_host_platform, sha256_reader,
 };
+
+/// Where a download puts a program's precompiled module: the engine's compile cache. The store
+/// fetches the module's bytes and checks them against their pin; the cache checks that they were
+/// compiled for it, and keeps them.
+pub trait PrecompiledCache {
+    /// Whether the cache holds the module compiled from the file with this SHA-256.
+    fn has_precompiled(&self, wasm_sha256: &str) -> bool;
+    /// Keep `bytes`, the precompiled module of `program` for `cpu_profile`, whose source file is
+    /// at `guest_path` in the store when it is there.
+    fn install_precompiled(
+        &self,
+        program: &ProgramEntry,
+        cpu_profile: &str,
+        guest_path: Option<&Path>,
+        bytes: Vec<u8>,
+    ) -> Result<PathBuf, String>;
+}
 
 /// Verification status for one catalog file on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,15 +54,10 @@ impl ArtifactStore {
         Self { root, manifest }
     }
 
-    /// Open the default user artifact store with the compiled-in catalog manifest.
-    pub fn default_embedded() -> Result<Self, CoreError> {
-        let root = default_artifacts_dir().ok_or_else(|| {
-            CoreError::Artifact(
-                "cannot determine default artifacts directory; set $WASIVERSE_ARTIFACTS or pass --dir"
-                    .to_string(),
-            )
-        })?;
-        let manifest = CatalogManifest::embedded()?;
+    /// A store at `root` holding the catalogue built into this crate.
+    pub fn embedded_at(root: PathBuf) -> Result<Self, CatalogError> {
+        let manifest = CatalogManifest::embedded()
+            .map_err(|e| CatalogError::Artifact(format!("the built-in catalogue: {e}")))?;
         Ok(Self::new(root, manifest))
     }
 
@@ -73,13 +83,13 @@ impl ArtifactStore {
     pub fn verify_program_readonly(
         &self,
         program_name: &str,
-    ) -> Result<Vec<VerifiedFile>, CoreError> {
+    ) -> Result<Vec<VerifiedFile>, CatalogError> {
         let program = self
             .manifest
             .resolve_program(program_name)
-            .ok_or_else(|| CoreError::Artifact(format!("unknown program '{program_name}'")))?;
+            .ok_or_else(|| CatalogError::Artifact(format!("unknown program '{program_name}'")))?;
         if program.files.is_empty() {
-            return Err(CoreError::Artifact(format!(
+            return Err(CatalogError::Artifact(format!(
                 "program '{}' has no pinned files in manifest",
                 program.name
             )));
@@ -91,7 +101,7 @@ impl ArtifactStore {
             }
             let path = self.local_path_for(program, file);
             let f = File::open(&path).map_err(|e| {
-                CoreError::Artifact(format!(
+                CatalogError::Artifact(format!(
                     "missing artifact '{}' at '{}': {e}",
                     file.asset_name,
                     path.display()
@@ -99,7 +109,7 @@ impl ArtifactStore {
             })?;
             let actual = sha256_reader(f, &file.asset_name)?;
             if actual != file.sha256 {
-                return Err(CoreError::Artifact(format!(
+                return Err(CatalogError::Artifact(format!(
                     "SHA-256 mismatch for '{}' at '{}': expected {}, got {actual}",
                     file.asset_name,
                     path.display(),
@@ -117,63 +127,6 @@ impl ArtifactStore {
         Ok(verified)
     }
 
-    /// Verify a downloaded or locally staged precompiled `.cwasm` file against the pinned SHA-256
-    /// in the manifest and atomically install it into the guarded `ModuleCache`.
-    pub fn ingest_verified_cwasm(
-        &self,
-        program_name: &str,
-        cpu_profile: &str,
-        cwasm_bytes: Vec<u8>,
-        cache: &ModuleCache,
-    ) -> Result<PathBuf, CoreError> {
-        let program = self
-            .manifest
-            .resolve_program(program_name)
-            .ok_or_else(|| CoreError::Artifact(format!("unknown program '{program_name}'")))?;
-        let platform = current_host_platform();
-        let cwasm_entry = program
-            .precompiled_for(platform, cpu_profile)
-            .ok_or_else(|| {
-                CoreError::UnverifiedModule(format!(
-                    "no pinned precompiled module for program '{}' on '{platform}' ({cpu_profile})",
-                    program.name
-                ))
-            })?;
-        if let Some(expected_compat) = cwasm_entry.engine_compat_hash.as_deref()
-            && !expected_compat.is_empty()
-            && expected_compat != cache.engine_compat_hash()
-        {
-            return Err(CoreError::UnverifiedModule(format!(
-                "precompiled module engine compatibility hash mismatch for '{}': manifest has {}, host engine has {}",
-                program.name,
-                expected_compat,
-                cache.engine_compat_hash()
-            )));
-        }
-        let guest_entry = program.primary_guest_file().ok_or_else(|| {
-            CoreError::Artifact(format!(
-                "program '{}' has no guest wasm digest in manifest",
-                program.name
-            ))
-        })?;
-        let guest_path = self.local_path_for(program, guest_entry);
-        let has_start_section = match std::fs::read(&guest_path) {
-            Ok(bytes) if wasiverse_manifest::sha256_hex(&bytes) == guest_entry.sha256 => {
-                crate::imports::wasm_has_start_section(&bytes)
-            }
-            _ => true,
-        };
-        let verified = VerifiedCompiledBytes::from_pinned_download(
-            cwasm_bytes,
-            &cwasm_entry.sha256,
-            guest_entry.sha256.clone(),
-            cpu_profile.to_string(),
-            &cwasm_entry.asset_name,
-            has_start_section,
-        )?;
-        cache.install_verified_cwasm(&verified)
-    }
-
     /// Download and SHA-256 verify all pinned files for `program_name` (including matching platform
     /// precompiled `.cwasm` into `cache` when present). Runs read-only check first so read-only
     /// filesystems succeed with zero writes and zero HTTP calls when artifacts are already staged.
@@ -183,9 +136,9 @@ impl ArtifactStore {
         &self,
         program_name: &str,
         base_url_override: Option<&str>,
-        cache: Option<&ModuleCache>,
+        cache: Option<&dyn PrecompiledCache>,
         cpu_profile: &str,
-    ) -> Result<Vec<VerifiedFile>, CoreError> {
+    ) -> Result<Vec<VerifiedFile>, CatalogError> {
         self.download_program_from(
             program_name,
             DownloadSource::Url(base_url_override),
@@ -200,13 +153,13 @@ impl ArtifactStore {
     pub fn files_to_fetch(
         &self,
         program_name: &str,
-        cache: Option<&ModuleCache>,
+        cache: Option<&dyn PrecompiledCache>,
         cpu_profile: &str,
-    ) -> Result<(usize, u64), CoreError> {
+    ) -> Result<(usize, u64), CatalogError> {
         let program = self
             .manifest
             .resolve_program(program_name)
-            .ok_or_else(|| CoreError::Artifact(format!("unknown program '{program_name}'")))?;
+            .ok_or_else(|| CatalogError::Artifact(format!("unknown program '{program_name}'")))?;
         let mut count = 0usize;
         let mut bytes = 0u64;
         for file in program.files.iter().filter(|f| f.role != "cwasm") {
@@ -219,7 +172,7 @@ impl ArtifactStore {
         }
         if let (Some(cache_ref), Some(guest)) = (cache, program.primary_guest_file())
             && let Some(cwasm) = program.precompiled_for(current_host_platform(), cpu_profile)
-            && !cache_ref.has_cached_for(&guest.sha256)
+            && !cache_ref.has_precompiled(&guest.sha256)
         {
             count += 1;
             bytes += cwasm.compressed_size_bytes.unwrap_or(cwasm.size_bytes);
@@ -234,14 +187,14 @@ impl ArtifactStore {
         &self,
         program_name: &str,
         source: DownloadSource<'_>,
-        cache: Option<&ModuleCache>,
+        cache: Option<&dyn PrecompiledCache>,
         cpu_profile: &str,
         progress: &mut dyn FnMut(u64, u64),
-    ) -> Result<Vec<VerifiedFile>, CoreError> {
+    ) -> Result<Vec<VerifiedFile>, CatalogError> {
         let program = self
             .manifest
             .resolve_program(program_name)
-            .ok_or_else(|| CoreError::Artifact(format!("unknown program '{program_name}'")))?;
+            .ok_or_else(|| CatalogError::Artifact(format!("unknown program '{program_name}'")))?;
         let (base, resolved) = match source {
             DownloadSource::Url(explicit) => {
                 let (base, from_env) = effective_base_url(explicit, &self.manifest.base_url);
@@ -251,7 +204,7 @@ impl ArtifactStore {
                     } else {
                         String::new()
                     };
-                    return Err(CoreError::Artifact(format!("{e}{named}")));
+                    return Err(CatalogError::Artifact(format!("{e}{named}")));
                 }
                 (Some(base), Source::Url)
             }
@@ -268,7 +221,7 @@ impl ArtifactStore {
                 program
                     .precompiled_for(current_host_platform(), cpu_profile)
                     .is_some()
-                    && !cache_ref.has_cached_for(sha)
+                    && !cache_ref.has_precompiled(sha)
             }
             _ => false,
         };
@@ -279,7 +232,7 @@ impl ArtifactStore {
         let (_, total) = self.files_to_fetch(program_name, cache, cpu_profile)?;
         let mut meter = Progress::new(total, progress);
 
-        let fetch_cwasm = |meter: &mut Progress<'_>| -> Result<(), CoreError> {
+        let fetch_cwasm = |meter: &mut Progress<'_>| -> Result<(), CatalogError> {
             let Some(cache_ref) = cache else {
                 return Ok(());
             };
@@ -288,7 +241,12 @@ impl ArtifactStore {
                 return Ok(());
             };
             let raw = fetch_to_vec(&resolved, &url_of(cwasm_file), cwasm_file, meter)?;
-            self.ingest_verified_cwasm(&program.name, cpu_profile, raw, cache_ref)?;
+            let guest_path = program
+                .primary_guest_file()
+                .map(|g| self.local_path_for(program, g));
+            cache_ref
+                .install_precompiled(program, cpu_profile, guest_path.as_deref(), raw)
+                .map_err(CatalogError::Precompiled)?;
             Ok(())
         };
 

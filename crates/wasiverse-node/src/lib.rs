@@ -29,8 +29,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wasiverse::SnapshotUse;
+use wasiverse_catalog::ArtifactStore;
 use wasiverse_core::SandboxEngine;
-use wasiverse_core::artifacts::ArtifactStore;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::process::{process as core_process, stats as core_stats};
 use wasiverse_core::session::{
@@ -563,7 +563,7 @@ impl NativeSession {
         if let Some(refused) = wasiverse::program::snapshot_refusal(
             &program.manifest,
             &program.name,
-            SnapshotUse::Checkpoint,
+            SnapshotUse::Snapshot,
         ) {
             return Err(lib_err_to_napi(refused));
         }
@@ -753,6 +753,7 @@ impl NativeEngine {
             &judge_ctx,
             &mut cfg,
             snapshot.map(|s| s.inner.as_ref()),
+            false,
         )
         .map_err(lib_err_to_napi)?;
         let machine = engine
@@ -824,6 +825,7 @@ impl NativeEngine {
             &judge_ctx,
             &mut cfg,
             snapshot.map(|s| s.inner.as_ref()),
+            false,
         )
         .map_err(lib_err_to_napi)?;
         let sess = engine

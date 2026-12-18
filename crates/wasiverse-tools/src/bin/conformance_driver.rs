@@ -1,22 +1,21 @@
 #![forbid(unsafe_code)]
-//! Rust conformance driver: compiles `.wat` fixtures into `.wasm` at runtime and executes
-//! `conformance/cases.json` through `wasiverse-core` for four-host byte + fuel parity checks.
+//! Rust conformance driver: compiles `.wat` fixtures into `.wasm` at runtime and runs
+//! `conformance/cases.json` through the `wasiverse` library's front door, `run_wasm`, for the
+//! four-host byte and fuel parity checks.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use wasiverse_core::SandboxEngine;
-use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::{HostGrant, OutputConfig, PoolConfig, RunConfig};
-use wasiverse_core::error::CoreError;
-use wasiverse_core::grants::GrantJudgeContext;
-use wasiverse_core::step::{HostReply, HostRequest};
-use wasiverse_wasi_p1::{
-    ClockMode, DeterminismConfig, Errno, FileStat, FileType, FsError, FsReply, FsRequest, MemFs,
-    MountBackend, MountSpec, OutputKeep, RandomMode, WriteTarget,
+use std::sync::{Arc, Mutex};
+use wasiverse::{
+    CancelHandle, DeterminismConfig, Error, Grant, Mount, MountProvider, MountSource, OnOutput,
+    OutputKeep, RawHost, RunOptions, SandboxEngine, Wasiverse,
 };
+use wasiverse_core::cache::CacheConfig;
+use wasiverse_core::config::PoolConfig;
+use wasiverse_wasi_p1::{Errno, FileStat, FileType, FsError, FsReply, FsRequest, WriteTarget};
 
 #[derive(Deserialize)]
 struct Suite {
@@ -38,6 +37,9 @@ struct Case {
     output_keep: Option<String>,
     max_file_calls: Option<u64>,
     cwd: Option<String>,
+    max_host_request_bytes: Option<usize>,
+    #[serde(default)]
+    stream_output: bool,
     #[serde(default)]
     pre_cancel: bool,
     determinism: Option<DetSpec>,
@@ -327,17 +329,38 @@ fn compile_wat_dir(src_dir: &Path, out_dir: &Path) {
     }
 }
 
-fn build_run_config(case: &Case, staged_mounts: &mut BTreeMap<u32, StagedMount>) -> RunConfig {
-    let output_keep = match case.output_keep.as_deref() {
-        Some("tail") => OutputKeep::Tail,
-        _ => OutputKeep::Head,
-    };
-    let mut cfg = RunConfig {
-        args: if case.args.is_empty() {
-            vec![case.id.clone()]
-        } else {
-            case.args.clone()
-        },
+/// A writable mount's files, shared by the run that serves it and the driver that reads it after.
+type SharedStaged = Arc<Mutex<StagedMount>>;
+
+/// A writable mount the caller serves, shared with the driver so it can read the files after.
+struct SharedMount(SharedStaged);
+
+impl MountProvider for SharedMount {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dispatch(request)
+    }
+}
+
+fn determinism(det: &DetSpec) -> DeterminismConfig {
+    let virtual_clock = det.virtual_clock;
+    DeterminismConfig {
+        seed: det.seed_hex.as_deref().map(parse_seed),
+        realtime_start_ns: virtual_clock
+            .then(|| det.realtime_start_ns.unwrap_or(1_767_225_600_000_000_000)),
+        monotonic_start_ns: virtual_clock.then(|| det.monotonic_start_ns.unwrap_or(0)),
+        tick_per_call_ns: det.tick_per_call_ns.unwrap_or(1_000),
+        advance_on_poll_sleep: true,
+        ..DeterminismConfig::default()
+    }
+}
+
+/// The run's options for `case`, the writable mount it serves, and the streamed output it collects.
+fn run_options(case: &Case) -> (RunOptions, Option<SharedStaged>, Arc<Mutex<Vec<u8>>>) {
+    let defaults = RunOptions::default();
+    let mut opts = RunOptions {
         env: case.env.clone(),
         stdin: case
             .stdin_b64
@@ -345,133 +368,64 @@ fn build_run_config(case: &Case, staged_mounts: &mut BTreeMap<u32, StagedMount>)
             .map(b64_decode)
             .unwrap_or_default(),
         fuel_limit: case.fuel_limit,
-        memory_bytes: case.memory_bytes.or(RunConfig::default().memory_bytes),
-        output: OutputConfig {
-            limit_bytes: case.output_bytes.or(OutputConfig::default().limit_bytes),
-            keep: output_keep,
-            stream_to_host: false,
+        memory_bytes: case.memory_bytes.or(defaults.memory_bytes),
+        output_bytes: case.output_bytes.or(defaults.output_bytes),
+        output_keep: match case.output_keep.as_deref() {
+            Some("tail") => OutputKeep::Tail,
+            _ => OutputKeep::Head,
         },
         max_file_calls: case.max_file_calls,
-        host_door_enabled: case.host_door.as_ref().is_some_and(|d| d.enabled),
+        max_host_request_bytes: case
+            .max_host_request_bytes
+            .or(defaults.max_host_request_bytes),
         cwd: case.cwd.clone(),
-        ..RunConfig::default()
+        determinism: case
+            .determinism
+            .as_ref()
+            .map(determinism)
+            .unwrap_or_default(),
+        ..defaults
     };
-    if let Some(ref det) = case.determinism {
-        let mut d = DeterminismConfig::default();
-        if let Some(ref hex) = det.seed_hex {
-            d.random = RandomMode::Seeded(parse_seed(hex));
-        }
-        if det.virtual_clock {
-            d.clocks = ClockMode::Virtual {
-                realtime_start_ns: det.realtime_start_ns.unwrap_or(1_767_225_600_000_000_000),
-                monotonic_start_ns: det.monotonic_start_ns.unwrap_or(0),
-                tick_per_call_ns: det.tick_per_call_ns.unwrap_or(1_000),
-                advance_on_poll_sleep: true,
-            };
-        }
-        cfg.determinism = d;
+    if let Some(door) = case.host_door.as_ref().filter(|d| d.enabled) {
+        let pong = door.mode == "prefix_pong";
+        opts.host = Some(RawHost::new(move |frame| {
+            pong.then(|| [b"pong:".as_slice(), frame].concat())
+        }));
     }
-    let mut next_id = 1u32;
+    if case.pre_cancel {
+        let cancel = CancelHandle::new();
+        cancel.cancel();
+        opts.cancel = Some(cancel);
+    }
+    let streamed: Arc<Mutex<Vec<u8>>> = Arc::default();
+    if case.stream_output {
+        let sink = Arc::clone(&streamed);
+        opts.on_output = Some(OnOutput::new(move |chunk| {
+            sink.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend_from_slice(&chunk.data);
+        }));
+    }
+    let mut writable = None;
     for m in &case.mounts {
-        if m.writable {
-            let mut files = BTreeMap::new();
-            for (rel, b64) in &m.files {
-                files.insert(rel.trim_start_matches('/').to_string(), b64_decode(b64));
-            }
-            let mid = next_id;
-            next_id += 1;
-            staged_mounts.insert(mid, StagedMount::new(true, files));
-            cfg.mounts.push(MountSpec::new(
-                m.guest_path.clone(),
-                true,
-                MountBackend::Host { mount_id: mid },
-            ));
+        let mut files = BTreeMap::new();
+        for (rel, b64) in &m.files {
+            files.insert(rel.trim_start_matches('/').to_string(), b64_decode(b64));
+        }
+        let source = if m.writable {
+            let staged = Arc::new(Mutex::new(StagedMount::new(true, files)));
+            writable.get_or_insert_with(|| Arc::clone(&staged));
+            MountSource::Provider(Arc::new(SharedMount(staged)))
         } else {
-            let mem = MemFs::new(false, 16 * 1024 * 1024);
-            for (rel, b64) in &m.files {
-                mem.add_file_bytes(rel, b64_decode(b64));
-            }
-            cfg.mounts.push(MountSpec::new(
-                m.guest_path.clone(),
-                false,
-                MountBackend::Inline(mem.into_arc()),
-            ));
-        }
+            MountSource::Memory(files)
+        };
+        opts.mounts.push(Mount {
+            sandbox_path: m.guest_path.clone(),
+            writable: m.writable,
+            source,
+        });
     }
-    cfg
-}
-
-fn fs_request_mount_id(req: &FsRequest) -> u32 {
-    match req {
-        FsRequest::Open { mount_id, .. }
-        | FsRequest::ReadAt { mount_id, .. }
-        | FsRequest::Write { mount_id, .. }
-        | FsRequest::SetSize { mount_id, .. }
-        | FsRequest::SetFlags { mount_id, .. }
-        | FsRequest::StatHandle { mount_id, .. }
-        | FsRequest::Sync { mount_id, .. }
-        | FsRequest::Close { mount_id, .. }
-        | FsRequest::ReaddirPage { mount_id, .. }
-        | FsRequest::StatPath { mount_id, .. }
-        | FsRequest::Mkdir { mount_id, .. }
-        | FsRequest::Unlink { mount_id, .. }
-        | FsRequest::Rmdir { mount_id, .. }
-        | FsRequest::Rename { mount_id, .. }
-        | FsRequest::SetTimes { mount_id, .. }
-        | FsRequest::Readlink { mount_id, .. }
-        | FsRequest::Symlink { mount_id, .. }
-        | FsRequest::Link { mount_id, .. } => *mount_id,
-    }
-}
-
-fn reply_for_case(
-    door_mode: &str,
-    staged_mounts: &mut BTreeMap<u32, StagedMount>,
-    seq: u64,
-    req: HostRequest,
-) -> HostReply {
-    match req {
-        HostRequest::ToolCall { frame } => {
-            if door_mode == "prefix_pong" {
-                let mut resp = b"pong:".to_vec();
-                resp.extend_from_slice(&frame);
-                HostReply::ToolCall {
-                    seq,
-                    response: Some(resp),
-                }
-            } else {
-                HostReply::ToolCall {
-                    seq,
-                    response: None,
-                }
-            }
-        }
-        HostRequest::ToolCallOversize { .. } => HostReply::ToolCall {
-            seq,
-            response: None,
-        },
-        HostRequest::OutputFlush { .. } => HostReply::OutputFlushed {
-            seq,
-            broken_pipe: false,
-        },
-        HostRequest::Sleep { .. } => HostReply::Slept { seq },
-        HostRequest::ClockTimeGet { .. } => HostReply::ClockTime {
-            seq,
-            result: Err(Errno::NoSys),
-        },
-        HostRequest::RandomGet { .. } => HostReply::RandomBytes {
-            seq,
-            result: Err(Errno::NoSys),
-        },
-        HostRequest::Fs(fs_req) => {
-            let mid = fs_request_mount_id(&fs_req);
-            let result = match staged_mounts.get_mut(&mid) {
-                Some(m) => m.dispatch(fs_req),
-                None => Err(FsError::errno(Errno::NoSys)),
-            };
-            HostReply::Fs { seq, result }
-        }
-    }
+    (opts, writable, streamed)
 }
 
 fn snapshot_dir_b64(dir: &Path) -> BTreeMap<String, String> {
@@ -504,17 +458,14 @@ fn refused_row(id: &str) -> Value {
     })
 }
 
-fn run_case(engine: &SandboxEngine, wasm_dir: &Path, case: &Case) -> Value {
+fn run_case(wv: &Wasiverse, wasm_dir: &Path, case: &Case) -> Value {
     let stem = Path::new(&case.fixture)
         .file_stem()
         .unwrap()
         .to_string_lossy();
     let wasm = fs::read(wasm_dir.join(format!("{stem}.wasm"))).expect("read compiled wasm");
-    let mut staged_mounts: BTreeMap<u32, StagedMount> = BTreeMap::new();
-    let mut cfg = build_run_config(case, &mut staged_mounts);
-
+    let (mut opts, writable, streamed) = run_options(case);
     let mut grant_dirs: Vec<PathBuf> = Vec::new();
-    let mut host_grants: Vec<HostGrant> = Vec::new();
     for (idx, g) in case.grants.iter().enumerate() {
         let dir = wasm_dir.join(format!("grant-{}-{idx}", case.id));
         let _ = fs::remove_dir_all(&dir);
@@ -522,55 +473,29 @@ fn run_case(engine: &SandboxEngine, wasm_dir: &Path, case: &Case) -> Value {
         for (rel, b64) in &g.files {
             fs::write(dir.join(rel), b64_decode(b64)).expect("seed grant file");
         }
-        host_grants.push(HostGrant {
+        opts.grants.push(Grant {
             host_path: dir.clone(),
-            guest_path: g.guest_path.clone(),
+            sandbox_path: g.guest_path.clone(),
             writable: g.writable,
         });
         grant_dirs.push(dir);
     }
-
-    let _grant_guard = if !host_grants.is_empty() {
-        let (specs, guard) = engine
-            .prepare_host_grants(&host_grants, &GrantJudgeContext::default())
-            .expect("prepare host grants");
-        cfg.mounts.extend(specs);
-        Some(guard)
+    let default_args = [case.id.clone()];
+    let args = if case.args.is_empty() {
+        &default_args[..]
     } else {
-        None
+        &case.args[..]
     };
-
-    let door_mode = case
-        .host_door
-        .as_ref()
-        .map(|d| d.mode.clone())
-        .unwrap_or_default();
-    let pre = engine
-        .prepare_arbitrary_wasm(&wasm, cfg.host_door_enabled)
-        .expect("prepare wasm");
-    let mut machine = match engine.start_step_machine(pre, cfg) {
-        Ok(machine) => machine,
-        Err(CoreError::InvalidCwd(_)) => return refused_row(&case.id),
-        Err(e) => panic!("start machine: {e}"),
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = match wv.run_wasm(&wasm, &args, opts) {
+        Ok(out) => out,
+        Err(Error::InvalidGrant { .. }) => return refused_row(&case.id),
+        Err(e) => panic!("run {}: {e}", case.id),
     };
-    if case.pre_cancel {
-        machine.cancel_handle().cancel();
-    }
-    let mut reply = None;
-    let out = loop {
-        match machine.step(reply.take()).expect("step machine") {
-            wasiverse_core::step::Step::Done(done) => break done,
-            wasiverse_core::step::Step::Yielded { .. } => {}
-            wasiverse_core::step::Step::NeedsHost { seq, request, .. } => {
-                reply = Some(reply_for_case(&door_mode, &mut staged_mounts, seq, request));
-            }
-        }
-    };
-    drop(machine);
-
     let fs_after: BTreeMap<String, String> = if let Some(first_dir) = grant_dirs.first() {
         snapshot_dir_b64(first_dir)
-    } else if let Some(m) = staged_mounts.values().next() {
+    } else if let Some(m) = writable {
+        let m = m.lock().unwrap_or_else(|e| e.into_inner());
         m.files
             .iter()
             .map(|(k, v)| (k.clone(), b64_encode(v)))
@@ -578,17 +503,21 @@ fn run_case(engine: &SandboxEngine, wasm_dir: &Path, case: &Case) -> Value {
     } else {
         BTreeMap::new()
     };
-
-    json!({
+    let mut row = json!({
         "id": case.id,
-        "exit_code": out.termination.exit_code(),
-        "trapped": out.termination.trapped_string(),
+        "exit_code": out.exit_code,
+        "trapped": out.trapped,
         "stdout_b64": b64_encode(&out.stdout),
         "stderr_b64": b64_encode(&out.stderr),
         "fuel_used": out.fuel_used,
-        "output_truncated": out.stdout_truncated || out.stderr_truncated,
+        "output_truncated": !out.truncated.is_empty(),
         "fs_after": fs_after,
-    })
+    });
+    if case.stream_output {
+        let streamed = streamed.lock().unwrap_or_else(|e| e.into_inner());
+        row["streamed_b64"] = json!(b64_encode(&streamed));
+    }
+    row
 }
 
 fn main() {
@@ -630,10 +559,14 @@ fn main() {
             },
         )
         .expect("create engine");
+        let store_dir = out_dir.join("store");
+        let manifest = wasiverse_manifest::CatalogManifest::embedded().expect("catalogue");
+        let store = wasiverse_catalog::ArtifactStore::new(store_dir, manifest);
+        let wv = Wasiverse::from_parts(store, engine);
         let results: Vec<Value> = suite
             .cases
             .iter()
-            .map(|c| run_case(&engine, &out_dir, c))
+            .map(|c| run_case(&wv, &out_dir, c))
             .collect();
         println!("{}", serde_json::to_string_pretty(&results).unwrap());
     }

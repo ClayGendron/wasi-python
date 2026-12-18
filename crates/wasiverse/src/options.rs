@@ -1,0 +1,438 @@
+#![forbid(unsafe_code)]
+//! What a caller hands a run, a session, or a turn: folders and mounts, the callbacks that answer
+//! the program, determinism, and limits.
+
+use crate::error::Error;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use wasiverse_core::config::Defaults;
+use wasiverse_core::snapshot::Snapshot;
+use wasiverse_wasi_p1::{FsError, FsReply, FsRequest};
+
+pub use wasiverse_wasi_p1::{OutputKeep, OutputStream};
+
+/// A folder of the host the program may see at `sandbox_path`, read-only unless `writable`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    pub host_path: PathBuf,
+    pub sandbox_path: String,
+    pub writable: bool,
+}
+
+impl Grant {
+    /// A read-only grant of `host_path` at `sandbox_path`.
+    pub fn read_only(host_path: impl Into<PathBuf>, sandbox_path: impl Into<String>) -> Self {
+        Self {
+            host_path: host_path.into(),
+            sandbox_path: sandbox_path.into(),
+            writable: false,
+        }
+    }
+
+    /// A writable grant of `host_path` at `sandbox_path`.
+    pub fn writable(host_path: impl Into<PathBuf>, sandbox_path: impl Into<String>) -> Self {
+        Self {
+            writable: true,
+            ..Self::read_only(host_path, sandbox_path)
+        }
+    }
+}
+
+/// A folder the program sees at `sandbox_path` that no host folder backs.
+#[derive(Clone)]
+pub struct Mount {
+    pub sandbox_path: String,
+    /// Whether the program may write. A write lasts as long as the run or the session; a run that
+    /// traps keeps none of its writes.
+    pub writable: bool,
+    pub source: MountSource,
+}
+
+/// Where a mount's files come from.
+#[derive(Clone)]
+pub enum MountSource {
+    /// These files, by path within the mount, held in memory.
+    Memory(BTreeMap<String, Vec<u8>>),
+    /// The files of a zip archive on the host, read-only.
+    Zip(PathBuf),
+    /// The caller's own code, which answers each file operation. A run with callbacks calls it;
+    /// a run stepped by hand hands each operation out as [`crate::Event::File`].
+    Provider(Arc<dyn MountProvider>),
+}
+
+impl fmt::Debug for MountSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Memory(files) => f.debug_tuple("Memory").field(&files.len()).finish(),
+            Self::Zip(path) => f.debug_tuple("Zip").field(path).finish(),
+            Self::Provider(_) => f.write_str("Provider(..)"),
+        }
+    }
+}
+
+impl fmt::Debug for Mount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Mount")
+            .field("sandbox_path", &self.sandbox_path)
+            .field("writable", &self.writable)
+            .field("source", &self.source)
+            .finish()
+    }
+}
+
+/// The caller's own file system for a mount: it answers each file operation the program makes
+/// under the mount, with paths relative to it.
+pub trait MountProvider: Send + Sync {
+    fn serve(&self, request: FsRequest) -> Result<FsReply, FsError>;
+}
+
+/// A folder the program sees as `/`. Named `root` as Python and Node name it; a plainer name,
+/// such as `scratch`, is the owner's to choose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Root {
+    /// A new private folder, readable only by the current user, removed when the run or the
+    /// session ends. It holds an empty `tmp` and `usr/local/lib`.
+    Private,
+    /// This folder of the host, writable.
+    Folder(PathBuf),
+}
+
+/// Fixed clocks, a seeded random source, and stable file listings, so a run can repeat exactly.
+/// The default changes nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeterminismConfig {
+    /// The key of the random source; `None` draws from the host.
+    pub seed: Option<[u8; 32]>,
+    /// The realtime clock's start; with `monotonic_start_ns`, either one makes the clocks
+    /// virtual. `None` for both reads the host's clocks.
+    pub realtime_start_ns: Option<u64>,
+    pub monotonic_start_ns: Option<u64>,
+    /// How far a virtual clock moves on each reading.
+    pub tick_per_call_ns: u64,
+    /// Whether a sleep moves a virtual clock forward rather than waiting.
+    pub advance_on_poll_sleep: bool,
+    /// List each folder in name order.
+    pub sort_readdir: bool,
+    /// Give every file the same times and owner.
+    pub normalize_filestat: bool,
+}
+
+impl DeterminismConfig {
+    /// Everything fixed: the random source keyed by `seed`, virtual clocks from 2026-01-01, and
+    /// stable listings and file details.
+    pub fn deterministic(seed: [u8; 32]) -> Self {
+        Self {
+            seed: Some(seed),
+            realtime_start_ns: Some(1_767_225_600_000_000_000),
+            monotonic_start_ns: Some(0),
+            tick_per_call_ns: 1_000,
+            advance_on_poll_sleep: true,
+            sort_readdir: true,
+            normalize_filestat: true,
+        }
+    }
+
+    pub(crate) fn lower(&self) -> wasiverse_wasi_p1::DeterminismConfig {
+        use wasiverse_wasi_p1::{ClockMode, RandomMode};
+        let random = self.seed.map_or(RandomMode::Host, RandomMode::Seeded);
+        let virtual_clock = self.realtime_start_ns.is_some() || self.monotonic_start_ns.is_some();
+        let clocks = if virtual_clock {
+            ClockMode::Virtual {
+                realtime_start_ns: self.realtime_start_ns.unwrap_or(0),
+                monotonic_start_ns: self.monotonic_start_ns.unwrap_or(0),
+                tick_per_call_ns: self.tick_per_call_ns,
+                advance_on_poll_sleep: self.advance_on_poll_sleep,
+            }
+        } else {
+            ClockMode::Host
+        };
+        wasiverse_wasi_p1::DeterminismConfig {
+            random,
+            clocks,
+            sort_readdir: self.sort_readdir,
+            normalize_filestat: self.normalize_filestat,
+        }
+    }
+}
+
+/// One piece of a program's output, delivered as it is written. `cut` marks the piece at which
+/// the stream reached its byte limit; nothing of that stream follows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputChunk {
+    pub stream: OutputStream,
+    pub data: Vec<u8>,
+    pub cut: bool,
+}
+
+/// The callback that receives output as it is written.
+#[derive(Clone)]
+pub struct OnOutput(pub Arc<dyn Fn(&OutputChunk) + Send + Sync>);
+
+impl OnOutput {
+    pub fn new(f: impl Fn(&OutputChunk) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+}
+
+impl fmt::Debug for OnOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OnOutput(..)")
+    }
+}
+
+/// The callback that answers the program's raw requests: the bytes it sent in, the bytes it
+/// reads back. `None` tells the program the host failed.
+#[derive(Clone)]
+pub struct RawHost(pub Arc<RawHostFn>);
+
+/// The function a [`RawHost`] holds.
+pub type RawHostFn = dyn Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync;
+
+impl RawHost {
+    pub fn new(f: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+}
+
+impl fmt::Debug for RawHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RawHost(..)")
+    }
+}
+
+/// Stops a run or a turn from another thread. One handle may be given to many runs; cancelling it
+/// stops each that is running and each that starts after.
+#[derive(Clone, Default)]
+pub struct CancelHandle(Arc<CancelState>);
+
+/// The runs a handle stops, each by the number it was given.
+type Running = Vec<(u64, wasiverse_core::step::CancelHandle)>;
+
+#[derive(Default)]
+struct CancelState {
+    cancelled: AtomicBool,
+    next_id: AtomicU64,
+    running: Mutex<Running>,
+}
+
+impl CancelHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stop every run this handle was given. The run ends with `trapped` set to `"cancelled"`.
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::Release);
+        for (_, engine) in self.running().iter() {
+            engine.cancel();
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::Acquire)
+    }
+
+    fn running(&self) -> std::sync::MutexGuard<'_, Running> {
+        self.0.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Tie a starting run's own handle to this one, stopping it at once if this one was used.
+    pub(crate) fn attach(&self, engine: wasiverse_core::step::CancelHandle) -> u64 {
+        let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
+        if self.is_cancelled() {
+            engine.cancel();
+        }
+        self.running().push((id, engine));
+        id
+    }
+
+    pub(crate) fn detach(&self, id: u64) {
+        self.running().retain(|(i, _)| *i != id);
+    }
+}
+
+impl fmt::Debug for CancelHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CancelHandle")
+            .field("cancelled", &self.is_cancelled())
+            .finish()
+    }
+}
+
+/// What a run may use and how far it may go. The default is the command's: the engine's limits,
+/// no folder of the host, no standard input, and the program starting at `/`.
+#[derive(Debug, Clone)]
+pub struct RunOptions {
+    /// The program's environment.
+    pub env: BTreeMap<String, String>,
+    /// The bytes the program reads on standard input.
+    pub stdin: Vec<u8>,
+    /// Host folders the program may see.
+    pub grants: Vec<Grant>,
+    /// Folders no host folder backs.
+    pub mounts: Vec<Mount>,
+    /// A folder the program sees as `/`; `None` for none.
+    pub root: Option<Root>,
+    /// The folder the program starts in: an absolute path a grant or a mount serves.
+    pub cwd: Option<String>,
+    /// Folders Python adds to its import path, each served by a read-only grant. Python only.
+    pub import_path: Vec<String>,
+    /// Whether Python imports the source files beside the script it runs. Python only.
+    pub local_imports: bool,
+    /// Memory limit in bytes; `None` for none.
+    pub memory_bytes: Option<usize>,
+    /// Wall-clock limit; `None` for none.
+    pub deadline: Option<Duration>,
+    /// Instruction budget; `None` for none.
+    pub fuel_limit: Option<u64>,
+    /// Bytes kept of each output stream; `None` for no limit.
+    pub output_bytes: Option<usize>,
+    /// Which bytes of a stream past `output_bytes` are kept: the first or the last.
+    pub output_keep: OutputKeep,
+    /// File calls allowed; `None` for no limit.
+    pub max_file_calls: Option<u64>,
+    /// Files open at once; `None` for no limit.
+    pub max_open_files: Option<usize>,
+    /// The largest raw request the program may send, in bytes; `None` for the engine's own.
+    pub max_host_request_bytes: Option<usize>,
+    /// Answers the program's raw requests; `None` refuses them.
+    pub host: Option<RawHost>,
+    /// Receives output as it is written; the run still returns all of it.
+    pub on_output: Option<OnOutput>,
+    /// Stops the run from another thread.
+    pub cancel: Option<CancelHandle>,
+    pub determinism: DeterminismConfig,
+    /// A snapshot to start from. The program's catalogue entry must have snapshots, and the
+    /// engine refuses one another program made.
+    pub snapshot: Option<Snapshot>,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        let d = Defaults::default();
+        Self {
+            env: BTreeMap::new(),
+            stdin: Vec::new(),
+            grants: Vec::new(),
+            mounts: Vec::new(),
+            root: None,
+            cwd: None,
+            import_path: Vec::new(),
+            local_imports: false,
+            memory_bytes: d.memory_bytes,
+            deadline: d.deadline_s.map(Duration::from_secs_f64),
+            fuel_limit: d.fuel_limit,
+            output_bytes: d.output_bytes,
+            output_keep: OutputKeep::Head,
+            max_file_calls: d.max_file_calls,
+            max_open_files: d.max_open_files,
+            max_host_request_bytes: d.max_host_request_bytes,
+            host: None,
+            on_output: None,
+            cancel: None,
+            determinism: DeterminismConfig::default(),
+            snapshot: None,
+        }
+    }
+}
+
+/// What a session may use and how far each turn may go. The default is a run's, with a session's
+/// own bounds: it ends after 15 minutes with no turn, and has no age limit.
+#[derive(Debug, Clone)]
+pub struct SessionOptions {
+    /// The program's environment.
+    pub env: BTreeMap<String, String>,
+    /// Host folders the program may see.
+    pub grants: Vec<Grant>,
+    /// Folders no host folder backs.
+    pub mounts: Vec<Mount>,
+    /// A folder the program sees as `/`; `None` for none.
+    pub root: Option<Root>,
+    /// The folder the program starts in: an absolute path a grant or a mount serves.
+    pub cwd: Option<String>,
+    /// Folders Python adds to its import path, each served by a read-only grant. Python only.
+    pub import_path: Vec<String>,
+    /// Whether Python imports the source files beside the code it runs. Python only.
+    pub local_imports: bool,
+    /// Memory limit in bytes; `None` for none.
+    pub memory_bytes: Option<usize>,
+    /// Each turn's wall-clock limit; `None` for none.
+    pub deadline: Option<Duration>,
+    /// Each turn's instruction budget; `None` for none.
+    pub fuel_limit: Option<u64>,
+    /// Bytes kept of each output stream of a turn; `None` for no limit.
+    pub output_bytes: Option<usize>,
+    /// File calls allowed in a turn; `None` for no limit.
+    pub max_file_calls: Option<u64>,
+    /// Files open at once; `None` for no limit.
+    pub max_open_files: Option<usize>,
+    /// The largest raw request the program may send, in bytes; `None` for the engine's own.
+    pub max_host_request_bytes: Option<usize>,
+    /// Answers the program's raw requests; `None` refuses them.
+    pub host: Option<RawHost>,
+    pub determinism: DeterminismConfig,
+    /// How long the session may go with no turn before it ends; `None` for no bound.
+    pub idle: Option<Duration>,
+    /// How long the session may live from its opening; `None` for no bound.
+    pub lifetime: Option<Duration>,
+    /// How long the program's own shutdown may take at a close.
+    pub shutdown: Duration,
+    /// A snapshot to start from: the session is a fork of the session that made it.
+    pub snapshot: Option<Snapshot>,
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        let d = Defaults::default();
+        Self {
+            env: BTreeMap::new(),
+            grants: Vec::new(),
+            mounts: Vec::new(),
+            root: None,
+            cwd: None,
+            import_path: Vec::new(),
+            local_imports: false,
+            memory_bytes: d.memory_bytes,
+            deadline: d.deadline_s.map(Duration::from_secs_f64),
+            fuel_limit: d.fuel_limit,
+            output_bytes: d.output_bytes,
+            max_file_calls: d.max_file_calls,
+            max_open_files: d.max_open_files,
+            max_host_request_bytes: d.max_host_request_bytes,
+            host: None,
+            determinism: DeterminismConfig::default(),
+            idle: d.session_idle_s.map(Duration::from_secs_f64),
+            lifetime: d.session_lifetime_s.map(Duration::from_secs_f64),
+            shutdown: Duration::from_secs_f64(d.session_shutdown_s),
+            snapshot: None,
+        }
+    }
+}
+
+/// One turn's own input and limits. A limit left `None` is the session's; `Some(None)` lifts it
+/// for this turn.
+#[derive(Debug, Clone, Default)]
+pub struct TurnOptions {
+    /// The bytes the turn reads on standard input.
+    pub stdin: Vec<u8>,
+    pub deadline: Option<Option<Duration>>,
+    pub fuel_limit: Option<Option<u64>>,
+    pub output_bytes: Option<Option<usize>>,
+    /// Which bytes of a stream past its limit are kept: the first or the last.
+    pub output_keep: OutputKeep,
+    /// Receives the turn's output as it is written.
+    pub on_output: Option<OnOutput>,
+    /// Stops the turn from another thread; the session lives on.
+    pub cancel: Option<CancelHandle>,
+}
+
+/// A refusal of an argument, with the message the caller reads.
+pub(crate) fn invalid(message: impl Into<String>) -> Error {
+    Error::Invalid {
+        message: message.into(),
+    }
+}

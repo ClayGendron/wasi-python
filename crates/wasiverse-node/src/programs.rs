@@ -7,23 +7,22 @@ use napi::bindgen_prelude::AsyncTask;
 use napi::{Env, Result, Task};
 use napi_derive::napi;
 use serde_json::{Value, json};
-use wasiverse::{Error as LibError, ExecModel, PrepareStep, Wasiverse};
+use wasiverse::{Error as LibError, PrepareStep, Wasiverse};
+use wasiverse_catalog::{ArtifactStore, VerifiedFile};
 use wasiverse_core::SandboxEngine;
-use wasiverse_core::artifacts::{ArtifactStore, VerifiedFile};
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::PoolConfig;
+use wasiverse_manifest::ExecModel;
 
 /// Map the library's error to its stable `ERR_WASIVERSE_*` code.
 pub fn lib_err_to_napi(err: LibError) -> napi::Error {
     match err {
-        LibError::Core(e) => core_err_to_napi(e),
+        LibError::Engine(e) => core_err_to_napi(e.into_core()),
         LibError::NotInstalled { .. } => coded_error("ERR_WASIVERSE_NOT_INSTALLED", err),
-        LibError::UnknownProgram { .. } | LibError::UnknownName { .. } => {
-            coded_error("ERR_WASIVERSE_UNKNOWN_PROGRAM", err)
-        }
-        LibError::NoSessions { .. } | LibError::NoSnapshots { .. } | LibError::NoListing { .. } => {
-            coded_error("ERR_WASIVERSE_NOT_OFFERED", err)
-        }
+        LibError::UnknownProgram { .. } => coded_error("ERR_WASIVERSE_UNKNOWN_PROGRAM", err),
+        LibError::NotSupported { .. } => coded_error("ERR_WASIVERSE_NOT_OFFERED", err),
+        LibError::SnapshotMismatch { .. } => coded_error("ERR_WASIVERSE_SNAPSHOT_MISMATCH", err),
+        LibError::InvalidGrant { .. } => coded_error("ERR_WASIVERSE_INVALID_GRANT", err),
         LibError::SessionEnded { .. } => coded_error("ERR_WASIVERSE_SESSION_ENDED", err),
         LibError::Prepare {
             step: PrepareStep::Reserved,
@@ -35,7 +34,7 @@ pub fn lib_err_to_napi(err: LibError) -> napi::Error {
 
 /// The store a call reads: `$WASIVERSE_ARTIFACTS`, else the platform's folder, read afresh.
 pub fn default_store() -> Result<ArtifactStore> {
-    ArtifactStore::default_embedded().map_err(core_err_to_napi)
+    wasiverse::store::default_store().map_err(lib_err_to_napi)
 }
 
 fn exec_model_str(model: ExecModel) -> &'static str {
@@ -49,7 +48,9 @@ fn exec_model_str(model: ExecModel) -> &'static str {
 #[napi]
 pub fn catalog() -> Result<Value> {
     let store = default_store()?;
-    let programs: Vec<Value> = wasiverse::program::catalog(&store)
+    let mut entries: Vec<_> = store.manifest().programs.iter().collect();
+    entries.sort_by(|a, b| (a.tier, &a.name).cmp(&(b.tier, &b.name)));
+    let programs: Vec<Value> = entries
         .into_iter()
         .map(|p| {
             json!({
@@ -63,7 +64,7 @@ pub fn catalog() -> Result<Value> {
                 "hasHostDoor": p.has_host_door,
                 "supportsSessions": p.supports_sessions,
                 "supportsSnapshots": p.supports_snapshots,
-                "installed": p.installed,
+                "installed": wasiverse::program::installed(&store, p),
             })
         })
         .collect();

@@ -10,11 +10,11 @@
 //! which the engine checks names the same program and files.
 
 use crate::Program;
-use crate::error::{Error, PrepareStep, SnapshotUse};
+use crate::error::{Error, Feature, KnownNames, PrepareStep, SnapshotUse};
 use std::collections::BTreeMap;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use wasiverse_catalog::{ArtifactStore, VerifiedFile};
 use wasiverse_core::SandboxEngine;
-use wasiverse_core::artifacts::{ArtifactStore, VerifiedFile};
 use wasiverse_core::config::{Entrypoint, HostGrant, RunConfig, SessionConfig};
 use wasiverse_core::grants::{ActiveGrantGuard, GrantJudgeContext};
 use wasiverse_core::snapshot::{Snapshot, SnapshotProvenance};
@@ -25,11 +25,13 @@ use wasiverse_wasi_p1::{
     DEFAULT_MAX_STAGED_BYTES, MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs,
 };
 
-/// The first argument a Python run's guest sees: the path its interpreter expects to live at.
-const PYTHON_ARGV0: &str = "/usr/local/bin/python.wasm";
+use crate::lower::PYTHON_ARGV0;
 
 /// Python's home when no starting image names one: an empty, read-only folder.
 const PYTHON_HOME: &str = "/tmp/.home-wasiverse";
+
+/// The most a writable home in memory may hold.
+const HOME_BYTES: usize = 64 * 1024 * 1024;
 
 /// A catalogue program ready to run: its catalogue entry, its module bound to the sandbox's
 /// imports, and the guard that keeps its writable grants registered. The guard must live until
@@ -61,6 +63,7 @@ pub fn resolve(manifest: &CatalogManifest, name: &str) -> Result<ProgramEntry, E
         .ok_or_else(|| Error::UnknownProgram {
             name: name.to_string(),
             known: known_programs(manifest),
+            listed: KnownNames::Programs,
         })
 }
 
@@ -83,15 +86,14 @@ pub fn catalog(store: &ArtifactStore) -> Vec<Program> {
         .map(|p| Program {
             name: p.name.clone(),
             aliases: p.aliases.clone(),
-            tier: p.tier,
             version: p.version.clone(),
             licence: p.licence.clone(),
             description: p.description.clone(),
-            exec_model: p.exec_model,
-            has_host_door: p.has_host_door,
-            supports_sessions: p.supports_sessions,
-            supports_snapshots: p.supports_snapshots,
             installed: installed(store, p),
+            sessions: p.supports_sessions,
+            snapshots: p.supports_snapshots,
+            tools: p.has_host_door,
+            packages: p.name == crate::listing::LISTED,
         })
         .collect()
 }
@@ -137,15 +139,19 @@ pub fn prepare_judged(
     judge: &GrantJudgeContext,
     cfg: &mut RunConfig,
 ) -> Result<PreparedProgram, Error> {
-    prepare_run_judged(engine, store, name, grants, judge, cfg, None)
+    prepare_run_judged(engine, store, name, grants, judge, cfg, None, false)
 }
 
 /// Prepare the catalogue program `name` for a run, as [`prepare_judged`] does, from the starting
 /// image `start` when one is given. A run from an image enters the file a session of the program
 /// opens, at its `run` export; the engine refuses an image another program made, by name.
 ///
+/// `writable_home` gives Python a writable home in memory, as a root folder that serves `/tmp`
+/// does.
+///
 /// Serves the crate's own command and bindings; it may change in any release.
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_run_judged(
     engine: &SandboxEngine,
     store: &ArtifactStore,
@@ -154,6 +160,7 @@ pub fn prepare_run_judged(
     judge: &GrantJudgeContext,
     cfg: &mut RunConfig,
     start: Option<&Snapshot>,
+    writable_home: bool,
 ) -> Result<PreparedProgram, Error> {
     let mut parts = GuestParts {
         args: &mut cfg.args,
@@ -161,6 +168,7 @@ pub fn prepare_run_judged(
         mounts: &mut cfg.mounts,
         cwd: cfg.cwd.as_deref(),
         memory_bytes: cfg.memory_bytes,
+        writable_home,
     };
     let use_ = start.map(|_| SnapshotUse::StartRun);
     let (prepared, guest_role, _) =
@@ -195,6 +203,7 @@ pub struct PreparedSession {
 ///
 /// Serves the crate's own command and bindings; it may change in any release.
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_session_judged(
     engine: &SandboxEngine,
     store: &ArtifactStore,
@@ -203,12 +212,15 @@ pub fn prepare_session_judged(
     judge: &GrantJudgeContext,
     cfg: &mut SessionConfig,
     start: Option<&Snapshot>,
+    writable_home: bool,
 ) -> Result<PreparedSession, Error> {
     let entry = resolve(store.manifest(), name)?;
     if !entry.supports_sessions {
-        return Err(Error::NoSessions {
+        return Err(Error::NotSupported {
             program: name.to_string(),
-            with_sessions: programs_with(store.manifest(), |e| e.supports_sessions),
+            feature: Feature::Sessions {
+                with: programs_with(store.manifest(), |e| e.supports_sessions),
+            },
         });
     }
     let mut parts = GuestParts {
@@ -217,6 +229,7 @@ pub fn prepare_session_judged(
         mounts: &mut cfg.mounts,
         cwd: cfg.cwd.as_deref(),
         memory_bytes: cfg.memory_bytes,
+        writable_home,
     };
     let use_ = Some(SnapshotUse::StartSession);
     let (prepared, _, provenance) =
@@ -275,10 +288,12 @@ pub fn snapshot_refusal(
     use_: SnapshotUse,
 ) -> Option<Error> {
     let entry = manifest.resolve_program(name)?;
-    (!entry.supports_snapshots).then(|| Error::NoSnapshots {
+    (!entry.supports_snapshots).then(|| Error::NotSupported {
         program: name.to_string(),
-        with_snapshots: programs_with(manifest, |e| e.supports_snapshots),
-        use_,
+        feature: Feature::Snapshots {
+            use_,
+            with: programs_with(manifest, |e| e.supports_snapshots),
+        },
     })
 }
 
@@ -289,6 +304,7 @@ struct GuestParts<'a> {
     mounts: &'a mut Vec<MountSpec>,
     cwd: Option<&'a str>,
     memory_bytes: Option<usize>,
+    writable_home: bool,
 }
 
 /// Resolve, verify, load and mount a catalogue program, for a run (`use_` is `None`) or for a
@@ -605,10 +621,16 @@ fn attach_python_library(
     let guest_home = if grant_overlaps_mount(grants, "/tmp") {
         "/tmp"
     } else {
-        let ro_home = MemFs::new(false, 0);
-        parts.mounts.push(MountSpec::builtin(
+        let cap = if parts.writable_home {
+            parts.memory_bytes.unwrap_or(HOME_BYTES).min(HOME_BYTES)
+        } else {
+            0
+        };
+        let home_fs = MemFs::new(parts.writable_home, cap);
+        parts.mounts.push(MountSpec::new(
             home.to_string(),
-            MountBackend::Inline(ro_home.into_arc()),
+            parts.writable_home,
+            MountBackend::Inline(home_fs.into_arc()),
         ));
         home
     };
@@ -742,7 +764,7 @@ mod tests {
     #[test]
     fn an_unknown_name_lists_the_catalogue() {
         let catalog = CatalogManifest::embedded().unwrap();
-        let Err(Error::UnknownProgram { name, known }) = resolve(&catalog, "nosuch") else {
+        let Err(Error::UnknownProgram { name, known, .. }) = resolve(&catalog, "nosuch") else {
             panic!("an unknown name must be refused");
         };
         assert_eq!(name, "nosuch");

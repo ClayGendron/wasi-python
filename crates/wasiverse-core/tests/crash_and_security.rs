@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use wasiverse_core::SandboxEngine;
-use wasiverse_core::artifacts::ArtifactStore;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{
     Entrypoint, HostGrant, OutputConfig, PoolConfig, RunConfig, SessionConfig,
@@ -670,12 +669,11 @@ fn module_cache_rejects_unverified_cwasm_and_loads_verified_roundtrip() {
             manual_sha256: Default::default(),
         }],
     };
-    let bad_store = ArtifactStore::new(tmp.path().join("store"), bad_manifest);
-    let bad = bad_store.ingest_verified_cwasm(
-        "test",
+    let bad = sandbox.module_cache().install_pinned_precompiled(
+        &bad_manifest.programs[0],
         "portable",
+        None,
         b"corrupt native bytes".to_vec(),
-        sandbox.module_cache(),
     );
     assert!(matches!(bad, Err(CoreError::UnverifiedModule(_))));
 
@@ -791,9 +789,9 @@ fn precompile_for_target_supports_portable_host_and_cross_arch() {
             manual_sha256: Default::default(),
         }],
     };
-    let store = ArtifactStore::new(tmp.path().join("store"), manifest);
-    store
-        .ingest_verified_cwasm("test", "portable", host_cwasm, sandbox.module_cache())
+    sandbox
+        .module_cache()
+        .install_pinned_precompiled(&manifest.programs[0], "portable", None, host_cwasm)
         .unwrap();
     // Hash-only cache load takes no `.wasm` bytes (compilation is impossible) and avoids racing
     // against process-wide `compiled` increments from parallel tests in the same test binary.

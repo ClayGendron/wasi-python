@@ -328,6 +328,32 @@
       "cwd": "work",
       "mounts": [{ "guest_path": "/work", "writable": false, "files": {} }],
       "expected": { "refused": true }
+    },
+    {
+      "id": "output_streamed_as_written",
+      "fixture": "output_burst.wat",
+      "args": ["out_stream"],
+      "stream_output": true,
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "MDEyMzQ1Njc4OUFCQ0RFRg==",
+        "stderr_b64": "",
+        "streamed_b64": "MDEyMzQ1Njc4OUFCQ0RFRg=="
+      }
+    },
+    {
+      "id": "host_door_request_over_limit",
+      "fixture": "host_door.wat",
+      "args": ["door"],
+      "host_door": { "enabled": true, "mode": "prefix_pong" },
+      "max_host_request_bytes": 2,
+      "expected": {
+        "exit_code": 0,
+        "trapped": null,
+        "stdout_b64": "SE9TVF9GQVVMVA==",
+        "stderr_b64": ""
+      }
     }
   ]
 }

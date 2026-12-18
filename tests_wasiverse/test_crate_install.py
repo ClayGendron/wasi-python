@@ -22,7 +22,13 @@ from tests_wasiverse._install import (
 )
 
 SLOW_ENV = "WASIVERSE_SLOW"
-PUBLISHED = ("wasiverse-manifest", "wasiverse-wasi-p1", "wasiverse-core", "wasiverse")
+PUBLISHED = (
+    "wasiverse-manifest",
+    "wasiverse-catalog",
+    "wasiverse-wasi-p1",
+    "wasiverse-core",
+    "wasiverse",
+)
 
 pytestmark = [
     pytest.mark.slow,

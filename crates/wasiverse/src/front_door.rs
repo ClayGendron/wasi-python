@@ -1,25 +1,25 @@
 #![forbid(unsafe_code)]
-//! The library's front door: download a catalogue program, run it by name, read its output, open
-//! a session of it, and list the packages it carries.
+//! The library's front door: download a catalogue program, run it by name or run a module of the
+//! caller's own, open a session of a program, make a snapshot, and list the packages a program
+//! carries.
 
+use crate::drive::{Callbacks, HostSetup, Run};
 use crate::error::Error;
 use crate::listing::{self, Package};
+use crate::lower::{self, PythonOptions};
+use crate::options::{OutputStream, RunOptions, SessionOptions};
 use crate::program;
-use crate::session::{Session, SessionOptions};
-use std::collections::BTreeMap;
-use std::time::Duration;
-use wasiverse_core::SandboxEngine;
-use wasiverse_core::artifacts::ArtifactStore;
+use crate::session::Session;
+use std::time::Instant;
+use wasiverse_catalog::ArtifactStore;
 #[cfg(feature = "download")]
-use wasiverse_core::artifacts::VerifiedFile;
+use wasiverse_catalog::VerifiedFile;
+use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::config::{
-    Defaults, Entrypoint, HostGrant, OutputConfig, PoolConfig, RunConfig,
-};
+use wasiverse_core::config::{Entrypoint, OutputConfig, PoolConfig, RunConfig};
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_core::snapshot::Snapshot;
-use wasiverse_core::step::RunOutput;
-use wasiverse_manifest::{CatalogManifest, ExecModel};
+use wasiverse_manifest::CatalogManifest;
 
 /// A store of downloaded programs and an engine that runs them.
 ///
@@ -37,94 +37,57 @@ pub struct Wasiverse {
     engine: SandboxEngine,
 }
 
-/// What a run may use and how far it may go. The default is the command's: the engine's limits,
-/// no folder of the host, no standard input, and the guest starting at `/`.
-#[derive(Debug, Clone)]
-pub struct RunOptions {
-    /// The guest's environment.
-    pub env: BTreeMap<String, String>,
-    /// The bytes the guest reads on standard input.
-    pub stdin: Vec<u8>,
-    /// Host folders the guest may see, read-only unless a grant says writable.
-    pub grants: Vec<HostGrant>,
-    /// The folder the guest starts in: an absolute guest path a grant serves.
-    pub cwd: Option<String>,
-    /// Memory limit in bytes; `None` for none.
-    pub memory_bytes: Option<usize>,
-    /// Wall-clock limit; `None` for none.
-    pub deadline: Option<Duration>,
-    /// Instruction budget; `None` for none.
-    pub fuel_limit: Option<u64>,
-    /// Bytes kept of each output stream; `None` for no limit.
-    pub output_bytes: Option<usize>,
-    /// File calls allowed; `None` for no limit.
-    pub max_file_calls: Option<u64>,
-    /// Files open at once; `None` for no limit.
-    pub max_open_files: Option<usize>,
-    /// A checkpoint to start from. The program's catalogue entry must have snapshots, and the
-    /// engine refuses an image another program made.
-    pub snapshot: Option<Snapshot>,
-}
-
-impl Default for RunOptions {
-    fn default() -> Self {
-        let d = Defaults::default();
-        Self {
-            env: BTreeMap::new(),
-            stdin: Vec::new(),
-            grants: Vec::new(),
-            cwd: None,
-            memory_bytes: d.memory_bytes,
-            deadline: d.deadline_s.map(Duration::from_secs_f64),
-            fuel_limit: d.fuel_limit,
-            output_bytes: d.output_bytes,
-            max_file_calls: d.max_file_calls,
-            max_open_files: d.max_open_files,
-            snapshot: None,
-        }
-    }
-}
-
-/// How a run ended and what it wrote.
+/// How a run or a turn ended and what it wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Completed {
-    /// The guest's exit status, or `None` when it was stopped.
+    /// The program's exit status, or `None` when it was stopped.
     pub exit_code: Option<u8>,
-    /// Why the guest was stopped (`"out of fuel"`, `"deadline"`, a trap), or `None`.
+    /// Why the program was stopped (`"out of fuel"`, `"deadline"`, `"cancelled"`, a trap), or
+    /// `None`.
     pub trapped: Option<String>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
-    /// Instructions the guest used, or `None` when an interrupt stopped it mid-count.
+    /// Instructions the program used, or `None` when an interrupt stopped it mid-count.
     pub fuel_used: Option<u64>,
+    /// The streams that reached their byte limit.
+    pub truncated: Vec<OutputStream>,
+    /// The hash of the snapshot the run or the session started from, or `None`.
+    pub image_sha256: Option<String>,
 }
 
-impl From<RunOutput> for Completed {
-    fn from(out: RunOutput) -> Self {
-        Self {
-            exit_code: out.termination.exit_code(),
-            trapped: out.termination.trapped_string(),
-            stdout: out.stdout,
-            stderr: out.stderr,
-            fuel_used: out.fuel_used,
-        }
-    }
-}
-
-/// One catalogue program, with the same eleven fields in every library.
+/// One catalogue program, with the same fields in every library.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Program {
     pub name: String,
     pub aliases: Vec<String>,
-    pub tier: u8,
     pub version: String,
     pub licence: String,
     pub description: String,
-    pub exec_model: ExecModel,
-    pub has_host_door: bool,
-    pub supports_sessions: bool,
-    pub supports_snapshots: bool,
     /// Whether every file a run of the program reads is in the store.
     pub installed: bool,
+    /// Whether the program keeps a live instance across turns.
+    pub sessions: bool,
+    /// Whether a session of the program can be saved and started from.
+    pub snapshots: bool,
+    /// Whether the program can call the host's tools.
+    pub tools: bool,
+    /// Whether the program lists the packages it carries.
+    pub packages: bool,
+}
+
+/// The process's counters: modules compiled, loaded from the cache and written to it, snapshots
+/// made and started from, and sessions open now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Stats {
+    pub compiled: u64,
+    pub loaded: u64,
+    pub written: u64,
+    pub snapshots_made: u64,
+    pub snapshots_restored: u64,
+    pub sessions_open: u64,
 }
 
 impl Wasiverse {
@@ -132,7 +95,7 @@ impl Wasiverse {
     /// catalogue, and an engine with the default compiled-module cache (`$WASIVERSE_CACHE`, else
     /// the platform's folder). A download reads `$WASIVERSE_BASE_URL` for a mirror.
     pub fn new() -> Result<Self, Error> {
-        let store = ArtifactStore::default_embedded()?;
+        let store = crate::store::default_store()?;
         let engine = SandboxEngine::new(PoolConfig::on_demand(), CacheConfig::default())?;
         Ok(Self::from_parts(store, engine))
     }
@@ -160,6 +123,7 @@ impl Wasiverse {
             return Err(Error::UnknownProgram {
                 name: String::new(),
                 known: program::known_programs(manifest),
+                listed: crate::error::KnownNames::Programs,
             });
         }
         let mut canonical: Vec<String> = Vec::new();
@@ -169,39 +133,103 @@ impl Wasiverse {
                 canonical.push(entry.name);
             }
         }
-        let cache = Some(self.engine.module_cache());
+        let cache = crate::store::EngineCache(self.engine.module_cache());
         let profile = self.engine.pool_config().cpu_profile.clone();
         let mut files = Vec::new();
         for name in &canonical {
-            files.extend(self.store.download_program(name, None, cache, &profile)?);
+            files.extend(
+                self.store
+                    .download_program(name, None, Some(&cache), &profile)?,
+            );
         }
         Ok(files)
     }
 
-    /// Run the catalogue program `program` (a name or an alias) with `args` after its name. It
-    /// never downloads: a program not in the store fails with [`Error::NotInstalled`].
+    /// Run the catalogue program `program` (a name or an alias) with `args` after its name, and
+    /// wait for it to end, answering each event from the callbacks in `opts`. It never downloads:
+    /// a program not in the store fails with [`Error::NotInstalled`].
     pub fn run(&self, program: &str, args: &[&str], opts: RunOptions) -> Result<Completed, Error> {
-        let guest_args = args.iter().map(|a| a.to_string()).collect();
-        let start = opts.snapshot.clone();
-        let (mut cfg, grants) = run_config(opts, guest_args);
+        self.start(program, args, opts)?.finish()
+    }
+
+    /// Start the catalogue program `program` as [`Wasiverse::run`] does, and hand back the run to
+    /// step by hand.
+    pub fn start(&self, program: &str, args: &[&str], opts: RunOptions) -> Result<Run, Error> {
+        let entry = program::resolve(self.store.manifest(), program)?;
+        let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let python = PythonOptions {
+            import_path: &opts.import_path,
+            local_imports: opts.local_imports,
+        };
+        python.check(&self.store, &entry, &opts.grants, &opts.mounts, &argv)?;
+        let mut guest_args = python.run_args();
+        guest_args.extend(argv);
+        let mut started = Started::new(opts, guest_args)?;
         let prepared = program::prepare_run_judged(
             &self.engine,
             &self.store,
             program,
-            &grants,
+            &started.grants,
             &GrantJudgeContext::default(),
-            &mut cfg,
-            start.as_ref(),
+            &mut started.cfg,
+            started.snapshot.as_ref(),
+            started.writable_home,
         )?;
-        let out = program::drive(&self.engine, prepared, cfg, program::command_reply)?;
-        Ok(out.into())
+        started.into_run(&self.engine, prepared.pre, Some(prepared.grant_guard))
+    }
+
+    /// Run a WebAssembly module of the caller's own and wait for it to end. `args` is the whole
+    /// argument list the module sees, its own name first.
+    pub fn run_wasm(
+        &self,
+        wasm: &[u8],
+        args: &[&str],
+        opts: RunOptions,
+    ) -> Result<Completed, Error> {
+        self.start_wasm(wasm, args, opts)?.finish()
+    }
+
+    /// Start a module of the caller's own as [`Wasiverse::run_wasm`] does, and hand back the run
+    /// to step by hand.
+    pub fn start_wasm(&self, wasm: &[u8], args: &[&str], opts: RunOptions) -> Result<Run, Error> {
+        if !opts.import_path.is_empty() || opts.local_imports {
+            return Err(crate::options::invalid(
+                "import_path= and local_imports= are for the Python program alone",
+            ));
+        }
+        if opts.snapshot.is_some() {
+            return Err(crate::options::invalid(
+                "a snapshot starts a catalogue program, not a module of the caller's own",
+            ));
+        }
+        let argv = args.iter().map(|a| a.to_string()).collect();
+        let mut started = Started::new(opts, argv)?;
+        let pre = self
+            .engine
+            .prepare_arbitrary_wasm(wasm, started.cfg.host_door_enabled)?;
+        let mut judge = GrantJudgeContext::default();
+        judge.artifacts_dirs.push(self.store.root().to_path_buf());
+        let (mounts, guard) = self.engine.prepare_host_grants(&started.grants, &judge)?;
+        started.cfg.mounts.extend(mounts);
+        started.into_run(&self.engine, pre, Some(guard))
     }
 
     /// Open a session of the catalogue program `program` (a name or an alias): one live instance
     /// kept across turns. Its catalogue entry must say it has sessions; the refusal lists those
-    /// that do. With `opts.snapshot`, the session is a fork that starts from that checkpoint.
+    /// that do. With `opts.snapshot`, the session starts from that snapshot.
     pub fn open_session(&self, program: &str, opts: SessionOptions) -> Result<Session, Error> {
         Session::open(self, program, opts)
+    }
+
+    /// Run `code` in a new session of `program` and keep its memory as a snapshot, for a session
+    /// or a run to start from. Code that fails is refused with [`Error::SnapshotFailed`].
+    pub fn make_snapshot(
+        &self,
+        program: &str,
+        code: &str,
+        opts: SessionOptions,
+    ) -> Result<Snapshot, Error> {
+        crate::session::make_snapshot(self, program, code, opts)
     }
 
     /// Check that `image` can start a session or a run here: the program it names is in the store
@@ -210,33 +238,13 @@ impl Wasiverse {
         program::check_snapshot(&self.store, image, None)
     }
 
-    /// The packages the program `program` carries, by name, read without starting a guest. Only
+    /// The packages the program `program` carries, by name, read without starting it. Only
     /// Python has a listing; another program and an unknown name are refused.
     pub fn packages(&self, program: &str) -> Result<Vec<Package>, Error> {
         listing::packages(&self.store, program)
     }
 
-    /// Run a WebAssembly module of the caller's own. `args` is the whole argument list the guest
-    /// sees, its own name first.
-    pub fn run_wasm(
-        &self,
-        wasm: &[u8],
-        args: &[&str],
-        opts: RunOptions,
-    ) -> Result<Completed, Error> {
-        let argv = args.iter().map(|a| a.to_string()).collect();
-        let (mut cfg, grants) = run_config(opts, argv);
-        let pre = self.engine.prepare_arbitrary_wasm(wasm, false)?;
-        let mut judge = GrantJudgeContext::default();
-        judge.artifacts_dirs.push(self.store.root().to_path_buf());
-        let (mounts, guard) = self.engine.prepare_host_grants(&grants, &judge)?;
-        cfg.mounts.extend(mounts);
-        let out =
-            program::drive_module(&self.engine, pre, Some(guard), cfg, program::command_reply)?;
-        Ok(out.into())
-    }
-
-    /// Every catalogue program, by tier and then name, and whether the store holds it.
+    /// Every catalogue program, by name, and whether the store holds it.
     pub fn catalog(&self) -> Vec<Program> {
         program::catalog(&self.store)
     }
@@ -245,26 +253,105 @@ impl Wasiverse {
     pub fn manual(name: &str) -> Option<&'static str> {
         CatalogManifest::embedded().ok()?.manual(name)
     }
+
+    /// The process's counters, shared by every `Wasiverse` in it.
+    pub fn stats(&self) -> Stats {
+        let s = wasiverse_core::process::stats();
+        Stats {
+            compiled: s.compiled,
+            loaded: s.loaded,
+            written: s.written,
+            snapshots_made: s.snapshots_made,
+            snapshots_restored: s.snapshots_restored,
+            sessions_open: s.sessions_open,
+        }
+    }
 }
 
-fn run_config(opts: RunOptions, args: Vec<String>) -> (RunConfig, Vec<HostGrant>) {
-    let cfg = RunConfig {
-        entrypoint: Entrypoint::Command,
-        args,
-        env: opts.env,
-        stdin: opts.stdin,
-        memory_bytes: opts.memory_bytes,
-        deadline: opts.deadline,
-        fuel_limit: opts.fuel_limit,
-        output: OutputConfig {
-            limit_bytes: opts.output_bytes,
-            ..OutputConfig::default()
-        },
-        max_file_calls: opts.max_file_calls,
-        max_open_files: opts.max_open_files,
-        host_door_enabled: false,
-        cwd: opts.cwd,
-        ..RunConfig::default()
-    };
-    (cfg, opts.grants)
+/// A run's options, lowered for the engine, until the module is prepared.
+struct Started {
+    cfg: RunConfig,
+    grants: Vec<wasiverse_core::config::HostGrant>,
+    snapshot: Option<Snapshot>,
+    writable_home: bool,
+    setup: HostSetup,
+    callbacks: Callbacks,
+    scratch: Option<lower::Scratch>,
+}
+
+impl Started {
+    fn new(opts: RunOptions, args: Vec<String>) -> Result<Self, Error> {
+        let (mounts, providers) = lower::mounts(&opts.mounts)?;
+        let writable_home = lower::root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
+        let (root_grant, scratch) = lower::root(opts.root.as_ref())?;
+        let mut grants: Vec<_> = root_grant.into_iter().collect();
+        grants.extend(lower::grants(&opts.grants));
+        let cfg = RunConfig {
+            entrypoint: Entrypoint::Command,
+            args,
+            env: opts.env,
+            stdin: opts.stdin,
+            mounts,
+            memory_bytes: opts.memory_bytes,
+            deadline: opts.deadline,
+            fuel_limit: opts.fuel_limit,
+            output: OutputConfig {
+                limit_bytes: opts.output_bytes,
+                keep: opts.output_keep,
+                stream_to_host: opts.on_output.is_some(),
+            },
+            max_file_calls: opts.max_file_calls,
+            max_open_files: opts.max_open_files,
+            host_door_enabled: opts.host.is_some(),
+            max_host_request_bytes: opts.max_host_request_bytes,
+            determinism: opts.determinism.lower(),
+            cwd: opts.cwd,
+            ..RunConfig::default()
+        };
+        let image_sha256 = opts
+            .snapshot
+            .as_ref()
+            .map(|s| s.origin().image_sha256.clone());
+        let setup = HostSetup {
+            deadline_at: None,
+            providers: providers.clone(),
+            stream_cap: opts.on_output.is_some().then_some(opts.output_bytes),
+            image_sha256,
+            cancel: opts.cancel,
+        };
+        let callbacks = Callbacks {
+            host: opts.host,
+            on_output: opts.on_output,
+            providers,
+        };
+        Ok(Self {
+            cfg,
+            grants,
+            snapshot: opts.snapshot,
+            writable_home,
+            setup,
+            callbacks,
+            scratch,
+        })
+    }
+
+    fn into_run(
+        mut self,
+        engine: &SandboxEngine,
+        pre: wasiverse_core::wasmtime::InstancePre<wasiverse_core::step::StoreState>,
+        guard: Option<wasiverse_core::grants::ActiveGrantGuard>,
+    ) -> Result<Run, Error> {
+        self.setup.deadline_at = self
+            .cfg
+            .deadline
+            .and_then(|d| Instant::now().checked_add(d));
+        let machine = engine.start_step_machine(pre, self.cfg)?;
+        Ok(Run::new(
+            machine,
+            guard,
+            self.setup,
+            self.callbacks,
+            self.scratch,
+        ))
+    }
 }
