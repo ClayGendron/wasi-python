@@ -504,6 +504,17 @@ fn pythons_own_options_are_checked_before_anything_starts() {
         refused(&[], vec![], true).contains("local_imports"),
         "local imports need a Python set that names them"
     );
+    let local = RunOptions {
+        local_imports: true,
+        ..RunOptions::default()
+    };
+    assert!(
+        matches!(
+            wv.run("python", &[], local),
+            Err(wasiverse::Error::Store(_))
+        ),
+        "a Python in the store that cannot take local imports is the store's shortfall"
+    );
     let jq = RunOptions {
         import_path: vec!["/lib".to_string()],
         ..RunOptions::default()

@@ -7,7 +7,7 @@ use crate::options::{Grant, Mount, MountProvider, MountSource, Root, invalid};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use wasiverse_catalog::ArtifactStore;
+use wasiverse_catalog::{ArtifactStore, CatalogError};
 use wasiverse_core::config::HostGrant;
 use wasiverse_manifest::ProgramEntry;
 use wasiverse_wasi_p1::{
@@ -252,6 +252,8 @@ impl PythonOptions<'_> {
     }
 }
 
+/// Refuse local imports for a Python in the store whose start step cannot take them: the store's
+/// files, not the caller's argument, are what fall short.
 fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<(), Error> {
     let named = entry
         .file_by_role("manifest")
@@ -266,10 +268,11 @@ fn require_local_imports(store: &ArtifactStore, entry: &ProgramEntry) -> Result<
     if named {
         return Ok(());
     }
-    Err(invalid(
+    Err(Error::Store(CatalogError::Artifact(
         "the Python set's MANIFEST does not name local-imports on its x-host-features line; \
-         local_imports needs a Python set built with it",
-    ))
+         local_imports needs a Python set built with it"
+            .to_string(),
+    )))
 }
 
 fn under(path: &str, folder: &str) -> bool {
