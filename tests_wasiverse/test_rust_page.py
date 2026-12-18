@@ -10,17 +10,16 @@ pins the catalogue to the built programs is on, the examples run against that ca
 
 from __future__ import annotations
 
-import re
 import subprocess
 from pathlib import Path
 
 import pytest
-from conformance.programs import catalogue_for_built, stage_argv
+from conformance.programs import catalogue_for_built
 
 from tests_wasiverse._fixtures import REPO_ROOT, TEST_CACHE_DIR
-from tests_wasiverse._install import built_command, built_example, clean_env, serving
-from tests_wasiverse.first_examples import command_env, missing_files, stage
-from tests_wasiverse.test_front_pages import examples, fenced_blocks
+from tests_wasiverse._install import built_example, clean_env, serving
+from tests_wasiverse.first_examples import missing_files
+from tests_wasiverse.page_examples import blocks, code_with_output, masked, store_of
 
 PAGE = REPO_ROOT / "docs" / "wasiverse" / "rust.md"
 SOURCES = REPO_ROOT / "crates" / "wasiverse" / "examples" / "rust_page"
@@ -39,9 +38,6 @@ EXAMPLES = {
 # The files the grants example reads, under the folder it runs in.
 GRANTED = {"data/sales.csv": "region,amount\neast,165\nwest,80\n"}
 
-# A fuel count, which varies a little from run to run; the page shows one and no check reads it.
-FUEL = re.compile(r"\d[\d,_]* fuel")
-
 
 def as_shown(name: str) -> str:
     """The example's file as the page shows it."""
@@ -52,23 +48,23 @@ def as_shown(name: str) -> str:
 
 def page_examples(text: str) -> list[tuple[str, str]]:
     """(code, output) of each Rust block on the page that an output block follows."""
-    return [(code, output) for lang, code, output in examples(text) if lang == "rust"]
+    return [(code, out) for code, out in code_with_output(text, "rust") if out is not None]
 
 
 def test_every_rust_block_on_the_page_is_a_tested_file() -> None:
     text = PAGE.read_text(encoding="utf-8")
-    blocks = [code for lang, code in fenced_blocks(text) if lang == "rust"]
+    shown = [code for lang, code in blocks(text) if lang == "rust"]
     files = sorted(p.stem for p in SOURCES.glob("*.rs"))
     assert files == sorted(EXAMPLES), "each file under rust_page/ is one of EXAMPLES"
-    assert blocks == [as_shown(name) for name in EXAMPLES]
+    assert shown == [as_shown(name) for name in EXAMPLES]
     assert len(page_examples(text)) == len(EXAMPLES), "each Rust block has its output"
 
 
 def test_a_changed_block_is_caught() -> None:
     text = PAGE.read_text(encoding="utf-8")
     changed = text.replace("RunOptions::default()", "RunOptions::new()", 1)
-    blocks = [code for lang, code in fenced_blocks(changed) if lang == "rust"]
-    assert blocks != [as_shown(name) for name in EXAMPLES]
+    shown = [code for lang, code in blocks(changed) if lang == "rust"]
+    assert shown != [as_shown(name) for name in EXAMPLES]
 
 
 def test_the_example_runner_names_every_example() -> None:
@@ -76,22 +72,6 @@ def test_the_example_runner_names_every_example() -> None:
     for name in EXAMPLES:
         assert f'include!("rust_page/{name}.rs");' in runner, name
         assert f'"{name}" => {name}::run(),' in runner, name
-
-
-def _store(tmp_path: Path, programs: tuple[str, ...], catalogue: Path | None) -> Path:
-    """A store holding `programs` from this tree's build, pinned as `catalogue` says."""
-    store = tmp_path / "store"
-    command = built_command()
-    for program in programs:
-        if catalogue is None or program == "python":
-            stage(command, store, program)
-            continue
-        argv = stage_argv(command, store, program, catalogue)
-        done = subprocess.run(
-            argv, env=command_env(), capture_output=True, stdin=subprocess.DEVNULL
-        )
-        assert done.returncode == 0, done.stderr.decode()
-    return store
 
 
 @pytest.mark.parametrize("name", list(EXAMPLES))
@@ -103,7 +83,7 @@ def test_each_example_prints_what_the_page_says(name: str, tmp_path: Path) -> No
     shown = dict(page_examples(PAGE.read_text(encoding="utf-8")))
     output = shown[as_shown(name)]
     catalogue = catalogue_for_built(tmp_path)
-    store = _store(tmp_path, programs, catalogue)
+    store = store_of(tmp_path, programs, catalogue)
     work = tmp_path / "work"
     for path, body in GRANTED.items():
         (work / path).parent.mkdir(parents=True, exist_ok=True)
@@ -122,7 +102,7 @@ def test_each_example_prints_what_the_page_says(name: str, tmp_path: Path) -> No
             [str(exe), name], env=env, capture_output=True, cwd=work, stdin=subprocess.DEVNULL
         )
         assert done.returncode == 0, done.stderr.decode()
-        assert FUEL.sub("N fuel", done.stdout.decode()) == FUEL.sub("N fuel", output)
+        assert masked(done.stdout.decode()) == masked(output)
         assert server.hits == 0
     if name == "grants":
         assert (work / "out" / "total.txt").read_text(encoding="utf-8") == "245"

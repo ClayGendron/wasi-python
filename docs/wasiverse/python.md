@@ -90,10 +90,10 @@ Every limit is a keyword argument of the call. To use the same limits on many ca
 ```python
 # ten seconds, five billion instructions, and 256 MiB
 limits = {"deadline_s": 10, "fuel": 5_000_000_000, "memory_bytes": 256 << 20}
-done = wasiverse.run("python", ["-c", "print(sum(range(10)))"], **limits)
+done = run("python", ["-c", "print(sum(range(10)))"], **limits)
 ```
 
-`cwd` names the folder the program starts in. [The Sandbox](sandbox.md) shows what a program sees at each limit.
+`cwd` names the folder the program starts in. It must be a folder that a grant or a mount serves. [The Sandbox](sandbox.md) shows what a program sees at each limit.
 
 ## Mounts
 
@@ -208,11 +208,11 @@ with wasiverse.open_session("python", snapshot=snapshot) as session:
 np.int64(245)
 ```
 
-A session ends when you close it, after `idle_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended` holds the reason. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended` holds the reason. A session whose working folder cannot be entered opens, and its first turn raises `SessionEnded`. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
 
 ## A Store of Your Own
 
-The functions above use the default store, `$WASIVERSE_ARTIFACTS` or your platform's folder for it. `Wasiverse` holds a store of your choosing, and offers every function above as a method.
+The functions above use the default store, `$WASIVERSE_ARTIFACTS` or your platform's folder for it. `Wasiverse(store=None, cache_dir=None)` holds a store and a compiled-module cache of your choosing, and offers every function above as a method.
 
 ```python
 # keep this application's programs in its own folder
@@ -228,12 +228,12 @@ done = wv.run("python", ["-c", "print('hello')"])
 | `UnknownProgram` | No program in the catalogue has the name |
 | `NotInstalled` | The program is in the catalogue and not in the store |
 | `NotSupported` | The program has no sessions, snapshots, tools, or package listing |
-| `SessionEnded` | A turn on a session that is closed, idle too long, or past its lifetime |
+| `SessionEnded` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program |
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |
-| `SnapshotFailed` | A snapshot could not be made |
+| `SnapshotFailed` | A snapshot could not be made, because a file was left open or the code failed |
 | `TypeError`, `ValueError` | An argument of the wrong type or value |
 
-`ToolError` and `ToolDenied` are in `wasiverse.tools`. A tool raises them to fail a call with a message the program reads.
+`ToolError` and `ToolDenied` are in `wasiverse` and in `wasiverse.tools`. A tool raises them to fail a call with a message the program reads.
 
 A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`.
 
@@ -243,13 +243,13 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 
 | Function | What it does |
 |---|---|
-| `download(programs, *, from_dir=None)` | Downloads programs, a name or a list of names, and checks each file. `from_dir` reads the release's files from a folder |
-| `run(program, args=(), **options)` | Runs a program and returns a `Completed` |
-| `run_async(program, args=(), **options)` | The same, without blocking |
-| `run_wasm(wasm, args=(), **options)` | Runs a WebAssembly module of your own, from its bytes or a path |
-| `run_wasm_async(wasm, args=(), **options)` | The same, without blocking |
+| `download(programs="python", *, from_dir=None)` | Downloads programs, a name or a list of names, and checks each file. `from_dir` reads the release's files from a folder |
+| `run(program, argv=(), **options)` | Runs a program and returns a `Completed` |
+| `run_async(program, argv=(), **options)` | The same, without blocking |
+| `run_wasm(wasm, argv=(), **options)` | Runs a WebAssembly module of your own, from its bytes or a path |
+| `run_wasm_async(wasm, argv=(), **options)` | The same, without blocking |
 | `open_session(program, **options)` | Opens a session |
-| `make_snapshot(program, code, **options)` | Runs code in a new session and returns its `Snapshot` |
+| `make_snapshot(program, code=None, packages=None, **options)` | Runs code, or imports the packages named, in a new session and returns its `Snapshot`. Its deadline is 600 seconds by default |
 | `packages(program)` | Lists a program's packages. Only `python` has a listing |
 | `catalog()` | Lists every program, as `Program` |
 | `manual(name)` | Returns a program's manual |
@@ -284,7 +284,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `determinism` | A `DeterminismConfig` that seeds random bytes and fixes clocks | none |
 | `cancel` | A `threading.Event` that stops the run when set, in `run` | none |
 
-`open_session` takes the same options, apart from `stdin`, `on_output`, and `cancel`, and three of its own, `idle_s`, `lifetime_s`, and `shutdown_s`. The last is the time the program's own shutdown may take at a close. A turn, `session.run(code, ...)`, takes `stdin`, `deadline_s`, `fuel`, `output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's.
+`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_s`, `lifetime_s`, and `shutdown_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. A turn, `session.run(code, ...)`, takes `stdin`, `deadline_s`, `fuel`, `output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's.
 
 ### Types
 
@@ -298,6 +298,8 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `Program` | `name`, `aliases`, `version`, `licence`, `description`, `installed`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, and `imports` |
 | `OutputChunk` | `stream`, `data`, and `cut` |
+| `Display` | `data`, a dictionary of the display's forms by media type, `truncated`, `stdout_at`, and `stderr_at` |
+| `Stat` | `kind`, `size`, and `mtime_ns`, what a mount's provider returns from `stat` |
 | `Wasiverse` | A store, with every function above as a method |
 
 In `wasiverse.tools`, `tool` makes a tool, `Tool` is one, `ToolCall` is what a gate sees, `ToolRecord` and `ToolOutcome` are the record, and `stubs(tools)` renders tools for a prompt.
