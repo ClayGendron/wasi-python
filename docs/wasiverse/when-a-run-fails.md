@@ -80,6 +80,8 @@ exit=125 wasiverse: cannot enter working directory /notes/new: No such file or d
 
 For an error of the program's own, give the model the standard error and let it fix its code. For status 125, the fault is yours. Make the folder, or name a folder that a grant serves.
 
+A `FileNotFoundError` can be yours too. A program sees only the folders you grant or mount. With no grant and no `root`, even `/` does not exist, and `os.listdir('/')` raises `FileNotFoundError`.
+
 ## The Program Was Stopped
 
 When wasiverse stops a program, `trapped` says why. The program had no chance to react. Its output up to that point is in the result, and nothing after it.
@@ -140,6 +142,8 @@ Every value `trapped` can hold is in this table.
 | ``"wasm `unreachable` instruction executed"`` | The program gave up on itself, as `os.abort()` or a failed C assertion does | Read `stderr`. The program may have said why before it stopped |
 | `"uncaught exception"` | A module of your own, run with `run_wasm`, threw a WebAssembly exception that nothing caught | Fix the module |
 | Any other text | Another trap, named by Wasmtime's message | Read the message. The program reached a state WebAssembly refuses |
+
+[The Sandbox](sandbox.md#every-value-of-trapped) lists the other traps by name, such as `"out of bounds memory access"` and `"integer divide by zero"`.
 
 A run you cancel with `run_async` ends differently. Cancel its task, and the `await` raises `asyncio.CancelledError` instead of returning a result.
 
@@ -307,7 +311,7 @@ Every limit has a default. A call that leaves a limit out gets this value.
 | A session's lifetime | `lifetime_s` | none |
 | `make_snapshot`'s time | `deadline_s` | 600 seconds |
 
-`deadline_s=None` turns the deadline off, and `idle_s=None` turns off a session's idle limit.
+`deadline_s=None` turns the deadline off, and `idle_s=None` turns off a session's idle limit. `memory_bytes=None` sets no memory limit, and `output_bytes=None` keeps all of the output. Each is held in your process.
 
 Fuel has no default, and the numbers show why. No one limit fits every program. Measured the same way as below, `print(6 * 7)` in Python uses about 36 million instructions. A small pandas job uses about 4,800 million, most of it to import pandas. A jq run can use under 5 million. A fuel limit that suits one of these is far too low or far too high for another. The deadline is the limit every run gets, and fuel is the one you set once you know your work.
 

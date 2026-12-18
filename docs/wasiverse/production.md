@@ -165,6 +165,8 @@ A model's code is untrusted code. It may loop forever, print a gigabyte, or ask 
 | `max_tool_calls` | What one answer needs | Each tool call does work in your application. The default is 1,000 |
 | `idle_s` | Your conversation's timeout | An idle session holds its memory. The default is 900 seconds |
 
+Never pass `None` for these. `memory_bytes=None` sets no memory limit, and `output_bytes=None` keeps all of a program's output in your process.
+
 Keep the limits in one dictionary and pass it to every call.
 
 ```python
