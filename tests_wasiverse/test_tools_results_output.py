@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 import wasiverse
@@ -285,3 +286,78 @@ def test_results_and_figures_capture_with_live_stream_offsets(artifacts_ready: P
     assert len(fig_done.displays) == 1
     png = fig_done.displays[0].data.get("image/png")
     assert isinstance(png, bytes) and png.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+BYTES_BUDGET = """
+from host import tools, ToolBudgetExceeded
+seen = []
+for data in (b"x" * 300_000, b"x" * 300_000, b"x" * 300_000, b"ab"):
+    try:
+        seen.append(tools.store(data))
+    except ToolBudgetExceeded:
+        seen.append("budget")
+print(seen)
+"""
+
+
+def test_the_tool_request_byte_budget_holds_as_the_record_shows(artifacts_ready: Path) -> None:
+    """Under `max_tool_request_bytes=1_000_000` the third 300,000-byte call (a frame of about
+    400,000 bytes, since bytes cross as base64) would pass the budget: it is refused unread, its
+    tool never runs, and a small call after it fits. The record lists each frame with its size,
+    and the frames served stay within the budget. With the default budget every call is served."""
+    ran: list[int] = []
+
+    @tool
+    def store(data: bytes) -> int:
+        """Store some bytes."""
+        ran.append(len(data))
+        return len(data)
+
+    done = wasiverse.run(
+        "python", ["-c", BYTES_BUDGET], tools=[store], max_tool_request_bytes=1_000_000
+    )
+    assert done.exit_code == 0, done
+    assert done.stdout == b"[300000, 300000, 'budget', 2]\n", done
+    assert ran == [300_000, 300_000, 2]
+    assert done.tools is not None
+    outcomes = done.tools.outcomes
+    assert [(o.op, o.outcome) for o in outcomes] == [
+        ("list", "ok"),
+        ("call", "ok"),
+        ("call", "ok"),
+        (None, "budget_exceeded"),
+        ("call", "ok"),
+    ], outcomes
+    refused = outcomes[3]
+    assert refused.message is not None and "bytes" in refused.message
+    served = [o.request_bytes for o in outcomes if o.outcome == "ok"]
+    assert all(o.request_bytes > 0 and o.response_bytes > 0 for o in outcomes)
+    assert sum(served) <= 1_000_000 < sum(served) + refused.request_bytes
+    assert done.tools.frames == 5 and done.tools.unlisted == 0
+
+    ran.clear()
+    done = wasiverse.run("python", ["-c", BYTES_BUDGET], tools=[store])
+    assert done.exit_code == 0, done
+    assert done.stdout == b"[300000, 300000, 300000, 2]\n", done
+    assert done.tools is not None
+    assert [o.outcome for o in done.tools.outcomes] == ["ok"] * 5
+
+
+NO_TOOLS = """
+try:
+    from host import tools
+except ImportError as e:
+    print("ImportError", e)
+else:
+    print("imported", sorted(tools.__all__))
+"""
+
+
+@pytest.mark.parametrize("given", [None, []], ids=["absent", "empty"])
+def test_no_tools_means_no_tool_protocol(artifacts_ready: Path, given: list[Any] | None) -> None:
+    """An absent and an empty tools list are the same: the program finds no tool protocol, and
+    the call keeps no tool record."""
+    done = wasiverse.run("python", ["-c", NO_TOOLS], tools=given)
+    assert done.exit_code == 0, done
+    assert done.stdout.startswith(b"ImportError"), done
+    assert done.tools is None

@@ -513,3 +513,23 @@ fn an_output_callback_that_panics_gets_no_more_output_and_the_run_goes_on() {
     assert_eq!(*calls.lock().unwrap(), 1);
     assert_eq!(answers(&done.stdout).len(), 2);
 }
+
+#[test]
+fn no_tools_means_no_tool_protocol() {
+    let wv = front_door();
+    let opts = RunOptions {
+        tools: Vec::new(),
+        stdin: frames(&[r#"{"v":1,"id":1,"op":"list"}"#]),
+        ..RunOptions::default()
+    };
+    // An empty list is no list: the module that asks for the tool door is refused before it
+    // starts, as it is with no tools given at all.
+    let refused = wv
+        .run_wasm(&frames_program(), &["frames"], opts)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("host door import is not enabled"),
+        "{refused}"
+    );
+}
