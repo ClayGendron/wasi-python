@@ -81,10 +81,11 @@ The wall holds the program. These steps guard what stands on your side of it.
 
 - **Set limits for your load.** Fuel has no limit by default, the deadline is 60 seconds, and memory is 1 GiB. Choose each for the work you expect. Bound how many runs and sessions you start at once, and close each session when its conversation ends.
 - **Grant the least.** Grant the smallest folder that does the job, read-only where you can. Check that a granted folder holds no hard link to a file outside it.
-- **Give writes a place that can fill.** Put a writable grant on a disk or a quota that a full folder cannot harm. Treat what a program leaves there as untrusted. Open its files with a call that does not follow symbolic links.
+- **Give writes a place that can fill.** Nothing caps the bytes a program writes under a writable grant. Put the grant on a volume with a quota, or check its size after each run. Treat what a program leaves there as untrusted. Open its files with a call that does not follow symbolic links.
 - **Treat each tool as a way into your application.** Check what each argument means. Put your policy in a gate. Give a tool a timeout, and write it so that it can stop on its own. wasiverse cannot stop it for you.
 - **Treat what comes out as untrusted.** A program's output, its files, and a tool's answer are text a model or a person will read. Check them before they act on anything.
-- **Keep snapshots where only you can write.** Load only a snapshot your application made.
+- **Keep snapshots where only you can write.** A snapshot file carries no signature. Load only a snapshot your own service wrote, and keep it where no one else can write.
+- **Draw secrets fresh in each copy.** A generator object made before a snapshot repeats its numbers in every session started from it. `os.urandom`, `secrets`, and the `random` module's own functions do not repeat.
 - **Pass only the environment a program needs.** [A Call's Environment](#a-calls-environment) names the variables that load code.
 - **Keep wasiverse up to date.** Only the newest release is supported.
 
