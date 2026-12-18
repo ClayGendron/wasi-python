@@ -9,6 +9,7 @@ use crate::listing::{self, Package};
 use crate::lower::{self, PythonOptions};
 use crate::options::{OutputStream, RunOptions, SessionOptions};
 use crate::program;
+use crate::results::ResultHost;
 use crate::session::Session;
 use crate::tools::ToolHost;
 use std::path::PathBuf;
@@ -81,6 +82,12 @@ pub struct Completed {
     pub files: FileRecord,
     /// Every tool frame the program sent, when the run served tools.
     pub tools: Option<crate::tools::ToolRecord>,
+    /// The value of Python's last expression, when results are on and it sent one.
+    pub value: Option<crate::results::Display>,
+    /// Each other display Python sent, in order, when results are on.
+    pub displays: Vec<crate::results::Display>,
+    /// Whether a display was refused for want of room, left unkept, or cut by the program.
+    pub displays_truncated: bool,
     /// The most memory the program held, for the crate's own command.
     #[doc(hidden)]
     pub peak_memory_bytes: usize,
@@ -374,6 +381,7 @@ impl Wasiverse {
         let python = PythonOptions {
             import_path: &opts.import_path,
             local_imports: opts.local_imports,
+            results: opts.results,
         };
         python.check(&self.store, &entry, &opts.grants, &opts.mounts, &argv)?;
         let mut guest_args = python.run_args();
@@ -411,6 +419,11 @@ impl Wasiverse {
         if !opts.import_path.is_empty() || opts.local_imports {
             return Err(crate::options::invalid(
                 "import_path= and local_imports= are for the Python program alone",
+            ));
+        }
+        if opts.results.is_on() {
+            return Err(crate::options::invalid(
+                "results= is for the Python program alone, not a module of the caller's own",
             ));
         }
         if opts.snapshot.is_some() {
@@ -524,6 +537,11 @@ struct Started {
 impl Started {
     fn new(opts: RunOptions, args: Vec<String>) -> Result<Self, Error> {
         crate::options::check_tools(&opts.tools, opts.gate.as_ref(), opts.host.as_ref())?;
+        crate::results::check(opts.results, opts.host.is_some())?;
+        let results = opts
+            .results
+            .is_on()
+            .then(|| ResultHost::new(opts.output_bytes, !opts.tools.is_empty()));
         let tools = (!opts.tools.is_empty()).then(|| {
             ToolHost::new(
                 opts.tools.clone(),
@@ -553,12 +571,13 @@ impl Started {
             },
             max_file_calls: opts.max_file_calls,
             max_open_files: opts.max_open_files,
-            host_door_enabled: opts.host.is_some() || tools.is_some(),
-            max_host_request_bytes: match &tools {
-                Some(t) => Some(t.pre_copy_cap()),
-                None => opts.max_host_request_bytes,
+            host_door_enabled: opts.host.is_some() || tools.is_some() || results.is_some(),
+            max_host_request_bytes: match (&results, &tools) {
+                (Some(r), _) => r.pre_copy_cap().or(opts.max_host_request_bytes),
+                (None, Some(t)) => Some(t.pre_copy_cap()),
+                (None, None) => opts.max_host_request_bytes,
             },
-            yield_oversize_door: tools.is_some(),
+            yield_oversize_door: tools.is_some() || results.is_some(),
             determinism: opts.determinism.lower(),
             cwd: opts.cwd,
             ..RunConfig::default()
@@ -574,6 +593,7 @@ impl Started {
             image_sha256,
             cancel: opts.cancel,
             tools,
+            results,
             ..HostSetup::default()
         };
         let callbacks = Callbacks {

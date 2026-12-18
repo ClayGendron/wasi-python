@@ -56,6 +56,8 @@ struct TurnDefaults {
     tools: Vec<crate::tools::Tool>,
     max_tool_calls: Option<u64>,
     max_tool_request_bytes: Option<usize>,
+    /// The results Python sends in each turn.
+    results: crate::results::Results,
     /// Tool calls left running, counted across the session's turns.
     left_running: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -71,6 +73,13 @@ impl TurnDefaults {
                 self.max_tool_request_bytes,
             )
         })
+    }
+
+    /// A turn's display frames, when results are on, with the turn's output limit as their room.
+    fn result_host(&self, output_bytes: Option<usize>) -> Option<crate::results::ResultHost> {
+        self.results
+            .is_on()
+            .then(|| crate::results::ResultHost::new(output_bytes, !self.tools.is_empty()))
     }
 }
 
@@ -91,19 +100,23 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
     let python = PythonOptions {
         import_path: &opts.import_path,
         local_imports: opts.local_imports,
+        results: opts.results,
     };
     python.check(wv.store(), &entry, &opts.grants, &opts.mounts, &[])?;
     let judge = wv.judge(python.judge(&opts.grants));
     crate::options::check_tools(&opts.tools, opts.gate.as_ref(), opts.host.as_ref())?;
+    crate::results::check(opts.results, opts.host.is_some())?;
     let turn_defaults = TurnDefaults {
         deadline: opts.deadline,
         output_bytes: opts.output_bytes,
         tools: opts.tools,
         max_tool_calls: opts.max_tool_calls,
         max_tool_request_bytes: opts.max_tool_request_bytes,
+        results: opts.results,
         left_running: Default::default(),
     };
     let serves_tools = !turn_defaults.tools.is_empty();
+    let first_results = turn_defaults.result_host(opts.output_bytes);
     let (mounts, providers) = lower::mounts(&opts.mounts, opts.max_staged_bytes)?;
     let writable_home = lower::root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
     let (root_grant, scratch) = lower::root(opts.root.as_ref())?;
@@ -122,12 +135,13 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
         },
         max_file_calls: opts.max_file_calls,
         max_open_files: opts.max_open_files,
-        host_door_enabled: opts.host.is_some() || serves_tools,
-        max_host_request_bytes: match turn_defaults.tool_host(false) {
-            Some(t) => Some(t.pre_copy_cap()),
-            None => opts.max_host_request_bytes,
+        host_door_enabled: opts.host.is_some() || serves_tools || first_results.is_some(),
+        max_host_request_bytes: match (&first_results, turn_defaults.tool_host(false)) {
+            (Some(r), _) => r.pre_copy_cap().or(opts.max_host_request_bytes),
+            (None, Some(t)) => Some(t.pre_copy_cap()),
+            (None, None) => opts.max_host_request_bytes,
         },
-        yield_oversize_door: serves_tools,
+        yield_oversize_door: serves_tools || first_results.is_some(),
         determinism: opts.determinism.lower(),
         idle_timeout: opts.idle,
         lifetime: opts.lifetime,
@@ -276,10 +290,17 @@ impl Session {
             ..TurnConfig::default()
         };
         let tools = defaults.tool_host(self.callbacks.gate.is_some());
+        let results = defaults.result_host(opts.output_bytes.unwrap_or(defaults.output_bytes));
         let left_running = std::sync::Arc::clone(&defaults.left_running);
         let machine = self.machine.start_turn_step(turn)?;
-        if let Some(t) = &tools {
-            machine.set_max_host_request_bytes(Some(t.pre_copy_cap()));
+        match (&results, &tools) {
+            (Some(r), _) => {
+                if let Some(cap) = r.pre_copy_cap() {
+                    machine.set_max_host_request_bytes(Some(cap));
+                }
+            }
+            (None, Some(t)) => machine.set_max_host_request_bytes(Some(t.pre_copy_cap())),
+            (None, None) => {}
         }
         let setup = HostSetup {
             deadline_at,
@@ -288,6 +309,7 @@ impl Session {
             image_sha256: self.image_sha256.clone(),
             cancel: opts.cancel,
             tools,
+            results,
             left_running,
         };
         let host = HostSide::new(setup, Some(machine.cancel_handle()));
@@ -311,7 +333,13 @@ impl Session {
                 machine.set_max_host_request_bytes(Some(cap));
             }
             match machine.step(reply) {
-                Ok(TurnStep::NeedsHost { seq, request, .. }) => {
+                Ok(TurnStep::NeedsHost {
+                    seq,
+                    request,
+                    stdout_bytes_written,
+                    stderr_bytes_written,
+                }) => {
+                    host.written(stdout_bytes_written, stderr_bytes_written);
                     if let Some(event) = host.on_request(seq, request) {
                         return Ok(Next::Event(event));
                     }
@@ -320,6 +348,7 @@ impl Session {
                 Ok(TurnStep::Done(finished)) => {
                     let image = host.image_sha256();
                     let tools = host.tool_record();
+                    let kept = host.kept();
                     self.turn = None;
                     let out = self.machine.finish_turn_step(finished);
                     if out.cwd_not_entered {
@@ -342,6 +371,7 @@ impl Session {
                         },
                         image,
                         tools,
+                        kept,
                     )));
                 }
                 Err(e) => {

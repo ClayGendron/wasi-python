@@ -304,6 +304,9 @@ pub struct RunOptions {
     pub import_path: Vec<String>,
     /// Whether Python imports the source files beside the script it runs. Python only.
     pub local_imports: bool,
+    /// The results Python sends: its last value, its displays and, with figures, each figure
+    /// shown, kept in [`crate::Completed`] within `output_bytes` of room. Python only.
+    pub results: crate::results::Results,
     /// Memory limit in bytes; `None` for none.
     pub memory_bytes: Option<usize>,
     /// Wall-clock limit; `None` for none.
@@ -360,6 +363,7 @@ impl Default for RunOptions {
             cwd: None,
             import_path: Vec::new(),
             local_imports: false,
+            results: crate::results::Results::Off,
             memory_bytes: d.memory_bytes,
             deadline: d.deadline_s.map(Duration::from_secs_f64),
             fuel_limit: d.fuel_limit,
@@ -401,6 +405,9 @@ pub struct SessionOptions {
     pub import_path: Vec<String>,
     /// Whether Python imports the source files beside the code it runs. Python only.
     pub local_imports: bool,
+    /// The results Python sends in each turn, within the turn's `output_bytes` of room.
+    /// Python only.
+    pub results: crate::results::Results,
     /// Memory limit in bytes; `None` for none.
     pub memory_bytes: Option<usize>,
     /// Each turn's wall-clock limit; `None` for none.
@@ -449,6 +456,7 @@ impl Default for SessionOptions {
             cwd: None,
             import_path: Vec::new(),
             local_imports: false,
+            results: crate::results::Results::Off,
             memory_bytes: d.memory_bytes,
             deadline: d.deadline_s.map(Duration::from_secs_f64),
             fuel_limit: d.fuel_limit,
