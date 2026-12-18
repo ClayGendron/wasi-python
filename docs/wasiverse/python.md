@@ -1,6 +1,6 @@
 # Python
 
-The `wasiverse` package runs the catalogue's programs from Python. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the Python for them.
+The `wasiverse` package runs the catalogue's programs from Python. The catalogue is the list of programs built into the package. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the Python for them.
 
 ## Install
 
@@ -8,7 +8,7 @@ The `wasiverse` package runs the catalogue's programs from Python. This page goe
 pip install wasiverse
 ```
 
-The wheel needs Python 3.11 or later and is built for Linux, macOS, and Windows. It also puts the `wasiverse` command on your path. Importing `wasiverse` starts no engine. The engine starts on the first call that needs it.
+The wheel needs Python 3.11 or later and is built for Linux, macOS, and Windows. It also puts the `wasiverse` command on your path. Importing `wasiverse` starts no engine, the part that compiles and runs programs. The engine starts on the first call that needs it.
 
 ## Download, Then Run
 
@@ -71,14 +71,21 @@ got b'step 2\n'
 exit 0
 ```
 
-To stop a running call, cancel its task. The blocking `run` takes `cancel=`, a `threading.Event` that stops the program when set.
+To stop a running call, cancel its task, and the `await` raises `asyncio.CancelledError`. The blocking `run` takes `cancel=`, a `threading.Event` that stops the program when set. That run returns with `trapped` set to `"cancelled"`.
 
 ## Grants and Limits
 
 `Grant` gives a program a folder from your machine. Its first argument is the folder on your machine, `host_path`. Its second is where the program sees it, `sandbox_path`. It is read-only unless you pass `writable=True`.
 
 ```python
+from pathlib import Path
+
 from wasiverse import Grant, run
+
+# a file to read, and a folder to write in
+Path("data").mkdir(exist_ok=True)
+Path("data/sales.csv").write_text("region,amount\neast,165\nwest,80\n")
+Path("out").mkdir(exist_ok=True)
 
 # data is read-only, out is writable
 grants = [Grant("data", "/data"), Grant("out", "/out", writable=True)]
@@ -142,7 +149,7 @@ q1.txt revenue 3632
 q2.txt revenue 3606
 ```
 
-A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. Its changes are kept only when the program exits cleanly. A provider's methods may be `async def` in `run_async`. The result's `files` counts the calls each method answered.
+A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. Writes to a file the program still has open reach the provider when the program exits, with any status, and a stop at a limit throws them away. A provider's methods may be `async def` in `run_async`. The result's `files` counts the calls each method answered.
 
 ## Tools
 
@@ -208,7 +215,7 @@ with wasiverse.open_session("python", snapshot=snapshot) as session:
 np.int64(245)
 ```
 
-A session ends when you close it, after `idle_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended` holds the reason. A session whose working folder cannot be entered opens, and its first turn raises `SessionEnded`. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended` holds the reason. A session whose working directory cannot be entered opens, and its first turn raises `SessionEnded`. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
 
 ## A Store of Your Own
 
@@ -233,9 +240,9 @@ done = wv.run("python", ["-c", "print('hello')"])
 | `SnapshotFailed` | A snapshot could not be made, because a file was left open or the code failed |
 | `TypeError`, `ValueError` | An argument of the wrong type or value |
 
-`ToolError` and `ToolDenied` are in `wasiverse` and in `wasiverse.tools`. A tool raises them to fail a call with a message the program reads.
+`ToolError` and `ToolDenied` are in `wasiverse` and in `wasiverse.tools`. A tool raises them to fail a call with a message the program reads. The program receives them, and `run` does not raise. `@tool(timeout_s=5)` bounds one call of a tool, and a call past it reaches the program as `ToolTimeout`.
 
-A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`.
+A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-trapped) lists every value of `trapped`.
 
 ## Reference
 
