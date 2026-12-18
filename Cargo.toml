@@ -27,7 +27,7 @@ homepage = "https://claygendron.github.io/wasiverse/"
 rust-version = "1.97.0"
 
 [workspace.dependencies]
-wasmtime = { version = "51.0", default-features = false, features = ["std", "runtime", "cranelift", "pooling-allocator", "parallel-compilation", "gc", "gc-drc", "async"] }
+wasmtime = { version = "51.0.2", default-features = false, features = ["std", "runtime", "cranelift", "pooling-allocator", "parallel-compilation", "gc", "gc-drc", "async"] }
 pyo3 = { version = "0.24", features = ["abi3-py311"] }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
