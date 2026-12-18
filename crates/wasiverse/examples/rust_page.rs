@@ -12,7 +12,7 @@
 
 use wasiverse::{Catalogue, WasiverseOptions};
 
-const EXAMPLES: [&str; 10] = [
+const EXAMPLES: [&str; 11] = [
     "download_then_run",
     "standard_input",
     "grants",
@@ -23,6 +23,7 @@ const EXAMPLES: [&str; 10] = [
     "results",
     "figures",
     "own_store",
+    "error_codes",
 ];
 
 /// The default front door's options, with the catalogue `$WASIVERSE_PAGE_CATALOGUE` names.
@@ -117,6 +118,14 @@ mod own_store {
     }
 }
 
+mod error_codes {
+    use super::page_options;
+    include!("rust_page/error_codes.rs");
+    pub fn run() -> Result<(), wasiverse::Error> {
+        main()
+    }
+}
+
 fn main() -> Result<(), wasiverse::Error> {
     let name = std::env::args().nth(1).unwrap_or_default();
     match name.as_str() {
@@ -130,6 +139,7 @@ fn main() -> Result<(), wasiverse::Error> {
         "results" => results::run(),
         "figures" => figures::run(),
         "own_store" => own_store::run(),
+        "error_codes" => error_codes::run(),
         _ => {
             eprintln!("usage: rust_page <{}>", EXAMPLES.join("|"));
             std::process::exit(2);

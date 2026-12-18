@@ -209,7 +209,13 @@ impl ArtifactStore {
                     } else {
                         String::new()
                     };
-                    return Err(CatalogError::Artifact(format!("{e}{named}")));
+                    // Add where the URL came from to the reason, and keep the variant's prefix
+                    // once.
+                    let reason = match e {
+                        CatalogError::Artifact(reason) => reason,
+                        other => other.to_string(),
+                    };
+                    return Err(CatalogError::Artifact(format!("{reason}{named}")));
                 }
                 (Some(base), Source::Url)
             }
