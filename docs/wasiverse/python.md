@@ -228,6 +228,8 @@ wv.download("python")
 done = wv.run("python", ["-c", "print('hello')"])
 ```
 
+[Running in Production](production.md) covers where to put the store and the cache when you deploy.
+
 ## Errors
 
 | Error | When |
@@ -239,6 +241,8 @@ done = wv.run("python", ["-c", "print('hello')"])
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |
 | `SnapshotFailed` | A snapshot could not be made, because a file was left open or the code failed |
 | `TypeError`, `ValueError` | An argument of the wrong type or value |
+
+[When a Run Fails](when-a-run-fails.md) shows each failure and what to do about it.
 
 `ToolError` and `ToolDenied` are in `wasiverse` and in `wasiverse.tools`. A tool raises them to fail a call with a message the program reads. The program receives them, and `run` does not raise. `@tool(timeout_s=5)` bounds one call of a tool, and a call past it reaches the program as `ToolTimeout`.
 
@@ -252,7 +256,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 |---|---|
 | `download(programs="python", *, from_dir=None)` | Downloads programs, a name or a list of names, and checks each file. `from_dir` reads the release's files from a folder |
 | `run(program, argv=(), **options)` | Runs a program and returns a `Completed` |
-| `run_async(program, argv=(), **options)` | The same, without blocking |
+| `run_async(program, argv=(), *, executor=None, **options)` | The same, without blocking. `executor` is the `concurrent.futures.Executor` that starts the run |
 | `run_wasm(wasm, argv=(), **options)` | Runs a WebAssembly module of your own, from its bytes or a path |
 | `run_wasm_async(wasm, argv=(), **options)` | The same, without blocking |
 | `open_session(program, **options)` | Opens a session |
@@ -271,6 +275,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `grants` | Folders of your machine, as `Grant` | none |
 | `mounts` | Folders served by your code, as `Mount` | none |
 | `cwd` | The folder the program starts in | `/` |
+| `root` | A writable folder the program sees as `/`, `True` for a private one, as [The Sandbox](sandbox.md#a-folder-as) explains | `False` |
 | `deadline_s` | Time limit, in seconds | 60 |
 | `fuel` | Compute limit, in instructions | none |
 | `memory_bytes` | Memory limit | 1 GiB |
@@ -291,7 +296,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `determinism` | A `DeterminismConfig` that seeds random bytes and fixes clocks | none |
 | `cancel` | A `threading.Event` that stops the run when set, in `run` | none |
 
-`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_s`, `lifetime_s`, and `shutdown_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. A turn, `session.run(code, ...)`, takes `stdin`, `deadline_s`, `fuel`, `output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's.
+`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_s`, `lifetime_s`, and `shutdown_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. A turn, `session.run(code, ...)`, takes `stdin`, `deadline_s`, `fuel`, `output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn can set `fuel` only in a session opened with `fuel=`. In any other session it raises `ValueError`.
 
 ### Types
 
