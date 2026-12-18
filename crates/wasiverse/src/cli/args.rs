@@ -2,11 +2,9 @@
 //! Zero-dependency CLI argument helpers, manifest loading, and cache/store resolution.
 
 use std::path::{Path, PathBuf};
+use wasiverse::Wasiverse;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::grants::check_unattested_cache_dir;
-use wasiverse_core::platform::{
-    default_artifacts_dir, default_cache_dir, default_system_cache_dir,
-};
 use wasiverse_manifest::CatalogManifest;
 
 /// Pop the next argument value for flag `name`, returning an error message if missing.
@@ -48,7 +46,7 @@ pub fn resolve_store_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
         return Ok(p.to_path_buf());
     }
-    default_artifacts_dir().ok_or_else(|| {
+    Wasiverse::default_store_folder().map_err(|_| {
         "cannot find the store folder; pass --dir or set $WASIVERSE_ARTIFACTS".to_string()
     })
 }
@@ -60,8 +58,8 @@ pub fn resolve_cache_config(
 ) -> Result<CacheConfig, String> {
     let dir = match (explicit_cache, system_cache) {
         (Some(p), _) => Some(p.to_path_buf()),
-        (None, true) => Some(default_system_cache_dir()),
-        (None, false) => default_cache_dir(),
+        (None, true) => Some(wasiverse::internal::system_cache_folder()),
+        (None, false) => Wasiverse::default_cache_folder(),
     };
     Ok(CacheConfig {
         dir,

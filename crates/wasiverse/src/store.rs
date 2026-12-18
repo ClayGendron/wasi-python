@@ -10,13 +10,28 @@ use wasiverse_core::cache::{ModuleCache, PinnedPrecompiled};
 /// The default store: `$WASIVERSE_ARTIFACTS`, else the platform's folder, with the built-in
 /// catalogue.
 pub fn default_store() -> Result<ArtifactStore, Error> {
-    let root = wasiverse_core::platform::default_artifacts_dir().ok_or_else(|| {
+    Ok(ArtifactStore::embedded_at(default_store_folder()?)?)
+}
+
+/// The store's folder when none is named: `$WASIVERSE_ARTIFACTS`, else the platform's folder.
+pub fn default_store_folder() -> Result<PathBuf, Error> {
+    wasiverse_core::platform::default_artifacts_dir().ok_or_else(|| {
         Error::from(wasiverse_catalog::CatalogError::Artifact(
             "cannot find the default store folder; set $WASIVERSE_ARTIFACTS or name a store folder"
                 .to_string(),
         ))
-    })?;
-    Ok(ArtifactStore::embedded_at(root)?)
+    })
+}
+
+/// The compiled-module cache's folder when none is named: `$WASIVERSE_CACHE`, else the
+/// platform's folder for the user, or `None` where the platform has none.
+pub fn default_cache_folder() -> Option<PathBuf> {
+    wasiverse_core::platform::default_cache_dir()
+}
+
+/// The folder of the cache the machine's users share.
+pub fn system_cache_folder() -> PathBuf {
+    wasiverse_core::platform::default_system_cache_dir()
 }
 
 /// The engine's compile cache, where a download installs a program's precompiled module.

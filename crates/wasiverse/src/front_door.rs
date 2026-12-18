@@ -177,6 +177,18 @@ impl Wasiverse {
         Self::with_options(WasiverseOptions::default())
     }
 
+    /// The store's folder a front door uses when none is named: `$WASIVERSE_ARTIFACTS`, else the
+    /// platform's folder.
+    pub fn default_store_folder() -> Result<PathBuf, Error> {
+        crate::store::default_store_folder()
+    }
+
+    /// The compiled-module cache's folder a front door uses when none is named:
+    /// `$WASIVERSE_CACHE`, else the platform's folder, or `None` where the platform has none.
+    pub fn default_cache_folder() -> Option<PathBuf> {
+        crate::store::default_cache_folder()
+    }
+
     /// A front door over the store, the catalogue and the cache `opts` name.
     pub fn with_options(opts: WasiverseOptions) -> Result<Self, Error> {
         let store = match &opts.store {

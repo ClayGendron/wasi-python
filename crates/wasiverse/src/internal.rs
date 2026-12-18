@@ -6,7 +6,7 @@
 use crate::Error;
 use crate::front_door::Wasiverse;
 
-pub use crate::store::{EngineCache, default_store};
+pub use crate::store::{EngineCache, default_store, system_cache_folder};
 pub use wasiverse_catalog::ArtifactStore;
 pub use wasiverse_core::SandboxEngine;
 pub use wasiverse_core::cache::CacheConfig;

@@ -431,3 +431,18 @@ fn a_download_from_any_source_reports_its_progress_by_program() {
     };
     assert!(e.to_string().contains("not HTTPS"), "{e}");
 }
+
+/// The default folders a front door uses are its own to say, for the command and the bindings:
+/// the store's follows `$WASIVERSE_ARTIFACTS`, as every front door's does.
+#[test]
+fn the_default_store_folder_is_the_front_doors_to_say() {
+    let named = std::env::var_os("WASIVERSE_ARTIFACTS");
+    let folder = Wasiverse::default_store_folder();
+    match named.filter(|v| !v.is_empty()) {
+        Some(v) => assert_eq!(folder.unwrap(), std::path::PathBuf::from(v)),
+        None => assert!(
+            folder.is_ok(),
+            "a machine with a home has a default store folder"
+        ),
+    }
+}
