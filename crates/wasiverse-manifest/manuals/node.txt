@@ -14,7 +14,9 @@ DESCRIPTION
     node:assert, node:events, node:querystring, node:os and node:process.
     The node: prefix is optional. A file ending in .ts, .tsx or .jsx is
     transpiled first. With no argument it runs the program read from
-    standard input.
+    standard input. A script reads standard input with
+    fs.readFileSync(0, "utf8"), with the path /dev/stdin, or with
+    process.stdin.readAllSync().
 
     A session keeps one program alive across calls. Sessions, turns,
     and snapshots are described in the js manual.
