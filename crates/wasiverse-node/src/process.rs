@@ -1,24 +1,19 @@
 #![deny(unsafe_code)]
-//! Single owner for Node-API process and environment state: dedicated worker pool lifecycle,
-//! environment cleanup hooks (`worker_threads` and clean exit), and lock-free warning forwarding.
+//! Single owner for Node-API process and environment state: the dedicated worker pool's lifecycle
+//! and the environment cleanup hooks (`worker_threads` and a clean exit).
 //!
-//! Lock order: `NODE_STATE` holds one `Mutex<NodeProcessInner>` covering registered environments,
-//! the shared `WorkerPool`, and the active warning-callback environment owner. This mutex is NEVER
-//! held while calling Node-API (`env.add_env_cleanup_hook`), `WorkerPool::shutdown`, or
-//! `wasiverse_core::process::set_warning_sink`.
+//! Lock order: `NODE_STATE` holds one `Mutex<NodeProcessInner>` covering registered environments
+//! and the shared `WorkerPool`. This mutex is NEVER held while calling Node-API
+//! (`env.add_env_cleanup_hook`) or `WorkerPool::shutdown`.
 
 use crate::convert::coded_error;
 use crate::worker::WorkerPool;
-use napi::threadsafe_function::{
-    ErrorStrategy, ThreadSafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
-};
-use napi::{Env, JsFunction, Result};
+use napi::{Env, Result};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use wasiverse_core::process::{Warning, set_warning_sink};
-use wasiverse_core::step::CancelHandle;
+use wasiverse::CancelHandle;
 
 struct EnvEntry {
     alive: Arc<AtomicBool>,
@@ -30,7 +25,6 @@ struct EnvEntry {
 struct NodeProcessInner {
     pool: Option<Arc<WorkerPool>>,
     envs: HashMap<usize, EnvEntry>,
-    warning_env: Option<usize>,
 }
 
 static NODE_STATE: OnceLock<Mutex<NodeProcessInner>> = OnceLock::new();
@@ -41,7 +35,6 @@ fn state() -> &'static Mutex<NodeProcessInner> {
         Mutex::new(NodeProcessInner {
             pool: None,
             envs: HashMap::new(),
-            warning_env: None,
         })
     })
 }
@@ -173,7 +166,7 @@ fn on_env_cleanup(env_key: usize) {
         cancel.cancel();
     }
 
-    let (clear_warning, taken_pool) = {
+    let taken_pool = {
         let Ok(mut inner) = state().lock() else {
             return;
         };
@@ -190,62 +183,13 @@ fn on_env_cleanup(env_key: usize) {
             inner = guard;
         }
         inner.envs.remove(&env_key);
-        let mut clear_warning = inner.warning_env == Some(env_key);
-        if clear_warning {
-            inner.warning_env = None;
-        }
-        let taken_pool = if inner.envs.is_empty() {
-            clear_warning = true;
-            inner.warning_env = None;
+        if inner.envs.is_empty() {
             inner.pool.take()
         } else {
             None
-        };
-        (clear_warning, taken_pool)
+        }
     };
-    if clear_warning {
-        set_warning_sink(None);
-    }
     if let Some(pool) = taken_pool {
         pool.shutdown();
     }
-}
-
-/// Register or clear a JS warning callback via an unref'd `ThreadsafeFunction` so installing a
-/// warning listener never keeps the Node or Bun event loop alive and clears cleanly when the
-/// owning environment tears down.
-pub fn install_warning_callback(env: &mut Env, callback: Option<JsFunction>) -> Result<()> {
-    let Some(cb) = callback else {
-        {
-            let mut inner = state()
-                .lock()
-                .map_err(|_| napi::Error::from_reason("node process state lock poisoned"))?;
-            inner.warning_env = None;
-        }
-        set_warning_sink(None);
-        return Ok(());
-    };
-    let env_key = ensure_env_registered(env)?;
-    let mut tsfn: ThreadsafeFunction<(String, String), ErrorStrategy::Fatal> = cb
-        .create_threadsafe_function(0, |ctx: ThreadSafeCallContext<(String, String)>| {
-            let (cat, msg) = ctx.value;
-            Ok(vec![
-                ctx.env.create_string(&cat)?.into_unknown(),
-                ctx.env.create_string(&msg)?.into_unknown(),
-            ])
-        })?;
-    tsfn.unref(env)?;
-    {
-        let mut inner = state()
-            .lock()
-            .map_err(|_| napi::Error::from_reason("node process state lock poisoned"))?;
-        inner.warning_env = Some(env_key);
-    }
-    set_warning_sink(Some(Arc::new(move |w: Warning| {
-        let _ = tsfn.call(
-            (w.category.to_string(), w.message),
-            ThreadsafeFunctionCallMode::NonBlocking,
-        );
-    })));
-    Ok(())
 }

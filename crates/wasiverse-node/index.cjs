@@ -6,6 +6,7 @@ const { performance } = require("node:perf_hooks");
 
 const {
   ERROR_CODES,
+  invalid,
   normalizeError,
   errorMessageOf,
   toBuffer,
@@ -13,27 +14,36 @@ const {
   assertNoBigInt,
   mapJsErrno,
 } = require("./lib/errors.cjs");
-const { Mount, HandleMount, prepareRunPayload } = require("./lib/mounts.cjs");
+const { Mount, prepareMounts } = require("./lib/mounts.cjs");
+const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareTools } = require(
+  "./lib/tools.cjs"
+);
 const { nativePackageDir } = require("./lib/platform.cjs");
 
+// The key a check of this package gives a catalogue file under; not part of the package's API.
+const TEST_CATALOG = Symbol.for("wasiverse.testCatalog");
+// A run's deadline when its options name none, as the library's own default.
+const DEFAULT_DEADLINE_MS = 60000;
+
 let cachedNative = null;
+let nativeDir = null;
 
 function loadNative() {
   if (cachedNative) return cachedNative;
   const candidates = [];
-  if (process.env.WASIVERSE_NATIVE_ADDON) {
-    candidates.push(process.env.WASIVERSE_NATIVE_ADDON);
-  }
+  if (process.env.WASIVERSE_NATIVE_ADDON) candidates.push(process.env.WASIVERSE_NATIVE_ADDON);
   candidates.push(path.join(__dirname, "wasiverse.node"));
   for (const file of candidates) {
     if (fs.existsSync(file)) {
       cachedNative = require(file);
+      nativeDir = path.dirname(path.resolve(file));
       return cachedNative;
     }
   }
   const dir = nativePackageDir();
   try {
     cachedNative = require(path.join(dir, "wasiverse.node"));
+    nativeDir = dir;
     return cachedNative;
   } catch (err) {
     const wrapped = new Error(
@@ -44,60 +54,287 @@ function loadNative() {
   }
 }
 
-const SLEEP_SAB = new Int32Array(new SharedArrayBuffer(4));
-
-function sleepSyncBounded(durationNs, deadlineAt, cancelHandle) {
-  const durMs = Math.ceil(Number(durationNs || 0) / 1e6);
-  if (durMs <= 0 || (cancelHandle && cancelHandle.isCancelled)) return;
-  let target = performance.now() + durMs;
-  if (deadlineAt !== null && deadlineAt < target) target = deadlineAt;
-  while (!(cancelHandle && cancelHandle.isCancelled)) {
-    const rem = target - performance.now();
-    if (rem <= 0) break;
-    Atomics.wait(SLEEP_SAB, 0, 0, Math.min(Math.ceil(rem), 20));
+function rethrow(fn) {
+  try {
+    return fn();
+  } catch (err) {
+    throw normalizeError(err);
   }
 }
 
-async function sleepAsyncBounded(durationNs, deadlineAt, signal) {
-  const durMs = Math.ceil(Number(durationNs || 0) / 1e6);
-  if (durMs <= 0 || (signal && signal.aborted)) return;
-  let target = performance.now() + durMs;
-  if (deadlineAt !== null && deadlineAt < target) target = deadlineAt;
-  while (!(signal && signal.aborted)) {
-    const rem = target - performance.now();
-    if (rem <= 0) return;
-    await new Promise((resolve) => {
-      const onAbort = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        if (signal) signal.removeEventListener("abort", onAbort);
-        resolve();
-      }, Math.ceil(rem));
-      if (signal) signal.addEventListener("abort", onAbort, { once: true });
-    });
+// ---------------------------------------------------------------------------------------------
+// Options
+
+function checkFunction(value, name) {
+  if (value !== undefined && value !== null && typeof value !== "function") {
+    throw invalid(`${name} must be a function`);
+  }
+  return value || null;
+}
+
+function checkGrants(grants) {
+  if (grants === undefined || grants === null) return [];
+  if (!Array.isArray(grants)) throw invalid("grants must be an array of { hostPath, sandboxPath }");
+  return grants.map((g, i) => {
+    if (!g || typeof g.hostPath !== "string" || typeof g.sandboxPath !== "string") {
+      throw invalid(`grants[${i}] needs hostPath and sandboxPath strings`);
+    }
+    return { hostPath: g.hostPath, sandboxPath: g.sandboxPath, writable: Boolean(g.writable) };
+  });
+}
+
+function bigintToText(determinism) {
+  if (!determinism || typeof determinism !== "object") return undefined;
+  const out = { ...determinism };
+  for (const k of ["realtimeStartNs", "monotonicStartNs", "tickPerCallNs"]) {
+    if (typeof out[k] === "bigint") out[k] = out[k].toString();
+  }
+  return out;
+}
+
+// What a run or a session's options carry to the native layer, and what stays here to answer
+// its events: the caller's functions and the mounts it serves.
+function prepareOptions(options, kind) {
+  const o = options || {};
+  if (typeof o !== "object") throw invalid("options must be an object");
+  const mounts = prepareMounts(o.mounts, o.memoryBytes);
+  const tools = prepareTools(o.tools);
+  const handlers = {
+    host: checkFunction(o.host, "host"),
+    gate: checkFunction(o.gate, "gate"),
+    onStdout: checkFunction(o.onStdout, "onStdout"),
+    onStderr: checkFunction(o.onStderr, "onStderr"),
+    tools: tools.byName,
+    served: mounts.served,
+    deadlineMs: o.deadlineMs === undefined ? DEFAULT_DEADLINE_MS : o.deadlineMs,
+  };
+  const native = {
+    env: o.env,
+    cwd: o.cwd,
+    root: o.root,
+    importPath: o.importPath,
+    localImports: o.localImports,
+    grants: checkGrants(o.grants),
+    mounts: mounts.native,
+    memoryBytes: normalizeU64Opt(o.memoryBytes, "memoryBytes"),
+    deadlineMs: o.deadlineMs,
+    fuelLimit: normalizeU64Opt(o.fuelLimit, "fuelLimit"),
+    outputBytes: normalizeU64Opt(o.outputBytes, "outputBytes"),
+    maxFileCalls: normalizeU64Opt(o.maxFileCalls, "maxFileCalls"),
+    maxOpenFiles: normalizeU64Opt(o.maxOpenFiles, "maxOpenFiles"),
+    maxHostRequestBytes: normalizeU64Opt(o.maxHostRequestBytes, "maxHostRequestBytes"),
+    maxToolCalls: normalizeU64Opt(o.maxToolCalls, "maxToolCalls"),
+    maxToolRequestBytes: normalizeU64Opt(o.maxToolRequestBytes, "maxToolRequestBytes"),
+    host: handlers.host !== null,
+    tools: tools.native,
+    gate: handlers.gate !== null,
+    determinism: bigintToText(o.determinism),
+  };
+  if (kind === "session") {
+    for (const key of ["idleMs", "lifetimeMs", "shutdownMs"]) {
+      if (o[key] !== undefined) native[key] = o[key];
+    }
+  } else {
+    native.stdinB64 = o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined;
+    native.outputKeep = o.outputKeep;
+    native.streamOutput = Boolean(handlers.onStdout || handlers.onStderr);
+    native.entrypoint = o.entrypoint;
+  }
+  assertNoBigInt(native, "options");
+  return { native, handlers };
+}
+
+function prepareTurn(options, session) {
+  const o = options || {};
+  if (typeof o !== "object") throw invalid("options must be an object");
+  const onStdout = checkFunction(o.onStdout, "onStdout");
+  const onStderr = checkFunction(o.onStderr, "onStderr");
+  const native = {
+    stdinB64: o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined,
+    deadlineMs: o.deadlineMs,
+    fuelLimit: normalizeU64Opt(o.fuelLimit, "fuelLimit"),
+    outputBytes: normalizeU64Opt(o.outputBytes, "outputBytes"),
+    outputKeep: o.outputKeep,
+    streamOutput: Boolean(onStdout || onStderr),
+  };
+  assertNoBigInt(native, "options");
+  const handlers = {
+    ...session,
+    onStdout,
+    onStderr,
+    deadlineMs: o.deadlineMs === undefined ? session.deadlineMs : o.deadlineMs,
+  };
+  return { native, handlers };
+}
+
+function takeSnapshot(options) {
+  const { snapshot, ...rest } = options || {};
+  if (snapshot === undefined || snapshot === null) return { image: null, rest };
+  if (!(snapshot instanceof Snapshot)) {
+    throw invalid("snapshot must be a Snapshot, from makeSnapshot(), a session, or Snapshot.load()");
+  }
+  return { image: snapshot._native, rest };
+}
+
+function checkArgs(args) {
+  const list = args === undefined || args === null ? [] : args;
+  if (!Array.isArray(list) || !list.every((a) => typeof a === "string")) {
+    throw invalid("args must be an array of strings");
+  }
+  return list;
+}
+
+function checkName(name, what) {
+  if (typeof name !== "string") throw invalid(`${what} takes a program's name, a string`);
+  return name;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Results
+
+function fileRecord(raw) {
+  const r = raw || { calls: {}, faults: [], refused: [], refused_total: 0 };
+  return Object.freeze({
+    calls: r.calls,
+    faults: r.faults,
+    refused: r.refused,
+    refusedTotal: r.refused_total,
+  });
+}
+
+// How a run or a session's turn ended.
+class Completed {
+  constructor(raw) {
+    this.exitCode = raw.exitCode;
+    this.trapped = raw.trapped;
+    this.stdout = Buffer.from(raw.stdoutB64, "base64");
+    this.stderr = Buffer.from(raw.stderrB64, "base64");
+    this.fuelUsed = raw.fuelUsed;
+    this.truncated = raw.truncated;
+    this.imageSha256 = raw.imageSha256;
+    this.files = fileRecord(raw.files);
+    this.tools = raw.tools;
+    Object.freeze(this);
   }
 }
 
-function raceWithAbortAndDeadline(promise, signal, deadlineAt) {
-  const racers = [promise];
+// ---------------------------------------------------------------------------------------------
+// Events
+
+function isThenable(v) {
+  return v !== null && (typeof v === "object" || typeof v === "function") && typeof v.then === "function";
+}
+
+const NEEDS_ASYNC = "returned a promise; a promise is awaited only by an async call";
+
+function fsError(err) {
+  const errno = mapJsErrno(err);
+  const isFault = errno === "Io" || !(err && typeof err === "object" && err.code);
+  return { errno, message: errorMessageOf(err), is_fault: isFault };
+}
+
+function callOf(ev, handlers) {
+  return {
+    seq: ev.call.seq,
+    tool: handlers.tools.get(ev.call.tool),
+    arguments: fromWire(ev.call.argumentsJson),
+    requestBytes: ev.call.requestBytes,
+  };
+}
+
+function rawAnswer(out) {
+  if (out === null || out === undefined) return { kind: "raw", responseB64: null };
+  return { kind: "raw", responseB64: toBuffer(out).toString("base64") };
+}
+
+function toolAnswer(value) {
+  return { kind: "tool", valueJson: toWire(value) };
+}
+
+// Deliver one output chunk; a callback that fails stops the deliveries that follow.
+function outputCallback(ev, handlers) {
+  if (handlers.outputFailed) return null;
+  const cb = ev.stream === "stdout" ? handlers.onStdout : handlers.onStderr;
+  return cb ? () => cb(Buffer.from(ev.bytesB64, "base64")) : null;
+}
+
+// The answer to an event on the JavaScript thread, or null for one that needs none.
+function serveSync(ev, handlers) {
+  switch (ev.kind) {
+    case "output": {
+      const deliver = outputCallback(ev, handlers);
+      if (deliver) {
+        try {
+          if (isThenable(deliver())) handlers.outputFailed = true;
+        } catch {
+          handlers.outputFailed = true;
+        }
+      }
+      return null;
+    }
+    case "raw":
+      try {
+        const out = handlers.host(Buffer.from(ev.requestB64, "base64"));
+        return isThenable(out) ? rawAnswer(null) : rawAnswer(out);
+      } catch {
+        return rawAnswer(null);
+      }
+    case "file": {
+      const adapter = handlers.served.get(ev.mount);
+      try {
+        const reply = adapter.dispatchSync(ev.request);
+        if (isThenable(reply)) {
+          return { kind: "file", error: { errno: "Io", message: `a mount ${NEEDS_ASYNC}`, is_fault: true } };
+        }
+        return { kind: "file", reply };
+      } catch (err) {
+        return { kind: "file", error: fsError(err) };
+      }
+    }
+    case "gate":
+      try {
+        const allow = handlers.gate(callOf(ev, handlers));
+        if (isThenable(allow)) return { kind: "gate", error: { kind: "fault", message: `the gate ${NEEDS_ASYNC}` } };
+        return { kind: "gate", allow: Boolean(allow) };
+      } catch (err) {
+        return { kind: "gate", error: refusal(err) };
+      }
+    case "tool": {
+      const call = callOf(ev, handlers);
+      try {
+        const value = call.tool.fn(call.arguments);
+        if (isThenable(value)) {
+          return { kind: "tool", error: { kind: "fault", message: `the tool ${NEEDS_ASYNC}` } };
+        }
+        return toolAnswer(value);
+      } catch (err) {
+        return { kind: "tool", error: refusal(err) };
+      }
+    }
+    default:
+      throw invalid(`an event this package does not know: ${ev.kind}`);
+  }
+}
+
+// Wait for `work`, or for the signal or the limit, whichever comes first.
+function race(work, signal, limitAt) {
+  const racers = [Promise.resolve().then(work).then((value) => ({ value }))];
   let timer = null;
   let onAbort = null;
   if (signal) {
-    if (signal.aborted) return Promise.resolve({ interrupted: true });
+    if (signal.aborted) return Promise.resolve({ stopped: "cancelled" });
     racers.push(
       new Promise((resolve) => {
-        onAbort = () => resolve({ interrupted: true });
+        onAbort = () => resolve({ stopped: "cancelled" });
         signal.addEventListener("abort", onAbort, { once: true });
       })
     );
   }
-  if (deadlineAt !== null) {
-    const rem = Math.max(0, Math.ceil(deadlineAt - performance.now()));
+  if (limitAt !== null) {
+    const rem = Math.max(0, Math.ceil(limitAt - performance.now()));
     racers.push(
       new Promise((resolve) => {
-        timer = setTimeout(() => resolve({ interrupted: true }), rem);
+        timer = setTimeout(() => resolve({ stopped: "timeout" }), rem);
       })
     );
   }
@@ -107,286 +344,129 @@ function raceWithAbortAndDeadline(promise, signal, deadlineAt) {
   });
 }
 
-function handleHostRequestSync(req, opts, mountTable, deadlineAt, cancelHandle) {
-  const seq = req.seq;
-  if (req.kind === "fs") {
-    const opKey = Object.keys(req.request)[0];
-    const mountId = req.request[opKey].mount_id;
-    const target = mountTable.get(mountId);
-    if (!target) {
-      return { kind: "fs", seq, error: { errno: "NoSys", message: "missing mount", is_fault: true } };
-    }
-    try {
-      const reply =
-        target instanceof HandleMount ? target.handlers.handle(req.request) : target.dispatchSync(req.request);
-      return { kind: "fs", seq, reply };
-    } catch (err) {
-      const errno = mapJsErrno(err);
-      const isFault = errno === "Io" || !(err && typeof err === "object" && err.code);
-      return { kind: "fs", seq, error: { errno, message: errorMessageOf(err), is_fault: isFault } };
-    }
-  }
-  if (req.kind === "tool_call") {
-    if (!opts.host) return { kind: "tool_call", seq, responseB64: null };
-    try {
-      const frame = Buffer.from(req.frameB64, "base64");
-      const out = opts.host(frame);
-      if (out === null || out === undefined) return { kind: "tool_call", seq, responseB64: null };
-      return { kind: "tool_call", seq, responseB64: toBuffer(out).toString("base64") };
-    } catch {
-      return { kind: "tool_call", seq, responseB64: null };
-    }
-  }
-  if (req.kind === "tool_call_oversize") return { kind: "tool_call", seq, responseB64: null };
-  if (req.kind === "output_flush") {
-    const chunk = Buffer.from(req.bytesB64, "base64");
-    try {
-      if (req.stream === "stdout" && opts.onStdout) opts.onStdout(chunk);
-      if (req.stream === "stderr" && opts.onStderr) opts.onStderr(chunk);
-      return { kind: "output_flushed", seq, brokenPipe: false };
-    } catch {
-      return { kind: "output_flushed", seq, brokenPipe: true };
-    }
-  }
-  if (req.kind === "sleep") {
-    sleepSyncBounded(req.durationNs, deadlineAt, cancelHandle);
-    return { kind: "slept", seq };
-  }
-  if (req.kind === "clock_time_get") return { kind: "clock_time", seq, ns: null };
-  if (req.kind === "random_get") return { kind: "random_bytes", seq, bytesB64: null };
-  return { kind: "slept", seq };
-}
-
-async function handleHostRequestAsync(req, opts, mountTable, deadlineAt, signal) {
-  const seq = req.seq;
-  if (req.kind === "fs") {
-    const opKey = Object.keys(req.request)[0];
-    const mountId = req.request[opKey].mount_id;
-    const target = mountTable.get(mountId);
-    if (!target) {
-      return { kind: "fs", seq, error: { errno: "NoSys", message: "missing mount", is_fault: true } };
-    }
-    try {
-      const work = Promise.resolve().then(() =>
-        target instanceof HandleMount
-          ? target.handlers.handle(req.request)
-          : target.dispatchAsync(req.request)
-      );
-      const outcome = await raceWithAbortAndDeadline(
-        work.then((reply) => ({ interrupted: false, reply })),
-        signal,
-        deadlineAt
-      );
-      if (outcome.interrupted) {
-        return { kind: "fs", seq, error: { errno: "Canceled", message: "interrupted", is_fault: false } };
-      }
-      return { kind: "fs", seq, reply: outcome.reply };
-    } catch (err) {
-      const errno = mapJsErrno(err);
-      const isFault = errno === "Io" || !(err && typeof err === "object" && err.code);
-      return { kind: "fs", seq, error: { errno, message: errorMessageOf(err), is_fault: isFault } };
-    }
-  }
-  if (req.kind === "tool_call") {
-    if (!opts.host) return { kind: "tool_call", seq, responseB64: null };
-    try {
-      const frame = Buffer.from(req.frameB64, "base64");
-      const work = Promise.resolve().then(() => opts.host(frame));
-      const outcome = await raceWithAbortAndDeadline(
-        work.then((out) => ({ interrupted: false, out })),
-        signal,
-        deadlineAt
-      );
-      if (outcome.interrupted || outcome.out === null || outcome.out === undefined) {
-        return { kind: "tool_call", seq, responseB64: null };
-      }
-      return { kind: "tool_call", seq, responseB64: toBuffer(outcome.out).toString("base64") };
-    } catch {
-      return { kind: "tool_call", seq, responseB64: null };
-    }
-  }
-  if (req.kind === "tool_call_oversize") return { kind: "tool_call", seq, responseB64: null };
-  if (req.kind === "output_flush") {
-    const chunk = Buffer.from(req.bytesB64, "base64");
-    try {
-      const cb = req.stream === "stdout" ? opts.onStdout : req.stream === "stderr" ? opts.onStderr : null;
-      if (cb) {
-        const outcome = await raceWithAbortAndDeadline(
-          Promise.resolve().then(() => cb(chunk)).then(() => ({ interrupted: false })),
-          signal,
-          deadlineAt
-        );
-        if (outcome.interrupted) {
-          return { kind: "output_flushed", seq, brokenPipe: true };
+// The answer to an event off the JavaScript thread's step, awaiting the caller's functions.
+async function serveAsync(ev, handlers, signal, deadlineAt) {
+  switch (ev.kind) {
+    case "output": {
+      const deliver = outputCallback(ev, handlers);
+      if (deliver) {
+        try {
+          const out = await race(deliver, signal, deadlineAt);
+          if (out.stopped) handlers.outputFailed = true;
+        } catch {
+          handlers.outputFailed = true;
         }
       }
-      return { kind: "output_flushed", seq, brokenPipe: false };
-    } catch {
-      return { kind: "output_flushed", seq, brokenPipe: true };
+      return null;
     }
-  }
-  if (req.kind === "sleep") {
-    await sleepAsyncBounded(req.durationNs, deadlineAt, signal);
-    return { kind: "slept", seq };
-  }
-  if (req.kind === "clock_time_get") return { kind: "clock_time", seq, ns: null };
-  if (req.kind === "random_get") return { kind: "random_bytes", seq, bytesB64: null };
-  return { kind: "slept", seq };
-}
-
-function decodeOutput(raw) {
-  return {
-    exitCode: raw.exitCode,
-    trapped: raw.trapped,
-    stdout: Buffer.from(raw.stdoutB64, "base64"),
-    stderr: Buffer.from(raw.stderrB64, "base64"),
-    stdoutTruncated: raw.stdoutTruncated,
-    stderrTruncated: raw.stderrTruncated,
-    stdoutDroppedBytes: raw.stdoutDroppedBytes,
-    stderrDroppedBytes: raw.stderrDroppedBytes,
-    fuelUsed: raw.fuelUsed,
-    peakMemoryBytes: raw.peakMemoryBytes,
-    fileRecord: raw.fileRecord,
-    ...(raw.endedSession !== undefined ? { endedSession: raw.endedSession } : {}),
-  };
-}
-
-class StepMachine {
-  constructor(nativeMachine) {
-    this._native = nativeMachine;
-  }
-
-  cancelHandle() {
-    return this._native.cancelHandle();
-  }
-
-  cancel() {
-    this._native.cancel();
-  }
-
-  setMaxHostRequestBytes(cap) {
-    if (typeof this._native.setMaxHostRequestBytes === "function") {
-      this._native.setMaxHostRequestBytes(cap === undefined ? null : cap);
-    }
-  }
-
-  stepSync(reply) {
-    try {
-      return this._native.stepSync(reply === undefined ? null : reply);
-    } catch (err) {
-      throw normalizeError(err);
-    }
-  }
-
-  async stepAsync(reply) {
-    try {
-      return await this._native.stepAsync(reply === undefined ? null : reply);
-    } catch (err) {
-      throw normalizeError(err);
-    }
-  }
-
-  close() {
-    this._native.close();
-  }
-}
-
-if (typeof Symbol.dispose === "symbol") {
-  StepMachine.prototype[Symbol.dispose] = function disposeStepMachine() {
-    this.close();
-  };
-}
-
-function resolveDeadlineAt(opts) {
-  if (opts.deadlineMs === null) return null;
-  if (typeof opts.deadlineMs === "number" && Number.isFinite(opts.deadlineMs) && opts.deadlineMs > 0) {
-    return performance.now() + opts.deadlineMs + 2;
-  }
-  return performance.now() + 60000 + 2;
-}
-
-function driveSyncMachine(machine, opts, mountTable) {
-  const deadlineAt = resolveDeadlineAt(opts);
-  const cancelHandle = machine.cancelHandle();
-  let reply = null;
-  try {
-    for (;;) {
-      const step = machine.stepSync(reply);
-      if (step.kind === "done") return decodeOutput(step.output);
-      if (step.kind === "yielded") {
-        reply = null;
-        continue;
+    case "raw":
+      try {
+        const out = await race(() => handlers.host(Buffer.from(ev.requestB64, "base64")), signal, deadlineAt);
+        return rawAnswer(out.stopped ? null : out.value);
+      } catch {
+        return rawAnswer(null);
       }
-      reply = handleHostRequestSync(step.request, opts, mountTable, deadlineAt, cancelHandle);
+    case "file": {
+      const adapter = handlers.served.get(ev.mount);
+      try {
+        const out = await race(() => adapter.dispatchAsync(ev.request), signal, deadlineAt);
+        if (out.stopped) {
+          return { kind: "file", error: { errno: "Canceled", message: "interrupted", is_fault: false } };
+        }
+        return { kind: "file", reply: out.value };
+      } catch (err) {
+        return { kind: "file", error: fsError(err) };
+      }
     }
-  } catch (err) {
-    throw normalizeError(err);
-  } finally {
-    machine.close();
+    case "gate":
+      try {
+        const out = await race(() => handlers.gate(callOf(ev, handlers)), signal, deadlineAt);
+        if (out.stopped) return { kind: "cancelled" };
+        return { kind: "gate", allow: Boolean(out.value) };
+      } catch (err) {
+        return { kind: "gate", error: refusal(err) };
+      }
+    case "tool": {
+      const call = callOf(ev, handlers);
+      let limitAt = deadlineAt;
+      if (call.tool.timeoutMs !== null) {
+        const toolAt = performance.now() + call.tool.timeoutMs;
+        limitAt = limitAt === null ? toolAt : Math.min(limitAt, toolAt);
+      }
+      try {
+        const out = await race(() => call.tool.fn(call.arguments), signal, limitAt);
+        if (out.stopped) return { kind: out.stopped };
+        return toolAnswer(out.value);
+      } catch (err) {
+        return { kind: "tool", error: refusal(err) };
+      }
+    }
+    default:
+      throw invalid(`an event this package does not know: ${ev.kind}`);
   }
 }
 
-async function driveAsyncMachine(machine, opts, mountTable) {
-  const signal = opts.signal;
-  const deadlineAt = resolveDeadlineAt(opts);
-  const cancelHandle = machine.cancelHandle();
-  const onAbort = () => cancelHandle.cancel();
+function deadlineAtOf(handlers) {
+  const ms = handlers.deadlineMs;
+  if (ms === null) return null;
+  return performance.now() + (typeof ms === "number" && ms > 0 ? ms : DEFAULT_DEADLINE_MS) + 2;
+}
+
+function driveSync(stepper, handlers) {
+  for (;;) {
+    const ev = rethrow(() => stepper.stepSync());
+    if (ev.kind === "done") return new Completed(ev.result);
+    const answer = serveSync(ev, handlers);
+    if (answer !== null) rethrow(() => stepper.answer(answer));
+  }
+}
+
+async function driveAsync(stepper, handlers, signal, cancel) {
+  const deadlineAt = deadlineAtOf(handlers);
+  const onAbort = () => cancel();
   if (signal) {
-    if (signal.aborted) {
-      cancelHandle.cancel();
-    } else {
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", onAbort, { once: true });
   }
-  let reply = null;
   try {
     for (;;) {
-      const step = await machine.stepAsync(reply);
-      if (step.kind === "done") return decodeOutput(step.output);
-      if (step.kind === "yielded") {
-        reply = null;
-        continue;
+      let ev;
+      try {
+        ev = await stepper.stepAsync();
+      } catch (err) {
+        throw normalizeError(err);
       }
-      reply = await handleHostRequestAsync(step.request, opts, mountTable, deadlineAt, signal);
+      if (ev.kind === "done") return new Completed(ev.result);
+      const answer = await serveAsync(ev, handlers, signal, deadlineAt);
+      if (answer !== null) rethrow(() => stepper.answer(answer));
     }
-  } catch (err) {
-    throw normalizeError(err);
   } finally {
     if (signal) signal.removeEventListener("abort", onAbort);
-    machine.close();
   }
 }
 
-function buildTurnPayload(opts) {
-  const payload = {
-    stdinB64: opts.stdin !== undefined ? toBuffer(opts.stdin).toString("base64") : undefined,
-    deadlineMs: opts.deadlineMs,
-    fuelLimit: normalizeU64Opt(opts.fuelLimit, "fuelLimit"),
-    fuelSlice: normalizeU64Opt(opts.fuelSlice, "fuelSlice"),
-    outputBytes: normalizeU64Opt(opts.outputBytes, "outputBytes"),
-    outputKeep: opts.outputKeep,
-    streamOutput: Boolean(opts.onStdout || opts.onStderr || opts.streamOutput),
-  };
-  assertNoBigInt(payload, "turnOptions");
-  return payload;
+function checkSignal(signal) {
+  if (signal === undefined || signal === null) return null;
+  if (typeof signal.aborted !== "boolean" || typeof signal.addEventListener !== "function") {
+    throw invalid("signal must be an AbortSignal");
+  }
+  return signal;
 }
 
-// A starting image and where it came from: what a checkpoint of a session opened by name returns,
-// for a session or a run of the same program to start from.
+// ---------------------------------------------------------------------------------------------
+// Snapshots and sessions
+
+// A session's memory, kept to start a session or a run of the same program from.
 class Snapshot {
   constructor(nativeSnapshot) {
     if (!nativeSnapshot || typeof nativeSnapshot.save !== "function") {
-      throw new TypeError("a Snapshot comes from a session's checkpoint() or Snapshot.load()");
+      throw invalid("a Snapshot comes from makeSnapshot(), a session, or Snapshot.load()");
     }
     this._native = nativeSnapshot;
   }
 
-  static load(path) {
-    try {
-      return new Snapshot(loadNative().NativeSnapshot.load(String(path)));
-    } catch (err) {
-      throw normalizeError(err);
-    }
+  static load(file) {
+    return new Snapshot(rethrow(() => loadNative().NativeSnapshot.load(String(file))));
   }
 
   get origin() {
@@ -397,95 +477,53 @@ class Snapshot {
     return this._native.image;
   }
 
-  save(path) {
-    try {
-      this._native.save(String(path));
-    } catch (err) {
-      throw normalizeError(err);
-    }
-  }
-
-  // Check that the program this image names is downloaded with the files that made it.
-  check() {
-    getDefaultEngine().checkSnapshot(this);
+  // Save with owner-only permissions, replacing any file at `file` in one step.
+  save(file) {
+    rethrow(() => this._native.save(String(file)));
   }
 }
 
-// The native image a start takes from `options.snapshot`, and the options without it.
-function startImage(options) {
-  const { snapshot, ...rest } = options || {};
-  if (snapshot === undefined || snapshot === null) return { image: null, rest };
-  if (!(snapshot instanceof Snapshot)) {
-    const err = new TypeError("snapshot must be a Snapshot, from a checkpoint() or Snapshot.load()");
-    err.code = ERROR_CODES.SNAPSHOT_MISMATCH;
-    throw err;
-  }
-  return { image: snapshot._native, rest };
-}
-
-// A session's native options: a run's, and the session's own bounds as the caller gave them.
-function sessionPayload(opts) {
-  const { nativeOpts, mountTable } = prepareRunPayload(opts, __dirname);
-  for (const key of ["idleMs", "lifetimeMs", "shutdownMs"]) {
-    if (opts[key] !== undefined) nativeOpts[key] = opts[key];
-  }
-  return { nativeOpts, mountTable };
-}
-
+// One live instance of a catalogue program, kept across turns.
 class Session {
-  constructor(nativeSession, opts, mountTable) {
+  constructor(nativeSession, handlers) {
     this._native = nativeSession;
-    this._opts = opts || {};
-    this._mountTable = mountTable;
+    this._handlers = handlers;
   }
 
-  // The program's name as the session was opened with it; null for a session opened from bytes.
   get program() {
-    return this._native.program ?? null;
+    return this._native.program;
   }
 
-  get phase() {
-    return this._native.phase;
-  }
-
+  // Why the session ended, or null while it lives.
   get endedReason() {
-    return this._native.endedReason;
+    return this._native.endedReason ?? null;
   }
 
+  // How the program's own shutdown went at a close, or null before one.
   get shutdownOutcome() {
-    return this._native.shutdownOutcome;
+    return this._native.shutdownOutcome ?? null;
   }
 
-  run(code, turnOpts) {
-    const opts = { ...this._opts, ...(turnOpts || {}) };
-    let turnMachine;
-    try {
-      turnMachine = new StepMachine(this._native.startTurn(String(code), buildTurnPayload(opts)));
-    } catch (err) {
-      throw normalizeError(err);
-    }
-    return driveSyncMachine(turnMachine, opts, this._mountTable);
+  _start(code, options) {
+    if (typeof code !== "string") throw invalid("run takes the code, a string");
+    const { native, handlers } = prepareTurn(options, this._handlers);
+    rethrow(() => this._native.startTurn(code, native));
+    return handlers;
   }
 
-  async runAsync(code, turnOpts) {
-    const opts = { ...this._opts, ...(turnOpts || {}) };
-    let turnMachine;
-    try {
-      turnMachine = new StepMachine(this._native.startTurn(String(code), buildTurnPayload(opts)));
-    } catch (err) {
-      throw normalizeError(err);
-    }
-    return driveAsyncMachine(turnMachine, opts, this._mountTable);
+  run(code, options) {
+    const handlers = this._start(code, options);
+    return driveSync(this._native, handlers);
   }
 
-  // A Snapshot for a session opened by name; the raw image, a Buffer, for one opened from bytes.
-  checkpoint() {
-    try {
-      if (this.program === null) return this._native.checkpoint();
-      return new Snapshot(this._native.checkpointSnapshot());
-    } catch (err) {
-      throw normalizeError(err);
-    }
+  async runAsync(code, options) {
+    const signal = checkSignal(options && options.signal);
+    const handlers = this._start(code, options);
+    return driveAsync(this._native, handlers, signal, () => this._native.cancelTurn());
+  }
+
+  snapshot() {
+    return new Snapshot(rethrow(() => this._native.snapshot()));
   }
 
   close() {
@@ -499,271 +537,184 @@ if (typeof Symbol.dispose === "symbol") {
   };
 }
 
-class Engine {
+// ---------------------------------------------------------------------------------------------
+// The front door
+
+function checkWasiverseOptions(options) {
+  const o = options || {};
+  if (typeof o !== "object") throw invalid("options must be an object");
+  for (const key of ["storeDir", "cacheDir"]) {
+    if (o[key] !== undefined && typeof o[key] !== "string") throw invalid(`${key} must be a string`);
+  }
+  return o;
+}
+
+function readWasm(wasm) {
+  if (typeof wasm === "string") return fs.readFileSync(wasm);
+  if (Buffer.isBuffer(wasm) || wasm instanceof Uint8Array) return toBuffer(wasm);
+  throw invalid("wasm must be a Buffer, a Uint8Array, or a file's path");
+}
+
+// A store of catalogue programs, and the engines that run them and modules of the caller's own.
+class Wasiverse {
   constructor(options) {
+    const o = checkWasiverseOptions(options);
     const native = loadNative();
-    this._options = options || {};
-    assertNoBigInt(this._options, "engineOptions");
-    try {
-      this._native = new native.NativeEngine(this._options);
-      this._sessionEngine = null;
-      this._closed = false;
-    } catch (err) {
-      throw normalizeError(err);
-    }
-  }
-
-  _getSessionEngine() {
-    if (this._closed) {
-      const err = new Error("engine is closed");
-      err.code = ERROR_CODES.RUNTIME;
-      throw err;
-    }
-    if (!this._sessionEngine) {
-      const native = loadNative();
-      this._sessionEngine = new native.NativeEngine({ ...this._options, pooling: false });
-    }
-    return this._sessionEngine;
-  }
-
-  startWasm(wasmBytes, options) {
-    const { nativeOpts, mountTable } = prepareRunPayload(options, __dirname);
-    try {
-      const raw = this._native.startWasm(toBuffer(wasmBytes), nativeOpts);
-      return { machine: new StepMachine(raw), mountTable };
-    } catch (err) {
-      throw normalizeError(err);
-    }
-  }
-
-  runWasm(wasmBytes, options) {
-    const opts = options || {};
-    const { machine, mountTable } = this.startWasm(wasmBytes, opts);
-    return driveSyncMachine(machine, opts, mountTable);
-  }
-
-  startProgram(name, args, options) {
-    const { image, rest } = startImage(options);
-    const { nativeOpts, mountTable } = prepareRunPayload(
-      { ...rest, args: programArgs(name, args) },
-      __dirname
+    const protectedDirs = [__dirname];
+    if (nativeDir && nativeDir !== __dirname) protectedDirs.push(nativeDir);
+    this._native = rethrow(
+      () =>
+        new native.NativeWasiverse({
+          storeDir: o.storeDir,
+          cacheDir: o.cacheDir,
+          disableCache: Boolean(o.disableCache),
+          pooling: Boolean(o.pooling),
+          catalogPath: o[TEST_CATALOG],
+          protected: protectedDirs,
+        })
     );
+  }
+
+  // Fetch each named catalogue program once, checking every file against its pin.
+  async download(names) {
+    if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) {
+      throw invalid("download takes an array of program names");
+    }
     try {
-      const raw = this._native.startProgram(name, nativeOpts, image);
-      return { machine: new StepMachine(raw), mountTable };
+      return await this._native.download(names);
     } catch (err) {
       throw normalizeError(err);
     }
   }
 
-  run(name, args, options) {
-    const opts = options || {};
-    const { machine, mountTable } = this.startProgram(name, args, opts);
-    return driveSyncMachine(machine, opts, mountTable);
+  _start(program, args, options) {
+    checkName(program, "run");
+    const { image, rest } = takeSnapshot(options);
+    const { native, handlers } = prepareOptions(rest, "run");
+    const stepper = rethrow(() => this._native.start(program, checkArgs(args), native, image));
+    return { stepper, handlers };
   }
 
-  async runAsync(name, args, options) {
-    const opts = options || {};
-    const { machine, mountTable } = this.startProgram(name, args, opts);
-    return driveAsyncMachine(machine, opts, mountTable);
+  _startWasm(wasm, args, options) {
+    const bytes = readWasm(wasm);
+    const { native, handlers } = prepareOptions(options, "run");
+    const stepper = rethrow(() => this._native.startWasm(bytes, checkArgs(args), native));
+    return { stepper, handlers };
   }
 
-  async runWasmAsync(wasmBytes, options) {
-    const opts = options || {};
-    const { machine, mountTable } = this.startWasm(wasmBytes, opts);
-    return driveAsyncMachine(machine, opts, mountTable);
+  // Run a downloaded catalogue program by name or alias, and wait for it to end.
+  run(program, args, options) {
+    const { stepper, handlers } = this._start(program, args, options);
+    try {
+      return driveSync(stepper, handlers);
+    } finally {
+      stepper.close();
+    }
   }
 
-  // A session of a catalogue program by name, or of a reactor module's bytes.
+  async runAsync(program, args, options) {
+    const signal = checkSignal(options && options.signal);
+    const { stepper, handlers } = this._start(program, args, options);
+    try {
+      return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
+    } finally {
+      stepper.close();
+    }
+  }
+
+  // Run a WebAssembly module of the caller's own; `args` is the list it sees, its name first.
+  runWasm(wasm, args, options) {
+    const { stepper, handlers } = this._startWasm(wasm, args, options);
+    try {
+      return driveSync(stepper, handlers);
+    } finally {
+      stepper.close();
+    }
+  }
+
+  async runWasmAsync(wasm, args, options) {
+    const signal = checkSignal(options && options.signal);
+    const { stepper, handlers } = this._startWasm(wasm, args, options);
+    try {
+      return await driveAsync(stepper, handlers, signal, () => stepper.cancel());
+    } finally {
+      stepper.close();
+    }
+  }
+
+  // Open a session of a downloaded catalogue program by name or alias.
   openSession(program, options) {
-    const opts = options || {};
-    if (typeof program !== "string") {
-      const { nativeOpts, mountTable } = sessionPayload(opts);
-      try {
-        const sess = this._getSessionEngine().openSession(toBuffer(program), nativeOpts);
-        return new Session(sess, opts, mountTable);
-      } catch (err) {
-        throw normalizeError(err);
-      }
-    }
-    const { image, rest } = startImage(opts);
-    const { nativeOpts, mountTable } = sessionPayload(rest);
-    try {
-      const sess = this._getSessionEngine().openProgramSession(program, nativeOpts, image);
-      return new Session(sess, rest, mountTable);
-    } catch (err) {
-      throw normalizeError(err);
-    }
+    checkName(program, "openSession");
+    const { image, rest } = takeSnapshot(options);
+    const { native, handlers } = prepareOptions(rest, "session");
+    const session = rethrow(() => this._native.openSession(program, native, image));
+    return new Session(session, handlers);
   }
 
-  checkSnapshot(snapshot) {
-    const { image } = startImage({ snapshot });
-    if (image === null) {
-      throw new TypeError("checkSnapshot takes a Snapshot");
+  // A snapshot of `program` made from `{ code }`, or from `{ packages }`: the names to import,
+  // or null for every package the program lists.
+  makeSnapshot(program, from, options) {
+    checkName(program, "makeSnapshot");
+    if (!from || typeof from !== "object") {
+      throw invalid("makeSnapshot takes { code } or { packages }");
     }
-    try {
-      this._native.checkSnapshot(image);
-    } catch (err) {
-      throw normalizeError(err);
-    }
+    const what = {};
+    if (from.code !== undefined) what.code = from.code;
+    if (from.packages !== undefined) what.packages = from.packages;
+    const { image, rest } = takeSnapshot(options);
+    const { native } = prepareOptions(rest, "session");
+    return new Snapshot(rethrow(() => this._native.makeSnapshot(program, what, native, image)));
   }
 
+  // The packages a program carries, read without starting it. Only Python has a listing.
   packages(program) {
-    if (typeof program !== "string") {
-      const err = new TypeError(
-        `packages() takes a program name, as in packages("python"); got ${program === null ? "null" : typeof program}`
-      );
-      err.code = ERROR_CODES.UNKNOWN_PROGRAM;
-      throw err;
-    }
-    try {
-      return this._native.packages(program);
-    } catch (err) {
-      throw normalizeError(err);
-    }
+    checkName(program, "packages");
+    return rethrow(() => this._native.packages(program));
+  }
+
+  // Every catalogue program, by tier and then name.
+  catalog() {
+    return rethrow(() => this._native.catalog());
+  }
+
+  // The manual of any name the catalogue answers to, or null.
+  manual(name) {
+    checkName(name, "manual");
+    return this._native.manual(name) ?? null;
   }
 
   stats() {
-    return stats();
-  }
-
-  close() {
-    this._closed = true;
-    if (this._native) {
-      this._native.close();
-    }
-    if (this._sessionEngine) {
-      this._sessionEngine.close();
-      this._sessionEngine = null;
-    }
+    return this._native.stats();
   }
 }
 
-if (typeof Symbol.dispose === "symbol") {
-  Engine.prototype[Symbol.dispose] = function disposeEngine() {
-    this.close();
-  };
-}
+let defaultWasiverse = null;
 
-// The words after a program's name, checked: a catalogue run takes a name and a list of strings.
-function programArgs(name, args) {
-  if (typeof name !== "string") {
-    const err = new TypeError("the program's name must be a string");
-    err.code = ERROR_CODES.UNKNOWN_PROGRAM;
-    throw err;
-  }
-  const list = args === undefined ? [] : args;
-  if (!Array.isArray(list) || !list.every((a) => typeof a === "string")) {
-    const err = new TypeError("the program's arguments must be an array of strings");
-    err.code = ERROR_CODES.RUNTIME;
-    throw err;
-  }
-  return list;
-}
-
-let defaultEngine = null;
-
-function getDefaultEngine() {
-  if (!defaultEngine) defaultEngine = new Engine({});
-  return defaultEngine;
-}
-
-function runWasm(wasmBytes, options) {
-  return getDefaultEngine().runWasm(wasmBytes, options);
-}
-
-function runWasmAsync(wasmBytes, options) {
-  return getDefaultEngine().runWasmAsync(wasmBytes, options);
-}
-
-function openSession(program, options) {
-  return getDefaultEngine().openSession(program, options);
-}
-
-// The packages a program carries, read without starting it. Only Python has a listing.
-function packages(program) {
-  return getDefaultEngine().packages(program);
-}
-
-// Run a downloaded catalogue program by name; it never downloads.
-function run(name, args, options) {
-  return getDefaultEngine().run(name, args, options);
-}
-
-function runAsync(name, args, options) {
-  return getDefaultEngine().runAsync(name, args, options);
-}
-
-// Fetch each named program once, checking every file against its pin, into the store.
-async function download(names) {
-  if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) {
-    const err = new TypeError("download takes an array of program names");
-    err.code = ERROR_CODES.UNKNOWN_PROGRAM;
-    throw err;
-  }
-  try {
-    return await loadNative().download(names);
-  } catch (err) {
-    throw normalizeError(err);
-  }
-}
-
-function catalog() {
-  try {
-    return loadNative().catalog();
-  } catch (err) {
-    throw normalizeError(err);
-  }
-}
-
-function manual(name) {
-  if (typeof name !== "string") {
-    const err = new TypeError("manual takes a program's name");
-    err.code = ERROR_CODES.UNKNOWN_PROGRAM;
-    throw err;
-  }
-  return loadNative().manual(name) ?? null;
-}
-
-function stats() {
-  return loadNative().nativeStats();
-}
-
-function resetStatsForTest() {
-  return loadNative().nativeResetStatsForTest();
-}
-
-function setWarningHandler(handler) {
-  const native = loadNative();
-  if (handler === null) {
-    native.nativeSetWarningCallback(null);
-    return;
-  }
-  const cb =
-    typeof handler === "function"
-      ? handler
-      : (category, message) => process.emitWarning(message, category);
-  native.nativeSetWarningCallback(cb);
+function front() {
+  if (!defaultWasiverse) defaultWasiverse = new Wasiverse();
+  return defaultWasiverse;
 }
 
 module.exports = {
-  Engine,
-  StepMachine,
+  Wasiverse,
   Session,
   Snapshot,
+  Completed,
   Mount,
-  HandleMount,
+  Tool,
+  ToolError,
+  ToolDenied,
   ERROR_CODES,
-  runWasm,
-  runWasmAsync,
-  openSession,
-  download,
-  run,
-  runAsync,
-  catalog,
-  manual,
-  packages,
-  stats,
-  setWarningHandler,
-  resetStatsForTest,
+  tool,
+  download: (names) => front().download(names),
+  run: (program, args, options) => front().run(program, args, options),
+  runAsync: (program, args, options) => front().runAsync(program, args, options),
+  runWasm: (wasm, args, options) => front().runWasm(wasm, args, options),
+  runWasmAsync: (wasm, args, options) => front().runWasmAsync(wasm, args, options),
+  openSession: (program, options) => front().openSession(program, options),
+  makeSnapshot: (program, from, options) => front().makeSnapshot(program, from, options),
+  packages: (program) => front().packages(program),
+  catalog: () => front().catalog(),
+  manual: (name) => front().manual(name),
+  stats: () => front().stats(),
 };

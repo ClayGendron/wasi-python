@@ -12,7 +12,7 @@ while (words[0] === "--grant") {
     console.error("usage: program_driver.mjs [--grant HOST:GUEST]... <program> [args...]");
     process.exit(2);
   }
-  grants.push({ hostPath: spec.slice(0, at), guestPath: spec.slice(at + 1), writable: false });
+  grants.push({ hostPath: spec.slice(0, at), sandboxPath: spec.slice(at + 1), writable: false });
   words.splice(0, 2);
 }
 const [program, ...args] = words;

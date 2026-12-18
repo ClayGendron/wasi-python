@@ -1,0 +1,198 @@
+#![deny(unsafe_code)]
+//! A step's event as JavaScript reads it, JavaScript's answer as the library takes it, and how
+//! a run ended.
+
+use crate::convert::{
+    MAX_JS_SAFE_INTEGER, b64_decode, b64_encode, coded_error, invalid, js_count, text,
+};
+use serde_json::{Value, json};
+use wasiverse::tools::{ToolCall, ToolRecord, Value as ToolValue};
+use wasiverse::{Answer, Completed, Error, Event, FsError, FsReply, Next, OutputStream};
+
+fn stream_name(s: OutputStream) -> &'static str {
+    match s {
+        OutputStream::Stdout => "stdout",
+        OutputStream::Stderr => "stderr",
+    }
+}
+
+fn call_json(call: &ToolCall) -> Value {
+    json!({
+        "seq": call.seq,
+        "tool": call.tool.name(),
+        "argumentsJson": tagged(&call.arguments).to_json(),
+        "requestBytes": call.request_bytes,
+    })
+}
+
+/// The value as JavaScript reads it: an integer JavaScript cannot hold exactly is
+/// `{"$bigint": "<digits>"}`, as bytes are `{"$bytes": "<base64>"}`.
+fn tagged(v: &ToolValue) -> ToolValue {
+    let big =
+        |digits: String| ToolValue::Object(vec![("$bigint".into(), ToolValue::String(digits))]);
+    match v {
+        ToolValue::Int(i) if i.unsigned_abs() > MAX_JS_SAFE_INTEGER => big(i.to_string()),
+        ToolValue::BigInt(digits) => big(digits.clone()),
+        ToolValue::Array(items) => ToolValue::Array(items.iter().map(tagged).collect()),
+        ToolValue::Object(pairs) => {
+            ToolValue::Object(pairs.iter().map(|(k, v)| (k.clone(), tagged(v))).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// A value JavaScript wrote in [`tagged`]'s form, read back.
+fn untagged(v: ToolValue) -> Result<ToolValue, Error> {
+    Ok(match v {
+        ToolValue::Object(pairs) if pairs.len() == 1 && pairs[0].0 == "$bigint" => {
+            match &pairs[0].1 {
+                ToolValue::String(digits) => match digits.parse::<i64>() {
+                    Ok(i) => ToolValue::Int(i),
+                    Err(_) => ToolValue::BigInt(digits.clone()),
+                },
+                _ => ToolValue::Object(pairs),
+            }
+        }
+        ToolValue::Object(pairs) if pairs.len() == 1 && pairs[0].0 == "$bytes" => {
+            match &pairs[0].1 {
+                ToolValue::String(b64) => {
+                    ToolValue::Bytes(b64_decode(b64).map_err(|e| Error::Invalid {
+                        message: e.reason.clone(),
+                    })?)
+                }
+                _ => ToolValue::Object(pairs),
+            }
+        }
+        ToolValue::Array(items) => {
+            ToolValue::Array(items.into_iter().map(untagged).collect::<Result<_, _>>()?)
+        }
+        ToolValue::Object(pairs) => ToolValue::Object(
+            pairs
+                .into_iter()
+                .map(|(k, v)| untagged(v).map(|v| (k, v)))
+                .collect::<Result<_, _>>()?,
+        ),
+        other => other,
+    })
+}
+
+/// What a step came to, for JavaScript.
+pub fn next_json(next: Next) -> Value {
+    match next {
+        Next::Done(done) => json!({ "kind": "done", "result": completed_json(done) }),
+        Next::Event(event) => event_json(event),
+    }
+}
+
+fn event_json(event: Event) -> Value {
+    match event {
+        Event::Output(chunk) => json!({
+            "kind": "output",
+            "stream": stream_name(chunk.stream),
+            "bytesB64": b64_encode(&chunk.data),
+        }),
+        Event::Raw { request } => json!({ "kind": "raw", "requestB64": b64_encode(&request) }),
+        Event::File { mount, request } => json!({
+            "kind": "file",
+            "mount": mount,
+            "request": request,
+        }),
+        Event::Gate { call } => json!({ "kind": "gate", "call": call_json(&call) }),
+        Event::Tool { call } => json!({ "kind": "tool", "call": call_json(&call) }),
+        _ => json!({ "kind": "unknown" }),
+    }
+}
+
+/// A refusal JavaScript gave: `ToolError` and `ToolDenied` keep their kind and message; any
+/// other error reaches the program as an internal error, its text kept as the record's fault.
+fn refusal(e: &Value) -> Error {
+    let message = text(e, "message").unwrap_or_default().to_string();
+    match text(e, "kind") {
+        Some("tool_error") => Error::ToolError { message },
+        Some("denied") => Error::ToolDenied { message },
+        _ => Error::Invalid { message },
+    }
+}
+
+/// JavaScript's answer to the event that waits.
+pub fn answer_of(a: &Value) -> napi::Result<Answer> {
+    match text(a, "kind") {
+        Some("raw") => Ok(Answer::Raw(match text(a, "responseB64") {
+            Some(b64) => Some(b64_decode(b64)?),
+            None => None,
+        })),
+        Some("file") => {
+            if let Some(err) = a.get("error").filter(|v| !v.is_null()) {
+                let e: FsError = serde_json::from_value(err.clone()).map_err(|e| {
+                    coded_error("ERR_WASIVERSE_PROTOCOL", format!("invalid fs error: {e}"))
+                })?;
+                return Ok(Answer::File(Err(e)));
+            }
+            let reply: FsReply = serde_json::from_value(
+                a.get("reply").cloned().unwrap_or(Value::Null),
+            )
+            .map_err(|e| coded_error("ERR_WASIVERSE_PROTOCOL", format!("invalid fs reply: {e}")))?;
+            Ok(Answer::File(Ok(reply)))
+        }
+        Some("gate") => Ok(Answer::Gate(
+            match a.get("error").filter(|v| !v.is_null()) {
+                Some(e) => Err(refusal(e)),
+                None => Ok(a.get("allow").and_then(Value::as_bool).unwrap_or(false)),
+            },
+        )),
+        Some("tool") => Ok(Answer::Tool(
+            match a.get("error").filter(|v| !v.is_null()) {
+                Some(e) => Err(refusal(e)),
+                None => {
+                    let body = text(a, "valueJson").unwrap_or("null");
+                    ToolValue::parse(body).and_then(untagged)
+                }
+            },
+        )),
+        Some("timeout") => Ok(Answer::Timeout),
+        Some("cancelled") => Ok(Answer::Cancelled),
+        other => Err(invalid(format!("unknown answer kind {other:?}"))),
+    }
+}
+
+fn record_json(r: &ToolRecord) -> Value {
+    let outcomes: Vec<Value> = r
+        .outcomes
+        .iter()
+        .map(|o| {
+            json!({
+                "seq": o.seq,
+                "op": o.op,
+                "tool": o.tool,
+                "outcome": o.outcome,
+                "message": o.message,
+                "requestBytes": o.request_bytes,
+                "responseBytes": o.response_bytes,
+                "fault": o.fault,
+                "abandoned": o.abandoned,
+            })
+        })
+        .collect();
+    json!({
+        "frames": r.frames,
+        "outcomes": outcomes,
+        "unlisted": r.unlisted,
+        "abandoned": r.abandoned,
+    })
+}
+
+/// How a run or a turn ended, for JavaScript.
+pub fn completed_json(c: Completed) -> Value {
+    let truncated: Vec<&str> = c.truncated.iter().map(|s| stream_name(*s)).collect();
+    json!({
+        "exitCode": c.exit_code,
+        "trapped": c.trapped,
+        "stdoutB64": b64_encode(&c.stdout),
+        "stderrB64": b64_encode(&c.stderr),
+        "fuelUsed": c.fuel_used.map(js_count),
+        "truncated": truncated,
+        "imageSha256": c.image_sha256,
+        "files": serde_json::to_value(&c.files).unwrap_or(Value::Null),
+        "tools": c.tools.as_ref().map(record_json),
+    })
+}

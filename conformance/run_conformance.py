@@ -418,13 +418,7 @@ def _run_js_host(runtime: str, wasm_dir: Path) -> list[dict[str, Any]]:
     return json.loads(proc.stdout)
 
 
-# The hosts whose libraries do not serve tools yet: their rows of a tool case are not compared.
-TOOLS_NOT_YET = ("node", "bun")
-
-
 def _check_expected(case: dict[str, Any], host: str, row: dict[str, Any]) -> None:
-    if host in TOOLS_NOT_YET and case.get("tools"):
-        return
     exp = case["expected"]
     if bool(exp.get("refused")) != bool(row.get("refused")):
         raise AssertionError(
@@ -499,8 +493,6 @@ def main() -> int:
                 "streamed_b64",
                 "tools_record",
             ):
-                if host in TOOLS_NOT_YET and case.get("tools"):
-                    continue
                 if row.get(field) != baseline.get(field):
                     raise AssertionError(
                         f"parity mismatch on {case['id']}.{field}: "

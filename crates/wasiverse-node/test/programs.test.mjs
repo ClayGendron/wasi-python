@@ -32,15 +32,14 @@ const PYTHON_SET = {
 const FIELDS = [
   "name",
   "aliases",
-  "tier",
   "version",
   "licence",
   "description",
-  "execModel",
-  "hasHostDoor",
-  "supportsSessions",
-  "supportsSnapshots",
   "installed",
+  "sessions",
+  "snapshots",
+  "tools",
+  "packages",
 ];
 
 fs.mkdirSync(TEST_CACHE, { recursive: true, mode: 0o700 });
@@ -48,6 +47,7 @@ const releaseTag = /^release_tag = "([^"]+)"$/m.exec(fs.readFileSync(MANIFEST, "
 
 // Each program's own keys as the manifest writes them, read line by line: the values the
 // catalogue's fields come from are JSON as well as TOML (strings, numbers, booleans, arrays).
+// A program's tier orders the list; only Python lists its packages.
 function manifestPrograms() {
   const keys = {
     name: "name",
@@ -56,10 +56,9 @@ function manifestPrograms() {
     version: "version",
     licence: "licence",
     description: "description",
-    exec_model: "execModel",
-    has_host_door: "hasHostDoor",
-    supports_sessions: "supportsSessions",
-    supports_snapshots: "supportsSnapshots",
+    has_host_door: "tools",
+    supports_sessions: "sessions",
+    supports_snapshots: "snapshots",
   };
   const programs = [];
   let current = null;
@@ -69,9 +68,9 @@ function manifestPrograms() {
       if (line.trim() === "[[programs]]") {
         current = {
           aliases: [],
-          hasHostDoor: false,
-          supportsSessions: false,
-          supportsSnapshots: false,
+          tools: false,
+          sessions: false,
+          snapshots: false,
           installed: false,
         };
         programs.push(current);
@@ -149,25 +148,39 @@ function testCase(name, fn) {
   tests.push({ name, fn });
 }
 
-testCase("the_five_functions_are_exported_from_cjs_esm_and_typed", async (server) => {
+const FUNCTIONS = [
+  "download",
+  "run",
+  "runAsync",
+  "runWasm",
+  "runWasmAsync",
+  "openSession",
+  "makeSnapshot",
+  "packages",
+  "catalog",
+  "manual",
+  "stats",
+];
+
+testCase("the_module_functions_are_exported_from_cjs_esm_and_typed", async (server) => {
   const out = await child(
     `const { createRequire } = await import("node:module");
      const cjs = createRequire(import.meta.url)(${JSON.stringify(path.join(PKG_DIR, "index.cjs"))});
-     return ["download", "run", "runAsync", "catalog", "manual"].map(
-       (k) => [k, typeof api[k], typeof cjs[k], typeof api.default[k]]);`,
+     return ${JSON.stringify(FUNCTIONS)}.map(
+       (k) => [k, typeof api[k], typeof cjs[k], typeof api.default[k], typeof api.Wasiverse.prototype[k]]);`,
     { store: freshStore(), baseUrl: server.url }
   );
-  for (const [name, esm, cjs, dflt] of out) {
-    assert.deepEqual([esm, cjs, dflt], ["function", "function", "function"], name);
+  for (const [name, esm, cjs, dflt, method] of out) {
+    assert.deepEqual([esm, cjs, dflt, method], ["function", "function", "function", "function"], name);
   }
   const dts = fs.readFileSync(path.join(PKG_DIR, "index.d.ts"), "utf8");
-  for (const name of ["download", "run", "runAsync", "catalog", "manual"]) {
+  for (const name of FUNCTIONS) {
     assert.match(dts, new RegExp(`export declare function ${name}\\b`), name);
   }
   assert.match(dts, /NOT_INSTALLED: "ERR_WASIVERSE_NOT_INSTALLED"/);
 });
 
-testCase("catalog_has_eleven_fields_and_manual_answers_to_an_alias", async (server) => {
+testCase("catalog_has_ten_fields_and_manual_answers_to_an_alias", async (server) => {
   const out = await child(
     `const list = api.catalog();
      return { list, jq: api.manual("jq"), jaq: api.manual("jaq"), none: api.manual("nosuch") };`,
@@ -175,15 +188,20 @@ testCase("catalog_has_eleven_fields_and_manual_answers_to_an_alias", async (serv
   );
   assert.ok(out.list.length >= 9);
   for (const p of out.list) assert.deepEqual(Object.keys(p).sort(), [...FIELDS].sort(), p.name);
-  const order = out.list.map((p) => [p.tier, p.name]);
-  const sorted = [...order].sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
-  assert.deepEqual(order, sorted);
-  const byName = new Map(manifestPrograms().map((p) => [p.name, p]));
-  assert.equal(out.list.length, byName.size);
-  for (const p of out.list) assert.deepEqual(p, byName.get(p.name), p.name);
+  const manifest = manifestPrograms();
+  const sorted = [...manifest].sort(
+    (a, b) => a.tier - b.tier || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  );
+  assert.deepEqual(
+    out.list.map((p) => p.name),
+    sorted.map((p) => p.name)
+  );
+  for (const [i, p] of out.list.entries()) {
+    const { tier, ...want } = sorted[i];
+    assert.deepEqual(p, { ...want, packages: p.name === "python" }, p.name);
+  }
   const jq = out.list.find((p) => p.name === "jq");
   assert.deepEqual(jq.aliases, ["jaq"]);
-  assert.equal(jq.execModel, "command");
   assert.equal(jq.installed, false);
   assert.ok(out.jq.startsWith("NAME\n"));
   assert.equal(out.jaq, out.jq);
@@ -290,9 +308,9 @@ testCase("a_mount_over_pythons_library_is_refused_as_a_grant_there_is", async (s
   const out = await child(
     `const caught = [];
      const tries = [
-       { mounts: { "/usr/local/lib": { writable: false, files: {} } } },
-       { mounts: { "/usr/local/lib/site": { writable: false, files: {} } } },
-       { grants: [{ hostPath: ${JSON.stringify(host)}, guestPath: "/usr/local/lib", writable: false }] },
+       { mounts: [new api.Mount({ files: {} }, "/usr/local/lib")] },
+       { mounts: [new api.Mount({ files: {} }, "/usr/local/lib/site")] },
+       { grants: [{ hostPath: ${JSON.stringify(host)}, sandboxPath: "/usr/local/lib" }] },
      ];
      for (const options of tries) {
        try { api.run("python", ["-c", "pass"], options); caught.push(null); }
@@ -317,7 +335,7 @@ testCase("a_python_session_by_name_forks_from_its_checkpoint", async (server) =>
   const out = await child(
     `const base = api.openSession("python3");
      const set = base.run("import json\\nseen = [1]");
-     const image = base.checkpoint();
+     const image = base.snapshot();
      base.run("seen.append(2)");
      const fork = api.openSession("python", { snapshot: image });
      const forked = fork.run("print(json.dumps(seen))");

@@ -3,8 +3,8 @@
 //! `.wasm` module given by path. Every word after the program goes to the guest.
 
 use crate::args::{
-    custom_manifest_allows_cwasm, format_bytes, load_manifest, next_val, resolve_cache_config,
-    resolve_store_dir, validate_cpu_profile,
+    format_bytes, load_manifest, next_val, resolve_cache_config, resolve_store_dir,
+    validate_cpu_profile,
 };
 use crate::download::fetch_program;
 use crate::output::{self, errln};
@@ -12,18 +12,12 @@ use serde_json::json;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use wasiverse::program;
-use wasiverse::{Error, PrepareStep};
-use wasiverse_catalog::{ArtifactStore, VerifiedFile};
-use wasiverse_core::SandboxEngine;
-use wasiverse_core::config::{
-    Defaults, Entrypoint, HostGrant, OutputConfig, PoolConfig, RunConfig,
+use wasiverse::internal::{self, ArtifactStore, PoolConfig};
+use wasiverse::{
+    Completed, DeterminismConfig, Error, Grant, PrepareStep, RunOptions, VerifiedFile, Wasiverse,
 };
-use wasiverse_core::grants::GrantJudgeContext;
-use wasiverse_core::platform::default_artifacts_dir;
+use wasiverse_core::config::{Defaults, HostGrant};
 use wasiverse_core::process::process;
-use wasiverse_core::step::RunOutput;
-use wasiverse_wasi_p1::determinism::{ClockMode, DeterminismConfig, RandomMode};
 
 const DEFAULT_MAX_STDIN_BYTES: usize = 64 * 1024 * 1024;
 
@@ -296,28 +290,33 @@ pub fn cmd_run(args: &[String]) -> u8 {
         errln!("error: name one program, or one module with --wasm <path>\n{USAGE}");
         return 2;
     }
-    let cache_cfg = match resolve_cache_config(opts.cache_dir.as_deref(), opts.system_cache) {
-        Ok(c) => c,
+    let wv = match front_door(&opts) {
+        Ok(w) => w,
         Err(e) => {
             errln!("error: {e}");
             return 1;
         }
     };
+    if let Some(wasm_path) = opts.wasm.as_deref() {
+        run_arbitrary_wasm(&wv, &opts, wasm_path)
+    } else {
+        run_catalog_program(&wv, &opts, opts.program.as_deref().unwrap())
+    }
+}
+
+/// The front door a run goes through: the store at `--dir` with the catalogue `--manifest`
+/// names, and the compile cache and CPU profile the options give. A catalogue of the caller's
+/// own never installs compiled modules on a run's first download.
+fn front_door(opts: &RunOpts) -> Result<Wasiverse, String> {
+    let (manifest, _) = load_manifest(opts.manifest.as_deref())?;
+    let store_dir = resolve_store_dir(opts.dir.as_deref())?;
+    let cache_cfg = resolve_cache_config(opts.cache_dir.as_deref(), opts.system_cache)?;
     let mut pool_cfg = PoolConfig::on_demand();
     pool_cfg.cpu_profile = opts.cpu_profile.clone();
-    pool_cfg.canonicalize_nans = opts.seed.is_some() || opts.virtual_clock;
-    let engine = match SandboxEngine::new(pool_cfg, cache_cfg) {
-        Ok(e) => e,
-        Err(e) => {
-            errln!("error: engine init failed: {e}");
-            return 1;
-        }
-    };
-    if let Some(wasm_path) = opts.wasm.as_deref() {
-        run_arbitrary_wasm(&engine, &opts, wasm_path)
-    } else {
-        run_catalog_program(&engine, &opts, opts.program.as_deref().unwrap())
-    }
+    let store = ArtifactStore::new(store_dir, manifest);
+    let wv = internal::from_parts(store, pool_cfg, cache_cfg)
+        .map_err(|e| format!("engine init failed: {e}"))?;
+    Ok(wv)
 }
 
 fn read_bounded_stdin(max_bytes: usize) -> Result<Vec<u8>, String> {
@@ -338,46 +337,46 @@ fn read_bounded_stdin(max_bytes: usize) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-/// The run's settings from the command's options, without its standard input: `args` are the
-/// guest's arguments as the run starts them.
-fn build_run_config(opts: &RunOpts, args: Vec<String>, entrypoint: Entrypoint) -> RunConfig {
-    let mut cfg = RunConfig {
-        entrypoint,
-        args,
+/// The run's options from the command's, with its standard input: no host door, no tools, and
+/// output taken whole.
+fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
+    let mut determinism = DeterminismConfig::default();
+    if opts.seed.is_some() || opts.virtual_clock {
+        determinism.seed = opts.seed;
+        if opts.virtual_clock {
+            determinism.realtime_start_ns = Some(1_767_225_600_000_000_000);
+            determinism.monotonic_start_ns = Some(0);
+            determinism.tick_per_call_ns = 1_000;
+            determinism.advance_on_poll_sleep = true;
+        }
+        determinism.sort_readdir = true;
+        determinism.normalize_filestat = true;
+        determinism.canonicalize_nans = true;
+    }
+    RunOptions {
+        stdin,
+        grants: opts
+            .grants
+            .iter()
+            .map(|g| Grant {
+                host_path: g.host_path.clone(),
+                sandbox_path: g.guest_path.clone(),
+                writable: g.writable,
+            })
+            .collect(),
+        cwd: opts.cwd.clone(),
         memory_bytes: opts.memory_bytes,
         deadline: opts.deadline,
         fuel_limit: opts.fuel_limit,
-        output: OutputConfig {
-            limit_bytes: opts.output_bytes,
-            ..OutputConfig::default()
-        },
+        output_bytes: opts.output_bytes,
         max_file_calls: opts.max_file_calls,
         max_open_files: opts.max_open_files,
-        host_door_enabled: false,
-        cwd: opts.cwd.clone(),
-        ..RunConfig::default()
-    };
-    if opts.seed.is_some() || opts.virtual_clock {
-        let mut det = DeterminismConfig::default();
-        if let Some(seed) = opts.seed {
-            det.random = RandomMode::Seeded(seed);
-        }
-        if opts.virtual_clock {
-            det.clocks = ClockMode::Virtual {
-                realtime_start_ns: 1_767_225_600_000_000_000,
-                monotonic_start_ns: 0,
-                tick_per_call_ns: 1_000,
-                advance_on_poll_sleep: true,
-            };
-        }
-        det.sort_readdir = true;
-        det.normalize_filestat = true;
-        cfg.determinism = det;
+        determinism,
+        ..RunOptions::default()
     }
-    cfg
 }
 
-fn run_arbitrary_wasm(engine: &SandboxEngine, opts: &RunOpts, wasm_path: &Path) -> u8 {
+fn run_arbitrary_wasm(wv: &Wasiverse, opts: &RunOpts, wasm_path: &Path) -> u8 {
     let wasm_bytes = match std::fs::read(wasm_path) {
         Ok(b) => b,
         Err(e) => {
@@ -385,41 +384,19 @@ fn run_arbitrary_wasm(engine: &SandboxEngine, opts: &RunOpts, wasm_path: &Path) 
             return 1;
         }
     };
-    let pre = match engine.prepare_arbitrary_wasm(&wasm_bytes, false) {
-        Ok(p) => p,
-        Err(e) => {
-            errln!("error: {e}");
-            return 1;
-        }
-    };
-    let mut judge_ctx = GrantJudgeContext::default();
-    if let Some(d) = opts.dir.as_deref() {
-        judge_ctx.artifacts_dirs.push(d.to_path_buf());
-    } else if let Some(d) = default_artifacts_dir() {
-        judge_ctx.artifacts_dirs.push(d);
-    }
-    let (grant_mounts, grant_guard) = match engine.prepare_host_grants(&opts.grants, &judge_ctx) {
-        Ok(g) => g,
-        Err(e) => {
-            errln!("error: {e}");
-            return 1;
-        }
-    };
-    let label = wasm_path.display().to_string();
-    let args = std::iter::once(label.clone())
-        .chain(opts.guest_args.iter().cloned())
-        .collect();
-    let mut cfg = build_run_config(opts, args, Entrypoint::Command);
-    cfg.stdin = match read_bounded_stdin(opts.max_stdin_bytes) {
+    let stdin = match read_bounded_stdin(opts.max_stdin_bytes) {
         Ok(s) => s,
         Err(e) => {
             errln!("error: {e}");
             return 2;
         }
     };
-    cfg.mounts.extend(grant_mounts);
-    match program::drive_module(engine, pre, Some(grant_guard), cfg, program::command_reply) {
-        Ok(out) => emit_run_output(opts, &label, out),
+    let label = wasm_path.display().to_string();
+    let args: Vec<&str> = std::iter::once(label.as_str())
+        .chain(opts.guest_args.iter().map(String::as_str))
+        .collect();
+    match wv.run_wasm(&wasm_bytes, &args, run_options(opts, stdin)) {
+        Ok(done) => emit_run_output(opts, &label, done),
         Err(e) => {
             errln!("error: {e}");
             1
@@ -427,30 +404,17 @@ fn run_arbitrary_wasm(engine: &SandboxEngine, opts: &RunOpts, wasm_path: &Path) 
     }
 }
 
-fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &str) -> u8 {
-    let (manifest, is_custom_manifest) = match load_manifest(opts.manifest.as_deref()) {
-        Ok(m) => m,
-        Err(e) => {
-            errln!("error: {e}");
-            return 1;
-        }
-    };
-    let Some(entry) = manifest.resolve_program(program_name).cloned() else {
+fn run_catalog_program(wv: &Wasiverse, opts: &RunOpts, program_name: &str) -> u8 {
+    let store = internal::store(wv);
+    let Some(entry) = store.manifest().resolve_program(program_name).cloned() else {
         errln!("error: unknown catalog program '{program_name}'");
         return 2;
     };
-    let store_dir = match resolve_store_dir(opts.dir.as_deref()) {
-        Ok(d) => d,
-        Err(e) => {
-            errln!("error: {e}");
-            return 1;
-        }
-    };
-    let store = ArtifactStore::new(store_dir, manifest);
-    if !program::installed(&store, &entry)
-        && let Err(reason) =
-            first_run_download(engine, opts, &store, &entry.name, is_custom_manifest)
-    {
+    let installed = wv
+        .catalog()
+        .into_iter()
+        .any(|p| p.name == entry.name && p.installed);
+    if !installed && let Err(reason) = first_run_download(wv, opts, &entry.name) {
         errln!(
             "error: {name} is not downloaded and could not be fetched ({reason}); \
              run 'wasiverse download {name}', or \
@@ -459,20 +423,20 @@ fn run_catalog_program(engine: &SandboxEngine, opts: &RunOpts, program_name: &st
         );
         return 3;
     }
-    let mut cfg = build_run_config(opts, opts.guest_args.clone(), Entrypoint::Command);
-    let prepared = match program::prepare(engine, &store, program_name, &opts.grants, &mut cfg) {
-        Ok(p) => p,
-        Err(e) => return report_prepare_error(&e),
-    };
-    cfg.stdin = match read_bounded_stdin(opts.max_stdin_bytes) {
+    let stdin = match read_bounded_stdin(opts.max_stdin_bytes) {
         Ok(s) => s,
         Err(e) => {
             errln!("error: {e}");
             return 2;
         }
     };
-    match program::drive(engine, prepared, cfg, program::command_reply) {
-        Ok(out) => emit_run_output(opts, &entry.name, out),
+    let args: Vec<&str> = opts.guest_args.iter().map(String::as_str).collect();
+    let run = match wv.start(program_name, &args, run_options(opts, stdin)) {
+        Ok(r) => r,
+        Err(e) => return report_prepare_error(&e),
+    };
+    match run.finish() {
+        Ok(done) => emit_run_output(opts, &entry.name, done),
         Err(e) => {
             errln!("error: {e}");
             1
@@ -522,23 +486,20 @@ fn report_prepare_error(e: &Error) -> u8 {
 }
 
 /// Fetch a program a run needs, saying so on standard error first; the reason it could not be
-/// fetched otherwise. `--no-download` and `$WASIVERSE_NO_DOWNLOAD=1` forbid it.
+/// fetched otherwise. `--no-download` and `$WASIVERSE_NO_DOWNLOAD=1` forbid it. The front door
+/// decides whether the download may install compiled modules, as its own download does.
 fn first_run_download(
-    engine: &SandboxEngine,
+    wv: &Wasiverse,
     opts: &RunOpts,
-    store: &ArtifactStore,
     name: &str,
-    is_custom_manifest: bool,
 ) -> Result<Vec<VerifiedFile>, String> {
     let env_off = std::env::var(NO_DOWNLOAD_ENV).is_ok_and(|v| !v.is_empty() && v != "0");
     if opts.no_download || env_off {
         return Err("downloads are turned off".to_string());
     }
-    let allow_cwasm = !is_custom_manifest
-        || custom_manifest_allows_cwasm(opts.cache_dir.as_deref(), opts.system_cache, false)
-            .unwrap_or(false);
-    let cache = allow_cwasm.then(|| engine.module_cache());
-    let engine_cache = cache.map(wasiverse::store::EngineCache);
+    let store = internal::store(wv);
+    let cache = internal::precompiled_cache(wv);
+    let engine_cache = cache.map(internal::EngineCache);
     let (count, bytes) = store
         .files_to_fetch(
             name,
@@ -561,9 +522,9 @@ fn first_run_download(
     Ok(verified)
 }
 
-fn emit_run_output(opts: &RunOpts, label: &str, out: RunOutput) -> u8 {
-    let exit_code = out.termination.exit_code();
-    let trapped = out.termination.trapped_string();
+fn emit_run_output(opts: &RunOpts, label: &str, out: Completed) -> u8 {
+    let exit_code = out.exit_code;
+    let trapped = out.trapped.as_deref();
     let cli_exit = exit_code.unwrap_or(125);
     if opts.json {
         let st = process().stats.snapshot();

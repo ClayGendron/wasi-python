@@ -1,15 +1,15 @@
 #![deny(unsafe_code)]
-//! Starting images from Node and Bun: what a session's checkpoint returns, saved to a file and
+//! Starting images from Node and Bun: what a session's snapshot returns, saved to a file and
 //! loaded again, for a session or a run of the same program to start from.
 
-use crate::convert::core_err_to_napi;
+use crate::convert::lib_err;
 use napi::Result;
 use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
-use wasiverse_core::snapshot::Snapshot;
+use wasiverse::Snapshot;
 
 /// A starting image and where it came from.
 #[napi]
@@ -59,7 +59,9 @@ impl NativeSnapshot {
     /// Save to `path` with owner-only permissions, replacing any file there in one step.
     #[napi]
     pub fn save(&self, path: String) -> Result<()> {
-        self.inner.save(Path::new(&path)).map_err(core_err_to_napi)
+        self.inner
+            .save(Path::new(&path))
+            .map_err(|e| lib_err(e.into()))
     }
 
     /// Load a saved image, checking its header and its digest.
@@ -67,6 +69,6 @@ impl NativeSnapshot {
     pub fn load(path: String) -> Result<Self> {
         Snapshot::load(Path::new(&path))
             .map(Self::new)
-            .map_err(core_err_to_napi)
+            .map_err(|e| lib_err(e.into()))
     }
 }

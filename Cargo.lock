@@ -1674,10 +1674,6 @@ dependencies = [
  "serde",
  "serde_json",
  "wasiverse",
- "wasiverse-catalog",
- "wasiverse-core",
- "wasiverse-manifest",
- "wasiverse-wasi-p1",
 ]
 
 [[package]]

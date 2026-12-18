@@ -12,11 +12,11 @@ use crate::output::{self, errln, outln};
 use serde_json::json;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use wasiverse::Wasiverse;
+use wasiverse::internal::{self, ArtifactStore, PoolConfig};
+use wasiverse_catalog::VerifiedFile;
 use wasiverse_catalog::download::DownloadSource;
-use wasiverse_catalog::{ArtifactStore, VerifiedFile};
-use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::ModuleCache;
-use wasiverse_core::config::PoolConfig;
 
 const USAGE: &str = "Usage: wasiverse download <program>... [--all] [--from <folder>] [--base-url <url>] [--dir <path>] [--cache-dir <path>] [--system-cache] [--compile] [--cpu-profile portable|native] [--manifest <path>] [--allow-unattested-test-manifest] [--json]
 
@@ -170,15 +170,24 @@ fn run_download(
     };
     let mut pool_cfg = PoolConfig::on_demand();
     pool_cfg.cpu_profile = opts.cpu_profile.clone();
-    let engine = match SandboxEngine::new(pool_cfg, cache_cfg) {
-        Ok(e) => e,
+    let store = ArtifactStore::new(store_dir, manifest);
+    let mut wv = match internal::from_parts(store, pool_cfg, cache_cfg) {
+        Ok(w) => w,
         Err(e) => {
             errln!("error: engine init failed: {e}");
             return 1;
         }
     };
-    let store = ArtifactStore::new(store_dir, manifest);
-    execute_downloads(&opts, &selected, &store, &engine, allow_cwasm)
+    // The front door decides whether a download installs compiled modules; a catalogue of the
+    // caller's own is let in only for a cache folder of its own, as the options checked above.
+    if is_custom_manifest
+        && allow_cwasm
+        && let Err(e) = wv.allow_unattested_test_manifest()
+    {
+        errln!("error: --allow-unattested-test-manifest refused: {e}");
+        return 2;
+    }
+    execute_downloads(&opts, &selected, &wv)
 }
 
 /// Shows how far a download has got, as a percentage on one line, when standard error is a
@@ -233,7 +242,7 @@ pub fn fetch_program(
         None => DownloadSource::Url(base_url),
     };
     let mut meter = Meter::new(name);
-    let cache = cache.map(wasiverse::store::EngineCache);
+    let cache = cache.map(internal::EngineCache);
     let cache = cache
         .as_ref()
         .map(|c| c as &dyn wasiverse_catalog::PrecompiledCache);
@@ -245,14 +254,10 @@ pub fn fetch_program(
     result.map_err(|e| e.to_string())
 }
 
-fn execute_downloads(
-    opts: &DownloadOpts,
-    selected: &[String],
-    store: &ArtifactStore,
-    engine: &SandboxEngine,
-    allow_cwasm: bool,
-) -> u8 {
-    let cache_opt = allow_cwasm.then(|| engine.module_cache());
+fn execute_downloads(opts: &DownloadOpts, selected: &[String], wv: &Wasiverse) -> u8 {
+    let store = internal::store(wv);
+    let engine = internal::engine(wv);
+    let cache_opt = internal::precompiled_cache(wv);
     let mut rows = Vec::new();
     for name in selected {
         let verified = match fetch_program(

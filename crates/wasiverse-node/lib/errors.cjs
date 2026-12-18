@@ -1,22 +1,48 @@
 "use strict";
 
 const ERROR_CODES = Object.freeze({
+  UNKNOWN_PROGRAM: "ERR_WASIVERSE_UNKNOWN_PROGRAM",
+  NOT_INSTALLED: "ERR_WASIVERSE_NOT_INSTALLED",
+  NOT_SUPPORTED: "ERR_WASIVERSE_NOT_SUPPORTED",
+  SESSION_ENDED: "ERR_WASIVERSE_SESSION_ENDED",
+  SNAPSHOT_MISMATCH: "ERR_WASIVERSE_SNAPSHOT_MISMATCH",
+  SNAPSHOT_FAILED: "ERR_WASIVERSE_SNAPSHOT_FAILED",
+  TOOL_ERROR: "ERR_WASIVERSE_TOOL_ERROR",
+  TOOL_DENIED: "ERR_WASIVERSE_TOOL_DENIED",
+  INVALID: "ERR_WASIVERSE_INVALID",
   INVALID_GRANT: "ERR_WASIVERSE_INVALID_GRANT",
   DISALLOWED_IMPORT: "ERR_WASIVERSE_DISALLOWED_IMPORT",
   POOL_EXHAUSTED: "ERR_WASIVERSE_POOL_EXHAUSTED",
-  SESSION_ENDED: "ERR_WASIVERSE_SESSION_ENDED",
-  SNAPSHOT_MISMATCH: "ERR_WASIVERSE_SNAPSHOT_MISMATCH",
   PROTOCOL: "ERR_WASIVERSE_PROTOCOL",
   CONCURRENT_STEP: "ERR_WASIVERSE_CONCURRENT_STEP",
   RUNTIME: "ERR_WASIVERSE_RUNTIME",
   UNSUPPORTED_PLATFORM: "ERR_WASIVERSE_UNSUPPORTED_PLATFORM",
   NATIVE_PACKAGE_MISSING: "ERR_WASIVERSE_NATIVE_PACKAGE_MISSING",
-  NOT_INSTALLED: "ERR_WASIVERSE_NOT_INSTALLED",
-  UNKNOWN_PROGRAM: "ERR_WASIVERSE_UNKNOWN_PROGRAM",
-  NOT_OFFERED: "ERR_WASIVERSE_NOT_OFFERED",
 });
 
-const CODE_PREFIX_RE = /^\[(ERR_WASIVERSE_[A-Z_]+)\]\s*/;
+// An argument the caller passed wrongly, refused before anything starts.
+function invalid(message, Kind = TypeError) {
+  const err = new Kind(message);
+  err.code = ERROR_CODES.INVALID;
+  return err;
+}
+
+const CODE_PREFIX_RE = /^\[(ERR_WASIVERSE_[A-Z_]+)(?: ([A-Za-z0-9+/=]+))?\]\s*/;
+
+// A refused snapshot's reason, and the output of the code that ran for it as `completed`, or
+// `null` when no code ran.
+function addDetail(err, detail) {
+  err.reason = detail.reason;
+  err.completed = detail.output
+    ? Object.freeze({
+        exitCode: null,
+        trapped: null,
+        stdout: Buffer.from(detail.output.stdoutB64, "base64"),
+        stderr: Buffer.from(detail.output.stderrB64, "base64"),
+        fuelUsed: null,
+      })
+    : null;
+}
 
 function normalizeError(err) {
   if (!(err instanceof Error)) {
@@ -28,6 +54,7 @@ function normalizeError(err) {
   if (match) {
     err.code = match[1];
     err.message = err.message.slice(match[0].length);
+    if (match[2]) addDetail(err, JSON.parse(Buffer.from(match[2], "base64").toString("utf8")));
   } else if (!err.code || err.code === "GenericFailure") {
     err.code = ERROR_CODES.RUNTIME;
   }
@@ -47,9 +74,7 @@ function toBuffer(input) {
     return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
   }
   if (typeof input === "string") return Buffer.from(input, "utf8");
-  const err = new TypeError("expected Buffer, Uint8Array, or string");
-  err.code = ERROR_CODES.PROTOCOL;
-  throw err;
+  throw invalid("expected Buffer, Uint8Array, or string");
 }
 
 function normalizeU64Opt(val, name) {
@@ -57,25 +82,19 @@ function normalizeU64Opt(val, name) {
   if (val === null) return null;
   if (typeof val === "bigint") {
     if (val < 0n || val > 0xffffffffffffffffn) {
-      const err = new RangeError(`${name} out of u64 range`);
-      err.code = ERROR_CODES.RUNTIME;
-      throw err;
+      throw invalid(`${name} out of u64 range`, RangeError);
     }
     return val <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(val) : val.toString();
   }
   if (typeof val !== "number" || !Number.isInteger(val) || val < 0) {
-    const err = new RangeError(`${name} must be a non-negative integer, bigint, or null`);
-    err.code = ERROR_CODES.RUNTIME;
-    throw err;
+    throw invalid(`${name} must be a non-negative integer, bigint, or null`, RangeError);
   }
   return val;
 }
 
 function assertNoBigInt(value, fieldPath) {
   if (typeof value === "bigint") {
-    const err = new TypeError(`${fieldPath} must not be a BigInt`);
-    err.code = ERROR_CODES.RUNTIME;
-    throw err;
+    throw invalid(`${fieldPath} must not be a BigInt`);
   }
   if (value === null || value === undefined || typeof value !== "object") return;
   if (Buffer.isBuffer(value) || ArrayBuffer.isView(value)) return;
@@ -119,6 +138,7 @@ function fsErr(message, code) {
 
 module.exports = {
   ERROR_CODES,
+  invalid,
   normalizeError,
   errorMessageOf,
   toBuffer,

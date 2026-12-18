@@ -1,0 +1,376 @@
+#![deny(unsafe_code)]
+//! The options JavaScript passes, read into the library's. JavaScript keeps the caller's
+//! functions: a tool, the gate, a raw host, a mount it serves, and the output callbacks each
+//! stand here for a function the JavaScript layer calls when the run hands out the event.
+
+use crate::convert::{b64_decode, invalid, limit, limit_usize, millis, text, u64_of};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use wasiverse::tools::{Gate, Tool, Value as ToolValue};
+use wasiverse::{
+    DeterminismConfig, Entrypoint, Errno, FsError, FsReply, FsRequest, Grant, Mount, MountProvider,
+    MountSource, OnOutput, OutputKeep, RawHost, Root, RunOptions, SessionOptions, TurnOptions,
+};
+
+/// A mount JavaScript serves: a stepped run hands each operation out, so this is never called.
+struct ServedByJavaScript;
+
+impl MountProvider for ServedByJavaScript {
+    fn serve(&self, _request: FsRequest) -> Result<FsReply, FsError> {
+        Err(FsError::errno(Errno::NoSys))
+    }
+}
+
+/// Everything a run and a session share, read from `o`.
+struct Shared {
+    env: BTreeMap<String, String>,
+    grants: Vec<Grant>,
+    mounts: Vec<Mount>,
+    max_staged_bytes: Option<usize>,
+    root: Option<Root>,
+    cwd: Option<String>,
+    import_path: Vec<String>,
+    local_imports: bool,
+    host: Option<RawHost>,
+    tools: Vec<Tool>,
+    gate: Option<Gate>,
+    determinism: DeterminismConfig,
+}
+
+fn shared(o: &Value) -> napi::Result<Shared> {
+    let env = match o.get("env") {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(v) => serde_json::from_value(v.clone())
+            .map_err(|_| invalid("env must be an object of strings"))?,
+    };
+    let (mounts, max_staged_bytes) = mounts(o)?;
+    let tools = tools(o)?;
+    let gate = o
+        .get("gate")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        .then(|| Gate::new(|_| Ok(true)));
+    let host = o
+        .get("host")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        .then(|| RawHost::new(|_| None));
+    Ok(Shared {
+        env,
+        grants: grants(o)?,
+        mounts,
+        max_staged_bytes,
+        root: match o.get("root") {
+            None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+            Some(Value::Bool(true)) => Some(Root::Private),
+            Some(Value::String(path)) => Some(Root::Folder(PathBuf::from(path))),
+            Some(_) => {
+                return Err(invalid(
+                    "root must be true, false, null, or a folder's path",
+                ));
+            }
+        },
+        cwd: text(o, "cwd").map(str::to_string),
+        import_path: strings(o, "importPath")?,
+        local_imports: o
+            .get("localImports")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        host,
+        tools,
+        gate,
+        determinism: determinism(o.get("determinism"))?,
+    })
+}
+
+fn strings(o: &Value, field: &str) -> napi::Result<Vec<String>> {
+    match o.get(field) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(v) => serde_json::from_value(v.clone())
+            .map_err(|_| invalid(format!("{field} must be an array of strings"))),
+    }
+}
+
+fn grants(o: &Value) -> napi::Result<Vec<Grant>> {
+    let Some(list) = o.get("grants").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    list.iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let host = text(g, "hostPath");
+            let sandbox = text(g, "sandboxPath");
+            let (Some(host), Some(sandbox)) = (host, sandbox) else {
+                return Err(invalid(format!(
+                    "grants[{i}] needs hostPath and sandboxPath strings"
+                )));
+            };
+            Ok(Grant {
+                host_path: PathBuf::from(host),
+                sandbox_path: sandbox.to_string(),
+                writable: g.get("writable").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+/// The mounts, and the cap on what the writable memory mounts hold: the least `maxBytes` any
+/// of them gives.
+fn mounts(o: &Value) -> napi::Result<(Vec<Mount>, Option<usize>)> {
+    let Some(list) = o.get("mounts").and_then(Value::as_array) else {
+        return Ok((Vec::new(), None));
+    };
+    let mut out = Vec::with_capacity(list.len());
+    let mut cap: Option<usize> = None;
+    for m in list {
+        let sandbox_path = text(m, "sandboxPath").unwrap_or_default().to_string();
+        let writable = m.get("writable").and_then(Value::as_bool).unwrap_or(false);
+        let source = match text(m, "kind") {
+            Some("memory") => {
+                let mut files = BTreeMap::new();
+                for dir in strings(m, "dirs")? {
+                    files.insert(format!("{}/", dir.trim_end_matches('/')), Vec::new());
+                }
+                if let Some(entries) = m.get("files").and_then(Value::as_array) {
+                    for e in entries {
+                        let (Some(rel), Some(b64)) = (
+                            e.get(0).and_then(Value::as_str),
+                            e.get(1).and_then(Value::as_str),
+                        ) else {
+                            return Err(invalid("a memory mount's files are [path, bytes] pairs"));
+                        };
+                        files.insert(rel.to_string(), b64_decode(b64)?);
+                    }
+                }
+                if writable && let Some(v) = m.get("maxBytes").filter(|v| !v.is_null()) {
+                    let most = u64_of(v, "maxBytes")? as usize;
+                    cap = Some(cap.map_or(most, |c| c.min(most)));
+                }
+                MountSource::Memory(files)
+            }
+            Some("served") => MountSource::Provider(Arc::new(ServedByJavaScript)),
+            _ => return Err(invalid(format!("mount '{sandbox_path}' has no kind"))),
+        };
+        out.push(Mount {
+            sandbox_path,
+            writable,
+            source,
+        });
+    }
+    Ok((out, cap))
+}
+
+/// A schema JavaScript wrote as JSON text, read with its keys in the order it wrote them.
+fn schema(t: &Value, field: &str, name: &str) -> napi::Result<Option<ToolValue>> {
+    text(t, field)
+        .map(|json| ToolValue::parse(json).map_err(|e| invalid(format!("{name}: {field}: {e}"))))
+        .transpose()
+}
+
+fn tools(o: &Value) -> napi::Result<Vec<Tool>> {
+    let Some(list) = o.get("tools").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    list.iter()
+        .map(|t| {
+            let name = text(t, "name").unwrap_or_default();
+            let input = schema(t, "inputSchemaJson", name)?.unwrap_or(ToolValue::Null);
+            let mut b = Tool::builder(
+                name,
+                text(t, "description").unwrap_or_default(),
+                input,
+                |_| {
+                    Err(wasiverse::Error::Invalid {
+                        message: "a JavaScript tool is called by the JavaScript layer".into(),
+                    })
+                },
+            );
+            if let Some(out) = schema(t, "outputSchemaJson", name)? {
+                b = b.output_schema(out);
+            }
+            if let Some(ms) = t.get("timeoutMs").filter(|v| !v.is_null()) {
+                match ms.as_f64() {
+                    Some(ms) if ms.is_finite() && ms > 0.0 => {
+                        b = b.timeout(Duration::from_secs_f64(ms / 1000.0));
+                    }
+                    _ => {
+                        return Err(invalid(format!(
+                            "{name}: timeoutMs must be a positive number"
+                        )));
+                    }
+                }
+            }
+            let flag = |f: &str| t.get(f).and_then(Value::as_bool).unwrap_or(false);
+            b.validates_input(flag("validatesInput"))
+                .read_only(flag("readOnly"))
+                .destructive(flag("destructive"))
+                .idempotent(flag("idempotent"))
+                .open_world(flag("openWorld"))
+                .build()
+                .map_err(crate::convert::lib_err)
+        })
+        .collect()
+}
+
+fn determinism(d: Option<&Value>) -> napi::Result<DeterminismConfig> {
+    let Some(d) = d.filter(|d| d.is_object()) else {
+        return Ok(DeterminismConfig::default());
+    };
+    let flag = |f: &str, default: bool| d.get(f).and_then(Value::as_bool).unwrap_or(default);
+    let mut det = DeterminismConfig {
+        sort_readdir: flag("sortReaddir", true),
+        normalize_filestat: flag("normalizeFilestat", true),
+        canonicalize_nans: flag("canonicalizeNans", false),
+        ..DeterminismConfig::default()
+    };
+    if let Some(hex) = text(d, "seedHex") {
+        det.seed = Some(seed(hex)?);
+    }
+    if flag("virtualClock", false) {
+        let ns = |f: &str, default: u64| match d.get(f).filter(|v| !v.is_null()) {
+            Some(v) => u64_of(v, &format!("determinism.{f}")),
+            None => Ok(default),
+        };
+        det.realtime_start_ns = Some(ns("realtimeStartNs", 1_767_225_600_000_000_000)?);
+        det.monotonic_start_ns = Some(ns("monotonicStartNs", 0)?);
+        det.tick_per_call_ns = ns("tickPerCallNs", 1_000)?;
+        det.advance_on_poll_sleep = true;
+    }
+    Ok(det)
+}
+
+fn seed(hex: &str) -> napi::Result<[u8; 32]> {
+    let bad = || invalid("determinism.seedHex must be 64 hexadecimal characters");
+    if hex.len() != 64 || !hex.is_ascii() {
+        return Err(bad());
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| bad())?;
+    }
+    Ok(out)
+}
+
+fn keep(o: &Value) -> napi::Result<OutputKeep> {
+    match text(o, "outputKeep").unwrap_or("head") {
+        "head" => Ok(OutputKeep::Head),
+        "tail" => Ok(OutputKeep::Tail),
+        other => Err(invalid(format!("invalid outputKeep '{other}'"))),
+    }
+}
+
+fn stdin(o: &Value) -> napi::Result<Vec<u8>> {
+    text(o, "stdinB64").map_or(Ok(Vec::new()), b64_decode)
+}
+
+fn streams(o: &Value) -> Option<OnOutput> {
+    o.get("streamOutput")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        .then(|| OnOutput::new(|_| {}))
+}
+
+/// A run's options.
+pub fn run_options(o: &Value) -> napi::Result<RunOptions> {
+    let d = RunOptions::default();
+    let s = shared(o)?;
+    Ok(RunOptions {
+        entrypoint: match text(o, "entrypoint") {
+            None | Some("command") => Entrypoint::Command,
+            Some("reactor") => Entrypoint::Reactor,
+            Some(name) => Entrypoint::Export(name.to_string()),
+        },
+        env: s.env,
+        stdin: stdin(o)?,
+        grants: s.grants,
+        mounts: s.mounts,
+        root: s.root,
+        cwd: s.cwd,
+        import_path: s.import_path,
+        local_imports: s.local_imports,
+        memory_bytes: limit_usize(o, "memoryBytes", d.memory_bytes)?,
+        deadline: millis(o, "deadlineMs", d.deadline)?,
+        fuel_limit: limit(o, "fuelLimit", d.fuel_limit)?,
+        output_bytes: limit_usize(o, "outputBytes", d.output_bytes)?,
+        output_keep: keep(o)?,
+        max_file_calls: limit(o, "maxFileCalls", d.max_file_calls)?,
+        max_open_files: limit_usize(o, "maxOpenFiles", d.max_open_files)?,
+        max_host_request_bytes: limit_usize(o, "maxHostRequestBytes", d.max_host_request_bytes)?,
+        max_staged_bytes: s.max_staged_bytes,
+        host: s.host,
+        tools: s.tools,
+        gate: s.gate,
+        max_tool_calls: limit(o, "maxToolCalls", d.max_tool_calls)?,
+        max_tool_request_bytes: limit_usize(o, "maxToolRequestBytes", d.max_tool_request_bytes)?,
+        on_output: streams(o),
+        determinism: s.determinism,
+        ..d
+    })
+}
+
+/// A session's options.
+pub fn session_options(o: &Value) -> napi::Result<SessionOptions> {
+    let d = SessionOptions::default();
+    let s = shared(o)?;
+    let shutdown = match o.get("shutdownMs") {
+        None => d.shutdown,
+        Some(v) => match v.as_f64() {
+            Some(ms) if ms.is_finite() && ms >= 0.0 => Duration::from_secs_f64(ms / 1000.0),
+            _ => return Err(invalid("shutdownMs must be finite and not negative")),
+        },
+    };
+    Ok(SessionOptions {
+        env: s.env,
+        grants: s.grants,
+        mounts: s.mounts,
+        root: s.root,
+        cwd: s.cwd,
+        import_path: s.import_path,
+        local_imports: s.local_imports,
+        memory_bytes: limit_usize(o, "memoryBytes", d.memory_bytes)?,
+        deadline: millis(o, "deadlineMs", d.deadline)?,
+        fuel_limit: limit(o, "fuelLimit", d.fuel_limit)?,
+        output_bytes: limit_usize(o, "outputBytes", d.output_bytes)?,
+        max_file_calls: limit(o, "maxFileCalls", d.max_file_calls)?,
+        max_open_files: limit_usize(o, "maxOpenFiles", d.max_open_files)?,
+        max_host_request_bytes: limit_usize(o, "maxHostRequestBytes", d.max_host_request_bytes)?,
+        max_staged_bytes: s.max_staged_bytes,
+        host: s.host,
+        tools: s.tools,
+        gate: s.gate,
+        max_tool_calls: limit(o, "maxToolCalls", d.max_tool_calls)?,
+        max_tool_request_bytes: limit_usize(o, "maxToolRequestBytes", d.max_tool_request_bytes)?,
+        determinism: s.determinism,
+        idle: millis(o, "idleMs", d.idle)?,
+        lifetime: millis(o, "lifetimeMs", d.lifetime)?,
+        shutdown,
+        ..d
+    })
+}
+
+/// A turn's options: a limit left out is the session's, and `null` lifts it for this turn.
+pub fn turn_options(o: &Value) -> napi::Result<TurnOptions> {
+    let lifted = |field: &str| o.get(field).map(|v| v.is_null());
+    Ok(TurnOptions {
+        stdin: stdin(o)?,
+        deadline: match lifted("deadlineMs") {
+            None => None,
+            Some(true) => Some(None),
+            Some(false) => Some(millis(o, "deadlineMs", None)?),
+        },
+        fuel_limit: match lifted("fuelLimit") {
+            None => None,
+            Some(_) => Some(limit(o, "fuelLimit", None)?),
+        },
+        output_bytes: match lifted("outputBytes") {
+            None => None,
+            Some(_) => Some(limit_usize(o, "outputBytes", None)?),
+        },
+        output_keep: keep(o)?,
+        on_output: streams(o),
+        cancel: None,
+    })
+}

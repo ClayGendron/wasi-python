@@ -1,0 +1,140 @@
+"use strict";
+
+const { ERROR_CODES, invalid } = require("./errors.cjs");
+
+// A tool's failure the program reads as the tool's own error, with this message.
+class ToolError extends Error {
+  constructor(message) {
+    super(String(message));
+    this.name = "ToolError";
+    this.code = ERROR_CODES.TOOL_ERROR;
+  }
+}
+
+// A refusal of the call, by the gate or by the tool, with the message the program reads.
+class ToolDenied extends Error {
+  constructor(message) {
+    super(String(message));
+    this.name = "ToolDenied";
+    this.code = ERROR_CODES.TOOL_DENIED;
+  }
+}
+
+const HINTS = ["readOnly", "destructive", "idempotent", "openWorld"];
+
+// A tool a program may call: its name, its description, the schema its arguments must fit, and
+// the function that answers. `timeoutMs` bounds how long an async run waits for the function.
+class Tool {
+  constructor(spec) {
+    if (!spec || typeof spec !== "object") throw invalid("tool() takes an object");
+    const { name, description, inputSchema, fn } = spec;
+    if (typeof name !== "string") throw invalid("a tool's name must be a string");
+    if (typeof description !== "string") throw invalid(`${name}: description must be a string`);
+    if (!inputSchema || typeof inputSchema !== "object" || Array.isArray(inputSchema)) {
+      throw invalid(`${name}: inputSchema must be an object`);
+    }
+    if (typeof fn !== "function") throw invalid(`${name}: fn must be a function`);
+    if (spec.timeoutMs !== undefined && spec.timeoutMs !== null) {
+      if (typeof spec.timeoutMs !== "number" || !(spec.timeoutMs > 0) || !Number.isFinite(spec.timeoutMs)) {
+        throw invalid(`${name}: timeoutMs must be a positive number`, RangeError);
+      }
+    }
+    this.name = name;
+    this.description = description;
+    this.inputSchema = inputSchema;
+    this.outputSchema = spec.outputSchema ?? null;
+    this.fn = fn;
+    this.timeoutMs = spec.timeoutMs ?? null;
+    this.validatesInput = Boolean(spec.validatesInput);
+    for (const hint of HINTS) this[hint] = Boolean(spec[hint]);
+    Object.freeze(this);
+  }
+
+  // The tool as the native options carry it; its schemas as JSON text, in the order written.
+  toNative() {
+    const out = {
+      name: this.name,
+      description: this.description,
+      inputSchemaJson: JSON.stringify(this.inputSchema),
+      outputSchemaJson: this.outputSchema === null ? undefined : JSON.stringify(this.outputSchema),
+      timeoutMs: this.timeoutMs ?? undefined,
+      validatesInput: this.validatesInput,
+    };
+    for (const hint of HINTS) out[hint] = this[hint];
+    return out;
+  }
+}
+
+function tool(spec) {
+  return new Tool(spec);
+}
+
+// An argument value as JavaScript reads it: `{"$bytes": ...}` is a Buffer, `{"$bigint": ...}` a
+// BigInt.
+function fromWire(text) {
+  return JSON.parse(text, (_key, value) => {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const keys = Object.keys(value);
+      if (keys.length === 1 && keys[0] === "$bytes" && typeof value.$bytes === "string") {
+        return Buffer.from(value.$bytes, "base64");
+      }
+      if (keys.length === 1 && keys[0] === "$bigint" && typeof value.$bigint === "string") {
+        return BigInt(value.$bigint);
+      }
+    }
+    return value;
+  });
+}
+
+// A result as JSON text in the same form: bytes and BigInts tagged, `undefined` as `null`.
+function toWire(value) {
+  const walk = (v) => {
+    if (typeof v === "bigint") return { $bigint: v.toString() };
+    if (Buffer.isBuffer(v) || v instanceof Uint8Array) {
+      return { $bytes: Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString("base64") };
+    }
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") {
+      if (typeof v.toJSON === "function") return walk(v.toJSON());
+      const out = {};
+      for (const [k, item] of Object.entries(v)) {
+        if (item !== undefined && typeof item !== "function") out[k] = walk(item);
+      }
+      return out;
+    }
+    return v === undefined ? null : v;
+  };
+  return JSON.stringify(walk(value));
+}
+
+// A failure as the native answer carries it: a tool's error and a refusal keep their kind and
+// message; anything else is a fault the program reads as an internal error.
+function refusal(err) {
+  if (err instanceof ToolError) return { kind: "tool_error", message: err.message };
+  if (err instanceof ToolDenied) return { kind: "denied", message: err.message };
+  const message = err && typeof err === "object" && "message" in err ? String(err.message) : String(err);
+  return { kind: "fault", message };
+}
+
+// The tools of an options object, checked, as the native options carry them.
+function prepareTools(tools) {
+  if (tools === undefined || tools === null) return { native: [], byName: new Map() };
+  if (!Array.isArray(tools)) throw invalid("tools must be an array of tool()");
+  const byName = new Map();
+  for (const t of tools) {
+    if (!(t instanceof Tool)) throw invalid("each tool must come from tool()");
+    byName.set(t.name, t);
+  }
+  return { native: tools.map((t) => t.toNative()), byName };
+}
+
+module.exports = {
+  Tool,
+  ToolError,
+  ToolDenied,
+  tool,
+  fromWire,
+  toWire,
+  refusal,
+  prepareTools,
+};

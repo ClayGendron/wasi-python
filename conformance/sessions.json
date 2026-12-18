@@ -723,7 +723,7 @@
           "snapshot": "refused",
           "expect": {
             "error": "SnapshotFailed",
-            "message": "snapshot failed (open file): cannot checkpoint session: left 1 file open; close them first"
+            "message": "snapshot failed (open file): cannot snapshot the session: left 1 file open; close them first"
           }
         },
         {
@@ -1023,9 +1023,6 @@
           "guest": "/work"
         }
       ],
-      "pending": {
-        "rust": "the Rust front door returns a Completed with status 125 until its sessions raise SessionEnded at the first turn"
-      },
       "steps": [
         {
           "open": "",
@@ -1058,9 +1055,6 @@
           "guest": "/work"
         }
       ],
-      "pending": {
-        "rust": "the Rust front door returns a Completed with status 125 until its sessions raise SessionEnded at the first turn"
-      },
       "steps": [
         {
           "open": "",

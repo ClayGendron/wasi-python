@@ -1,928 +1,538 @@
 #![deny(unsafe_code)]
-//! Zero-Tokio Node-API v9 binding (`wasiverse-node`) for Node 22 and Bun 1.2.
+//! The Node-API binding for Node 22 and Bun 1.2, over the `wasiverse` front door alone.
 //!
-//! Exposes `NativeEngine`, `NativeStepMachine`, `NativeSession`, `NativeTurnStepMachine`, and
-//! `NativeCancelHandle` backed by a dedicated bounded Rust worker thread pool and `JsDeferred`
-//! promises (bypassing libuv's small thread pool).
+//! `NativeWasiverse` starts runs and opens sessions; `NativeRun` and `NativeSession` step them,
+//! on the JavaScript thread or on a dedicated worker thread for a promise, and take the answer
+//! to each event the step hands out. The JavaScript layer calls the caller's functions.
 
 mod convert;
+mod events;
+mod options;
 mod process;
-pub mod programs;
 mod snapshots;
 mod worker;
 
-use crate::convert::{
-    JsStoreOptions, coded_error, core_err_to_napi, fuel_to_js_value, host_request_to_json,
-    json_to_host_reply, parse_engine_options, parse_run_options, parse_session_options,
-    parse_store_options, parse_turn_options, run_output_to_json, shutdown_outcome_str,
-    turn_output_to_json,
-};
-use crate::process::{acquire_worker_pool, begin_env_task, install_warning_callback};
-use crate::programs::lib_err_to_napi;
+use crate::convert::{coded_error, invalid, lib_err, text};
+use crate::events::{answer_of, next_json};
+use crate::process::{acquire_worker_pool, begin_env_task};
 use crate::snapshots::NativeSnapshot;
 use crate::worker::WorkerPool;
-use napi::bindgen_prelude::Buffer;
-use napi::{Env, JsFunction, JsObject, Result};
+use napi::bindgen_prelude::{AsyncTask, Buffer};
+use napi::{Env, JsObject, Result, Task};
 use napi_derive::napi;
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use wasiverse::SnapshotUse;
-use wasiverse_catalog::ArtifactStore;
-use wasiverse_core::SandboxEngine;
-use wasiverse_core::cache::CacheConfig;
-use wasiverse_core::process::{process as core_process, stats as core_stats};
-use wasiverse_core::session::{
-    SessionMachine, SessionPhase, TurnStep, TurnStepFinished, TurnStepMachine,
+use wasiverse::{
+    Cache, CancelHandle, Catalogue, Next, Run, Session, SnapshotFrom, VerifiedFile, Wasiverse,
+    WasiverseOptions,
 };
-use wasiverse_core::snapshot::SnapshotProvenance;
-use wasiverse_core::step::{CancelHandle, HostReply, HostRequest, Step, StepMachine};
-use wasiverse_manifest::CatalogManifest;
 
+/// A store, a catalogue and the engines that run its programs.
 #[napi]
-pub struct NativeCancelHandle {
-    inner: CancelHandle,
+pub struct NativeWasiverse {
+    inner: Arc<Wasiverse>,
 }
 
-#[napi]
-impl NativeCancelHandle {
-    #[napi]
-    pub fn cancel(&self) {
-        self.inner.cancel();
-    }
-
-    #[napi(getter)]
-    pub fn is_cancelled(&self) -> bool {
-        self.inner.is_cancelled()
-    }
-}
-
-#[napi]
-pub struct NativeStepMachine {
-    cancel: CancelHandle,
-    closed: Arc<AtomicBool>,
-    in_flight: Arc<AtomicBool>,
-    inner: Arc<Mutex<Option<StepMachine>>>,
-    pool: Arc<WorkerPool>,
-}
-
-#[napi]
-impl NativeStepMachine {
-    #[napi]
-    pub fn cancel_handle(&self) -> NativeCancelHandle {
-        NativeCancelHandle {
-            inner: self.cancel.clone(),
+fn front_door_options(o: &Value) -> Result<WasiverseOptions> {
+    let catalogue = match text(o, "catalogPath") {
+        Some(path) => {
+            let toml = std::fs::read_to_string(path)
+                .map_err(|e| invalid(format!("cannot read the catalogue {path}: {e}")))?;
+            Some(Catalogue::from_toml_str(&toml).map_err(|e| invalid(format!("{path}: {e}")))?)
         }
-    }
-
-    #[napi]
-    pub fn cancel(&self) {
-        self.cancel.cancel();
-    }
-
-    #[napi]
-    pub fn set_max_host_request_bytes(&self, cap: Option<f64>) -> Result<()> {
-        let parsed = match cap {
-            None => None,
-            Some(v)
-                if v.is_finite() && v >= 0.0 && v.fract() == 0.0 && v <= (usize::MAX as f64) =>
-            {
-                Some(v as usize)
-            }
-            Some(_) => {
-                return Err(coded_error(
-                    "ERR_WASIVERSE_RUNTIME",
-                    "maxHostRequestBytes must be a non-negative integer",
-                ));
-            }
-        };
-        if let Ok(guard) = self.inner.lock()
-            && let Some(ref m) = *guard
-        {
-            m.set_max_host_request_bytes(parsed);
-        }
-        Ok(())
-    }
-
-    #[napi]
-    pub fn step_sync(&self, reply: Option<Value>) -> Result<Value> {
-        let parsed = parse_optional_reply(reply)?;
-        if self.closed.load(Ordering::Acquire) {
-            return Err(coded_error(
-                "ERR_WASIVERSE_PROTOCOL",
-                "step machine is closed",
-            ));
-        }
-        acquire_in_flight(&self.in_flight)?;
-        let res = run_step_once(&self.inner, &self.closed, parsed);
-        self.in_flight.store(false, Ordering::Release);
-        res
-    }
-
-    #[napi]
-    pub fn step_async(&self, mut env: Env, reply: Option<Value>) -> Result<JsObject> {
-        let parsed = parse_optional_reply(reply)?;
-        if self.closed.load(Ordering::Acquire) {
-            return Err(coded_error(
-                "ERR_WASIVERSE_PROTOCOL",
-                "step machine is closed",
-            ));
-        }
-        acquire_in_flight(&self.in_flight)?;
-        let task_guard = match begin_env_task(&mut env, self.cancel.clone()) {
-            Ok(g) => g,
-            Err(err) => {
-                self.in_flight.store(false, Ordering::Release);
-                return Err(err);
-            }
-        };
-        let ticket = match self.pool.reserve() {
-            Ok(t) => t,
-            Err(reason) => {
-                drop(task_guard);
-                self.in_flight.store(false, Ordering::Release);
-                return Err(coded_error("ERR_WASIVERSE_RUNTIME", reason));
-            }
-        };
-        let (deferred, promise) = match env.create_deferred::<Value, _>() {
-            Ok(pair) => pair,
-            Err(err) => {
-                drop(task_guard);
-                self.in_flight.store(false, Ordering::Release);
-                return Err(err);
-            }
-        };
-        let inner = Arc::clone(&self.inner);
-        let closed = Arc::clone(&self.closed);
-        let in_flight = Arc::clone(&self.in_flight);
-        ticket.submit(move || {
-            let outcome =
-                match catch_unwind(AssertUnwindSafe(|| run_step_once(&inner, &closed, parsed))) {
-                    Ok(res) => res,
-                    Err(_) => Err(coded_error(
-                        "ERR_WASIVERSE_RUNTIME",
-                        "internal worker panic during step",
-                    )),
-                };
-            in_flight.store(false, Ordering::Release);
-            if !task_guard.is_env_alive() {
-                deferred.reject(coded_error(
-                    "ERR_WASIVERSE_RUNTIME",
-                    "Node environment closed during step",
-                ));
-            } else {
-                match outcome {
-                    Ok(v) => deferred.resolve(move |_env| Ok(v)),
-                    Err(e) => deferred.reject(e),
-                }
-            }
-            drop(task_guard);
-        });
-        Ok(promise)
-    }
-
-    #[napi]
-    pub fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-        self.cancel.cancel();
-        if let Ok(mut guard) = self.inner.lock() {
-            let _ = guard.take();
-        }
-    }
-}
-
-fn parse_optional_reply(reply: Option<Value>) -> Result<Option<HostReply>> {
-    match reply {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => Ok(Some(json_to_host_reply(v)?)),
-    }
-}
-
-fn acquire_in_flight(flag: &AtomicBool) -> Result<()> {
-    flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .map(|_| ())
-        .map_err(|_| {
-            coded_error(
-                "ERR_WASIVERSE_CONCURRENT_STEP",
-                "another step() is already in flight on this machine",
-            )
-        })
-}
-
-fn run_step_once(
-    inner: &Mutex<Option<StepMachine>>,
-    closed: &AtomicBool,
-    reply: Option<HostReply>,
-) -> Result<Value> {
-    let mut machine = {
-        let mut guard = inner
-            .lock()
-            .map_err(|_| coded_error("ERR_WASIVERSE_RUNTIME", "step machine lock poisoned"))?;
-        guard
-            .take()
-            .ok_or_else(|| coded_error("ERR_WASIVERSE_PROTOCOL", "step machine is closed"))?
+        None => None,
     };
-    let step_res = machine.step(reply);
-    let finished = matches!(&step_res, Ok(Step::Done(_)) | Err(_));
-    if !finished
-        && !closed.load(Ordering::Acquire)
-        && let Ok(mut guard) = inner.lock()
-    {
-        *guard = Some(machine);
-    }
-    match step_res.map_err(core_err_to_napi)? {
-        Step::NeedsHost {
-            seq,
-            request,
-            fuel_used,
-            stdout_bytes_written,
-            stderr_bytes_written,
-        } => Ok(json!({
-            "kind": "needs_host",
-            "seq": seq,
-            "request": host_request_to_json(seq, request),
-            "fuelUsed": fuel_to_js_value(Some(fuel_used)),
-            "stdoutBytesWritten": stdout_bytes_written,
-            "stderrBytesWritten": stderr_bytes_written,
-        })),
-        Step::Yielded { fuel_used } => Ok(json!({
-            "kind": "yielded",
-            "fuelUsed": fuel_to_js_value(Some(fuel_used)),
-        })),
-        Step::Done(out) => Ok(json!({
-            "kind": "done",
-            "output": run_output_to_json(out),
-        })),
-    }
-}
-
-#[napi]
-pub struct NativeTurnStepMachine {
-    cancel: CancelHandle,
-    closed: Arc<AtomicBool>,
-    finished: Arc<AtomicBool>,
-    in_flight: Arc<AtomicBool>,
-    inner: Arc<Mutex<Option<TurnStepMachine>>>,
-    session: Arc<Mutex<Option<SessionMachine>>>,
-    pool: Arc<WorkerPool>,
-}
-
-#[napi]
-impl NativeTurnStepMachine {
-    #[napi]
-    pub fn cancel_handle(&self) -> NativeCancelHandle {
-        NativeCancelHandle {
-            inner: self.cancel.clone(),
-        }
-    }
-
-    #[napi]
-    pub fn cancel(&self) {
-        self.cancel.cancel();
-    }
-
-    #[napi]
-    pub fn step_sync(&self, reply: Option<Value>) -> Result<Value> {
-        let parsed = parse_optional_reply(reply)?;
-        if self.closed.load(Ordering::Acquire) {
-            return Err(coded_error(
-                "ERR_WASIVERSE_PROTOCOL",
-                "turn step machine is closed",
-            ));
-        }
-        acquire_in_flight(&self.in_flight)?;
-        let res = run_turn_step_once(
-            &self.inner,
-            &self.session,
-            &self.closed,
-            &self.finished,
-            parsed,
-        );
-        self.in_flight.store(false, Ordering::Release);
-        res
-    }
-
-    #[napi]
-    pub fn step_async(&self, mut env: Env, reply: Option<Value>) -> Result<JsObject> {
-        let parsed = parse_optional_reply(reply)?;
-        if self.closed.load(Ordering::Acquire) {
-            return Err(coded_error(
-                "ERR_WASIVERSE_PROTOCOL",
-                "turn step machine is closed",
-            ));
-        }
-        acquire_in_flight(&self.in_flight)?;
-        let task_guard = match begin_env_task(&mut env, self.cancel.clone()) {
-            Ok(g) => g,
-            Err(err) => {
-                self.in_flight.store(false, Ordering::Release);
-                return Err(err);
-            }
-        };
-        let ticket = match self.pool.reserve() {
-            Ok(t) => t,
-            Err(reason) => {
-                drop(task_guard);
-                self.in_flight.store(false, Ordering::Release);
-                return Err(coded_error("ERR_WASIVERSE_RUNTIME", reason));
-            }
-        };
-        let (deferred, promise) = match env.create_deferred::<Value, _>() {
-            Ok(pair) => pair,
-            Err(err) => {
-                drop(task_guard);
-                self.in_flight.store(false, Ordering::Release);
-                return Err(err);
-            }
-        };
-        let inner = Arc::clone(&self.inner);
-        let session = Arc::clone(&self.session);
-        let closed = Arc::clone(&self.closed);
-        let finished = Arc::clone(&self.finished);
-        let in_flight = Arc::clone(&self.in_flight);
-        ticket.submit(move || {
-            let outcome = match catch_unwind(AssertUnwindSafe(|| {
-                run_turn_step_once(&inner, &session, &closed, &finished, parsed)
-            })) {
-                Ok(res) => res,
-                Err(_) => {
-                    abort_session_turn(&session, "internal worker panic during turn step");
-                    finished.store(true, Ordering::Release);
-                    Err(coded_error(
-                        "ERR_WASIVERSE_RUNTIME",
-                        "internal worker panic during turn step",
-                    ))
-                }
-            };
-            in_flight.store(false, Ordering::Release);
-            if !task_guard.is_env_alive() {
-                deferred.reject(coded_error(
-                    "ERR_WASIVERSE_RUNTIME",
-                    "Node environment closed during turn step",
-                ));
-            } else {
-                match outcome {
-                    Ok(v) => deferred.resolve(move |_env| Ok(v)),
-                    Err(e) => deferred.reject(e),
-                }
-            }
-            drop(task_guard);
-        });
-        Ok(promise)
-    }
-
-    #[napi]
-    pub fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-        if !self.finished.load(Ordering::Acquire) {
-            self.cancel.cancel();
-            abort_session_turn(&self.session, "turn closed before completion");
-        }
-        if let Ok(mut guard) = self.inner.lock() {
-            let _ = guard.take();
-        }
-    }
-}
-
-fn abort_session_turn(session: &Mutex<Option<SessionMachine>>, reason: &str) {
-    if let Ok(mut guard) = session.lock()
-        && let Some(ref mut sess) = *guard
-    {
-        sess.abort_in_flight_turn(reason);
-    }
-}
-
-fn finish_turn_into_session(
-    session: &Mutex<Option<SessionMachine>>,
-    done: TurnStepFinished,
-) -> Result<Value> {
-    let mut guard = session
-        .lock()
-        .map_err(|_| coded_error("ERR_WASIVERSE_RUNTIME", "session lock poisoned"))?;
-    let Some(ref mut sess) = *guard else {
-        return Err(coded_error(
-            "ERR_WASIVERSE_SESSION_ENDED",
-            "session is closed",
-        ));
+    let cache = if o.get("disableCache").and_then(Value::as_bool) == Some(true) {
+        Cache::Off
+    } else {
+        text(o, "cacheDir").map_or(Cache::Default, |d| Cache::Folder(PathBuf::from(d)))
     };
-    let out = sess.finish_turn_step(done);
-    Ok(json!({
-        "kind": "done",
-        "output": turn_output_to_json(out),
-    }))
+    Ok(WasiverseOptions {
+        store_dir: text(o, "storeDir").map(PathBuf::from),
+        catalogue,
+        cache,
+        pooling: o.get("pooling").and_then(Value::as_bool).unwrap_or(false),
+        protected: match o.get("protected") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(v) => serde_json::from_value::<Vec<String>>(v.clone())
+                .map_err(|_| invalid("protected must be an array of folder paths"))?
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
+        },
+    })
 }
 
-fn run_turn_step_once(
-    inner: &Mutex<Option<TurnStepMachine>>,
-    session: &Mutex<Option<SessionMachine>>,
-    closed: &AtomicBool,
-    finished: &AtomicBool,
-    reply: Option<HostReply>,
-) -> Result<Value> {
-    let mut machine = {
-        let mut guard = inner
-            .lock()
-            .map_err(|_| coded_error("ERR_WASIVERSE_RUNTIME", "turn machine lock poisoned"))?;
-        guard
-            .take()
-            .ok_or_else(|| coded_error("ERR_WASIVERSE_PROTOCOL", "turn step machine is closed"))?
-    };
-    let step_res = machine.step(reply);
-    match step_res {
-        Ok(TurnStep::Done(done)) => {
-            finished.store(true, Ordering::Release);
-            finish_turn_into_session(session, done)
-        }
-        Ok(TurnStep::NeedsHost {
-            seq,
-            request,
-            stdout_bytes_written,
-            stderr_bytes_written,
-        }) => {
-            if !closed.load(Ordering::Acquire)
-                && let Ok(mut guard) = inner.lock()
-            {
-                *guard = Some(machine);
-            }
-            Ok(json!({
-                "kind": "needs_host",
-                "seq": seq,
-                "request": host_request_to_json(seq, request),
-                "stdoutBytesWritten": stdout_bytes_written,
-                "stderrBytesWritten": stderr_bytes_written,
-            }))
-        }
-        Ok(TurnStep::Yielded) => {
-            if !closed.load(Ordering::Acquire)
-                && let Ok(mut guard) = inner.lock()
-            {
-                *guard = Some(machine);
-            }
-            Ok(json!({ "kind": "yielded" }))
-        }
-        Err(err) => {
-            drop(machine);
-            abort_session_turn(session, &err.to_string());
-            finished.store(true, Ordering::Release);
-            Err(core_err_to_napi(err))
-        }
-    }
+fn arg_refs(args: &[String]) -> Vec<&str> {
+    args.iter().map(String::as_str).collect()
 }
 
 #[napi]
-pub struct NativeSession {
-    inner: Arc<Mutex<Option<SessionMachine>>>,
-    pool: Arc<WorkerPool>,
-    program: Option<SessionProgram>,
-}
-
-/// What a session opened by a program's name knows of it: the name as given, the catalogue that
-/// says whether it has snapshots, and what a checkpoint records about where it came from.
-struct SessionProgram {
-    name: String,
-    manifest: CatalogManifest,
-    provenance: SnapshotProvenance,
-}
-
-#[napi]
-impl NativeSession {
-    #[napi(getter)]
-    pub fn phase(&self) -> String {
-        let Ok(guard) = self.inner.lock() else {
-            return "ended".to_string();
-        };
-        match guard.as_ref().map(SessionMachine::phase) {
-            Some(SessionPhase::Open) => "open".to_string(),
-            Some(SessionPhase::InTurn) => "in_turn".to_string(),
-            Some(SessionPhase::Stopping) => "stopping".to_string(),
-            Some(SessionPhase::Ended) | None => "ended".to_string(),
-        }
-    }
-
-    #[napi(getter)]
-    pub fn ended_reason(&self) -> Option<String> {
-        let guard = self.inner.lock().ok()?;
-        guard.as_ref().and_then(|s| s.ended().map(str::to_string))
-    }
-
-    #[napi(getter)]
-    pub fn shutdown_outcome(&self) -> Option<String> {
-        let guard = self.inner.lock().ok()?;
-        guard
-            .as_ref()
-            .and_then(|s| shutdown_outcome_str(s.shutdown_outcome()).map(str::to_string))
-    }
-
-    #[napi]
-    pub fn start_turn(
-        &self,
-        code: String,
-        options: Option<Value>,
-    ) -> Result<NativeTurnStepMachine> {
-        let turn_cfg = parse_turn_options(code, options)?;
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| coded_error("ERR_WASIVERSE_RUNTIME", "session lock poisoned"))?;
-        let Some(ref mut sess) = *guard else {
-            return Err(coded_error(
-                "ERR_WASIVERSE_SESSION_ENDED",
-                "session is closed",
-            ));
-        };
-        let machine = sess.start_turn_step(turn_cfg).map_err(core_err_to_napi)?;
-        let cancel = machine.cancel_handle();
-        Ok(NativeTurnStepMachine {
-            cancel,
-            closed: Arc::new(AtomicBool::new(false)),
-            finished: Arc::new(AtomicBool::new(false)),
-            in_flight: Arc::new(AtomicBool::new(false)),
-            inner: Arc::new(Mutex::new(Some(machine))),
-            session: Arc::clone(&self.inner),
-            pool: Arc::clone(&self.pool),
-        })
-    }
-
-    /// The program's name as the session was opened with it, or `null` for a session of bytes.
-    #[napi(getter)]
-    pub fn program(&self) -> Option<String> {
-        self.program.as_ref().map(|p| p.name.clone())
-    }
-
-    /// Capture a session opened by name as a starting image of its program. A program whose
-    /// catalogue entry has no snapshots is refused by name.
-    #[napi]
-    pub fn checkpoint_snapshot(&self) -> Result<NativeSnapshot> {
-        let Some(program) = &self.program else {
-            return Err(coded_error(
-                "ERR_WASIVERSE_RUNTIME",
-                "a session opened from bytes has no program to record; use checkpoint()",
-            ));
-        };
-        if let Some(refused) = wasiverse::program::snapshot_refusal(
-            &program.manifest,
-            &program.name,
-            SnapshotUse::Snapshot,
-        ) {
-            return Err(lib_err_to_napi(refused));
-        }
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| coded_error("ERR_WASIVERSE_RUNTIME", "session lock poisoned"))?;
-        let Some(ref mut sess) = *guard else {
-            return Err(coded_error(
-                "ERR_WASIVERSE_SESSION_ENDED",
-                "session is closed",
-            ));
-        };
-        let provenance = SnapshotProvenance {
-            made_at: wasiverse::program::utc_now(),
-            ..program.provenance.clone()
-        };
-        let snap = sess.checkpoint(provenance).map_err(core_err_to_napi)?;
-        Ok(NativeSnapshot::new(snap))
-    }
-
-    #[napi]
-    pub fn checkpoint(&self) -> Result<Buffer> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| coded_error("ERR_WASIVERSE_RUNTIME", "session lock poisoned"))?;
-        let Some(ref mut sess) = *guard else {
-            return Err(coded_error(
-                "ERR_WASIVERSE_SESSION_ENDED",
-                "session is closed",
-            ));
-        };
-        let snap = sess
-            .checkpoint(SnapshotProvenance {
-                home: "/".to_string(),
-                ..SnapshotProvenance::default()
-            })
-            .map_err(core_err_to_napi)?;
-        Ok(Buffer::from(snap.image().to_vec()))
-    }
-
-    /// End the session. The machine, its instance dropped, stays to answer why it ended.
-    #[napi]
-    pub fn close(&self) {
-        if let Ok(mut guard) = self.inner.lock()
-            && let Some(sess) = guard.as_mut()
-        {
-            sess.close();
-        }
-    }
-}
-
-#[napi]
-pub struct NativeEngine {
-    engine: Mutex<Option<Arc<SandboxEngine>>>,
-    pool: Arc<WorkerPool>,
-    store: JsStoreOptions,
-}
-
-impl NativeEngine {
-    /// The store a by-name call reads, afresh: the engine's folder and catalogue file when it was
-    /// given them, else `$WASIVERSE_ARTIFACTS` or the platform's folder and the built-in catalogue.
-    fn artifact_store(&self) -> Result<ArtifactStore> {
-        let dir = match &self.store.store_dir {
-            Some(dir) => dir.clone(),
-            None => wasiverse_core::platform::default_artifacts_dir().ok_or_else(|| {
-                coded_error(
-                    "ERR_WASIVERSE_RUNTIME",
-                    "cannot determine the store's folder; set $WASIVERSE_ARTIFACTS or storeDir",
-                )
-            })?,
-        };
-        let manifest = match &self.store.manifest_path {
-            None => CatalogManifest::embedded().map_err(|e| {
-                coded_error(
-                    "ERR_WASIVERSE_RUNTIME",
-                    format!("the built-in catalogue: {e}"),
-                )
-            })?,
-            Some(path) => {
-                let text = std::fs::read_to_string(path).map_err(|e| {
-                    coded_error(
-                        "ERR_WASIVERSE_RUNTIME",
-                        format!("cannot read the catalogue '{}': {e}", path.display()),
-                    )
-                })?;
-                CatalogManifest::from_toml_str(&text).map_err(|e| {
-                    coded_error(
-                        "ERR_WASIVERSE_RUNTIME",
-                        format!("invalid catalogue '{}': {e}", path.display()),
-                    )
-                })?
-            }
-        };
-        Ok(ArtifactStore::new(dir, manifest))
-    }
-
-    fn active_engine(&self) -> Result<Arc<SandboxEngine>> {
-        let guard = self
-            .engine
-            .lock()
-            .map_err(|_| coded_error("ERR_WASIVERSE_RUNTIME", "engine lock poisoned"))?;
-        guard
-            .as_ref()
-            .map(Arc::clone)
-            .ok_or_else(|| coded_error("ERR_WASIVERSE_RUNTIME", "engine is closed"))
-    }
-}
-
-#[napi]
-impl NativeEngine {
+impl NativeWasiverse {
     #[napi(constructor)]
-    pub fn new(mut env: Env, options: Option<Value>) -> Result<Self> {
-        let pool = acquire_worker_pool(&mut env)?;
-        let store = parse_store_options(options.as_ref())?;
-        let (pool_cfg, cache_dir, disable_cache, allow_system_cache) =
-            parse_engine_options(options)?;
-        let cache_cfg = CacheConfig {
-            dir: if disable_cache { None } else { cache_dir },
-            allow_system_cache,
-            ..CacheConfig::default()
-        };
-        let engine = SandboxEngine::new(pool_cfg, cache_cfg).map_err(core_err_to_napi)?;
+    pub fn new(options: Option<Value>) -> Result<Self> {
+        let o = options.unwrap_or(Value::Null);
+        let door = Wasiverse::with_options(front_door_options(&o)?).map_err(lib_err)?;
         Ok(Self {
-            engine: Mutex::new(Some(Arc::new(engine))),
-            pool,
-            store,
+            inner: Arc::new(door),
         })
     }
 
     #[napi]
-    pub fn start_wasm(
-        &self,
-        wasm_bytes: Buffer,
-        options: Option<Value>,
-    ) -> Result<NativeStepMachine> {
-        let engine = self.active_engine()?;
-        let (mut cfg, grants, judge_ctx) = parse_run_options(options)?;
-        let pre = engine
-            .prepare_arbitrary_wasm(wasm_bytes.as_ref(), cfg.host_door_enabled)
-            .map_err(core_err_to_napi)?;
-        let grant_guard = if !grants.is_empty() {
-            let (mounts, guard) = engine
-                .prepare_host_grants(&grants, &judge_ctx)
-                .map_err(core_err_to_napi)?;
-            cfg.mounts.extend(mounts);
-            Some(guard)
-        } else {
-            None
-        };
-        let mut machine = engine
-            .start_step_machine(pre, cfg)
-            .map_err(core_err_to_napi)?;
-        if let Some(guard) = grant_guard {
-            machine = machine.with_grant_guard(guard);
-        }
-        let cancel = machine.cancel_handle();
-        Ok(NativeStepMachine {
-            cancel,
-            closed: Arc::new(AtomicBool::new(false)),
-            in_flight: Arc::new(AtomicBool::new(false)),
-            inner: Arc::new(Mutex::new(Some(machine))),
-            pool: Arc::clone(&self.pool),
+    pub fn download(&self, names: Vec<String>) -> AsyncTask<DownloadTask> {
+        AsyncTask::new(DownloadTask {
+            door: Arc::clone(&self.inner),
+            names,
         })
     }
 
-    /// Start a catalogue program by name (or alias) from the store, never downloading: the same
-    /// step machine `start_wasm` returns, with the program's entry point, first argument and
-    /// library set. `options.args` are the words after the program's name. With `snapshot`, the
-    /// run starts from that image, which must be this program's.
     #[napi]
-    pub fn start_program(
+    pub fn start(
         &self,
-        name: String,
-        options: Option<Value>,
+        program: String,
+        args: Vec<String>,
+        options: Value,
         snapshot: Option<&NativeSnapshot>,
-    ) -> Result<NativeStepMachine> {
-        let engine = self.active_engine()?;
-        let (mut cfg, grants, judge_ctx) = parse_run_options(options)?;
-        let store = self.artifact_store()?;
-        let prepared = wasiverse::program::prepare_run_judged(
-            &engine,
-            &store,
-            &name,
-            &grants,
-            &judge_ctx,
-            &mut cfg,
-            snapshot.map(|s| s.inner.as_ref()),
-            false,
-        )
-        .map_err(lib_err_to_napi)?;
-        let machine = engine
-            .start_step_machine(prepared.pre, cfg)
-            .map_err(core_err_to_napi)?
-            .with_grant_guard(prepared.grant_guard);
-        let cancel = machine.cancel_handle();
-        Ok(NativeStepMachine {
-            cancel,
-            closed: Arc::new(AtomicBool::new(false)),
-            in_flight: Arc::new(AtomicBool::new(false)),
-            inner: Arc::new(Mutex::new(Some(machine))),
-            pool: Arc::clone(&self.pool),
-        })
+    ) -> Result<NativeRun> {
+        let mut opts = options::run_options(&options)?;
+        opts.snapshot = snapshot.map(|s| (*s.inner).clone());
+        let run = self
+            .inner
+            .start(&program, &arg_refs(&args), opts)
+            .map_err(lib_err)?;
+        Ok(NativeRun::new(run))
+    }
+
+    #[napi]
+    pub fn start_wasm(&self, wasm: Buffer, args: Vec<String>, options: Value) -> Result<NativeRun> {
+        let opts = options::run_options(&options)?;
+        let run = self
+            .inner
+            .start_wasm(&wasm, &arg_refs(&args), opts)
+            .map_err(lib_err)?;
+        Ok(NativeRun::new(run))
     }
 
     #[napi]
     pub fn open_session(
         &self,
-        wasm_bytes: Buffer,
-        options: Option<Value>,
-    ) -> Result<NativeSession> {
-        let engine = self.active_engine()?;
-        let (mut cfg, grants, judge_ctx) = parse_session_options(options)?;
-        let pre = engine
-            .prepare_arbitrary_wasm(wasm_bytes.as_ref(), cfg.host_door_enabled)
-            .map_err(core_err_to_napi)?;
-        let grant_guard = if !grants.is_empty() {
-            let (mounts, guard) = engine
-                .prepare_host_grants(&grants, &judge_ctx)
-                .map_err(core_err_to_napi)?;
-            cfg.mounts.extend(mounts);
-            Some(guard)
-        } else {
-            None
-        };
-        let mut sess = engine
-            .open_session(pre, cfg, default_init_reply)
-            .map_err(core_err_to_napi)?;
-        if let Some(guard) = grant_guard {
-            sess = sess.with_grant_guard(guard);
-        }
-        Ok(NativeSession {
-            inner: Arc::new(Mutex::new(Some(sess))),
-            pool: Arc::clone(&self.pool),
-            program: None,
-        })
-    }
-
-    /// Open a session of the catalogue program `name` (a name or an alias) from the store, never
-    /// downloading. Its catalogue entry must say it has sessions. With `snapshot`, the session
-    /// starts from that image, which must be this program's.
-    #[napi]
-    pub fn open_program_session(
-        &self,
-        name: String,
-        options: Option<Value>,
+        program: String,
+        options: Value,
         snapshot: Option<&NativeSnapshot>,
     ) -> Result<NativeSession> {
-        let engine = self.active_engine()?;
-        let (mut cfg, grants, judge_ctx) = parse_session_options(options)?;
-        cfg.args.clear();
-        let store = self.artifact_store()?;
-        let prepared = wasiverse::program::prepare_session_judged(
-            &engine,
-            &store,
-            &name,
-            &grants,
-            &judge_ctx,
-            &mut cfg,
-            snapshot.map(|s| s.inner.as_ref()),
-            false,
-        )
-        .map_err(lib_err_to_napi)?;
-        let sess = engine
-            .open_session(prepared.program.pre, cfg, wasiverse::program::command_reply)
-            .map_err(core_err_to_napi)?
-            .with_grant_guard(prepared.program.grant_guard);
-        Ok(NativeSession {
-            inner: Arc::new(Mutex::new(Some(sess))),
-            pool: Arc::clone(&self.pool),
-            program: Some(SessionProgram {
-                name,
-                manifest: store.manifest().clone(),
-                provenance: prepared.provenance,
-            }),
-        })
+        let mut opts = options::session_options(&options)?;
+        opts.snapshot = snapshot.map(|s| (*s.inner).clone());
+        let session = self.inner.open_session(&program, opts).map_err(lib_err)?;
+        Ok(NativeSession::new(session))
     }
 
-    /// Check that `snapshot` can start a session or a run here: the program it names is in the
-    /// store with the files that made it.
+    /// A snapshot of `program` made from `{code}`, `{packages}`, or `{packages: null}` for every
+    /// package the program lists.
+    #[napi]
+    pub fn make_snapshot(
+        &self,
+        program: String,
+        from: Value,
+        options: Value,
+        snapshot: Option<&NativeSnapshot>,
+    ) -> Result<NativeSnapshot> {
+        let from = match (from.get("code"), from.get("packages")) {
+            (Some(Value::String(code)), None) => SnapshotFrom::Code(code.clone()),
+            (None, Some(Value::Null)) => SnapshotFrom::AllPackages,
+            (None, Some(list @ Value::Array(_))) => SnapshotFrom::Packages(
+                serde_json::from_value(list.clone())
+                    .map_err(|_| invalid("packages must be an array of strings"))?,
+            ),
+            _ => {
+                return Err(invalid(
+                    "makeSnapshot takes { code } or { packages }, and not both",
+                ));
+            }
+        };
+        let mut opts = options::session_options(&options)?;
+        opts.snapshot = snapshot.map(|s| (*s.inner).clone());
+        self.inner
+            .make_snapshot(&program, from, opts)
+            .map(NativeSnapshot::new)
+            .map_err(lib_err)
+    }
+
     #[napi]
     pub fn check_snapshot(&self, snapshot: &NativeSnapshot) -> Result<()> {
-        let store = self.artifact_store()?;
-        wasiverse::program::check_snapshot(&store, &snapshot.inner, None).map_err(lib_err_to_napi)
+        self.inner.check_snapshot(&snapshot.inner).map_err(lib_err)
     }
 
-    /// The packages `name` carries, each with its name, version and import names. Only Python
-    /// has a listing.
     #[napi]
-    pub fn packages(&self, name: String) -> Result<Value> {
-        let store = self.artifact_store()?;
-        let found = wasiverse::listing::packages(&store, &name).map_err(lib_err_to_napi)?;
+    pub fn packages(&self, program: String) -> Result<Value> {
+        let list = self.inner.packages(&program).map_err(lib_err)?;
         Ok(Value::Array(
-            found
-                .into_iter()
-                .map(|p| json!({"name": p.name, "version": p.version, "imports": p.imports}))
+            list.into_iter()
+                .map(|p| json!({ "name": p.name, "version": p.version, "imports": p.imports }))
                 .collect(),
         ))
     }
 
     #[napi]
-    pub fn close(&self) {
-        if let Ok(mut guard) = self.engine.lock() {
-            let _ = guard.take();
-        }
+    pub fn catalog(&self) -> Value {
+        Value::Array(
+            self.inner
+                .catalog()
+                .into_iter()
+                .map(|p| {
+                    json!({
+                        "name": p.name,
+                        "aliases": p.aliases,
+                        "version": p.version,
+                        "licence": p.licence,
+                        "description": p.description,
+                        "installed": p.installed,
+                        "sessions": p.sessions,
+                        "snapshots": p.snapshots,
+                        "tools": p.tools,
+                        "packages": p.packages,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    #[napi]
+    pub fn manual(&self, name: String) -> Option<String> {
+        self.inner.manual(&name).map(str::to_string)
+    }
+
+    #[napi]
+    pub fn stats(&self) -> Value {
+        let s = self.inner.stats();
+        json!({
+            "compiled": s.compiled,
+            "loaded": s.loaded,
+            "written": s.written,
+            "snapshotsMade": s.snapshots_made,
+            "snapshotsRestored": s.snapshots_restored,
+            "sessionsOpen": s.sessions_open,
+        })
+    }
+
+    #[napi]
+    pub fn store_dir(&self) -> String {
+        self.inner.store_dir().to_string_lossy().into_owned()
     }
 }
 
-fn default_init_reply(seq: u64, req: HostRequest) -> HostReply {
-    match req {
-        HostRequest::OutputFlush { .. } => HostReply::OutputFlushed {
-            seq,
-            broken_pipe: false,
-        },
-        HostRequest::ToolCall { .. } | HostRequest::ToolCallOversize { .. } => {
-            HostReply::ToolCall {
-                seq,
-                response: None,
+/// One file a download checked against its pin, as JavaScript sees it.
+#[napi(object)]
+pub struct DownloadedFile {
+    pub program: String,
+    pub role: String,
+    pub path: String,
+    pub sha256: String,
+    pub size_bytes: f64,
+}
+
+/// Fetch named programs into the store off the JavaScript thread.
+pub struct DownloadTask {
+    door: Arc<Wasiverse>,
+    names: Vec<String>,
+}
+
+impl Task for DownloadTask {
+    type Output = Vec<VerifiedFile>;
+    type JsValue = Vec<DownloadedFile>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.door.download(&arg_refs(&self.names)).map_err(lib_err)
+    }
+
+    fn resolve(&mut self, _env: Env, files: Self::Output) -> Result<Self::JsValue> {
+        Ok(files
+            .into_iter()
+            .map(|f| DownloadedFile {
+                path: f.path.to_string_lossy().into_owned(),
+                program: f.program,
+                role: f.role,
+                sha256: f.sha256,
+                size_bytes: f.size_bytes as f64,
+            })
+            .collect())
+    }
+}
+
+/// Something that steps: a run, or a session with a turn under way.
+trait Stepper: Send + 'static {
+    fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error>;
+}
+
+impl Stepper for Run {
+    fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error> {
+        self.step()
+    }
+}
+
+impl Stepper for Session {
+    fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error> {
+        self.step()
+    }
+}
+
+fn poisoned() -> napi::Error {
+    coded_error("ERR_WASIVERSE_RUNTIME", "a lock was poisoned")
+}
+
+/// A stepped run or session, shared with the worker thread that steps it: one step at a time.
+struct Stepped<T> {
+    inner: Arc<Mutex<Option<T>>>,
+    in_flight: Arc<AtomicBool>,
+}
+
+impl<T: Stepper> Stepped<T> {
+    fn new(value: T) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Some(value))),
+            in_flight: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn claim(&self) -> Result<()> {
+        self.in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ())
+            .map_err(|_| {
+                coded_error(
+                    "ERR_WASIVERSE_CONCURRENT_STEP",
+                    "another step is already in flight",
+                )
+            })
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut T) -> Result<R>) -> Result<R> {
+        let mut guard = self.inner.lock().map_err(|_| poisoned())?;
+        match guard.as_mut() {
+            Some(v) => f(v),
+            None => Err(coded_error("ERR_WASIVERSE_PROTOCOL", "it has ended")),
+        }
+    }
+
+    fn take(&self) -> Option<T> {
+        self.inner.lock().ok().and_then(|mut g| g.take())
+    }
+
+    fn step_sync(&self, done_ends: bool) -> Result<Value> {
+        self.claim()?;
+        let out = step_locked(&self.inner, done_ends);
+        self.in_flight.store(false, Ordering::Release);
+        out
+    }
+
+    fn step_async(
+        &self,
+        env: &mut Env,
+        pool: &WorkerPool,
+        cancel: CancelHandle,
+        done_ends: bool,
+    ) -> Result<JsObject> {
+        self.claim()?;
+        let release = |e| {
+            self.in_flight.store(false, Ordering::Release);
+            e
+        };
+        let guard = begin_env_task(env, cancel).map_err(release)?;
+        let ticket = pool
+            .reserve()
+            .map_err(|r| release(coded_error("ERR_WASIVERSE_RUNTIME", r)))?;
+        let (deferred, promise) = env.create_deferred::<Value, _>().map_err(release)?;
+        let inner = Arc::clone(&self.inner);
+        let in_flight = Arc::clone(&self.in_flight);
+        ticket.submit(move || {
+            let outcome = catch_unwind(AssertUnwindSafe(|| step_locked(&inner, done_ends)))
+                .unwrap_or_else(|_| {
+                    Err(coded_error(
+                        "ERR_WASIVERSE_RUNTIME",
+                        "a worker panicked mid-step",
+                    ))
+                });
+            in_flight.store(false, Ordering::Release);
+            if !guard.is_env_alive() {
+                deferred.reject(coded_error(
+                    "ERR_WASIVERSE_RUNTIME",
+                    "the Node environment closed during a step",
+                ));
+            } else {
+                match outcome {
+                    Ok(v) => deferred.resolve(move |_env| Ok(v)),
+                    Err(e) => deferred.reject(e),
+                }
             }
+            drop(guard);
+        });
+        Ok(promise)
+    }
+}
+
+fn step_locked<T: Stepper>(inner: &Mutex<Option<T>>, done_ends: bool) -> Result<Value> {
+    let mut guard = inner.lock().map_err(|_| poisoned())?;
+    let Some(value) = guard.as_mut() else {
+        return Err(coded_error("ERR_WASIVERSE_PROTOCOL", "it has ended"));
+    };
+    let next = value.step_once();
+    if done_ends && matches!(&next, Ok(Next::Done(_)) | Err(_)) {
+        *guard = None;
+    }
+    next.map(next_json).map_err(lib_err)
+}
+
+/// A run started by name or from a module, stepped from JavaScript.
+#[napi]
+pub struct NativeRun {
+    stepped: Stepped<Run>,
+    cancel: CancelHandle,
+}
+
+impl NativeRun {
+    fn new(run: Run) -> Self {
+        let cancel = run.cancel_handle();
+        Self {
+            stepped: Stepped::new(run),
+            cancel,
         }
-        HostRequest::Sleep { .. } => HostReply::Slept { seq },
-        HostRequest::ClockTimeGet { .. } => HostReply::ClockTime {
-            seq,
-            result: Err(wasiverse_wasi_p1::Errno::NoSys),
-        },
-        HostRequest::RandomGet { .. } => HostReply::RandomBytes {
-            seq,
-            result: Err(wasiverse_wasi_p1::Errno::NoSys),
-        },
-        HostRequest::Fs(_) => HostReply::Fs {
-            seq,
-            result: Err(wasiverse_wasi_p1::FsError::errno(
-                wasiverse_wasi_p1::Errno::NoSys,
-            )),
-        },
     }
 }
 
 #[napi]
-pub fn native_stats() -> Value {
-    let s = core_stats();
-    json!({
-        "compiled": s.compiled,
-        "loaded": s.loaded,
-        "written": s.written,
-        "snapshotsMade": s.snapshots_made,
-        "snapshotsRestored": s.snapshots_restored,
-        "sessionsOpen": s.sessions_open,
-        "toolThreadsRunning": s.tool_threads_running,
-    })
+impl NativeRun {
+    #[napi]
+    pub fn step_sync(&self) -> Result<Value> {
+        self.stepped.step_sync(true)
+    }
+
+    #[napi]
+    pub fn step_async(&self, mut env: Env) -> Result<JsObject> {
+        let pool = acquire_worker_pool(&mut env)?;
+        self.stepped
+            .step_async(&mut env, &pool, self.cancel.clone(), true)
+    }
+
+    #[napi]
+    pub fn answer(&self, answer: Value) -> Result<()> {
+        let answer = answer_of(&answer)?;
+        self.stepped.with(|run| run.answer(answer).map_err(lib_err))
+    }
+
+    #[napi]
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    #[napi]
+    pub fn close(&self) {
+        self.cancel.cancel();
+        if self.stepped.in_flight.load(Ordering::Acquire) {
+            return;
+        }
+        drop(self.stepped.take());
+    }
+}
+
+/// A session of a catalogue program, its turns stepped from JavaScript.
+#[napi]
+pub struct NativeSession {
+    stepped: Stepped<Session>,
+    program: String,
+    turn_cancel: Mutex<CancelHandle>,
+}
+
+impl NativeSession {
+    fn new(session: Session) -> Self {
+        Self {
+            program: session.program().to_string(),
+            stepped: Stepped::new(session),
+            turn_cancel: Mutex::new(CancelHandle::new()),
+        }
+    }
+
+    fn cancel_handle(&self) -> CancelHandle {
+        self.turn_cancel
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default()
+    }
 }
 
 #[napi]
-pub fn native_reset_stats_for_test() {
-    core_process().stats.reset();
-}
+impl NativeSession {
+    #[napi(getter)]
+    pub fn program(&self) -> String {
+        self.program.clone()
+    }
 
-#[napi]
-pub fn native_set_warning_callback(mut env: Env, callback: Option<JsFunction>) -> Result<()> {
-    install_warning_callback(&mut env, callback)
+    /// Why the session ended, or `null` while it lives.
+    #[napi(getter)]
+    pub fn ended_reason(&self) -> Option<String> {
+        self.stepped
+            .with(|s| Ok(s.ended().map(str::to_string)))
+            .unwrap_or_else(|_| Some("closed".to_string()))
+    }
+
+    /// How the program's own shutdown went at a close, or `null` before one.
+    #[napi(getter)]
+    pub fn shutdown_outcome(&self) -> Option<String> {
+        self.stepped
+            .with(|s| Ok(s.shutdown_outcome().map(str::to_string)))
+            .unwrap_or(None)
+    }
+
+    #[napi]
+    pub fn start_turn(&self, code: String, options: Value) -> Result<()> {
+        let mut opts = options::turn_options(&options)?;
+        let cancel = CancelHandle::new();
+        opts.cancel = Some(cancel.clone());
+        if let Ok(mut slot) = self.turn_cancel.lock() {
+            *slot = cancel;
+        }
+        self.stepped.with(|s| s.start(&code, opts).map_err(lib_err))
+    }
+
+    #[napi]
+    pub fn step_sync(&self) -> Result<Value> {
+        self.stepped.step_sync(false)
+    }
+
+    #[napi]
+    pub fn step_async(&self, mut env: Env) -> Result<JsObject> {
+        let pool = acquire_worker_pool(&mut env)?;
+        self.stepped
+            .step_async(&mut env, &pool, self.cancel_handle(), false)
+    }
+
+    #[napi]
+    pub fn answer(&self, answer: Value) -> Result<()> {
+        let answer = answer_of(&answer)?;
+        self.stepped.with(|s| s.answer(answer).map_err(lib_err))
+    }
+
+    #[napi]
+    pub fn cancel_turn(&self) {
+        self.cancel_handle().cancel();
+    }
+
+    #[napi]
+    pub fn snapshot(&self) -> Result<NativeSnapshot> {
+        self.stepped
+            .with(|s| s.snapshot().map(NativeSnapshot::new).map_err(lib_err))
+    }
+
+    #[napi]
+    pub fn close(&self) {
+        self.cancel_handle().cancel();
+        if self.stepped.in_flight.load(Ordering::Acquire) {
+            return;
+        }
+        let _ = self.stepped.with(|s| {
+            s.close();
+            Ok(())
+        });
+    }
 }

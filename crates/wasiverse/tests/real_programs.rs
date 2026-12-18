@@ -306,9 +306,9 @@ fn a_perl_snapshot_starts_sessions_apart() {
     );
 }
 
-/// A session whose working folder does not exist ends at its first turn, with status 125 and
-/// one line that says why.
-fn a_missing_working_folder_ends_the_session(program: &str) {
+/// A session whose working folder does not exist ends at its first turn: the turn is refused with
+/// the program's one line as the reason, whether it is run or stepped, since no code ran.
+fn a_missing_working_folder_ends_the_session(program: &str, stepped: bool) {
     let Some((_store, wv)) = front_door(&[program]) else {
         return;
     };
@@ -318,27 +318,30 @@ fn a_missing_working_folder_ends_the_session(program: &str) {
         cwd: Some("/work/nowhere".to_string()),
         ..SessionOptions::default()
     };
+    let line = "wasiverse: cannot enter working directory /work/nowhere: No such file or directory";
     let mut s = wv.open_session(program, opts).unwrap();
-    assert_eq!(
-        out(&turn(&mut s, "1")),
-        (
-            Some(125),
-            "",
-            "wasiverse: cannot enter working directory /work/nowhere: No such file or directory\n"
-        ),
-        "{program}"
+    let refused = if stepped {
+        s.start("1", TurnOptions::default()).unwrap();
+        // No code runs, so the first step ends the turn: no event comes before it.
+        match s.step() {
+            Ok(wasiverse::Next::Event(e)) => panic!("{program}: an event {e:?}"),
+            Ok(wasiverse::Next::Done(done)) => panic!("{program}: a result {done:?}"),
+            Err(e) => e,
+        }
+    } else {
+        s.run("1", TurnOptions::default()).unwrap_err()
+    };
+    assert!(
+        matches!(&refused, Error::SessionEnded { reason } if reason == line),
+        "{program}: {refused:?}"
     );
-    assert_eq!(
-        s.ended(),
-        Some("wasiverse: cannot enter working directory /work/nowhere: No such file or directory"),
-        "{program}"
-    );
+    assert_eq!(s.ended(), Some(line), "{program}");
 }
 
 #[test]
 fn a_session_on_a_missing_folder_ends_at_its_first_turn() {
-    a_missing_working_folder_ends_the_session("js");
-    a_missing_working_folder_ends_the_session("perl");
+    a_missing_working_folder_ends_the_session("js", false);
+    a_missing_working_folder_ends_the_session("perl", true);
 }
 
 fn with_stdin(stdin: &[u8]) -> TurnOptions {

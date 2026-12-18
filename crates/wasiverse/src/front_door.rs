@@ -81,6 +81,9 @@ pub struct Completed {
     pub files: FileRecord,
     /// Every tool frame the program sent, when the run served tools.
     pub tools: Option<crate::tools::ToolRecord>,
+    /// The most memory the program held, for the crate's own command.
+    #[doc(hidden)]
+    pub peak_memory_bytes: usize,
 }
 
 /// One catalogue program, with the same fields in every library.
@@ -213,8 +216,7 @@ impl Wasiverse {
     }
 
     /// A front door over a store, from the engine settings the command and the bindings choose.
-    #[doc(hidden)]
-    pub fn from_parts(
+    pub(crate) fn from_parts(
         store: ArtifactStore,
         pool: PoolConfig,
         cache: CacheConfig,
@@ -290,19 +292,23 @@ impl Wasiverse {
         Ok(())
     }
 
-    /// Whether a download may install compiled modules: the built-in catalogue's always, another
-    /// catalogue's only when the caller allowed it for a cache of its own.
+    /// Whether a download may install compiled modules: only into a cache folder, and then the
+    /// built-in catalogue's always, another catalogue's only when the caller allowed it for a
+    /// cache of its own.
     #[cfg(feature = "download")]
     pub(crate) fn installs_precompiled(&self) -> bool {
+        if self.engine.module_cache().cache_dir().is_none() {
+            return false;
+        }
         let attested = CatalogManifest::embedded().is_ok_and(|m| &m == self.store.manifest());
         attested || self.unattested_cache
     }
 
-    pub fn store(&self) -> &ArtifactStore {
+    pub(crate) fn store(&self) -> &ArtifactStore {
         &self.store
     }
 
-    pub fn engine(&self) -> &SandboxEngine {
+    pub(crate) fn engine(&self) -> &SandboxEngine {
         &self.engine
     }
 
@@ -625,12 +631,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_built_in_catalogue_installs_compiled_modules_unless_the_caller_allows_it() {
+    fn only_the_built_in_catalogue_installs_compiled_modules_into_a_folder_unless_the_caller_allows_it()
+     {
         let embedded = CatalogManifest::embedded().unwrap();
-        assert!(front_door(embedded.clone(), None).installs_precompiled());
+        let cache = tempfile::TempDir::new().unwrap();
+        assert!(front_door(embedded.clone(), Some(cache.path())).installs_precompiled());
+        // With the cache off there is no folder to install into, whatever the catalogue.
+        assert!(!front_door(embedded.clone(), None).installs_precompiled());
         let mut other = embedded;
         other.release_tag = "v0.0.0-test".to_string();
-        let cache = tempfile::TempDir::new().unwrap();
         let mut wv = front_door(other.clone(), Some(cache.path()));
         assert!(!wv.installs_precompiled());
         wv.allow_unattested_test_manifest().unwrap();
