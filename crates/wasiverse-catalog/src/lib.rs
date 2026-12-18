@@ -9,7 +9,7 @@
 pub mod download;
 pub mod store;
 
-pub use store::{ArtifactStore, BUILT_PROGRAMS_ENV, PrecompiledCache, VerifiedFile};
+pub use store::{ArtifactStore, PrecompiledCache, VerifiedFile};
 pub use wasiverse_manifest::*;
 
 /// Why the store could not find, fetch or check a program's files.

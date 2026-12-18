@@ -32,7 +32,6 @@ fn cmd() -> Command {
         "WASIVERSE_NO_DOWNLOAD",
         "WASIVERSE_ARTIFACTS",
         "WASIVERSE_CACHE",
-        "WASIVERSE_BUILT_PROGRAMS",
     ] {
         c.env_remove(var);
     }
@@ -479,59 +478,6 @@ fn download_from_a_folder_opens_no_socket_and_refuses_a_changed_byte() {
     assert!(!other.store().join("v9.9.9-test/demo/demo.wasm").exists());
     assert!(!has_temp_files(&other.store()));
     assert_eq!(server.hits(), 0);
-}
-
-#[test]
-fn a_program_built_here_is_refused_unless_the_built_programs_folder_names_it() {
-    let demo = Demo::new();
-    let built = demo.tmp.path().join("built");
-    std::fs::create_dir_all(&built).unwrap();
-    let ours = guest_wasm(5);
-    std::fs::write(built.join("demo.wasm"), &ours).unwrap();
-    std::fs::write(
-        built.join("demo.wasm.zst"),
-        zstd::stream::encode_all(ours.as_slice(), 3).unwrap(),
-    )
-    .unwrap();
-    let from = ["demo", "--from", built.to_str().unwrap()];
-
-    let refused = demo.cmd("download", &from).output().unwrap();
-    assert_eq!(refused.status.code(), Some(1));
-    assert!(
-        text(&refused.stderr).contains(&demo.asset_sha),
-        "{}",
-        text(&refused.stderr)
-    );
-    let empty = demo
-        .cmd("download", &from)
-        .env("WASIVERSE_BUILT_PROGRAMS", "")
-        .output()
-        .unwrap();
-    assert_eq!(empty.status.code(), Some(1));
-
-    let ok = demo
-        .cmd("download", &from)
-        .env("WASIVERSE_BUILT_PROGRAMS", &built)
-        .output()
-        .unwrap();
-    assert_eq!(ok.status.code(), Some(0), "{}", text(&ok.stderr));
-    let run = demo
-        .cmd("run", &["demo"])
-        .env("WASIVERSE_BUILT_PROGRAMS", &built)
-        .env("WASIVERSE_NO_DOWNLOAD", "1")
-        .output()
-        .unwrap();
-    assert_eq!(
-        (run.status.code(), text(&run.stdout)),
-        (Some(5), "hello\n".into())
-    );
-    // Without the variable the installed file is checked against the catalogue's pin again.
-    let strict = demo
-        .cmd("run", &["demo"])
-        .env("WASIVERSE_NO_DOWNLOAD", "1")
-        .output()
-        .unwrap();
-    assert_ne!(strict.status.code(), Some(5), "{}", text(&strict.stderr));
 }
 
 #[test]
