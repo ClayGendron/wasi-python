@@ -240,7 +240,7 @@ fn native_download_programs(
             // The front door decides whether a download installs compiled modules, as every
             // download does; a catalogue of the caller's own is let in only where it allowed one.
             if is_custom_manifest && allow_cwasm {
-                door.allow_unattested_test_manifest()
+                wasiverse::internal::allow_unattested_test_manifest(&mut door)
                     .map_err(|e| wasiverse_core::error::CoreError::EngineConfig(e.to_string()))?;
             }
             let store = wasiverse::internal::store(&door);

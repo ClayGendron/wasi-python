@@ -19,7 +19,7 @@ use crate::tools::Value;
 use crate::tools::json::encode;
 
 /// The MIME types a display may carry; `text/plain` it must.
-pub const MIME_TYPES: [&str; 6] = [
+pub(crate) const MIME_TYPES: [&str; 6] = [
     "text/plain",
     "text/html",
     "text/markdown",

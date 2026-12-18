@@ -182,7 +182,7 @@ fn run_download(
     // caller's own is let in only for a cache folder of its own, as the options checked above.
     if is_custom_manifest
         && allow_cwasm
-        && let Err(e) = wv.allow_unattested_test_manifest()
+        && let Err(e) = wasiverse::internal::allow_unattested_test_manifest(&mut wv)
     {
         errln!("error: --allow-unattested-test-manifest refused: {e}");
         return 2;

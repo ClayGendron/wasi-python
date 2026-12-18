@@ -168,6 +168,7 @@ impl DeterminismConfig {
 /// One piece of a program's output, delivered as it is written. `cut` marks the piece at which
 /// the stream reached its byte limit; nothing of that stream follows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OutputChunk {
     pub stream: OutputStream,
     pub data: Vec<u8>,
@@ -563,9 +564,9 @@ impl TurnOptions {
 }
 
 /// The tool frames a run or a turn allows by default.
-pub const DEFAULT_TOOL_CALLS: u64 = 1_000;
+pub(crate) const DEFAULT_TOOL_CALLS: u64 = 1_000;
 /// The bytes of tool requests a run or a turn allows by default.
-pub const DEFAULT_TOOL_REQUEST_BYTES: usize = 16 << 20;
+pub(crate) const DEFAULT_TOOL_REQUEST_BYTES: usize = 16 << 20;
 
 /// The tools and the gate a run or a session serves, checked: no tools with a raw host, no gate
 /// without tools, and no two tools of one name.

@@ -16,6 +16,7 @@ const MEMBER_BYTES: u64 = 1 << 20;
 /// One package a program carries: its name and version as its metadata gives them, and the
 /// top-level names it can be imported by, sorted.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Package {
     pub name: String,
     pub version: String,
@@ -370,5 +371,25 @@ mod tests {
     fn a_dist_info_without_a_version_is_refused() {
         let mut zip = zip_of(&[("x-1.dist-info/METADATA", "Name: x\n")]);
         assert!(list_packages(&mut zip).is_err());
+    }
+
+    /// A package prints as one line: its name and version, and the names it imports as when it has
+    /// any. The Python library's `str(package)` gives the same line.
+    #[test]
+    fn a_package_prints_as_one_line_of_text() {
+        let package = |imports: &[&str]| Package {
+            name: "scikit-learn".to_string(),
+            version: "1.7.2".to_string(),
+            imports: imports.iter().map(|s| s.to_string()).collect(),
+        };
+        assert_eq!(package(&[]).to_string(), "scikit-learn 1.7.2");
+        assert_eq!(
+            package(&["sklearn"]).to_string(),
+            "scikit-learn 1.7.2 (import sklearn)"
+        );
+        assert_eq!(
+            format!("{}", package(&["a", "b"])),
+            "scikit-learn 1.7.2 (import a, b)"
+        );
     }
 }

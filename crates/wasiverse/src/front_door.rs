@@ -290,7 +290,7 @@ impl Wasiverse {
     /// every default cache; without this, a download with such a catalogue compiles nothing
     /// ahead.
     #[cfg(feature = "download")]
-    pub fn allow_unattested_test_manifest(&mut self) -> Result<(), Error> {
+    pub(crate) fn allow_unattested_test_manifest(&mut self) -> Result<(), Error> {
         let Some(dir) = self.engine.module_cache().cache_dir() else {
             return Err(crate::options::invalid(
                 "allow_unattested_test_manifest needs an engine with a cache folder of its own",

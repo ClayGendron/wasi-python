@@ -152,7 +152,7 @@ pub enum SnapshotUse {
     Snapshot,
 }
 
-/// Which step of [`crate::program::prepare`] failed.
+/// Which step of making a program ready to run failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PrepareStep {
@@ -305,6 +305,7 @@ impl std::error::Error for Error {
 
 /// What the code that was to make a snapshot wrote before the snapshot failed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SnapshotOutput {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,

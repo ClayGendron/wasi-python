@@ -141,13 +141,13 @@ fn output_streams_as_written_and_is_cut_at_the_limit() {
     assert_eq!(done.stdout, b"01234567");
     assert_eq!(done.truncated, vec![OutputStream::Stdout]);
     let chunks = seen.lock().unwrap().clone();
+    let shown: Vec<_> = chunks
+        .iter()
+        .map(|c| (c.stream, c.data.clone(), c.cut))
+        .collect();
     assert_eq!(
-        chunks,
-        vec![OutputChunk {
-            stream: OutputStream::Stdout,
-            data: b"01234567".to_vec(),
-            cut: true,
-        }]
+        shown,
+        vec![(OutputStream::Stdout, b"01234567".to_vec(), true)]
     );
 }
 

@@ -8,7 +8,8 @@ use crate::output::{self, errln, outln};
 use serde_json::json;
 use std::path::PathBuf;
 use wasiverse::Error;
-use wasiverse::listing::{self, Package};
+use wasiverse::Package;
+use wasiverse::internal::listing;
 use wasiverse_catalog::ArtifactStore;
 
 const USAGE: &str =

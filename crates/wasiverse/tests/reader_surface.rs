@@ -107,23 +107,3 @@ fn a_file_read_in_a_function_that_returns_the_crates_error_takes_a_question_mark
     assert!(format!("{err:?}").ends_with("[Io]"));
     assert!(err.source().is_some());
 }
-
-/// A package prints as one line: its name and version, and the names it imports as when it has
-/// any. The Python library's `str(package)` gives the same line.
-#[test]
-fn a_package_prints_as_one_line_of_text() {
-    let package = |imports: &[&str]| wasiverse::Package {
-        name: "scikit-learn".to_string(),
-        version: "1.7.2".to_string(),
-        imports: imports.iter().map(|s| s.to_string()).collect(),
-    };
-    assert_eq!(package(&[]).to_string(), "scikit-learn 1.7.2");
-    assert_eq!(
-        package(&["sklearn"]).to_string(),
-        "scikit-learn 1.7.2 (import sklearn)"
-    );
-    assert_eq!(
-        format!("{}", package(&["a", "b"])),
-        "scikit-learn 1.7.2 (import a, b)"
-    );
-}
