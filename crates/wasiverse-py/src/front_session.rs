@@ -108,6 +108,7 @@ struct Status {
 /// released, so a turn on one thread and a question on another cannot hold each other up.
 #[pyclass(name = "NativeDoorSession", module = "wasiverse._native", frozen)]
 pub struct NativeDoorSession {
+    private_root: Option<String>,
     inner: Mutex<Option<Session>>,
     turn_cancel: Mutex<Option<CancelHandle>>,
     status: Mutex<Status>,
@@ -116,6 +117,9 @@ pub struct NativeDoorSession {
 impl NativeDoorSession {
     pub(crate) fn new(session: Session) -> Self {
         Self {
+            private_root: session
+                .private_root()
+                .map(|p| p.to_string_lossy().into_owned()),
             inner: Mutex::new(Some(session)),
             turn_cancel: Mutex::new(None),
             status: Mutex::new(Status::default()),
@@ -213,6 +217,11 @@ impl NativeDoorSession {
         {
             std::mem::forget(session);
         }
+    }
+
+    /// The private folder on the host the session sees as `/`, if it has one.
+    fn private_root(&self) -> Option<String> {
+        self.private_root.clone()
     }
 
     fn ended(&self) -> Option<String> {

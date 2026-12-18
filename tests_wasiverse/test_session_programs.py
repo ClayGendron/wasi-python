@@ -252,15 +252,14 @@ def test_a_program_without_its_session_file_is_refused(toy: Path) -> None:
     before = _open_count()
     with pytest.raises(wasiverse.ArtifactsMissing) as error:
         wasiverse.Session("toy")
-    assert str(error.value).startswith(
-        "program 'toy' needs toy-reactor.wasm, not found; install it with `wasiverse download toy`"
-    )
+    assert "missing artifact 'toy-reactor.wasm'" in str(error.value)
+    assert str(error.value).endswith("run 'wasiverse download toy' to fetch it again")
     assert _open_count() == before
 
 
 def test_a_session_file_that_does_not_match_its_pin_is_refused(toy: Path) -> None:
     (toy / "toy-reactor.wasm").write_bytes(bytes(wasmtime.wat2wasm(TOY_COMMAND_WAT)))
-    with pytest.raises(wasiverse.ArtifactsMissing, match="failed SHA-256 verification"):
+    with pytest.raises(wasiverse.ArtifactsMissing, match="SHA-256 mismatch for 'toy-reactor.wasm'"):
         wasiverse.Session("toy")
 
 

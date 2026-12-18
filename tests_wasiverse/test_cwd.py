@@ -405,8 +405,8 @@ class _Reached(Exception):
 @pytest.fixture
 def module_work(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Spy on each call that finds the guest's files, compiles a module or loads one: the
-    Python set's lookup, a catalogue run's target, a run's start at the front door, and a stored
-    module's compile. Each records its name and raises, so a run that reaches one cannot go on,
+    Python set's lookup, a catalogue run's target, a run's start or a session's opening at the
+    front door, and a stored module's compile. Each records its name and raises, so a run that reaches one cannot go on,
     whatever ran before it."""
     from wasiverse import _run, _runner, _wasm_run
 
@@ -422,6 +422,7 @@ def module_work(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(_artifacts, "_found_and_checked", spy("python set lookup"))
     monkeypatch.setattr(_runner, "_resolve_run_target", spy("run target"))
     monkeypatch.setattr(_run, "start", spy("front door start"))
+    monkeypatch.setattr(_run, "open_session", spy("front door session"))
     monkeypatch.setattr(_wasm_run, "_prepare_wasm_target", spy("module compile"))
     return reached
 

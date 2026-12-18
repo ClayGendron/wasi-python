@@ -125,7 +125,9 @@ def front_door(
     )
 
 
-def dispatcher(mounts: tuple[Mount | HandleMount, ...], limits: _CheckedLimits) -> Any:
+def dispatcher(
+    mounts: tuple[Mount | HandleMount, ...], limits: _CheckedLimits
+) -> _mounts._MountDispatcher:
     """The caller's mounts, ready to answer their file operations."""
     memory = limits.memory_bytes
     staging = MAX_MEMORY_BYTES if memory is None else min(memory, MAX_MEMORY_BYTES)
@@ -149,6 +151,14 @@ def completed(out: Mapping[str, Any], dispatch: Any) -> Completed:
         files=files,
         image_sha256=out["image_sha256"],
     )
+
+
+def open_session(door: Any, program: str, opts: dict[str, Any], serve: Any) -> Any:
+    """Open a session at the front door: its module is loaded and its program started."""
+    try:
+        return door.open_session(program, opts, serve)
+    except BaseException as exc:
+        raise translate_native_error(exc) from None
 
 
 @dataclass
