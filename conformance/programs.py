@@ -39,10 +39,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tests_wasiverse._fixtures import GUESTS_DIR, REQUIRE_BUILT_GUESTS  # noqa: E402
+from tests_wasiverse._fixtures import (  # noqa: E402
+    GUESTS_DIR,
+    REQUIRE_BUILT_GUESTS,
+    TEST_ARTIFACTS_DIR,
+)
 from tests_wasiverse._install import built_command, built_example  # noqa: E402
 from tests_wasiverse.first_examples import (  # noqa: E402
     MANIFEST,
+    PYTHON_STAGED,
     command_argv,
     command_env,
     expected,
@@ -122,15 +127,23 @@ def _digest(path: Path) -> tuple[str, int] | None:
     return hashlib.sha256(data).hexdigest(), len(data)
 
 
-def _file_pins(table: str, guests: Path) -> dict[str, str | int]:
+def _file_pins(table: str, guests: Path, python_set: Path | None) -> dict[str, str | int]:
     """The pins of one program file's table that the bytes under `guests` give: the unpacked
-    file by its name in the store, and the release asset by its asset name. A precompiled module,
-    and a file not built, give none."""
+    file by its name in the store, and the release asset by its asset name. A file of Python's
+    set is read from `python_set`, by the name it is staged under. A precompiled module, and a
+    file not built, give none."""
     item = tomllib.loads(table.split("\n", 1)[1])
     if item.get("role") == "cwasm":
         return {}
-    name = str(item["local_path"]).rsplit("/", 1)[-1]
+    local = str(item["local_path"])
+    name = local.rsplit("/", 1)[-1]
     found: dict[str, str | int] = {}
+    if local.startswith("python/"):
+        asset = str(item.get("asset_name", name))
+        staged = None if python_set is None else python_set / PYTHON_STAGED.get(asset, asset)
+        if staged is not None and (raw := _digest(staged)) is not None:
+            found["sha256"], found["size_bytes"] = raw
+        return {k: v for k, v in found.items() if item.get(k) != v}
     if (raw := _digest(guests / name)) is not None:
         found["sha256"], found["size_bytes"] = raw
     asset = str(item.get("asset_name", name))
@@ -139,15 +152,16 @@ def _file_pins(table: str, guests: Path) -> dict[str, str | int]:
     return {k: v for k, v in found.items() if item.get(k) != v}
 
 
-def repinned(text: str, guests: Path) -> tuple[str, list[str]]:
-    """The catalogue `text` with each program file found under `guests` pinned to the bytes
-    there, and the files whose pins that changed. Every other line is kept as it is."""
+def repinned(text: str, guests: Path, python_set: Path | None = None) -> tuple[str, list[str]]:
+    """The catalogue `text` with each program file found under `guests`, or in the staged
+    `python_set`, pinned to the bytes there, and the files whose pins that changed. Every other
+    line is kept as it is."""
     parts = TABLE.split(text)
     changed: list[str] = []
     for i, part in enumerate(parts):
         if not part.startswith("[[programs.files]]"):
             continue
-        for key, value in _file_pins(part, guests).items():
+        for key, value in _file_pins(part, guests, python_set).items():
             literal = f'"{value}"' if isinstance(value, str) else str(value)
             part, n = re.subn(rf"(?m)^{key} = .*$", f"{key} = {literal}", part)
             if n != 1:
@@ -164,7 +178,7 @@ def catalogue_for_built(work: Path) -> Path | None:
     switch asks for it and a built file differs from its pin; `None` keeps the built-in one."""
     if os.environ.get(BUILT) != "1":
         return None
-    text, changed = repinned(MANIFEST.read_text(encoding="utf-8"), GUESTS_DIR)
+    text, changed = repinned(MANIFEST.read_text(encoding="utf-8"), GUESTS_DIR, TEST_ARTIFACTS_DIR)
     if not changed:
         return None
     if os.environ.get(REQUIRE) == "1":

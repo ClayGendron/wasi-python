@@ -225,3 +225,21 @@ def test_each_surface_is_given_the_pinned_catalogue_through_its_own_option(
     assert python[3:] == ["fixtures", "jq", "-n", "1"]
     stage = module.stage_argv(Path("wasiverse"), tmp_path / "store", "jq", catalogue)
     assert stage[:4] == ["wasiverse", "download", "--manifest", str(catalogue)]
+
+
+def test_a_staged_python_set_unlike_its_pins_is_pinned_to_its_files(tmp_path: Path) -> None:
+    import hashlib
+
+    staged = tmp_path / "set"
+    staged.mkdir()
+    (staged / "MANIFEST").write_bytes(b"a set built elsewhere")
+    table = (
+        '[[programs]]\nname = "python"\n\n[[programs.files]]\nrole = "manifest"\n'
+        'local_path = "python/MANIFEST"\nasset_name = "python-MANIFEST"\n'
+        'sha256 = "{sha}"\nsize_bytes = {size}\n'
+    )
+    old = table.format(sha="0" * 64, size=1)
+    new = table.format(sha=hashlib.sha256(b"a set built elsewhere").hexdigest(), size=21)
+    module = _programs()
+    assert module.repinned(old, tmp_path / "guests", staged) == (new, ["python/MANIFEST"])
+    assert module.repinned(old, tmp_path / "guests") == (old, [])

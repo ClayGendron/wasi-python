@@ -1,0 +1,259 @@
+#![forbid(unsafe_code)]
+//! Session conformance driver: runs `conformance/sessions.json` through the `wasiverse` library's
+//! front door, `open_session`, and prints one JSON row per case with the result of each step.
+//! The other hosts' drivers print the same rows, and the runner compares them byte for byte.
+//!
+//! `session_driver --suite <file> [--manifest <file>] [--case <id>]...`. The store and the cache
+//! are the default ones (`WASIVERSE_ARTIFACTS`, `WASIVERSE_CACHE`); `--manifest` puts a catalogue
+//! of the caller's in place of the built-in one, over that same store and cache.
+
+#[path = "../conformance_tools.rs"]
+mod conformance_tools;
+
+use conformance_tools::{GateCase, named_gate, named_tools};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use wasiverse::{
+    ArtifactStore, Error, Grant, SandboxEngine, Session, SessionOptions, Snapshot, TurnOptions,
+    Wasiverse,
+};
+use wasiverse_core::cache::CacheConfig;
+use wasiverse_core::config::PoolConfig;
+use wasiverse_manifest::CatalogManifest;
+
+#[derive(Deserialize)]
+struct Suite {
+    cases: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+struct Case {
+    id: String,
+    program: String,
+    #[serde(default)]
+    tools: bool,
+    gate: Option<GateCase>,
+    #[serde(default)]
+    grants: Vec<GrantCase>,
+    cwd: Option<String>,
+    steps: Vec<Step>,
+}
+
+#[derive(Deserialize)]
+struct GrantCase {
+    host: String,
+    guest: String,
+    #[serde(default)]
+    writable: bool,
+}
+
+/// One step: open a session (from a snapshot when `from` names one), run a turn, take a
+/// snapshot, or close. `session` names the session it acts on.
+#[derive(Deserialize)]
+struct Step {
+    #[serde(default = "main_session")]
+    session: String,
+    open: Option<String>,
+    from: Option<String>,
+    turn: Option<String>,
+    stdin: Option<String>,
+    snapshot: Option<String>,
+    #[serde(default)]
+    close: bool,
+}
+
+fn main_session() -> String {
+    "main".to_string()
+}
+
+/// The error's kind, by the name every library gives it, and its words as the library says them.
+fn error_row(err: &Error) -> Value {
+    let kind = match err {
+        Error::UnknownProgram { .. } => "UnknownProgram",
+        Error::NotInstalled { .. } => "NotInstalled",
+        Error::NotSupported { .. } => "NotSupported",
+        Error::SessionEnded { .. } => "SessionEnded",
+        Error::SnapshotMismatch { .. } => "SnapshotMismatch",
+        Error::SnapshotFailed { .. } => "SnapshotFailed",
+        Error::ToolError { .. } => "ToolError",
+        Error::ToolDenied { .. } => "ToolDenied",
+        Error::Invalid { .. } => "Invalid",
+        Error::Prepare { .. } => "Prepare",
+        Error::InvalidGrant { .. } => "InvalidGrant",
+        _ => "Error",
+    };
+    json!({ "error": kind, "message": err.to_string() })
+}
+
+fn options(case: &Case, root: &Path, from: Option<Snapshot>) -> SessionOptions {
+    SessionOptions {
+        grants: case
+            .grants
+            .iter()
+            .map(|g| Grant {
+                host_path: root.join(&g.host),
+                sandbox_path: g.guest.clone(),
+                writable: g.writable,
+            })
+            .collect(),
+        cwd: case.cwd.clone(),
+        tools: if case.tools {
+            named_tools()
+        } else {
+            Vec::new()
+        },
+        gate: case.gate.as_ref().map(named_gate),
+        snapshot: from,
+        ..SessionOptions::default()
+    }
+}
+
+fn with_ended(mut row: Map<String, Value>, session: &Session) -> Value {
+    if let Some(reason) = session.ended() {
+        row.insert("ended".into(), Value::from(reason));
+    }
+    Value::Object(row)
+}
+
+fn text(bytes: &[u8]) -> Value {
+    Value::from(String::from_utf8_lossy(bytes).into_owned())
+}
+
+struct Run<'a> {
+    wv: &'a Wasiverse,
+    case: &'a Case,
+    root: &'a Path,
+    sessions: BTreeMap<String, Session>,
+    snapshots: BTreeMap<String, Snapshot>,
+}
+
+impl Run<'_> {
+    fn step(&mut self, step: &Step) -> Value {
+        if let Some(program) = &step.open {
+            // An empty name opens the case's own program.
+            let program = if program.is_empty() {
+                &self.case.program
+            } else {
+                program
+            };
+            let from = match &step.from {
+                Some(name) => match self.snapshots.get(name) {
+                    Some(image) => Some(image.clone()),
+                    None => return json!({ "error": "Driver", "message": "no such snapshot" }),
+                },
+                None => None,
+            };
+            let opts = options(self.case, self.root, from);
+            return match self.wv.open_session(program, opts) {
+                Ok(s) => {
+                    self.sessions.insert(step.session.clone(), s);
+                    json!({ "opened": true })
+                }
+                Err(e) => error_row(&e),
+            };
+        }
+        let Some(session) = self.sessions.get_mut(&step.session) else {
+            return json!({ "error": "Driver", "message": "no such session" });
+        };
+        if let Some(code) = &step.turn {
+            let opts = TurnOptions {
+                stdin: step.stdin.clone().unwrap_or_default().into_bytes(),
+                ..TurnOptions::default()
+            };
+            return match session.run(code, opts) {
+                Ok(done) => {
+                    let mut row = Map::new();
+                    row.insert("status".into(), json!(done.exit_code));
+                    row.insert("stdout".into(), text(&done.stdout));
+                    row.insert("stderr".into(), text(&done.stderr));
+                    if let Some(trap) = &done.trapped {
+                        row.insert("trapped".into(), Value::from(trap.as_str()));
+                    }
+                    with_ended(row, session)
+                }
+                Err(e) => error_row(&e),
+            };
+        }
+        if let Some(name) = &step.snapshot {
+            return match session.snapshot() {
+                Ok(image) => {
+                    self.snapshots.insert(name.clone(), image);
+                    json!({ "snapshot": true })
+                }
+                Err(e) => error_row(&e),
+            };
+        }
+        if step.close {
+            session.close();
+            return json!({ "ended": session.ended() });
+        }
+        json!({ "error": "Driver", "message": "a step names no action" })
+    }
+}
+
+fn front_door(manifest: Option<&str>) -> Result<Wasiverse, String> {
+    let Some(path) = manifest else {
+        return Wasiverse::new().map_err(|e| e.to_string());
+    };
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let catalogue = CatalogManifest::from_toml_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    let root = wasiverse::store::default_store().map_err(|e| e.to_string())?;
+    let store = ArtifactStore::new(root.root().to_path_buf(), catalogue);
+    let engine = SandboxEngine::new(PoolConfig::on_demand(), CacheConfig::default())
+        .map_err(|e| e.to_string())?;
+    Ok(Wasiverse::from_parts(store, engine))
+}
+
+fn main() {
+    let mut words = std::env::args().skip(1);
+    let (mut suite, mut manifest, mut only) = (None, None, Vec::new());
+    while let Some(word) = words.next() {
+        match (word.as_str(), words.next()) {
+            ("--suite", Some(v)) => suite = Some(PathBuf::from(v)),
+            ("--manifest", Some(v)) => manifest = Some(v),
+            ("--case", Some(v)) => only.push(v),
+            _ => {
+                eprintln!("usage: session_driver --suite FILE [--manifest FILE] [--case ID]...");
+                std::process::exit(2);
+            }
+        }
+    }
+    let Some(suite_path) = suite else {
+        eprintln!("usage: session_driver --suite FILE [--manifest FILE] [--case ID]...");
+        std::process::exit(2);
+    };
+    let text = std::fs::read_to_string(&suite_path).expect("the suite file");
+    let suite: Suite = serde_json::from_str(&text).expect("a session suite");
+    let root = suite_path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let wv = match front_door(manifest.as_deref()) {
+        Ok(wv) => wv,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+    };
+    let mut rows = Vec::new();
+    for case in &suite.cases {
+        if !only.is_empty() && !only.contains(&case.id) {
+            continue;
+        }
+        let mut run = Run {
+            wv: &wv,
+            case,
+            root: &root,
+            sessions: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
+        };
+        let steps: Vec<Value> = case.steps.iter().map(|s| run.step(s)).collect();
+        for (_, mut s) in std::mem::take(&mut run.sessions) {
+            s.close();
+        }
+        rows.push(json!({ "id": case.id, "steps": steps }));
+    }
+    println!(
+        "{}",
+        serde_json::to_string(&json!({ "results": rows })).unwrap()
+    );
+}
