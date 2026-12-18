@@ -1,0 +1,252 @@
+# Rust
+
+The `wasiverse` crate runs the catalogue's programs from Rust. This page goes from adding it to tools and sessions, then lists the names the crate offers. The general pages explain the ideas. This one shows the Rust for them.
+
+## Install
+
+```sh
+cargo add wasiverse
+```
+
+The crate builds with Rust 1.97 or later, on any platform that Rust and Wasmtime support. Its default `cli` feature also builds the `wasiverse` command. A library that does not want the command turns default features off and picks what it needs. `download` fetches programs, and `cranelift` compiles them.
+
+```toml
+[dependencies.wasiverse]
+version = "0.1"
+default-features = false
+features = ["cranelift", "download"]
+```
+
+The crate is blocking and needs no async runtime. In async code, run a call on your runtime's blocking pool, such as `tokio::task::spawn_blocking`.
+
+## Download, Then Run
+
+Every call is a method on a `Wasiverse`, which holds the store, the folder where wasiverse keeps programs, and the engine that runs them. `Wasiverse::new()` uses the default store, `$WASIVERSE_ARTIFACTS` or your platform's folder for it.
+
+A program is downloaded once and kept in the store. `download` fetches programs, checks every file against the SHA-256 its release pins, and makes no request for a file already checked. `run` never downloads.
+
+```rust
+use wasiverse::{RunOptions, Wasiverse};
+
+fn main() -> Result<(), wasiverse::Error> {
+    let wv = Wasiverse::new()?;
+    wv.download(&["jq"])?;
+    let done = wv.run("jq", &["-n", "[1,2]|add"], RunOptions::default())?;
+    print!("{}", String::from_utf8_lossy(&done.stdout));
+    Ok(())
+}
+```
+
+```text
+3
+```
+
+`run` takes the program's name, its arguments, and a `RunOptions`. It returns a `Completed`, the result of a finished run, with `exit_code`, `stdout`, `stderr`, `trapped`, and `fuel_used`. A program that is not downloaded returns `Error::NotInstalled`, whose message is "jq is not downloaded; run 'wasiverse download jq' first".
+
+`RunOptions` is a struct with public fields. Set the ones you need and take the rest from its default.
+
+```rust
+use wasiverse::{RunOptions, Wasiverse};
+
+fn main() -> Result<(), wasiverse::Error> {
+    let wv = Wasiverse::new()?;
+    let code = "import sys\nfor line in sys.stdin:\n    print(line.strip().upper())";
+    // give the program lines on standard input
+    let opts = RunOptions { stdin: b"east\nwest\n".to_vec(), ..RunOptions::default() };
+    let done = wv.run("python", &["-c", code], opts)?;
+    print!("{}", String::from_utf8_lossy(&done.stdout));
+    Ok(())
+}
+```
+
+```text
+EAST
+WEST
+```
+
+`on_output` receives each piece of output as the program writes it, as an `OutputChunk`. `cancel` takes a `CancelHandle`. Call `cancel()` on a clone of it from another thread, and the run stops with `trapped` set to `"cancelled"`.
+
+## Grants and Limits
+
+A `Grant` gives a program a folder from your machine. `Grant::read_only(host_path, sandbox_path)` grants it read-only, and `Grant::writable` lets the program write in it.
+
+Every limit is a field of `RunOptions`. A limit set to `None` has no bound.
+
+```rust
+use std::time::Duration;
+
+use wasiverse::{Grant, RunOptions, Wasiverse};
+
+fn main() -> Result<(), wasiverse::Error> {
+    let wv = Wasiverse::new()?;
+    // data is read-only and out is writable, with ten seconds and 256 MiB
+    let opts = RunOptions {
+        grants: vec![Grant::read_only("data", "/data"), Grant::writable("out", "/out")],
+        deadline: Some(Duration::from_secs(10)),
+        memory_bytes: Some(256 << 20),
+        fuel_limit: Some(5_000_000_000),
+        ..RunOptions::default()
+    };
+    let done = wv.run("python", &["-c", "print(open('/data/sales.csv').read())"], opts)?;
+    println!("{:?} {:?}", done.exit_code, done.trapped);
+    Ok(())
+}
+```
+
+`cwd` names the folder the program starts in. [The Sandbox](sandbox.md) shows what a program sees at each limit.
+
+`mounts` serves folders that are not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `MountSource`. `MountSource::Memory` serves files from a map of paths to bytes, `MountSource::Zip` serves the files of a zip archive, and `MountSource::Provider` serves them from your own `MountProvider`.
+
+## Tools
+
+A tool is a function of your application that code in the program can call by name. `Tool::new` describes one, with its name, a description, the JSON Schema of its arguments, and a closure. Pass tools in `RunOptions::tools`.
+
+```rust
+use serde_json::{json, Value};
+use wasiverse::{RunOptions, Tool, Wasiverse};
+
+const CODE: &str = r#"
+from host import tools
+
+overdue = [row for row in tools.list_invoices("EMEA") if row["overdue"]]
+print(len(overdue), "overdue,", sum(row["amount"] for row in overdue), "owed")
+"#;
+
+fn main() -> Result<(), wasiverse::Error> {
+    let invoices = json!([
+        {"region": "EMEA", "amount": 1200, "overdue": true},
+        {"region": "EMEA", "amount": 800, "overdue": false},
+        {"region": "EMEA", "amount": 300, "overdue": true},
+    ]);
+    let schema = json!({
+        "type": "object",
+        "properties": {"region": {"type": "string", "description": "The region's name."}},
+        "required": ["region"],
+    });
+    // the program sees the name, the description, and the schema
+    let about = "List the invoices of a region.";
+    let list_invoices = Tool::new("list_invoices", about, schema, move |args: Value| {
+        let rows = invoices.as_array().unwrap().iter();
+        let found = rows.filter(|row| row["region"] == args["region"]).cloned();
+        Ok(Value::Array(found.collect()))
+    });
+    let wv = Wasiverse::new()?;
+    let opts = RunOptions { tools: vec![list_invoices], ..RunOptions::default() };
+    let done = wv.run("python", &["-c", CODE], opts)?;
+    print!("{}", String::from_utf8_lossy(&done.stdout));
+    Ok(())
+}
+```
+
+```text
+2 overdue, 1500 owed
+```
+
+wasiverse checks every call's arguments against the schema before the closure runs. A gate sees each call first and can refuse it, and the result's `tools` records every call. [Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools.
+
+## Sessions and Snapshots
+
+`open_session` opens a session, one interpreter kept alive across turns. `session.run(code, TurnOptions)` runs a turn. `session.snapshot()` saves the session's memory, and `SessionOptions { snapshot, .. }` starts a new session from it. A session closes when you call `close()` or drop it.
+
+```rust
+use wasiverse::{SessionOptions, TurnOptions, Wasiverse};
+
+fn main() -> Result<(), wasiverse::Error> {
+    let wv = Wasiverse::new()?;
+    // load once, then start each session from the snapshot
+    let mut base = wv.open_session("python", SessionOptions::default())?;
+    base.run("import pandas as pd\nsales = pd.Series({'east': 165, 'west': 80})",
+        TurnOptions::default())?;
+    let snapshot = base.snapshot()?;
+    base.close();
+
+    let fork = SessionOptions { snapshot: Some(snapshot), ..SessionOptions::default() };
+    let mut session = wv.open_session("python", fork)?;
+    let done = session.run("sales.sum()", TurnOptions::default())?;
+    print!("{}", String::from_utf8_lossy(&done.stdout));
+    Ok(())
+}
+```
+
+```text
+np.int64(245)
+```
+
+`snapshot.save(path)` writes a snapshot to a file, and `Snapshot::load(path)` reads it back. `wv.make_snapshot(program, code, SessionOptions)` runs code in a new session and returns its snapshot in one call.
+
+A session ends when you close it, after `idle` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended()` gives the reason. In `TurnOptions`, a limit left `None` is the session's. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+
+## Errors
+
+| Error | When |
+|---|---|
+| `Error::UnknownProgram` | No program in the catalogue has the name |
+| `Error::NotInstalled` | The program is in the catalogue and not in the store |
+| `Error::NotSupported` | The program has no sessions, snapshots, tools, or package listing |
+| `Error::SessionEnded` | A turn on a session that is closed, idle too long, or past its lifetime |
+| `Error::SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |
+| `Error::SnapshotFailed` | A snapshot could not be made |
+| `Error::ToolError`, `Error::ToolDenied` | A tool failed, or the gate refused the call |
+| `Error::Invalid` | An option out of range, or one the program cannot take |
+
+A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`.
+
+## Stepping a Run by Hand
+
+`Wasiverse::start` begins a run and returns a `Run`. `Run::step` runs the program until it finishes or needs an answer from you, such as a tool call or a file operation on a mount, and `Run::answer` gives the answer. The library's own `run` is built on these, and so are the Python and Node libraries. Most callers never need them.
+
+## Reference
+
+### Methods of `Wasiverse`
+
+| Method | What it does |
+|---|---|
+| `Wasiverse::new()` | The default store and compiled-module cache |
+| `Wasiverse::from_parts(store, engine)` | A store and an engine of your own |
+| `download(&[..])` | Downloads programs and checks each file |
+| `run(program, &args, RunOptions)` | Runs a program and returns a `Completed` |
+| `run_wasm(&wasm, &args, RunOptions)` | Runs a WebAssembly module of your own. `args` starts with its name |
+| `open_session(program, SessionOptions)` | Opens a session |
+| `make_snapshot(program, code, SessionOptions)` | Runs code in a new session and returns its `Snapshot` |
+| `packages(program)` | Lists a program's packages. Only `python` has a listing |
+| `catalog()` | Lists every program |
+| `Wasiverse::manual(name)` | Returns a program's manual, or `None` for an unknown name |
+| `stats()` | Returns the process's counters |
+
+### Fields of `RunOptions`
+
+| Field | What it does | Default |
+|---|---|---|
+| `stdin` | Bytes the program reads on standard input | empty |
+| `env` | The program's environment | empty |
+| `grants` | Folders of your machine, as `Grant` | none |
+| `mounts` | Folders served from memory, a zip, or your code, as `Mount` | none |
+| `cwd` | The folder the program starts in | `/` |
+| `deadline` | Time limit | 60 seconds |
+| `fuel_limit` | Compute limit, in instructions | none |
+| `memory_bytes` | Memory limit | 1 GiB |
+| `output_bytes` | Bytes kept of each output stream | 16 MiB |
+| `output_keep` | Keep the head or the tail of long output | the head |
+| `max_file_calls` | File-call limit | 10,000 |
+| `max_open_files` | Limit on files open at once | 1,024 |
+| `tools` | Tools the program may call | none |
+| `on_output` | Receives each piece of output as an `OutputChunk` | none |
+| `cancel` | A `CancelHandle` that stops the run | none |
+| `snapshot` | A `Snapshot` to start from | none |
+| `import_path`, `local_imports` | Where the Python program imports from | none |
+| `determinism` | A `DeterminismConfig` that seeds random bytes and fixes clocks | off |
+
+`SessionOptions` has the same fields, apart from `stdin`, `tools`, `on_output`, and `cancel`, and three of its own, `idle`, `lifetime`, and `shutdown`. The last is the time the program's own shutdown may take at a close. `TurnOptions` has `stdin`, `deadline`, `fuel_limit`, `output_bytes`, `output_keep`, `on_output`, and `cancel`.
+
+### Types
+
+| Type | What it holds |
+|---|---|
+| `Completed` | `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, and `image_sha256` |
+| `Grant` | `host_path`, `sandbox_path`, and `writable` |
+| `Mount` | `sandbox_path`, `writable`, and `source`, a `MountSource` |
+| `Session` | `run`, `snapshot`, `close`, `program`, and `ended` |
+| `Snapshot` | `save`, `Snapshot::load`, and `origin`, a `SnapshotOrigin` that names the program that made it |
+| `Program` | `name`, `aliases`, `version`, `licence`, `description`, `installed`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
+| `Package` | `name`, `version`, and `imports` |
+| `Stats` | The process's counters, such as `compiled`, `loaded`, and `sessions_open` |

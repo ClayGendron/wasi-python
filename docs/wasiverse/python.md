@@ -1,108 +1,303 @@
-# Python API
+# Python
 
-Install with `pip install wasiverse`, `npm install wasiverse` or `cargo install wasiverse`; every route is on [Install](install.md).
+The `wasiverse` package runs the catalogue's programs from Python. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the Python for them.
 
-The `wasiverse` Python package wraps `wasiverse-core` as a `cp311-abi3` native extension. Its Linux wheels need glibc 2.28 or later (`manylinux_2_28`), or musl 1.2 or later. Importing `wasiverse` loads no WebAssembly engine until you execute code, load a snapshot, or read engine statistics.
+## Install
 
-## Downloading verified artifacts
+```sh
+pip install wasiverse
+```
 
-Install `wasiverse` and download the pinned Python runtime (or any other catalog program) with `wasiverse.download()` or the `wasiverse download` command, which the wheel puts on your path:
+The wheel needs Python 3.11 or later and is built for Linux, macOS, and Windows. It also puts the `wasiverse` command on your path. Importing `wasiverse` starts no engine. The engine starts on the first call that needs it.
+
+## Download, Then Run
+
+A program is downloaded once and kept in the store, the folder where wasiverse keeps programs. `download` fetches a program, checks every file against the SHA-256 its release pins, and makes no request for a file already checked. `run` never downloads.
 
 ```python
 import wasiverse
 
-files = wasiverse.download("python")
+wasiverse.download("jq")
+done = wasiverse.run("jq", ["-n", "[1,2]|add"])
+print(done.exit_code, done.stdout.decode(), end="")
 ```
 
-```bash
-wasiverse download python
+```text
+0 3
 ```
 
-Downloaded files are verified against the SHA-256 digests embedded in the wheel's manifest. Re-running `download()` against a verified store performs zero HTTP requests. `download(..., from_dir=folder)` reads the release's files from a folder and opens no connection. `$WASIVERSE_BASE_URL` names a mirror. A `run` never downloads; a missing program raises `ArtifactsMissing`, naming `wasiverse download <program>`.
+`run` takes the program's name, its arguments, and options by keyword. It returns a `Completed`, the result of a finished run. A program that is not downloaded raises `NotInstalled`, whose message names the command that fetches it.
 
-## The catalogue and manuals
+A program reads standard input from `stdin` and its environment from `env`.
 
-`wasiverse.catalog()` returns a tuple of `Program`, one per catalogue program, ordered by tier and then name. Each has the manifest's fields: `name`, `aliases`, `tier`, `version`, `licence`, `description`, `exec_model`, `has_host_door`, `supports_sessions` and `supports_snapshots`. `installed` is true when a default `run` of the program would find its files. A `run` from Python finds files in a source checkout's build folder and in the wheel's own folder as well as in the store, so `installed` here can be true where Node's and Rust's `catalog()` say false. Checking it opens no file, makes no network request and compiles nothing. `run` still verifies the files' digests.
+```python
+# give the program lines on standard input
+code = "import sys\nfor line in sys.stdin:\n    print(line.strip().upper())"
+done = wasiverse.run("python", ["-c", code], stdin=b"east\nwest\n")
+print(done.stdout.decode(), end="")
+```
 
-`wasiverse.manual(name)` returns the manual of any name the catalogue answers to, programs and aliases alike, as a `str`. It works whether or not the program is installed. An unknown name raises `ValueError` listing every name.
+```text
+EAST
+WEST
+```
 
-`wasiverse.packages("python")` returns the packages the Python program carries, as a tuple of `Package` with `name`, `version`, and `imports`. It reads them from the standard library zip and starts no guest. Only `python` and its alias `python3` have a package listing today. Any other catalogue name raises `ValueError`, and so does an unknown name.
+## Without Blocking
+
+`run_async` is the same call for `asyncio`. It yields to the event loop while the program runs. `on_output` receives each piece of output as the program writes it, which lets you show progress before the run ends.
+
+```python
+import asyncio
+
+import wasiverse
+
+
+async def main() -> None:
+    # print each piece of output as the program writes it
+    code = "for n in range(3):\n    print('step', n, flush=True)"
+    done = await wasiverse.run_async(
+        "python", ["-c", code], on_output=lambda chunk: print("got", chunk.data)
+    )
+    print("exit", done.exit_code)
+
+
+asyncio.run(main())
+```
+
+```text
+got b'step 0\n'
+got b'step 1\n'
+got b'step 2\n'
+exit 0
+```
+
+To stop a running call, cancel its task. The blocking `run` takes `cancel=`, a `threading.Event` that stops the program when set.
+
+## Grants and Limits
+
+`Grant` gives a program a folder from your machine. Its first argument is the folder on your machine, `host_path`. Its second is where the program sees it, `sandbox_path`. It is read-only unless you pass `writable=True`.
+
+```python
+from wasiverse import Grant, run
+
+# data is read-only, out is writable
+grants = [Grant("data", "/data"), Grant("out", "/out", writable=True)]
+done = run("python", ["-c", "print(open('/data/sales.csv').read())"], grants=grants)
+```
+
+Every limit is a keyword argument of the call. To use the same limits on many calls, keep them in a dictionary.
+
+```python
+# ten seconds, five billion instructions, and 256 MiB
+limits = {"deadline_s": 10, "fuel": 5_000_000_000, "memory_bytes": 256 << 20}
+done = wasiverse.run("python", ["-c", "print(sum(range(10)))"], **limits)
+```
+
+`cwd` names the folder the program starts in. [The Sandbox](sandbox.md) shows what a program sees at each limit.
+
+## Mounts
+
+A mount is a folder whose files come from your code. Write a provider, an object with three methods, and pass it in a `Mount` with the path where the program sees it.
+
+- `stat(path)` returns a `Stat`, with the kind, `"file"` or `"dir"`, and the size.
+- `list(path)` returns the folder's entries as `(name, kind)` pairs.
+- `read(path)` returns the file's bytes.
+
+Paths are relative to the mount and begin with `/`. A missing path raises `FileNotFoundError`, which the program sees as a missing file.
+
+```python
+import wasiverse
+from wasiverse import Mount, Stat
+
+REPORTS = {"/q1.txt": b"revenue 3632\n", "/q2.txt": b"revenue 3606\n"}
+
+
+# a read-only folder served from a dictionary
+class Reports:
+    def stat(self, path: str) -> Stat:
+        if path == "/":
+            return Stat("dir")
+        if path not in REPORTS:
+            raise FileNotFoundError(path)
+        return Stat("file", size=len(REPORTS[path]))
+
+    def list(self, path: str) -> list[tuple[str, str]]:
+        return [(name.lstrip("/"), "file") for name in sorted(REPORTS)]
+
+    def read(self, path: str) -> bytes:
+        return REPORTS[path]
+
+
+code = """
+import os
+for name in sorted(os.listdir("/reports")):
+    print(name, open("/reports/" + name).read().strip())
+"""
+done = wasiverse.run("python", ["-c", code], mounts=[Mount(Reports(), "/reports")])
+print(done.stdout.decode(), end="")
+```
+
+```text
+q1.txt revenue 3632
+q2.txt revenue 3606
+```
+
+A writable mount's provider also answers `write`, `mkdir`, `remove`, `rmdir`, and `rename`. Its changes are kept only when the program exits cleanly. A provider's methods may be `async def` in `run_async`. The result's `files` counts the calls each method answered.
+
+## Tools
+
+`@tool` makes a function a tool. Pass tools in `tools=`, and code in the program imports them from `host`. A `gate=` function sees each call first, and `done.tools` records every call.
+
+```python
+import wasiverse
+from wasiverse.tools import tool
+
+INVOICES = [
+    {"region": "EMEA", "amount": 1200, "overdue": True},
+    {"region": "EMEA", "amount": 800, "overdue": False},
+    {"region": "APAC", "amount": 450, "overdue": True},
+    {"region": "EMEA", "amount": 300, "overdue": True},
+]
+
+
+# the program sees this function's name, signature, and docstring
+@tool
+def list_invoices(region: str) -> list[dict]:
+    """List the invoices of a region.
+
+    Args:
+        region: The region's name, such as "EMEA".
+    """
+    return [row for row in INVOICES if row["region"] == region]
+
+
+code = """
+from host import tools
+
+overdue = [row for row in tools.list_invoices("EMEA") if row["overdue"]]
+print(len(overdue), "overdue,", sum(row["amount"] for row in overdue), "owed")
+"""
+
+done = wasiverse.run("python", ["-c", code], tools=[list_invoices])
+print(done.stdout.decode(), end="")
+```
+
+```text
+2 overdue, 1500 owed
+```
+
+Code in the JavaScript and Perl programs calls the same tools. [Tools](tools.md) covers the gate, the record, the errors a program sees, and the pattern of one program that calls several tools.
+
+## Sessions and Snapshots
+
+`open_session` opens a session, one interpreter kept alive across turns. Use it with `with`, or call `close()`. `session.run(code)` runs a turn, and `await session.run_async(code)` runs one without blocking. `session.snapshot()` saves the session's memory, and `open_session(program, snapshot=s)` starts a new session from it.
 
 ```python
 import wasiverse
 
-ready = [p.name for p in wasiverse.catalog() if p.installed]
-print(wasiverse.manual("jq"))
+# load once, then start each session from the snapshot
+with wasiverse.open_session("python") as base:
+    base.run("import pandas as pd\nsales = pd.Series({'east': 165, 'west': 80})")
+    snapshot = base.snapshot()
+
+with wasiverse.open_session("python", snapshot=snapshot) as session:
+    print(session.run("sales.sum()").stdout.decode(), end="")
 ```
 
-## One-shot execution
+```text
+np.int64(245)
+```
 
-`wasiverse.run(program, argv)` runs a program synchronously and returns a `Completed` object with `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `files`, `tools`, `image_sha256`, `value`, and `displays`.
+A session ends when you close it, after `idle_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended` holds the reason. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+
+## A Store of Your Own
+
+The functions above use the default store, `$WASIVERSE_ARTIFACTS` or your platform's folder for it. `Wasiverse` holds a store of your choosing, and offers every function above as a method.
 
 ```python
-import wasiverse
-
-res = wasiverse.run("python", ["-c", "import numpy as np; print(int(np.arange(5).sum()))"])
-assert res.exit_code == 0
-assert res.stdout == b"10\n"
+# keep this application's programs in its own folder
+wv = wasiverse.Wasiverse(store="/srv/agent/programs")
+wv.download("python")
+done = wv.run("python", ["-c", "print('hello')"])
 ```
 
-The first argument names the program. It is `"python"` or any other downloaded catalog guest (`"awk"`, `"sed"`, `"sqlite3"`, `"rg"`, `"jq"`, `"perl"`, `"js"`, `"utils"`). The second is its arguments, a list of strings, and may be left out. Call `wasiverse.run_wasm(wasm_bytes, ...)` to execute an arbitrary WebAssembly module inside an in-memory cache without persisting it to disk.
+## Errors
 
-## Async execution and streaming output
+| Error | When |
+|---|---|
+| `UnknownProgram` | No program in the catalogue has the name |
+| `NotInstalled` | The program is in the catalogue and not in the store |
+| `NotSupported` | The program has no sessions, snapshots, tools, or package listing |
+| `SessionEnded` | A turn on a session that is closed, idle too long, or past its lifetime |
+| `SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |
+| `SnapshotFailed` | A snapshot could not be made |
+| `TypeError`, `ValueError` | An argument of the wrong type or value |
 
-`wasiverse.run_async()` and `Session.run_async()` yield back to the event loop across guest fuel slices, async tools, and virtual filesystem providers without holding worker threads across `await`. Pass `on_output=` (a synchronous callback or an `OutputFeed` async iterator) to read stdout and stderr chunks while the guest runs.
+`ToolError` and `ToolDenied` are in `wasiverse.tools`. A tool raises them to fail a call with a message the program reads.
 
-`wasiverse.run_wasm_async(wasm, ...)` is the async form of `run_wasm`. It takes the same arguments, with `executor=` in place of `cancel=`, and returns the same `Completed`. It reads and compiles the module on the executor, then runs it on the loop. Cancelling the task ends the guest; a cancel during the compile waits for the compile to finish and then raises `CancelledError`.
+A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`.
 
-```python
-res = await wasiverse.run_wasm_async(wasm_bytes, ["prog", "data.txt"], mounts=[mount])
-```
+## Reference
 
-Mount providers may define `async def` methods in either async entry. `host=` stays synchronous in every entry; async work through the Host Door goes through `tools=`. The synchronous `run` and `run_wasm` raise `TypeError` at once when a provider method the run can reach is `async def`, and the message names the async entry to use instead.
+### Functions
 
-## Grants, virtual mounts, and limits
+| Function | What it does |
+|---|---|
+| `download(programs, *, from_dir=None)` | Downloads programs, a name or a list of names, and checks each file. `from_dir` reads the release's files from a folder |
+| `run(program, args=(), **options)` | Runs a program and returns a `Completed` |
+| `run_async(program, args=(), **options)` | The same, without blocking |
+| `run_wasm(wasm, args=(), **options)` | Runs a WebAssembly module of your own, from its bytes or a path |
+| `run_wasm_async(wasm, args=(), **options)` | The same, without blocking |
+| `open_session(program, **options)` | Opens a session |
+| `make_snapshot(program, code, **options)` | Runs code in a new session and returns its `Snapshot` |
+| `packages(program)` | Lists a program's packages. Only `python` has a listing |
+| `catalog()` | Lists every program, as `Program` |
+| `manual(name)` | Returns a program's manual |
+| `stats()` | Returns the process's counters |
 
-Guests start with no writable directories and no host paths visible. Use `Grant(host_path, guest_path, writable=False)` to expose a host directory, or `Mount(provider, guest_path, writable=False)` and `HandleMount` to serve in-memory or custom Python providers.
+### Options of a Run
 
-Pass `cwd=` to name the working directory. It is an absolute guest path that the call's root, a grant or a mount serves, or `/`. The guest gets `PWD` set to it, and every catalogue program enters it before anything else, so a relative name such as `data.csv` is read there. `run`, `run_async`, `run_wasm`, `run_wasm_async` and `Session` take it. A session enters it once, when it opens.
+| Option | What it does | Default |
+|---|---|---|
+| `stdin` | Bytes the program reads on standard input | none |
+| `env` | The program's environment | empty |
+| `grants` | Folders of your machine, as `Grant` | none |
+| `mounts` | Folders served by your code, as `Mount` | none |
+| `cwd` | The folder the program starts in | `/` |
+| `deadline_s` | Time limit, in seconds | 60 |
+| `fuel` | Compute limit, in instructions | none |
+| `memory_bytes` | Memory limit | 1 GiB |
+| `output_bytes` | Bytes kept of each output stream | 16 MiB |
+| `output_keep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
+| `max_file_calls` | File-call limit | 10,000 |
+| `max_open_files` | Limit on files open at once | 1,024 |
+| `tools` | Tools the program may call | none |
+| `gate` | Your function that sees each tool call first | none |
+| `max_tool_calls` | Limit on tool requests | 1,000 |
+| `max_tool_request_bytes` | Limit on the bytes of all tool requests | 16 MiB |
+| `on_output` | Receives each piece of output as an `OutputChunk` | none |
+| `snapshot` | A `Snapshot` to start from | none |
+| `import_path` | Folders the Python program imports from | none |
+| `local_imports` | Let a Python script import the files beside it | `False` |
+| `results` | Return the last expression's value and the displays | `False` |
+| `figures` | Return each Matplotlib figure as a PNG display | `False` |
+| `determinism` | A `DeterminismConfig` that seeds random bytes and fixes clocks | none |
+| `cancel` | A `threading.Event` that stops the run when set, in `run` | none |
 
-```python
-res = wasiverse.run("python", ["-c", "print(open('data.csv').read())"], grants=[wasiverse.Grant("./data", "/data")], cwd="/data")
-```
+`open_session` takes the same options, apart from `stdin`, `on_output`, and `cancel`, and three of its own, `idle_s`, `lifetime_s`, and `shutdown_s`. The last is the time the program's own shutdown may take at a close. A turn, `session.run(code, ...)`, takes `stdin`, `deadline_s`, `fuel`, `output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's.
 
-A relative path, a `..` part, a trailing `/`, a folder nothing serves, or `PWD` in `env=` raises `ValueError` before anything runs. A folder that is missing, or a file, ends the run with exit status 125 and one line on standard error: `wasiverse: cannot enter working directory <path>: <reason>`. A session raises `SessionEnded` with that line at its first `run`. With no `cwd`, the environment holds no `PWD`. A fresh instance starts at `/`, and one from an image or a checkpoint starts where its maker left it.
+### Types
 
-Limits are passed on each call. `run` and `run_async` take `fuel`, `deadline_s`, `memory_bytes`, `output_bytes`, `output_keep`, `max_file_calls`, `max_open_files`, `max_tool_calls`, `max_host_request_bytes`, and `max_tool_request_bytes`. `run_wasm`, `run_wasm_async`, and `Session` take the ones that apply to them. A limit you leave out takes its built-in value. Fuel has no limit, the deadline is 60 seconds, memory is 1 GiB, output is 16 MiB, a call may make 10,000 file calls and hold 1,024 files open, a call may make 1,000 tool calls, a host request may be 1 MiB, and a tool request may be 16 MiB. To use the same limits on many calls, keep them in one dictionary.
+| Type | What it holds |
+|---|---|
+| `Completed` | `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `files`, `tools`, `image_sha256`, `value`, and `displays` |
+| `Grant` | `host_path`, `sandbox_path`, and `writable` |
+| `Mount` | A provider, the path where the program sees it, and `writable` |
+| `Session` | `run`, `run_async`, `snapshot`, `close`, and `ended` |
+| `Snapshot` | `save(path)`, `Snapshot.load(path)`, and `origin`, a `SnapshotOrigin` that names the program that made it |
+| `Program` | `name`, `aliases`, `version`, `licence`, `description`, `installed`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
+| `Package` | `name`, `version`, and `imports` |
+| `OutputChunk` | `stream`, `data`, and `cut` |
+| `Wasiverse` | A store, with every function above as a method |
 
-```python
-limits = {"fuel": 5_000_000_000, "deadline_s": 10, "memory_bytes": 256 << 20}
-res = wasiverse.run("python", ["-c", "print(sum(range(10)))"], **limits)
-```
-
-The async entries share a pool of worker threads, one per CPU and at most 8. Pass `executor=` to run a call on a pool of your own.
-
-## Imports from the program's folder
-
-Pass `local_imports=True` to let a Python program import the files beside it. `run`, `run_async` and `Session` take it. It is off by default, and with it off the import path is the standard library and `import_path` alone.
-
-```python
-res = wasiverse.run("python", ["/work/main.py"], mounts=[wasiverse.Mount(store, "/work")], local_imports=True)
-```
-
-The folder is the one that holds the script. A relative script name is read against `cwd`. For `-c`, `-m`, standard input and a session, the folder is the working directory as the call starts. It is fixed then, so a later `os.chdir` does not move it. A session restored from a checkpoint with `local_imports=True` keeps the folder its opening recorded, or, if it was opened without the switch, takes the directory it is in when it is restored. A script that is itself a folder or a zip is already first on the path, as in CPython, and gains no other folder. The folder `/` is never added: a script at the top level, or `-c` with no `cwd`, imports from no folder.
-
-The folder comes last. The import path is the standard library, then `import_path` in the order given, then the folder. A stored `random.py` never replaces the runtime's module, and a module in an `import_path` entry wins over a stored file of the same name. This differs from CPython, which puts the folder first.
-
-A name the runtime lacks can still come from the folder. `import pandas` looks for names it does not ship, such as `pyarrow` and `numexpr`, so a stored `pyarrow.py` is imported by pandas and breaks it. A starting image that already imported pandas looks for none. A package in `import_path` that has no `__init__.py` also takes the modules of a folder of the same name beside the program.
-
-Each miss costs one file call. An import of a top-level name that the standard library and `import_path` lack makes one `stat` of the folder, counted against `max_file_calls`, and the first one also lists it. `import pandas` on the plain binary makes 26 more file calls with the folder than without it.
-
-Stored code is read from its `.py` source alone and nothing is written; [the security model](security.md) says why. A session imports a module once: a stored file changed between turns is read again only by `importlib.reload`. A value of `local_imports` that is not a `bool` raises `TypeError`. `local_imports=True` with any program but Python raises `ValueError`, and so does an `argv` that begins with `-Xhost-local-imports`, the flag that carries the switch to the guest. A Python set built before the switch refuses it with `ArtifactsMissing`.
-
-## Sessions, snapshots, and tools
-
-- **`Session`** keeps one interpreter alive across turns. It takes the program's name first, as in `wasiverse.Session("python")`, and runs one turn with `session.run(code)` or `await session.run_async(code)`. It ends when you close it, or after 15 minutes with no call. Pass `idle_s` to change that bound, or `idle_s=None` for none. It has no age limit unless you pass `lifetime_s`. `session.checkpoint()` captures the live interpreter's memory as a reusable `Snapshot`. A program whose catalogue entry has no sessions raises `ValueError`, which lists the programs that have them. `import_path`, `local_imports`, `results`, `figures`, `artifacts`, and `snapshot=False` are for Python alone, and `run` and `Session` raise `ValueError` for each with another program. `checkpoint()` and a `Snapshot` to start from need a program whose catalogue entry has snapshots.
-- **A fork** is a session or a run started from a checkpoint, as in `wasiverse.Session("python", snapshot=image)`. It starts with the memory the checkpoint captured, so imports and variables are already there. A snapshot's `origin.program` names the program that made it, and a session or a run of another program raises `SnapshotMismatch`, which names both programs.
-- **`make_snapshot()` and `make_package_snapshot()`** run a deterministic prelude once and save a verified `Snapshot` whose starting image is checked by SHA-256 on load.
-- **`wasiverse.tools`** exposes typed host functions to guest code through the Host Door protocol (`@tool`, `Tool`, `ToolCall`, `gate=`), and `results=True` / `figures=True` capture structured display records and Matplotlib PNG figures alongside stdout.
+In `wasiverse.tools`, `tool` makes a tool, `Tool` is one, `ToolCall` is what a gate sees, `ToolRecord` and `ToolOutcome` are the record, and `stubs(tools)` renders tools for a prompt.
