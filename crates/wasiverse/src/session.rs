@@ -8,12 +8,13 @@ use crate::front_door::Completed;
 use crate::lower::{self, PythonOptions, Scratch};
 use crate::options::{SessionOptions, TurnOptions, invalid};
 use crate::program;
+use crate::snapshot::Snapshot;
 use std::time::Instant;
 use wasiverse_core::config::{OutputConfig, SessionConfig};
 use wasiverse_core::session::{
     SessionMachine, ShutdownOutcome, TurnConfig, TurnStep, TurnStepMachine,
 };
-use wasiverse_core::snapshot::{Snapshot, SnapshotProvenance};
+use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::HostRequest;
 use wasiverse_manifest::{CatalogManifest, ProgramEntry};
 
@@ -461,7 +462,7 @@ impl Session {
             made_at: program::utc_now(),
             ..self.provenance.clone()
         };
-        Ok(self.machine.checkpoint(provenance)?)
+        Ok(Snapshot::of(self.machine.checkpoint(provenance)?))
     }
 
     /// End the session, running the program's own shutdown within the session's bound.
@@ -518,7 +519,7 @@ pub(crate) fn make_snapshot(
         direct(&opened.callbacks),
     )?;
     drop(opened.scratch);
-    Ok(made)
+    Ok(Snapshot::of(made))
 }
 
 /// A program with no start step of its own for snapshots runs `code` as a session's first turn,

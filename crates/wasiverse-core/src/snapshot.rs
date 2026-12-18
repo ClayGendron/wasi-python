@@ -20,15 +20,16 @@ pub const SNAPSHOT_MAGIC: &[u8] = b"wasiverse snapshot\n";
 /// The first line of the files another product writes, which share the name of this one's
 /// format but not its header; such a file is refused by name.
 const OTHER_PRODUCTS_MAGIC: &[u8] = b"wasi-python snapshot\n";
-pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;
+/// The header's format. The second names the image's size and its sandbox paths as
+/// `snapshot_bytes` and `sandbox_paths`; a file of the first is refused by its version.
+pub const SNAPSHOT_FORMAT_VERSION: u32 = 2;
 pub const SNAPSHOT_PAGE_BYTES: usize = 65536;
 pub const MAX_SNAPSHOT_HEADER_BYTES: usize = 17 * 1024 * 1024;
 pub const MAX_SNAPSHOT_IMAGE_BYTES: usize = 4 * 1024 * 1024 * 1024;
 
 /// Where a starting image came from: the program and the exact files that made it, and what its
 /// maker was given. A start from the image is refused unless the program, its binary, and its
-/// library are the same. Some field names are older than the program field and keep their
-/// spelling so that saved files still load; each says what it holds for any program.
+/// library are the same. Each field says what it holds for any program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SnapshotOrigin {
@@ -39,10 +40,10 @@ pub struct SnapshotOrigin {
     pub prelude: String,
     pub prelude_sha256: String,
     pub prelude_fuel: Option<u64>,
-    pub image_bytes: usize,
+    pub snapshot_bytes: usize,
     pub image_sha256: String,
     pub home: String,
-    pub guest_paths: Vec<String>,
+    pub sandbox_paths: Vec<String>,
     pub env_names: Vec<String>,
     /// The SHA-256 of the module whose memory the image is.
     pub snapshot_sha256: String,
@@ -71,7 +72,7 @@ pub struct SnapshotProvenance {
     /// The SHA-256 of the program's library file, or empty when it has none.
     pub library_sha256: String,
     pub home: String,
-    pub guest_paths: Vec<String>,
+    pub sandbox_paths: Vec<String>,
     pub env_names: Vec<String>,
     /// The image the session started from, if it started from one.
     pub parent_sha256: Option<String>,
@@ -95,10 +96,10 @@ impl SnapshotProvenance {
             prelude: prelude.to_string(),
             prelude_sha256: sha256_hex(prelude.as_bytes()),
             prelude_fuel: fuel,
-            image_bytes: image.len(),
+            snapshot_bytes: image.len(),
             image_sha256: sha256_hex(image),
             home: self.home,
-            guest_paths: self.guest_paths,
+            sandbox_paths: self.sandbox_paths,
             env_names: self.env_names,
             snapshot_sha256: self.binary_sha256,
             stdlib_zip_sha256: self.library_sha256,
@@ -127,7 +128,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// Construct a validated snapshot from raw page-aligned linear memory bytes and its origin.
     pub fn from_raw(image: Vec<u8>, mut origin: SnapshotOrigin) -> Result<Self, CoreError> {
-        validate_image_bytes(&image)?;
+        validate_snapshot_bytes(&image)?;
         let digest = sha256_hex(&image);
         if !origin.image_sha256.is_empty() && origin.image_sha256 != digest {
             return Err(CoreError::SnapshotMismatch(format!(
@@ -136,7 +137,7 @@ impl Snapshot {
             )));
         }
         origin.image_sha256 = digest;
-        origin.image_bytes = image.len();
+        origin.snapshot_bytes = image.len();
         process()
             .stats
             .snapshots_made
@@ -241,10 +242,10 @@ impl Snapshot {
     }
 
     /// Load and verify a saved `.wpsnap` file while rejecting any declared uncompressed image size
-    /// exceeding `max_image_bytes` BEFORE inflating the compressed payload.
+    /// exceeding `max_snapshot_bytes` BEFORE inflating the compressed payload.
     pub fn load_with_max_bytes(
         path: &Path,
-        max_image_bytes: Option<usize>,
+        max_snapshot_bytes: Option<usize>,
     ) -> Result<Self, CoreError> {
         let parent = path.parent().ok_or_else(|| {
             CoreError::SnapshotMismatch("snapshot load path has no parent directory".to_string())
@@ -291,36 +292,36 @@ impl Snapshot {
                 header.codec
             )));
         }
-        let cap = max_image_bytes
+        let cap = max_snapshot_bytes
             .unwrap_or(MAX_SNAPSHOT_IMAGE_BYTES)
             .min(MAX_SNAPSHOT_IMAGE_BYTES);
-        if header.origin.image_bytes == 0
-            || header.origin.image_bytes > cap
+        if header.origin.snapshot_bytes == 0
+            || header.origin.snapshot_bytes > cap
             || !header
                 .origin
-                .image_bytes
+                .snapshot_bytes
                 .is_multiple_of(SNAPSHOT_PAGE_BYTES)
         {
             return Err(CoreError::SnapshotMismatch(format!(
                 "invalid snapshot declared image size {} (limit {cap})",
-                header.origin.image_bytes
+                header.origin.snapshot_bytes
             )));
         }
 
-        let max_read = (header.origin.image_bytes as u64).saturating_add(1);
+        let max_read = (header.origin.snapshot_bytes as u64).saturating_add(1);
         let mut decoder = ZlibDecoder::new(reader).take(max_read);
-        let mut image = Vec::with_capacity(header.origin.image_bytes.min(64 * 1024 * 1024));
+        let mut image = Vec::with_capacity(header.origin.snapshot_bytes.min(64 * 1024 * 1024));
         decoder.read_to_end(&mut image).map_err(|e| {
             CoreError::SnapshotMismatch(format!("failed decompressing snapshot image: {e}"))
         })?;
-        if image.len() != header.origin.image_bytes {
+        if image.len() != header.origin.snapshot_bytes {
             return Err(CoreError::SnapshotMismatch(format!(
                 "decompressed snapshot length {} does not match header {}",
                 image.len(),
-                header.origin.image_bytes
+                header.origin.snapshot_bytes
             )));
         }
-        validate_image_bytes(&image)?;
+        validate_snapshot_bytes(&image)?;
         let actual_sha = sha256_hex(&image);
         if actual_sha != header.origin.image_sha256 {
             return Err(CoreError::SnapshotMismatch(format!(
@@ -335,7 +336,7 @@ impl Snapshot {
     }
 }
 
-fn validate_image_bytes(image: &[u8]) -> Result<(), CoreError> {
+fn validate_snapshot_bytes(image: &[u8]) -> Result<(), CoreError> {
     if image.is_empty()
         || image.len() > MAX_SNAPSHOT_IMAGE_BYTES
         || !image.len().is_multiple_of(SNAPSHOT_PAGE_BYTES)
@@ -392,7 +393,7 @@ mod tests {
             binary_sha256: "aa".repeat(32),
             library_sha256: "bb".repeat(32),
             home: "/tmp/.home".to_string(),
-            guest_paths: Vec::new(),
+            sandbox_paths: Vec::new(),
             env_names: Vec::new(),
             parent_sha256: None,
             made_at: "2026-12-17T00:00:00Z".to_string(),
@@ -436,7 +437,7 @@ mod tests {
                 made.kind.as_str(),
                 made.snapshot_sha256.as_str(),
                 made.stdlib_zip_sha256.as_str(),
-                made.image_bytes,
+                made.snapshot_bytes,
                 made.engine_version.as_str(),
             ),
             (

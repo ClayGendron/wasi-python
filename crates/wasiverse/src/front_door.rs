@@ -10,17 +10,17 @@ use crate::lower::{PythonOptions, Started, Target};
 use crate::options::{OutputStream, RunOptions, SessionOptions};
 use crate::program;
 use crate::session::Session;
+use crate::snapshot::Snapshot;
+#[cfg(feature = "download")]
+use crate::snapshot::VerifiedFile;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use wasiverse_catalog::ArtifactStore;
-#[cfg(feature = "download")]
-use wasiverse_catalog::VerifiedFile;
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::{Entrypoint, PoolConfig};
 use wasiverse_core::grants::GrantJudgeContext;
-use wasiverse_core::snapshot::Snapshot;
 #[cfg(feature = "download")]
 use wasiverse_manifest::CatalogManifest;
 use wasiverse_wasi_p1::FileRecord;
@@ -393,13 +393,18 @@ impl Wasiverse {
         let profile = self.engine.pool_config().cpu_profile.clone();
         let mut files = Vec::new();
         for name in &canonical {
-            files.extend(self.store.download_program_from(
-                name,
-                source,
-                cache.map(|c| c as _),
-                &profile,
-                &mut |done, total| progress(name, done, total),
-            )?);
+            files.extend(
+                self.store
+                    .download_program_from(
+                        name,
+                        source,
+                        cache.map(|c| c as _),
+                        &profile,
+                        &mut |done, total| progress(name, done, total),
+                    )?
+                    .into_iter()
+                    .map(VerifiedFile::from),
+            );
         }
         Ok(files)
     }

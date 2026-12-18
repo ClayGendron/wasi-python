@@ -74,15 +74,15 @@ pub fn engine_error_detail(e: &EngineError) -> String {
     e.detail()
 }
 
-/// The front door's error for what a snapshot's own `load`, `save` or `check` refused. It is
-/// what [`Error::from`] makes of the engine's error, but for a folder refused because a live
-/// session may write to it, whose message here is the reason alone: the Python library has
-/// always raised it so, and [`Error::from`] puts the engine's words for a refused grant first.
-pub fn snapshot_file_error(e: CoreError) -> Error {
-    match e {
-        CoreError::InvalidGrant(message) => Error::InvalidGrant { message },
-        other => Error::from(other),
-    }
+/// A refused grant's reason without the words the engine's message puts first to name the
+/// kind, for a binding that names the kind with an error type of its own; `None` for any other
+/// error. A snapshot's own `load` and `save` have always been refused so in the Python library.
+pub fn invalid_grant_detail(e: &Error) -> Option<&str> {
+    let Error::InvalidGrant { message } = e else {
+        return None;
+    };
+    let kind = CoreError::InvalidGrant(String::new()).to_string();
+    Some(message.strip_prefix(kind.as_str()).unwrap_or(message))
 }
 
 /// The engine's rule for a working directory, for a binding that checks one before it prepares

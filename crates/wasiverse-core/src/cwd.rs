@@ -97,7 +97,7 @@ pub fn check_cwd<'a>(
 
 /// The guest paths that serve a `cwd` among a run's mounts: those of the call's own, whose file
 /// calls count against `max_file_calls`. A runtime's built-in mounts do not count and do not serve.
-pub fn served_guest_paths(mounts: &[MountSpec]) -> impl Iterator<Item = &str> {
+pub fn served_sandbox_paths(mounts: &[MountSpec]) -> impl Iterator<Item = &str> {
     mounts
         .iter()
         .filter(|m| m.count_calls)
@@ -111,7 +111,7 @@ pub fn apply_cwd(
     env: &mut BTreeMap<String, String>,
     mounts: &[MountSpec],
 ) -> Result<(), CoreError> {
-    check_cwd(cwd, env, served_guest_paths(mounts))?;
+    check_cwd(cwd, env, served_sandbox_paths(mounts))?;
     if let Some(dir) = cwd {
         env.insert(CWD_ENV.to_string(), dir.to_string());
     }

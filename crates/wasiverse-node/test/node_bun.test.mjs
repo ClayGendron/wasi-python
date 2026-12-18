@@ -1490,7 +1490,11 @@ testCase("a_session_opens_by_name_and_forks_from_its_snapshot", async () => {
     assert.ok(image instanceof Snapshot);
     assert.equal(image.origin.program, "toy");
     assert.equal(image.origin.kind, "checkpoint");
-    assert.equal(image.origin.imageSha256, crypto.createHash("sha256").update(image.image).digest("hex"));
+    assert.equal(image.origin.imageSha256, crypto.createHash("sha256").update(image.memory).digest("hex"));
+    assert.equal(image.origin.snapshotBytes, image.memory.length);
+    assert.ok(image.origin.sandboxPaths.every((p) => p.startsWith("/")));
+    for (const old of ["imageBytes", "guestPaths"]) assert.equal(old in image.origin, false, old);
+    assert.equal(image.image, undefined);
     assert.match(image.origin.madeAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
     assert.equal(base.run("base;").stdout.toString(), "one;two;base;");
 
@@ -1595,7 +1599,7 @@ testCase("a_program_without_sessions_or_snapshots_is_refused_by_name", () => {
     throwsWith(() => wv.openSession("twin", { snapshot: image }), ERROR_CODES.SNAPSHOT_MISMATCH, mismatch);
     throwsWith(() => wv.run("twin", [], { snapshot: image }), ERROR_CODES.SNAPSHOT_MISMATCH, mismatch);
     assert.throws(
-      () => wv.openSession("toy", { snapshot: image.image }),
+      () => wv.openSession("toy", { snapshot: image.memory }),
       (err) => err instanceof TypeError && err.code === ERROR_CODES.INVALID
     );
     // A catalogue program starts where its catalogue says; a module of the caller's own may name it.

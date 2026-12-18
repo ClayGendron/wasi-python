@@ -580,8 +580,8 @@ class Snapshot {
     return this._native.origin;
   }
 
-  get image() {
-    return this._native.image;
+  get memory() {
+    return this._native.memory;
   }
 
   // Save with owner-only permissions, replacing any file at `file` in one step.

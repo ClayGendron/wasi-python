@@ -3,6 +3,7 @@
 //! the program, determinism, and limits.
 
 use crate::error::Error;
+use crate::snapshot::Snapshot;
 use crate::tools::{Gate, Tool};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -11,7 +12,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wasiverse_core::config::Defaults;
-use wasiverse_core::snapshot::Snapshot;
 use wasiverse_wasi_p1::{FsError, FsReply, FsRequest};
 
 pub use wasiverse_wasi_p1::{OutputKeep, OutputStream};

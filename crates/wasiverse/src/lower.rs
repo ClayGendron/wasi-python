@@ -8,6 +8,7 @@ use crate::error::SnapshotUse;
 use crate::options::{Grant, Limits, Mount, MountProvider, MountSource, RawHost, Root, invalid};
 use crate::options::{RunOptions, SessionOptions};
 use crate::results::ResultHost;
+use crate::snapshot::Snapshot;
 use crate::tools::ToolHost;
 use crate::tools::{Gate, Tool};
 use std::collections::BTreeMap;
@@ -17,7 +18,6 @@ use wasiverse_catalog::{ArtifactStore, CatalogError};
 use wasiverse_core::config::HostGrant;
 use wasiverse_core::config::{Entrypoint, OutputConfig, RunConfig};
 use wasiverse_core::grants::GrantJudgeContext;
-use wasiverse_core::snapshot::Snapshot;
 use wasiverse_manifest::{CatalogManifest, ProgramEntry};
 use wasiverse_wasi_p1::{MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs};
 

@@ -200,7 +200,7 @@ fn a_starting_image_takes_no_cwd_and_no_pwd() {
                 binary_sha256: String::new(),
                 library_sha256: String::new(),
                 home: String::new(),
-                guest_paths: Vec::new(),
+                sandbox_paths: Vec::new(),
                 env_names: Vec::new(),
                 made_at: String::new(),
                 ..SnapshotProvenance::default()

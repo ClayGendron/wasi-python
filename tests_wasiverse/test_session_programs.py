@@ -391,6 +391,26 @@ def test_a_program_with_snapshots_forks_from_its_checkpoint(
     assert (out.exit_code, out.stdout) == (0, b"one;")
 
 
+def test_a_snapshots_origin_names_its_size_and_its_sandbox_paths(
+    toy_with_snapshots: Path, tmp_path: Path
+) -> None:
+    with wasiverse.open_session("toy") as s:
+        s.run("one;")
+        image = s.snapshot()
+    origin = image.origin
+    assert origin.snapshot_bytes > 0 and origin.snapshot_bytes % 65536 == 0
+    assert all(p.startswith("/") for p in origin.sandbox_paths)
+    for old in ("image_bytes", "guest_paths"):
+        assert not hasattr(origin, old), old
+    saved = tmp_path / "toy.wpsnap"
+    image.save(saved)
+    _, header, _ = saved.read_bytes().split(b"\n", 2)
+    written = json.loads(header)["origin"]
+    assert written["snapshot_bytes"] == origin.snapshot_bytes
+    assert written["sandbox_paths"] == list(origin.sandbox_paths)
+    assert wasiverse.Snapshot.load(saved).origin == origin
+
+
 def test_one_programs_image_is_refused_by_name_for_another(toy_beside_python: Path) -> None:
     with wasiverse.open_session("toy") as toy_session:
         toy_session.run("one;")

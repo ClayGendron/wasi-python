@@ -1324,7 +1324,7 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
                 binary_sha256: "00".repeat(32),
                 library_sha256: "11".repeat(32),
                 home: "/tmp".to_string(),
-                guest_paths: Vec::new(),
+                sandbox_paths: Vec::new(),
                 env_names: Vec::new(),
                 made_at: "2026-12-14T00:00:00Z".to_string(),
                 ..SnapshotProvenance::default()
@@ -1409,7 +1409,7 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
             binary_sha256: "00".repeat(32),
             library_sha256: "11".repeat(32),
             home: "/tmp".to_string(),
-            guest_paths: Vec::new(),
+            sandbox_paths: Vec::new(),
             env_names: Vec::new(),
             parent_sha256: None,
             made_at: "2026-12-14T00:00:00Z".to_string(),
@@ -1476,7 +1476,7 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
             binary_sha256: "00".repeat(32),
             library_sha256: "11".repeat(32),
             home: "/tmp".to_string(),
-            guest_paths: Vec::new(),
+            sandbox_paths: Vec::new(),
             env_names: Vec::new(),
             parent_sha256: None,
             made_at: "2026-12-14T00:00:00Z".to_string(),
@@ -1583,7 +1583,7 @@ fn grant_judge_refuses_nested_ro_inside_rw_and_snapshot_load_rejects_oversize_be
     let sys_dir = wasiverse_core::platform::default_system_cache_dir();
     assert!(all_caches.contains(&sys_dir));
 
-    // Snapshot::load_with_max_bytes must refuse oversized declared image_bytes before decompressing.
+    // Snapshot::load_with_max_bytes must refuse oversized declared snapshot_bytes before decompressing.
     let snap_path = tmp.path().join("big.snap");
     let raw_image = vec![0u8; 65536 * 4]; // 256 KiB of zeros (compresses to ~300 bytes)
     let origin = wasiverse_core::snapshot::SnapshotProvenance {
@@ -1958,5 +1958,46 @@ fn a_snapshot_file_names_wasiverse_and_another_products_file_is_refused_by_name(
         err.to_string()
             .contains("is a wasi-python snapshot, not a wasiverse one"),
         "{err}"
+    );
+}
+
+/// A saved image's header names the image's size and the sandbox paths under the words the
+/// engine uses for them, and a file of the format before those words is refused by its version.
+#[test]
+fn a_snapshot_file_of_an_earlier_format_is_refused_by_its_version() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("one.snap");
+    let image = vec![0u8; 65536];
+    let origin = wasiverse_core::snapshot::SnapshotProvenance {
+        program: "python".to_string(),
+        made_at: "2026-12-18T00:00:00Z".to_string(),
+        ..Default::default()
+    }
+    .prelude_origin(&image, "", None);
+    let snap = wasiverse_core::snapshot::Snapshot::from_raw(image, origin).unwrap();
+    snap.save(&path).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let text = String::from_utf8_lossy(&saved);
+    assert!(text.contains("\"snapshot_bytes\":65536"), "{text}");
+    assert!(text.contains("\"sandbox_paths\":[]"), "{text}");
+
+    let current = format!(
+        "{{\"format\":{},",
+        wasiverse_core::snapshot::SNAPSHOT_FORMAT_VERSION
+    );
+    let header = saved
+        .windows(current.len())
+        .position(|w| w == current.as_bytes())
+        .expect("the header names its format first");
+    let mut earlier = saved[..header].to_vec();
+    earlier.extend_from_slice(b"{\"format\":1,");
+    earlier.extend_from_slice(&saved[header + current.len()..]);
+    std::fs::write(&path, earlier).unwrap();
+    let Err(err) = wasiverse_core::snapshot::Snapshot::load(&path) else {
+        panic!("a file of the earlier format was read");
+    };
+    assert_eq!(
+        err.to_string(),
+        "snapshot mismatch: unsupported snapshot format version 1"
     );
 }

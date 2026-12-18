@@ -436,7 +436,7 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 | `Completed` | `exitCode`, `stdout`, `stderr`, `trapped`, `fuelUsed`, `truncated`, `imageSha256`, `files`, `tools`, `value`, `displays`, and `displaysTruncated` |
 | `Display` | `data`, the content by MIME type, `truncated`, the types cut to fit, and `stdoutAt` and `stderrAt`, the bytes of each stream written before it |
 | `Session` | `run`, `runAsync`, `snapshot`, `close`, `program`, `endedReason`, and `shutdownOutcome` |
-| `Snapshot` | `check()`, `save(path)`, `Snapshot.load(path)`, `image`, and `origin`, which names the program that made it |
+| `Snapshot` | `check()`, `save(path)`, `Snapshot.load(path)`, `memory`, and `origin`, which names the program that made it |
 | `Tool` | What `tool` made, with its name, description, schemas, and `timeoutMs` |
 | `ToolError`, `ToolDenied` | The errors a tool throws to fail a call or to refuse it |
 | `Program` | `name`, `aliases`, `version`, `licence`, `description`, `installed`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |

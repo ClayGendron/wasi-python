@@ -9,13 +9,14 @@
 //! lists the catalogue's programs as [`Program`]s.
 
 use crate::error::{Error, Feature, KnownNames, PrepareStep, SnapshotUse};
+use crate::snapshot::Snapshot;
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 use wasiverse_catalog::{ArtifactStore, VerifiedFile};
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::config::{Entrypoint, HostGrant, RunConfig, SessionConfig};
 use wasiverse_core::grants::{ActiveGrantGuard, GrantJudgeContext};
-use wasiverse_core::snapshot::{Snapshot, SnapshotProvenance};
+use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::StoreState;
 use wasiverse_core::wasmtime::InstancePre;
 use wasiverse_manifest::{CatalogManifest, ExecModel, ProgramEntry};
@@ -152,7 +153,7 @@ pub fn prepare_run_judged(
         select_entrypoint(prepared.entry.exec_model, &guest_role)
     };
     if let Some(image) = start {
-        cfg.snapshot_image = Some(image.image().to_vec());
+        cfg.snapshot_image = Some(image.memory().to_vec());
     }
     Ok(prepared)
 }
@@ -200,7 +201,7 @@ pub fn prepare_session_judged(
     let (prepared, _, provenance) =
         prepare_guest(engine, store, name, grants, judge, &mut parts, start, use_)?;
     if let Some(image) = start {
-        cfg.snapshot_image = Some(image.image().to_vec());
+        cfg.snapshot_image = Some(image.memory().to_vec());
     }
     Ok(PreparedSession {
         program: prepared,
@@ -397,15 +398,16 @@ fn provenance_of(
     parts: &GuestParts<'_>,
     start: Option<&Snapshot>,
 ) -> SnapshotProvenance {
-    let mut guest_paths: Vec<String> = parts.mounts.iter().map(|m| m.guest_path.clone()).collect();
-    guest_paths.sort();
-    guest_paths.dedup();
+    let mut sandbox_paths: Vec<String> =
+        parts.mounts.iter().map(|m| m.guest_path.clone()).collect();
+    sandbox_paths.sort();
+    sandbox_paths.dedup();
     SnapshotProvenance {
         program: entry.name.clone(),
         binary_sha256: guest.sha256.clone(),
         library_sha256,
         home: parts.env.get("HOME").cloned().unwrap_or_default(),
-        guest_paths,
+        sandbox_paths,
         env_names: parts.env.keys().cloned().collect(),
         parent_sha256: start.map(|s| s.origin().image_sha256.clone()),
         made_at: String::new(),

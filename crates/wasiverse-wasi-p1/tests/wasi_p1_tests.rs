@@ -1212,7 +1212,7 @@ fn fd_readdir_pagination_across_small_buffers() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn hostile_guest_paths_rename_guards_and_poll_limit() {
+fn hostile_paths_rename_guards_and_poll_limit() {
     let root_fs = MemFs::new(true, 1024 * 1024);
     root_fs.add_file_bytes("file.txt", b"x".to_vec());
     root_fs.add_dir("secret");

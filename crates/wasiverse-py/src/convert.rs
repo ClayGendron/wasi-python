@@ -351,10 +351,10 @@ pub fn origin_to_py(py: Python<'_>, o: &SnapshotOrigin) -> PyResult<PyObject> {
     d.set_item("prelude", &o.prelude)?;
     d.set_item("prelude_sha256", &o.prelude_sha256)?;
     d.set_item("prelude_fuel", o.prelude_fuel)?;
-    d.set_item("image_bytes", o.image_bytes)?;
+    d.set_item("snapshot_bytes", o.snapshot_bytes)?;
     d.set_item("image_sha256", &o.image_sha256)?;
     d.set_item("home", &o.home)?;
-    d.set_item("guest_paths", &o.guest_paths)?;
+    d.set_item("sandbox_paths", &o.sandbox_paths)?;
     d.set_item("env_names", &o.env_names)?;
     d.set_item("snapshot_sha256", &o.snapshot_sha256)?;
     d.set_item("stdlib_zip_sha256", &o.stdlib_zip_sha256)?;

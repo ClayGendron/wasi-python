@@ -246,7 +246,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
             binary_sha256: snap_sha.clone(),
             library_sha256: stdlib_sha.clone(),
             home: "/tmp/.home-wasiverse".to_string(),
-            guest_paths: vec!["/usr/local/lib".to_string()],
+            sandbox_paths: vec!["/usr/local/lib".to_string()],
             env_names: vec![
                 "HOME".to_string(),
                 "PYTHONTZPATH".to_string(),
@@ -293,7 +293,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
         binary_sha256: snap_sha.clone(),
         library_sha256: stdlib_sha.clone(),
         home: "/tmp/.home-wasiverse".to_string(),
-        guest_paths: vec![],
+        sandbox_paths: vec![],
         env_names: vec![],
         parent_sha256: None,
         made_at: "2026-12-13T00:00:00Z".to_string(),
@@ -390,7 +390,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 binary_sha256: snap_sha.clone(),
                 library_sha256: stdlib_sha.clone(),
                 home: "/tmp/.home-wasiverse".to_string(),
-                guest_paths: vec!["/usr/local/lib".to_string()],
+                sandbox_paths: vec!["/usr/local/lib".to_string()],
                 env_names: vec![],
                 made_at: "2026-12-14T00:00:00Z".to_string(),
                 ..SnapshotProvenance::default()

@@ -430,10 +430,10 @@ export interface SnapshotOrigin {
   prelude: string;
   preludeSha256: string;
   preludeFuel: number | null;
-  imageBytes: number;
+  snapshotBytes: number;
   imageSha256: string;
   home: string;
-  guestPaths: string[];
+  sandboxPaths: string[];
   envNames: string[];
   snapshotSha256: string;
   stdlibZipSha256: string;
@@ -459,7 +459,8 @@ export declare class Snapshot {
   private constructor();
   static load(path: string): Snapshot;
   readonly origin: SnapshotOrigin;
-  readonly image: Buffer;
+  /** The program's linear memory when the snapshot was taken. */
+  readonly memory: Buffer;
   /** Save with owner-only permissions, replacing any file at `path` in one step. */
   save(path: string): void;
   /**

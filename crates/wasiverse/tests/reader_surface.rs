@@ -4,7 +4,8 @@
 //! `serde_json::Value`, one turn's limits set in one call each, and `?` on a file read in a
 //! function that returns the crate's error, and a package as one line of text. A mount of the
 //! reader's own is written from the crate's names alone: it reads every part of a file request
-//! and makes each kind of reply a read-only mount makes.
+//! and makes each kind of reply a read-only mount makes. A snapshot is made, saved, loaded,
+//! checked and read with the crate's names alone, and each refusal is the crate's error.
 
 use std::error::Error as _;
 use std::time::Duration;
@@ -14,7 +15,9 @@ use wasiverse::{
     AccessMode, DirEntry, DirPage, Errno, FdFlags, FileStat, FileType, FsError, FsReply, FsRequest,
     MountProvider, OpenFlags, OpenedHandle, TimeSpec, WriteTarget,
 };
+use wasiverse::{Cache, Catalogue, SessionOptions, Snapshot, SnapshotOrigin, Wasiverse};
 use wasiverse::{Error, Gate, Tool, ToolCall, ToolOutcome, ToolRecord, TurnOptions};
+use wasiverse::{VerifiedFile, WasiverseOptions};
 
 #[test]
 fn the_tool_types_are_the_same_at_the_root_and_under_tools() {
@@ -249,4 +252,110 @@ fn a_mount_of_the_readers_own_is_written_from_the_crates_names_alone() {
         mtim: TimeSpec::Omit,
     });
     assert_eq!(touched.unwrap_err().errno, Errno::Rofs);
+}
+
+/// A front door over `store` whose catalogue holds one program, `toy`, a reactor with sessions
+/// and snapshots, in the store.
+fn toy_door(store: &std::path::Path) -> Wasiverse {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let module =
+        wat::parse_file(root.join("crates/wasiverse-node/test/fixtures/session_program.wat"))
+            .unwrap();
+    let toml = format!(
+        r#"schema_version = 1
+release_tag = "v0.1.0"
+wasmtime_version = "51.0"
+base_url = "https://example.invalid"
+
+[[programs]]
+name = "toy"
+aliases = []
+version = "1.0"
+tier = 3
+exec_model = "command"
+description = "a program written for these checks"
+licence = "MIT"
+upstream = "toy 1.0"
+has_host_door = false
+supports_sessions = true
+supports_snapshots = true
+
+[[programs.files]]
+role = "reactor"
+asset_name = "toy.wasm"
+local_path = "toy/toy.wasm"
+size_bytes = {size}
+sha256 = "{sha}"
+"#,
+        size = module.len(),
+        sha = wasiverse_manifest::sha256_hex(&module),
+    );
+    let dir = store.join("v0.1.0").join("toy");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("toy.wasm"), &module).unwrap();
+    Wasiverse::with_options(WasiverseOptions {
+        store: Some(store.to_path_buf()),
+        catalogue: Some(Catalogue::from_toml_str(&toml).unwrap()),
+        cache: Cache::Off,
+        ..WasiverseOptions::default()
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_snapshots_life_is_written_from_the_crates_names_alone() {
+    let store = tempfile::tempdir().unwrap();
+    let wv = toy_door(store.path());
+    let mut session = wv.open_session("toy", SessionOptions::default()).unwrap();
+    session.run("one;", TurnOptions::default()).unwrap();
+    let made: Snapshot = session.snapshot().unwrap();
+    let origin: &SnapshotOrigin = made.origin();
+    assert_eq!(
+        (origin.program.as_str(), origin.kind.as_str()),
+        ("toy", "checkpoint")
+    );
+    assert_eq!(origin.snapshot_bytes, made.memory().len());
+    assert!(origin.sandbox_paths.iter().all(|p| p.starts_with('/')));
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("toy.snap");
+    let saved: Result<(), Error> = made.save(&path);
+    saved.unwrap();
+    let loaded: Result<Snapshot, Error> = Snapshot::load(&path);
+    let loaded = loaded.unwrap();
+    assert_eq!(loaded.origin(), made.origin());
+    assert_eq!(loaded.memory(), made.memory());
+    wv.check_snapshot(&loaded).unwrap();
+    let (binary, library) = (&origin.snapshot_sha256, &origin.stdlib_zip_sha256);
+    let checked: Result<(), Error> = loaded.check("toy", binary, library, None);
+    checked.unwrap();
+
+    let another: Error = loaded.check("python", binary, library, None).unwrap_err();
+    assert_eq!(another.code(), "SNAPSHOT_MISMATCH");
+    let too_big: Error = loaded.check("toy", binary, library, Some(1)).unwrap_err();
+    assert_eq!(too_big.code(), "SNAPSHOT_MISMATCH");
+    std::fs::write(&path, b"not a snapshot\n").unwrap();
+    let damaged: Error = Snapshot::load(&path).unwrap_err();
+    let Error::SnapshotMismatch { reason } = &damaged else {
+        panic!("not a mismatch: {damaged:?}");
+    };
+    assert_eq!(reason, "file is not a valid snapshot (bad magic header)");
+    let nowhere: Error = made.save(std::path::Path::new("/")).unwrap_err();
+    assert_eq!(nowhere.code(), "SNAPSHOT_MISMATCH");
+}
+
+/// A download answers with the crate's own record of each file it checked.
+#[test]
+fn a_download_answers_with_the_crates_own_file_record() {
+    fn fields(file: &VerifiedFile) -> (&str, &str, &std::path::Path, &str, u64) {
+        (
+            &file.program,
+            &file.role,
+            &file.path,
+            &file.sha256,
+            file.size_bytes,
+        )
+    }
+    let _: fn(&Wasiverse, &[&str]) -> Result<Vec<VerifiedFile>, Error> = Wasiverse::download;
+    let _ = fields;
 }

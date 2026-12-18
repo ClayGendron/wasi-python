@@ -37,10 +37,10 @@ impl NativeSnapshot {
             "prelude": o.prelude,
             "preludeSha256": o.prelude_sha256,
             "preludeFuel": o.prelude_fuel,
-            "imageBytes": o.image_bytes,
+            "snapshotBytes": o.snapshot_bytes,
             "imageSha256": o.image_sha256,
             "home": o.home,
-            "guestPaths": o.guest_paths,
+            "sandboxPaths": o.sandbox_paths,
             "envNames": o.env_names,
             "snapshotSha256": o.snapshot_sha256,
             "stdlibZipSha256": o.stdlib_zip_sha256,
@@ -50,18 +50,16 @@ impl NativeSnapshot {
         })
     }
 
-    /// The image's bytes: the program's linear memory when it was taken.
+    /// The program's linear memory when the snapshot was taken.
     #[napi(getter)]
-    pub fn image(&self) -> Buffer {
-        Buffer::from(self.inner.image().to_vec())
+    pub fn memory(&self) -> Buffer {
+        Buffer::from(self.inner.memory().to_vec())
     }
 
     /// Save to `path` with owner-only permissions, replacing any file there in one step.
     #[napi]
     pub fn save(&self, path: String) -> Result<()> {
-        self.inner
-            .save(Path::new(&path))
-            .map_err(|e| lib_err(e.into()))
+        self.inner.save(Path::new(&path)).map_err(lib_err)
     }
 
     /// Load a saved image, checking its header and its digest.
@@ -69,6 +67,6 @@ impl NativeSnapshot {
     pub fn load(path: String) -> Result<Self> {
         Snapshot::load(Path::new(&path))
             .map(Self::new)
-            .map_err(|e| lib_err(e.into()))
+            .map_err(lib_err)
     }
 }

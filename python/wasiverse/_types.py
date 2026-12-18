@@ -297,10 +297,10 @@ class SnapshotOrigin:
     prelude: str
     prelude_sha256: str
     prelude_fuel: int | None
-    image_bytes: int
+    snapshot_bytes: int
     image_sha256: str
     home: str
-    guest_paths: tuple[str, ...]
+    sandbox_paths: tuple[str, ...]
     env_names: tuple[str, ...]
     snapshot_sha256: str
     stdlib_zip_sha256: str
