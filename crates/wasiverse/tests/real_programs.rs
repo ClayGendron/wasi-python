@@ -3,8 +3,8 @@
 //! through the front door: a plain run of each, sessions of JavaScript and Perl, a snapshot of
 //! each and two sessions started from it, and a session whose working folder is missing.
 //!
-//! The store is pinned to `build/guests`, since this machine's build of a program may differ from
-//! the build the catalogue pins. A check whose programs are not built says so on standard error
+//! The front door is given a catalogue pinned to `build/guests`, since this machine's build of a
+//! program may differ from the build the catalogue pins. A check whose programs are not built says so on standard error
 //! and passes; where `WASIVERSE_REQUIRE_BUILT_GUESTS` is `1`, the programs were just built, and
 //! the same absence fails it.
 
@@ -16,7 +16,7 @@ use wasiverse_catalog::download::DownloadSource;
 use wasiverse_core::SandboxEngine;
 use wasiverse_core::cache::CacheConfig;
 use wasiverse_core::config::PoolConfig;
-use wasiverse_manifest::CatalogManifest;
+use wasiverse_manifest::{CatalogManifest, sha256_hex};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -26,6 +26,39 @@ fn repo_root() -> PathBuf {
 
 fn guests() -> PathBuf {
     repo_root().join("build").join("guests")
+}
+
+/// The catalogue with each program file found under `build/guests` pinned to the bytes there:
+/// the unpacked file by its name in the store, and the release asset by its asset name. A file
+/// not found keeps its pin, and so does a precompiled module. Every file is still checked against
+/// its pin when it is installed and read.
+fn pinned_to_built(mut manifest: CatalogManifest) -> CatalogManifest {
+    let digest = |name: &str| -> Option<(String, u64)> {
+        let bytes = std::fs::read(guests().join(name)).ok()?;
+        Some((sha256_hex(&bytes), bytes.len() as u64))
+    };
+    for file in manifest.programs.iter_mut().flat_map(|p| &mut p.files) {
+        if file.role == "cwasm" {
+            continue;
+        }
+        let name = file
+            .local_path
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        if let Some((sha256, size)) = digest(&name) {
+            file.sha256 = sha256;
+            file.size_bytes = size;
+        }
+        if file.asset_name != name
+            && let Some((sha256, size)) = digest(&file.asset_name)
+        {
+            file.compressed_sha256 = Some(sha256);
+            file.compressed_size_bytes = Some(size);
+        }
+    }
+    manifest
 }
 
 /// A front door over a new store holding `names`, installed from `build/guests` and pinned to
@@ -53,7 +86,7 @@ fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
         return None;
     }
     let tmp = TempDir::new().unwrap();
-    let store = ArtifactStore::new(tmp.path().to_path_buf(), manifest).pinned_to_folder(&guests());
+    let store = ArtifactStore::new(tmp.path().to_path_buf(), pinned_to_built(manifest));
     for name in names {
         store
             .download_program_from(
