@@ -58,7 +58,7 @@ PAGES: dict[str, list[tuple[str, str, str | None]]] = {
         ("05d04da1be74", AFTER, None),
     ],
     "sandbox.md": [
-        ("7d2a786ba3a6", NEW, None),
+        ("9cf661938be7", NEW, None),
         ("7b50ca6e3346", AFTER, None),
         ("3f182fa3b807", NEW, None),
         ("92aa32784f2b", NEW, None),
