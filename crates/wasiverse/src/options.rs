@@ -3,6 +3,7 @@
 //! the program, determinism, and limits.
 
 use crate::error::Error;
+use crate::tools::{Gate, Tool};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -299,9 +300,18 @@ pub struct RunOptions {
     pub max_open_files: Option<usize>,
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
     pub max_host_request_bytes: Option<usize>,
-    /// Answers the program's raw requests; `None` refuses them.
+    /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
     pub host: Option<RawHost>,
-    /// Receives output as it is written; the run still returns all of it.
+    /// The tools the program may call through the tool protocol; none turns the protocol off.
+    pub tools: Vec<Tool>,
+    /// Allows or refuses each tool call before its tool runs; `None` allows every call.
+    pub gate: Option<Gate>,
+    /// Tool frames the run allows; `None` for no limit.
+    pub max_tool_calls: Option<u64>,
+    /// Bytes of tool requests the run allows; `None` for no limit.
+    pub max_tool_request_bytes: Option<usize>,
+    /// Receives output as it is written; the run still returns all of it. One that panics gets
+    /// no more output, and the run goes on.
     pub on_output: Option<OnOutput>,
     /// Stops the run from another thread.
     pub cancel: Option<CancelHandle>,
@@ -332,6 +342,10 @@ impl Default for RunOptions {
             max_open_files: d.max_open_files,
             max_host_request_bytes: d.max_host_request_bytes,
             host: None,
+            tools: Vec::new(),
+            gate: None,
+            max_tool_calls: Some(DEFAULT_TOOL_CALLS),
+            max_tool_request_bytes: Some(DEFAULT_TOOL_REQUEST_BYTES),
             on_output: None,
             cancel: None,
             determinism: DeterminismConfig::default(),
@@ -372,8 +386,16 @@ pub struct SessionOptions {
     pub max_open_files: Option<usize>,
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
     pub max_host_request_bytes: Option<usize>,
-    /// Answers the program's raw requests; `None` refuses them.
+    /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
     pub host: Option<RawHost>,
+    /// The tools the program may call in every turn; none turns the protocol off.
+    pub tools: Vec<Tool>,
+    /// Allows or refuses each tool call before its tool runs; `None` allows every call.
+    pub gate: Option<Gate>,
+    /// Tool frames each turn allows; `None` for no limit.
+    pub max_tool_calls: Option<u64>,
+    /// Bytes of tool requests each turn allows; `None` for no limit.
+    pub max_tool_request_bytes: Option<usize>,
     pub determinism: DeterminismConfig,
     /// How long the session may go with no turn before it ends; `None` for no bound.
     pub idle: Option<Duration>,
@@ -404,6 +426,10 @@ impl Default for SessionOptions {
             max_open_files: d.max_open_files,
             max_host_request_bytes: d.max_host_request_bytes,
             host: None,
+            tools: Vec::new(),
+            gate: None,
+            max_tool_calls: Some(DEFAULT_TOOL_CALLS),
+            max_tool_request_bytes: Some(DEFAULT_TOOL_REQUEST_BYTES),
             determinism: DeterminismConfig::default(),
             idle: d.session_idle_s.map(Duration::from_secs_f64),
             lifetime: d.session_lifetime_s.map(Duration::from_secs_f64),
@@ -428,6 +454,38 @@ pub struct TurnOptions {
     pub on_output: Option<OnOutput>,
     /// Stops the turn from another thread; the session lives on.
     pub cancel: Option<CancelHandle>,
+}
+
+/// The tool frames a run or a turn allows by default.
+pub const DEFAULT_TOOL_CALLS: u64 = 1_000;
+/// The bytes of tool requests a run or a turn allows by default.
+pub const DEFAULT_TOOL_REQUEST_BYTES: usize = 16 << 20;
+
+/// The tools and the gate a run or a session serves, checked: no tools with a raw host, no gate
+/// without tools, and no two tools of one name.
+pub(crate) fn check_tools(
+    tools: &[Tool],
+    gate: Option<&Gate>,
+    host: Option<&RawHost>,
+) -> Result<(), Error> {
+    if tools.is_empty() {
+        if gate.is_some() {
+            return Err(invalid("gate requires tools"));
+        }
+        return Ok(());
+    }
+    if host.is_some() {
+        return Err(invalid("tools and host cannot be passed together"));
+    }
+    for (i, t) in tools.iter().enumerate() {
+        if tools[..i].iter().any(|o| o.name() == t.name()) {
+            return Err(invalid(format!(
+                "tools[{i}]: duplicate tool name '{}'",
+                t.name()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A refusal of an argument, with the message the caller reads.

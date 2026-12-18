@@ -90,6 +90,11 @@ const engine = new Engine({ pooling: false, disableCache: true });
 
 const results = [];
 for (const c of suite.cases) {
+  if (c.tools) {
+    // The Node library does not serve tools yet; the runner does not compare this row.
+    results.push({ id: c.id, tools_not_yet: true });
+    continue;
+  }
   const stem = path.basename(c.fixture, ".wat");
   const wasm = fs.readFileSync(path.join(wasmDir, `${stem}.wasm`));
   const opts = {

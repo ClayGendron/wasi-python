@@ -146,6 +146,174 @@ def _run_case(
         return None
 
 
+# The named tools every host serves to the tool cases, by the same schemas and behaviour.
+ECHO_SCHEMA = {
+    "type": "object",
+    "properties": {"text": {"type": "string", "maxLength": 20}},
+    "required": ["text"],
+    "additionalProperties": False,
+}
+ADD_SCHEMA = {
+    "type": "object",
+    "properties": {"a": {"type": "integer"}, "b": {"type": "number", "minimum": 0}},
+    "required": ["a", "b"],
+    "additionalProperties": False,
+}
+BLOB_SCHEMA = {
+    "type": "object",
+    "properties": {"data": {"type": "string", "contentEncoding": "base64"}},
+    "required": ["data"],
+}
+EMPTY_SCHEMA: dict[str, Any] = {"type": "object", "properties": {}}
+
+
+def _python_tools() -> list[Any]:
+    from wasiverse.tools import ToolDenied, ToolError, tool
+
+    def echo(**a: Any):  # no return hint, so no output schema
+        return {"echo": a["text"], "length": len(a["text"])}
+
+    def add(**a: Any):  # no return hint, so no output schema
+        return {"sum": a["a"] + a["b"]}
+
+    def blob(**a: Any):  # no return hint, so no output schema
+        return bytes(reversed(a["data"]))
+
+    def fail(**a: Any):  # no return hint, so no output schema
+        raise ToolError("the ledger is closed")
+
+    def crash(**a: Any):  # no return hint, so no output schema
+        raise RuntimeError("boom")
+
+    def refuse(**a: Any):  # no return hint, so no output schema
+        raise ToolDenied("not for this run")
+
+    return [
+        tool(echo, name="echo", description="Say the text back.", input_schema=ECHO_SCHEMA,
+             read_only=True),
+        tool(add, name="add", description="Add two numbers.", input_schema=ADD_SCHEMA),
+        tool(blob, name="blob", description="Reverse the bytes.", input_schema=BLOB_SCHEMA),
+        tool(fail, name="fail", description="Fail with a message.", input_schema=EMPTY_SCHEMA),
+        tool(crash, name="crash", description="Fail inside.", input_schema=EMPTY_SCHEMA),
+        tool(refuse, name="refuse", description="Refuse.", input_schema=EMPTY_SCHEMA),
+    ]  # fmt: skip
+
+
+def _python_gate(spec: dict[str, Any] | None) -> Any:
+    if not spec:
+        return None
+    from wasiverse.tools import ToolDenied
+
+    def gate(call: Any) -> bool:
+        said = (spec.get("deny_with") or {}).get(call.tool.name)
+        if said is not None:
+            raise ToolDenied(said)
+        return call.tool.name not in (spec.get("deny") or [])
+
+    return gate
+
+
+def _record_row(record: Any) -> dict[str, Any] | None:
+    """A tool record as every host writes it, without the faults, whose words are each host's."""
+    if record is None:
+        return None
+
+    def kept(message: str | None) -> str | None:
+        # A Rust string cannot hold a lone surrogate; its record shows U+FFFD in its place.
+        if message is None:
+            return None
+        return "".join("\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in message)
+
+    return {
+        "frames": record.frames,
+        "unlisted": record.unlisted,
+        "abandoned": record.abandoned,
+        "outcomes": [
+            [o.seq, o.op, o.tool, o.outcome, kept(o.message), o.request_bytes, o.response_bytes,
+             o.abandoned]
+            for o in record.outcomes
+        ],
+    }  # fmt: skip
+
+
+def _run_python_tools_case(case: dict[str, Any], wasm_bytes: bytes) -> dict[str, Any]:
+    """A tool case through the Python library's own frame host. Its `run_wasm` takes no tools,
+    so the case is started as `run_wasm` starts a module, with the tools and the gate added."""
+    import dataclasses
+    import inspect
+
+    from wasiverse import _runner, _wasm_run
+
+    bound = inspect.signature(_wasm_run.run_wasm).bind(
+        wasm_bytes,
+        case.get("args") or [case["id"]],
+        stdin=base64.b64decode(case.get("stdin_b64") or ""),
+        allow_host_door=True,
+    )
+    bound.apply_defaults()
+    call = _wasm_run._check_wasm_call(dict(bound.arguments), asynchronous=False)
+    limits = dataclasses.replace(
+        call.limits,
+        tool_calls=case.get("max_tool_calls", call.limits.tool_calls),
+        tool_request_bytes=case.get("max_tool_request_bytes", call.limits.tool_request_bytes),
+    )
+    call = dataclasses.replace(call, limits=limits)
+    target = _wasm_run._prepare_wasm_target(call)
+    fs_layout = _runner._prepare_filesystem_layout(
+        root=call.root,
+        grants=call.grants,
+        mounts=call.mounts,
+        python_stdlib_zip=None,
+        python_version_tag=None,
+        memory_bytes=limits.memory_bytes,
+        inject_home=False,
+    )
+    ctx = _runner._start_prepared_run(
+        target=target,
+        fs_layout=fs_layout,
+        checked_env=call.env,
+        checked_cwd=call.cwd,
+        checked_stdin=call.stdin,
+        checked_on_output=None,
+        checked_keep=call.output_keep,
+        host=None,
+        tools=tuple(_python_tools()),
+        gate=_python_gate(case.get("gate")),
+        results_mode=None,
+        limits=limits,
+        determinism=None,
+        cancel=None,
+        loop=None,
+    )
+    machine = ctx["machine"]
+    try:
+        done = _runner._drive_step_machine_sync(
+            machine,
+            dispatcher=ctx["dispatcher"],
+            router=ctx["router"],
+            relay=ctx["relay"],
+            cancel=ctx["cancel"],
+            deadline_s=ctx["deadline_s"],
+        )
+        completed = _runner._build_completed(
+            done["output"], dispatcher=ctx["dispatcher"], router=ctx["router"], image_sha256=None
+        )
+    finally:
+        machine.close()
+        ctx["router"].close()
+    return {
+        "id": case["id"],
+        "exit_code": completed.exit_code,
+        "trapped": completed.trapped,
+        "stdout_b64": base64.b64encode(completed.stdout).decode("ascii"),
+        "stderr_b64": base64.b64encode(completed.stderr).decode("ascii"),
+        "fuel_used": completed.fuel_used,
+        "output_truncated": bool(completed.truncated),
+        "fs_after": {},
+        "tools_record": _record_row(completed.tools),
+    }
+
+
 def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, Any]]:
     import wasiverse
 
@@ -153,6 +321,9 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
     for case in suite["cases"]:
         stem = Path(case["fixture"]).stem
         wasm_bytes = (wasm_dir / f"{stem}.wasm").read_bytes()
+        if case.get("tools"):
+            results.append(_run_python_tools_case(case, wasm_bytes))
+            continue
         door_cfg = case.get("host_door") or {}
         door_enabled = bool(door_cfg.get("enabled", False))
         door_mode = door_cfg.get("mode", "")
@@ -285,7 +456,13 @@ def _run_js_host(runtime: str, wasm_dir: Path) -> list[dict[str, Any]]:
     return json.loads(proc.stdout)
 
 
+# The hosts whose libraries do not serve tools yet: their rows of a tool case are not compared.
+TOOLS_NOT_YET = ("node", "bun")
+
+
 def _check_expected(case: dict[str, Any], host: str, row: dict[str, Any]) -> None:
+    if host in TOOLS_NOT_YET and case.get("tools"):
+        return
     exp = case["expected"]
     if bool(exp.get("refused")) != bool(row.get("refused")):
         raise AssertionError(
@@ -358,7 +535,10 @@ def main() -> int:
                 "fs_after",
                 "refused",
                 "streamed_b64",
+                "tools_record",
             ):
+                if host in TOOLS_NOT_YET and case.get("tools"):
+                    continue
                 if row.get(field) != baseline.get(field):
                     raise AssertionError(
                         f"parity mismatch on {case['id']}.{field}: "

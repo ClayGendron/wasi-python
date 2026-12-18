@@ -24,14 +24,16 @@ mod options;
 pub mod program;
 mod session;
 pub mod store;
+pub mod tools;
 
 pub use drive::{Answer, Event, Next, Run};
 pub use error::{EngineError, Error, Feature, KnownNames, PrepareStep, SnapshotUse};
 pub use front_door::{Completed, Program, Stats, Wasiverse};
 pub use listing::Package;
 pub use options::{
-    CancelHandle, DeterminismConfig, Grant, Mount, MountProvider, MountSource, OnOutput,
-    OutputChunk, OutputKeep, OutputStream, RawHost, Root, RunOptions, SessionOptions, TurnOptions,
+    CancelHandle, DEFAULT_TOOL_CALLS, DEFAULT_TOOL_REQUEST_BYTES, DeterminismConfig, Grant, Mount,
+    MountProvider, MountSource, OnOutput, OutputChunk, OutputKeep, OutputStream, RawHost, Root,
+    RunOptions, SessionOptions, TurnOptions,
 };
 pub use session::Session;
 pub use wasiverse_catalog::{ArtifactStore, VerifiedFile};

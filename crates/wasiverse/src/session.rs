@@ -46,11 +46,30 @@ pub struct Session {
     _scratch: Option<Scratch>,
 }
 
-/// The session's own limits for its turns.
-#[derive(Clone, Copy)]
+/// The session's own limits and tools for its turns.
+#[derive(Clone)]
 struct TurnDefaults {
     deadline: Option<std::time::Duration>,
     output_bytes: Option<usize>,
+    tools: Vec<crate::tools::Tool>,
+    max_tool_calls: Option<u64>,
+    max_tool_request_bytes: Option<usize>,
+    /// Tool calls left running, counted across the session's turns.
+    left_running: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl TurnDefaults {
+    /// A turn's frame host, when the session serves tools.
+    fn tool_host(&self, gated: bool) -> Option<crate::tools::ToolHost> {
+        (!self.tools.is_empty()).then(|| {
+            crate::tools::ToolHost::new(
+                self.tools.clone(),
+                gated,
+                self.max_tool_calls,
+                self.max_tool_request_bytes,
+            )
+        })
+    }
 }
 
 /// A session's options, lowered for the engine.
@@ -60,6 +79,8 @@ struct Opened {
     start: Option<Snapshot>,
     writable_home: bool,
     callbacks: Callbacks,
+    turn_defaults: TurnDefaults,
+    judge: wasiverse_core::grants::GrantJudgeContext,
     scratch: Option<Scratch>,
 }
 
@@ -70,6 +91,17 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
         local_imports: opts.local_imports,
     };
     python.check(wv.store(), &entry, &opts.grants, &opts.mounts, &[])?;
+    let judge = python.judge(&opts.grants);
+    crate::options::check_tools(&opts.tools, opts.gate.as_ref(), opts.host.as_ref())?;
+    let turn_defaults = TurnDefaults {
+        deadline: opts.deadline,
+        output_bytes: opts.output_bytes,
+        tools: opts.tools,
+        max_tool_calls: opts.max_tool_calls,
+        max_tool_request_bytes: opts.max_tool_request_bytes,
+        left_running: Default::default(),
+    };
+    let serves_tools = !turn_defaults.tools.is_empty();
     let (mounts, providers) = lower::mounts(&opts.mounts)?;
     let writable_home = lower::root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
     let (root_grant, scratch) = lower::root(opts.root.as_ref())?;
@@ -88,8 +120,12 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
         },
         max_file_calls: opts.max_file_calls,
         max_open_files: opts.max_open_files,
-        host_door_enabled: opts.host.is_some(),
-        max_host_request_bytes: opts.max_host_request_bytes,
+        host_door_enabled: opts.host.is_some() || serves_tools,
+        max_host_request_bytes: match turn_defaults.tool_host(false) {
+            Some(t) => Some(t.pre_copy_cap()),
+            None => opts.max_host_request_bytes,
+        },
+        yield_oversize_door: serves_tools,
         determinism: opts.determinism.lower(),
         idle_timeout: opts.idle,
         lifetime: opts.lifetime,
@@ -99,8 +135,9 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
     };
     let callbacks = Callbacks {
         host: opts.host,
-        on_output: None,
         providers,
+        gate: opts.gate,
+        ..Callbacks::default()
     };
     Ok(Opened {
         cfg,
@@ -108,6 +145,8 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
         start: opts.snapshot,
         writable_home,
         callbacks,
+        turn_defaults,
+        judge,
         scratch,
     })
 }
@@ -118,11 +157,8 @@ fn direct(
     callbacks: &Callbacks,
 ) -> impl FnMut(u64, HostRequest) -> wasiverse_core::step::HostReply + '_ {
     let setup = HostSetup {
-        deadline_at: None,
         providers: callbacks.providers.clone(),
-        stream_cap: None,
-        image_sha256: None,
-        cancel: None,
+        ..HostSetup::default()
     };
     let mut host = HostSide::new(setup, None);
     move |seq, request| host.reply_now(seq, request, callbacks)
@@ -140,15 +176,11 @@ impl Session {
             wv.store(),
             program_name,
             &opened.grants,
-            &Default::default(),
+            &opened.judge,
             &mut opened.cfg,
             opened.start.as_ref(),
             opened.writable_home,
         )?;
-        let turn_defaults = TurnDefaults {
-            deadline: opened.cfg.default_deadline,
-            output_bytes: opened.cfg.default_output.limit_bytes,
-        };
         let machine = wv
             .engine()
             .open_session(prepared.program.pre, opened.cfg, direct(&opened.callbacks))?
@@ -160,7 +192,7 @@ impl Session {
             provenance: prepared.provenance,
             image_sha256: opened.start.map(|s| s.origin().image_sha256.clone()),
             callbacks: opened.callbacks,
-            turn_defaults,
+            turn_defaults: opened.turn_defaults,
             turn: None,
             _scratch: opened.scratch,
         })
@@ -187,11 +219,10 @@ impl Session {
         loop {
             match self.step()? {
                 Next::Done(done) => return Ok(done),
-                Next::Event(event) => {
-                    if let Some(answer) = callbacks.answer(event) {
-                        self.answer(answer)?;
-                    }
-                }
+                Next::Event(event) => match self.turn.as_mut() {
+                    Some((_, host)) => callbacks.serve(event, host)?,
+                    None => return Err(invalid("no turn is running in this session")),
+                },
             }
         }
     }
@@ -201,7 +232,7 @@ impl Session {
         if self.turn.is_some() {
             return Err(invalid("a turn is already running in this session"));
         }
-        let defaults = self.turn_defaults;
+        let defaults = &self.turn_defaults;
         let deadline_at = opts
             .deadline
             .unwrap_or(defaults.deadline)
@@ -225,13 +256,20 @@ impl Session {
             override_output: opts.output_bytes.is_some(),
             ..TurnConfig::default()
         };
+        let tools = defaults.tool_host(self.callbacks.gate.is_some());
+        let left_running = std::sync::Arc::clone(&defaults.left_running);
         let machine = self.machine.start_turn_step(turn)?;
+        if let Some(t) = &tools {
+            machine.set_max_host_request_bytes(Some(t.pre_copy_cap()));
+        }
         let setup = HostSetup {
             deadline_at,
             providers: self.callbacks.providers.clone(),
             stream_cap,
             image_sha256: self.image_sha256.clone(),
             cancel: opts.cancel,
+            tools,
+            left_running,
         };
         let host = HostSide::new(setup, Some(machine.cancel_handle()));
         self.turn = Some((machine, host));
@@ -243,8 +281,14 @@ impl Session {
         let Some((machine, host)) = self.turn.as_mut() else {
             return Err(invalid("no turn is running in this session"));
         };
+        if let Some(event) = host.take_event() {
+            return Ok(Next::Event(event));
+        }
         loop {
             let reply = host.take_reply()?;
+            if let Some(cap) = host.take_door_cap() {
+                machine.set_max_host_request_bytes(Some(cap));
+            }
             match machine.step(reply) {
                 Ok(TurnStep::NeedsHost { seq, request, .. }) => {
                     if let Some(event) = host.on_request(seq, request) {
@@ -254,6 +298,7 @@ impl Session {
                 Ok(TurnStep::Yielded) => {}
                 Ok(TurnStep::Done(finished)) => {
                     let image = host.image_sha256();
+                    let tools = host.tool_record();
                     self.turn = None;
                     let out = self.machine.finish_turn_step(finished);
                     return Ok(Next::Done(completed(
@@ -270,6 +315,7 @@ impl Session {
                             file_record: out.file_record,
                         },
                         image,
+                        tools,
                     )));
                 }
                 Err(e) => {
@@ -352,7 +398,7 @@ pub(crate) fn make_snapshot(
         wv.store(),
         name,
         &opened.grants,
-        &Default::default(),
+        &opened.judge,
         &mut opened.cfg,
         opened.start.as_ref(),
         opened.writable_home,

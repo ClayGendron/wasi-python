@@ -1,0 +1,470 @@
+#![forbid(unsafe_code)]
+//! Tools at the front door, on the conformance suite's frame program: it sends each line of its
+//! stdin as one tool frame and prints each answer on a line. The answers' bytes are checked
+//! against Python's own in the conformance suite; these checks hold what the suite cannot see:
+//! a run stepped by hand, the gate and the tool as events, a call answered past its time limit or
+//! the run's deadline, a cancelled call, and the options refused before anything starts.
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use wasiverse::tools::{Gate, Tool, ToolRecord, Value};
+use wasiverse::{
+    Answer, CancelHandle, Error, Event, Next, OnOutput, RawHost, RunOptions, Wasiverse,
+};
+use wasiverse_catalog::ArtifactStore;
+use wasiverse_core::SandboxEngine;
+use wasiverse_core::cache::CacheConfig;
+use wasiverse_core::config::PoolConfig;
+use wasiverse_manifest::CatalogManifest;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+}
+
+fn frames_program() -> Vec<u8> {
+    wat::parse_file(repo_root().join("conformance/fixtures/tool_frames.wat")).unwrap()
+}
+
+fn front_door() -> Wasiverse {
+    let store = tempfile::TempDir::new().unwrap();
+    let store = ArtifactStore::new(
+        store.path().to_path_buf(),
+        CatalogManifest::embedded().unwrap(),
+    );
+    let cache = CacheConfig {
+        dir: None,
+        ..CacheConfig::default()
+    };
+    let engine = SandboxEngine::new(PoolConfig::on_demand(), cache).unwrap();
+    Wasiverse::from_parts(store, engine)
+}
+
+fn object_schema(props: &str, required: &str) -> Value {
+    Value::parse(&format!(
+        r#"{{"type": "object", "properties": {{{props}}}, "required": [{required}]}}"#
+    ))
+    .unwrap()
+}
+
+fn echo() -> Tool {
+    let schema = object_schema(r#""text": {"type": "string"}"#, r#""text""#);
+    Tool::new("echo", "Say the text back.", schema, |args| {
+        Ok(args.get("text").cloned().unwrap_or(Value::Null))
+    })
+    .unwrap()
+}
+
+/// A tool that waits until `release` is sent to or dropped, with a time limit.
+fn stuck(limit: Option<Duration>) -> (Tool, mpsc::Sender<()>) {
+    let (release, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let mut b = Tool::builder("stuck", "Wait.", object_schema("", ""), move |_| {
+        let _ = wait.lock().unwrap().recv();
+        Ok(Value::Null)
+    });
+    if let Some(limit) = limit {
+        b = b.timeout(limit);
+    }
+    (b.build().unwrap(), release)
+}
+
+fn frames(lines: &[&str]) -> Vec<u8> {
+    let mut out = lines.join("\n").into_bytes();
+    out.push(b'\n');
+    out
+}
+
+fn call(id: u32, tool: &str, args: &str) -> String {
+    format!(r#"{{"v":1,"id":{id},"op":"call","tool":"{tool}","args":{args}}}"#)
+}
+
+fn answers(stdout: &[u8]) -> Vec<String> {
+    String::from_utf8(stdout.to_vec())
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn outcomes(record: &ToolRecord) -> Vec<(u64, &str, Option<&str>, bool)> {
+    record
+        .outcomes
+        .iter()
+        .map(|o| (o.seq, o.outcome.as_str(), o.message.as_deref(), o.abandoned))
+        .collect()
+}
+
+#[test]
+fn a_stepped_run_hands_out_the_gate_then_the_tool_and_records_each_frame() {
+    let wv = front_door();
+    let opts = RunOptions {
+        tools: vec![echo()],
+        gate: Some(Gate::new(|_| Ok(true))),
+        stdin: frames(&[&call(1, "echo", r#"{"text":"hi"}"#), &call(2, "echo", "{}")]),
+        ..RunOptions::default()
+    };
+    let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
+    let mut seen = Vec::new();
+    let done = loop {
+        match run.step().unwrap() {
+            Next::Done(done) => break done,
+            Next::Event(Event::Gate { call }) => {
+                seen.push(format!("gate {} {}", call.seq, call.tool.name()));
+                run.answer(Answer::Gate(Ok(true))).unwrap();
+            }
+            Next::Event(Event::Tool { call }) => {
+                seen.push(format!(
+                    "tool {} {:?}",
+                    call.seq,
+                    call.arguments.get("text")
+                ));
+                run.answer(Answer::Tool(Ok(Value::from("back")))).unwrap();
+            }
+            Next::Event(Event::Output(_)) => {}
+            Next::Event(other) => panic!("unexpected event {other:?}"),
+        }
+    };
+    assert_eq!(
+        seen,
+        ["gate 1 echo", r#"tool 1 Some(String("hi"))"#],
+        "a call with bad arguments reaches neither the gate nor the tool"
+    );
+    assert_eq!(
+        answers(&done.stdout),
+        [
+            r#"{"v":1,"id":1,"ok":true,"value":"back"}"#,
+            r#"{"v":1,"id":2,"ok":false,"error":{"kind":"invalid_arguments","message":"echo: the arguments: missing the required argument 'text'"}}"#,
+        ]
+    );
+    let record = done.tools.expect("a run with tools keeps a record");
+    assert_eq!(
+        (record.frames, record.unlisted, record.abandoned),
+        (2, 0, 0)
+    );
+    assert_eq!(
+        record.outcomes[0].request_bytes,
+        call(1, "echo", r#"{"text":"hi"}"#).len()
+    );
+}
+
+#[test]
+fn a_call_answered_by_hand_with_timeout_or_cancelled_is_recorded_as_left_running() {
+    let wv = front_door();
+    let opts = RunOptions {
+        tools: vec![echo()],
+        stdin: frames(&[
+            &call(1, "echo", r#"{"text":"a"}"#),
+            &call(2, "echo", r#"{"text":"b"}"#),
+        ]),
+        ..RunOptions::default()
+    };
+    let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
+    let mut answers_given = vec![Answer::Timeout, Answer::Cancelled].into_iter();
+    let done = loop {
+        match run.step().unwrap() {
+            Next::Done(done) => break done,
+            Next::Event(Event::Tool { .. }) => run.answer(answers_given.next().unwrap()).unwrap(),
+            Next::Event(_) => {}
+        }
+    };
+    assert_eq!(
+        answers(&done.stdout),
+        [
+            r#"{"v":1,"id":1,"ok":false,"error":{"kind":"timeout","message":"echo timed out"}}"#,
+            r#"{"v":1,"id":2,"ok":false,"error":{"kind":"cancelled","message":"echo was cancelled"}}"#,
+        ]
+    );
+    let record = done.tools.unwrap();
+    assert_eq!(record.abandoned, 2);
+    assert_eq!(
+        outcomes(&record),
+        [
+            (1, "timeout", Some("echo timed out"), true),
+            (2, "cancelled", Some("echo was cancelled"), true),
+        ]
+    );
+}
+
+#[test]
+fn an_answer_of_the_wrong_kind_is_refused_and_the_call_still_waits() {
+    let wv = front_door();
+    let opts = RunOptions {
+        tools: vec![echo()],
+        stdin: frames(&[&call(1, "echo", r#"{"text":"a"}"#)]),
+        ..RunOptions::default()
+    };
+    let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
+    let done = loop {
+        match run.step().unwrap() {
+            Next::Done(done) => break done,
+            Next::Event(Event::Tool { .. }) => {
+                assert!(run.answer(Answer::Gate(Ok(true))).is_err());
+                assert!(run.answer(Answer::Raw(None)).is_err());
+                run.answer(Answer::Tool(Ok(Value::Int(5)))).unwrap();
+            }
+            Next::Event(_) => {}
+        }
+    };
+    assert_eq!(
+        answers(&done.stdout),
+        [r#"{"v":1,"id":1,"ok":true,"value":5}"#]
+    );
+}
+
+#[test]
+fn a_blocking_run_answers_a_call_past_its_tools_time_limit_and_leaves_it_running() {
+    let wv = front_door();
+    let (slow, release) = stuck(Some(Duration::from_millis(20)));
+    let opts = RunOptions {
+        tools: vec![slow, echo()],
+        stdin: frames(&[
+            &call(1, "stuck", "{}"),
+            &call(2, "echo", r#"{"text":"on"}"#),
+        ]),
+        ..RunOptions::default()
+    };
+    let done = wv.run_wasm(&frames_program(), &["frames"], opts).unwrap();
+    drop(release);
+    assert_eq!(
+        answers(&done.stdout),
+        [
+            r#"{"v":1,"id":1,"ok":false,"error":{"kind":"timeout","message":"stuck timed out after 0.02 s"}}"#,
+            r#"{"v":1,"id":2,"ok":true,"value":"on"}"#,
+        ]
+    );
+    assert_eq!(done.tools.unwrap().abandoned, 1);
+}
+
+#[test]
+fn a_run_with_four_calls_left_running_refuses_the_next_without_starting_it() {
+    let wv = front_door();
+    let (slow, release) = stuck(Some(Duration::from_millis(10)));
+    let lines: Vec<String> = (1..=5).map(|i| call(i, "stuck", "{}")).collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let opts = RunOptions {
+        tools: vec![slow],
+        stdin: frames(&lines),
+        ..RunOptions::default()
+    };
+    let done = wv.run_wasm(&frames_program(), &["frames"], opts).unwrap();
+    drop(release);
+    let record = done.tools.unwrap();
+    assert_eq!(record.abandoned, 4);
+    assert_eq!(
+        outcomes(&record)[4],
+        (
+            5,
+            "timeout",
+            Some("stuck timed out: 4 earlier tool calls are still running"),
+            false
+        )
+    );
+}
+
+#[test]
+fn a_slow_call_is_answered_at_the_runs_deadline() {
+    let wv = front_door();
+    let (slow, release) = stuck(None);
+    let opts = RunOptions {
+        tools: vec![slow],
+        deadline: Some(Duration::from_millis(300)),
+        stdin: frames(&[&call(1, "stuck", "{}")]),
+        ..RunOptions::default()
+    };
+    let done = wv.run_wasm(&frames_program(), &["frames"], opts);
+    drop(release);
+    let done = done.unwrap();
+    let record = done.tools.unwrap();
+    assert_eq!(
+        outcomes(&record),
+        [(
+            1,
+            "timeout",
+            Some("stuck timed out at the run's deadline"),
+            true
+        )]
+    );
+}
+
+#[test]
+fn a_stepped_run_cancelled_while_its_call_waits_records_the_call_cancelled() {
+    let wv = front_door();
+    let cancel = CancelHandle::new();
+    let opts = RunOptions {
+        tools: vec![echo()],
+        cancel: Some(cancel.clone()),
+        stdin: frames(&[&call(1, "echo", r#"{"text":"a"}"#)]),
+        ..RunOptions::default()
+    };
+    let mut run = wv.start_wasm(&frames_program(), &["frames"], opts).unwrap();
+    let done = loop {
+        match run.step().unwrap() {
+            Next::Done(done) => break done,
+            Next::Event(Event::Tool { .. }) => {
+                cancel.cancel();
+                run.answer(Answer::Cancelled).unwrap();
+            }
+            Next::Event(_) => {}
+        }
+    };
+    assert!(
+        done.trapped.is_some(),
+        "a cancelled run is stopped: {:?}",
+        done.trapped
+    );
+    let record = done.tools.unwrap();
+    assert_eq!(
+        outcomes(&record),
+        [(1, "cancelled", Some("echo was cancelled"), true)]
+    );
+}
+
+#[test]
+fn a_blocking_runs_cancel_reaches_a_tool_that_waits() {
+    let wv = front_door();
+    let cancel = CancelHandle::new();
+    let by_the_tool = cancel.clone();
+    let (release, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let waits = Tool::new(
+        "waits",
+        "Cancel, then wait.",
+        object_schema("", ""),
+        move |_| {
+            by_the_tool.cancel();
+            let _ = wait.lock().unwrap().recv();
+            Ok(Value::Null)
+        },
+    )
+    .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let opts = RunOptions {
+        tools: vec![waits],
+        cancel: Some(cancel),
+        stdin: frames(&[&call(1, "waits", "{}")]),
+        on_output: Some(OnOutput::new(move |chunk| {
+            sink.lock().unwrap().extend_from_slice(&chunk.data)
+        })),
+        ..RunOptions::default()
+    };
+    let done = wv.run_wasm(&frames_program(), &["frames"], opts);
+    drop(release);
+    let done = done.expect("a cancelled run ends with what it wrote");
+    assert!(
+        done.trapped.is_some(),
+        "a cancelled run is stopped: {:?}",
+        done.trapped
+    );
+    let record = done.tools.unwrap();
+    assert_eq!(
+        outcomes(&record),
+        [(1, "cancelled", Some("waits was cancelled"), true)]
+    );
+    let _ = seen;
+}
+
+#[test]
+fn tools_options_are_checked_before_anything_starts() {
+    let wv = front_door();
+    let program = frames_program();
+    let refused = |opts: RunOptions| match wv.run_wasm(&program, &["frames"], opts) {
+        Err(Error::Invalid { message }) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    let with_host = RunOptions {
+        tools: vec![echo()],
+        host: Some(RawHost::new(|_| None)),
+        ..RunOptions::default()
+    };
+    assert_eq!(
+        refused(with_host),
+        "tools and host cannot be passed together"
+    );
+    let gate_alone = RunOptions {
+        gate: Some(Gate::new(|_| Ok(true))),
+        ..RunOptions::default()
+    };
+    assert_eq!(refused(gate_alone), "gate requires tools");
+    let twice = RunOptions {
+        tools: vec![echo(), echo()],
+        ..RunOptions::default()
+    };
+    assert_eq!(refused(twice), "tools[1]: duplicate tool name 'echo'");
+}
+
+#[test]
+fn a_tool_is_vetted_when_it_is_made() {
+    let any = || object_schema("", "");
+    let named = |name: &str| match Tool::new(name, "", any(), |_| Ok(Value::Null)) {
+        Err(Error::Invalid { message }) => message,
+        Ok(_) => "made".into(),
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(named("lookup_2"), "made");
+    for bad in ["2go", "with-dash", "class", ""] {
+        assert_eq!(
+            named(bad),
+            format!(
+                "the tool name '{bad}' must be a letter, then up to 63 letters, digits or \
+                 underscores, and not a keyword"
+            )
+        );
+    }
+    let zero = Tool::builder("z", "", any(), |_| Ok(Value::Null))
+        .timeout(Duration::ZERO)
+        .build();
+    assert!(
+        matches!(zero, Err(Error::Invalid { message }) if message == "z: timeout must be above 0, or None")
+    );
+    let not_object = Tool::new(
+        "t",
+        "",
+        Value::parse(r#"{"type": "string"}"#).unwrap(),
+        |_| Ok(Value::Null),
+    );
+    assert!(not_object.is_err());
+}
+
+#[test]
+fn an_output_callback_that_panics_gets_no_more_output_and_the_run_goes_on() {
+    let wv = front_door();
+    let two_frames = frames(&[
+        &call(1, "echo", r#"{"text":"a"}"#),
+        &call(2, "echo", r#"{"text":"b"}"#),
+    ]);
+    let chunks = Arc::new(Mutex::new(0));
+    let counted = Arc::clone(&chunks);
+    let quiet = RunOptions {
+        tools: vec![echo()],
+        stdin: two_frames.clone(),
+        on_output: Some(OnOutput::new(move |_| *counted.lock().unwrap() += 1)),
+        ..RunOptions::default()
+    };
+    wv.run_wasm(&frames_program(), &["frames"], quiet).unwrap();
+    assert!(
+        *chunks.lock().unwrap() > 1,
+        "the program writes in more than one chunk"
+    );
+    let calls = Arc::new(Mutex::new(0));
+    let counted = Arc::clone(&calls);
+    let opts = RunOptions {
+        tools: vec![echo()],
+        stdin: frames(&[
+            &call(1, "echo", r#"{"text":"a"}"#),
+            &call(2, "echo", r#"{"text":"b"}"#),
+        ]),
+        on_output: Some(OnOutput::new(move |_| {
+            *counted.lock().unwrap() += 1;
+            panic!("the callback fails");
+        })),
+        ..RunOptions::default()
+    };
+    let done = wv.run_wasm(&frames_program(), &["frames"], opts).unwrap();
+    assert_eq!(*calls.lock().unwrap(), 1);
+    assert_eq!(answers(&done.stdout).len(), 2);
+}

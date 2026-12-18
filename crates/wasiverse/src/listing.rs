@@ -49,6 +49,89 @@ pub fn packages(store: &ArtifactStore, program: &str) -> Result<Vec<Package>, Er
     list_packages(&mut zip).map_err(|e| failed(format!("{shown}: {e}")))
 }
 
+/// The code that imports `wanted` (distribution names), or every listed package's imports for
+/// `None`, from `listing`. A name the listing lacks that is a Python identifier is imported as
+/// itself; any other is refused.
+pub(crate) fn package_imports(
+    listing: &[Package],
+    wanted: Option<&[&str]>,
+) -> Result<String, Error> {
+    use crate::options::invalid;
+    check_packages(wanted)?;
+    let available: Vec<(String, &[String])> = listing
+        .iter()
+        .filter(|p| !p.imports.is_empty())
+        .map(|p| (normalized(&p.name), p.imports.as_slice()))
+        .collect();
+    if available.is_empty() {
+        return Err(invalid("the Python set lists no snapshot packages"));
+    }
+    let mut imports: Vec<String> = Vec::new();
+    let mut add = |names: &[String]| {
+        for n in names {
+            if !imports.contains(n) {
+                imports.push(n.clone());
+            }
+        }
+    };
+    match wanted {
+        None => available.iter().for_each(|(_, names)| add(names)),
+        Some(wanted) => {
+            for raw in wanted {
+                let found = available.iter().find(|(n, _)| *n == normalized(raw));
+                match found {
+                    Some((_, names)) => add(names),
+                    None if is_identifier(raw) => add(&[raw.to_string()]),
+                    None => {
+                        return Err(invalid(format!("unknown package '{raw}' in artifact set")));
+                    }
+                }
+            }
+        }
+    }
+    Ok(imports.iter().map(|n| format!("import {n}\n")).collect())
+}
+
+/// Refuse an empty list of packages and a name that is no distribution name, before anything
+/// is read.
+pub(crate) fn check_packages(wanted: Option<&[&str]>) -> Result<(), Error> {
+    use crate::options::invalid;
+    let Some(wanted) = wanted else {
+        return Ok(());
+    };
+    if wanted.is_empty() {
+        return Err(invalid(
+            "packages must not be empty; pass None for all packages",
+        ));
+    }
+    match wanted.iter().find(|w| !is_distribution(w)) {
+        Some(bad) => Err(invalid(format!(
+            "invalid package distribution name '{bad}'"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// A distribution name: letters and digits, with `.`, `_` and `-` inside.
+fn is_distribution(name: &str) -> bool {
+    let alnum = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+    alnum(name.chars().next())
+        && alnum(name.chars().last())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// An ASCII Python identifier that is not a keyword.
+fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !crate::tools::is_keyword(name)
+}
+
 /// Refuse a name the catalogue does not hold, and a program that keeps no package listing.
 pub fn check_listed(manifest: &CatalogManifest, program: &str) -> Result<(), Error> {
     let names = manifest.alias_map();
@@ -213,6 +296,46 @@ mod tests {
         assert_eq!(names, ["Jinja2", "numpy", "typing_extensions"]);
         assert_eq!(found[1].imports, ["numpy"]);
         assert!(found[2].imports.is_empty());
+    }
+
+    #[test]
+    fn a_package_snapshot_imports_what_the_listing_names() {
+        let p = |name: &str, imports: &[&str]| Package {
+            name: name.into(),
+            version: "1".into(),
+            imports: imports.iter().map(|s| s.to_string()).collect(),
+        };
+        let listing = [
+            p("numpy", &["numpy"]),
+            p("python-dateutil", &["dateutil"]),
+            p("pandas", &["pandas"]),
+            p("tzdata", &[]),
+        ];
+        let code = |w: Option<&[&str]>| package_imports(&listing, w).map_err(|e| e.to_string());
+        assert_eq!(
+            code(None).unwrap(),
+            "import numpy\nimport dateutil\nimport pandas\n"
+        );
+        assert_eq!(
+            code(Some(&["Python_Dateutil", "numpy", "json"])).unwrap(),
+            "import dateutil\nimport numpy\nimport json\n"
+        );
+        assert_eq!(
+            code(Some(&[])).unwrap_err(),
+            "packages must not be empty; pass None for all packages"
+        );
+        assert_eq!(
+            code(Some(&["-x"])).unwrap_err(),
+            "invalid package distribution name '-x'"
+        );
+        assert_eq!(
+            code(Some(&["no-such"])).unwrap_err(),
+            "unknown package 'no-such' in artifact set"
+        );
+        assert_eq!(
+            code(Some(&["class"])).unwrap_err(),
+            "unknown package 'class' in artifact set"
+        );
     }
 
     #[test]
