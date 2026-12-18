@@ -20,6 +20,7 @@ import apiDefault, {
   ERROR_CODES,
   tool,
   deterministic,
+  Errno,
   PROTOCOL,
   runWasm,
   runWasmAsync,
@@ -84,6 +85,7 @@ testCase("cjs_esm_and_dts_export_parity", async () => {
     "Completed",
     "Display",
     "ERROR_CODES",
+    "Errno",
     "Mount",
     "PROTOCOL",
     "Session",
@@ -1193,6 +1195,14 @@ function throwsWith(fn, code, message) {
 testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switch", async () => {
   const native = createRequire(import.meta.url)("../wasiverse.node");
   assert.equal(PROTOCOL, native.PROTOCOL);
+  assert.equal(Object.keys(Errno).length, 21);
+  assert.equal(Errno.EXDEV, "EXDEV");
+  for (const [call, message] of [
+    [() => runWasm(loadWasm("exit_code"), ["0"], { fuel: 10 }), "unknown option 'fuel'"],
+    [() => storeFront(sessionStore()).openSession("toy", { stdin: "x" }), "unknown option 'stdin'"],
+  ]) {
+    assert.throws(call, (err) => err.code === ERROR_CODES.INVALID && err.message === message);
+  }
   assert.equal(typeof stats().toolThreadsRunning, "number");
   const wv = freshFront();
   await assert.rejects(

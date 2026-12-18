@@ -5,6 +5,7 @@ const api = require("./index.cjs");
 
 export const {
   PROTOCOL,
+  Errno,
   Wasiverse,
   Session,
   Snapshot,

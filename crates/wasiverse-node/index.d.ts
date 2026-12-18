@@ -543,6 +543,31 @@ export declare function catalog(): Program[];
 export declare function manual(name: string): string | null;
 /** The tool protocol's version, as the program sees it. */
 export declare const PROTOCOL: 1;
+/** The errors a mount's code may give a file call, as `code` on what it throws; any other is
+ * `EIO`. `EOPNOTSUPP` is read as `ENOTSUP`. */
+export declare const Errno: Readonly<{
+  EACCES: "EACCES";
+  EBUSY: "EBUSY";
+  ECANCELED: "ECANCELED";
+  EDQUOT: "EDQUOT";
+  EEXIST: "EEXIST";
+  EFBIG: "EFBIG";
+  EINVAL: "EINVAL";
+  EIO: "EIO";
+  EISDIR: "EISDIR";
+  ENAMETOOLONG: "ENAMETOOLONG";
+  ENOENT: "ENOENT";
+  ENOSPC: "ENOSPC";
+  ENOSYS: "ENOSYS";
+  ENOTDIR: "ENOTDIR";
+  ENOTEMPTY: "ENOTEMPTY";
+  ENOTSUP: "ENOTSUP";
+  EPERM: "EPERM";
+  EROFS: "EROFS";
+  ESTALE: "ESTALE";
+  ETIMEDOUT: "ETIMEDOUT";
+  EXDEV: "EXDEV";
+}>;
 export declare function stats(): Stats;
 /** The library's deterministic preset for a 32-byte seed: every field fixed. */
 export declare function deterministic(seed: Buffer | Uint8Array): Required<DeterminismOptions>;
@@ -570,6 +595,7 @@ declare const defaultExport: {
   catalog: typeof catalog;
   manual: typeof manual;
   PROTOCOL: typeof PROTOCOL;
+  Errno: typeof Errno;
   stats: typeof stats;
   deterministic: typeof deterministic;
 };

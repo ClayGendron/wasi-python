@@ -334,6 +334,7 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
                 if det.get("virtual_clock")
                 else None,
                 tick_per_call_ns=int(det.get("tick_per_call_ns", 0)),
+                advance_on_poll_sleep=True,
             )
 
         def _host_cb(frame: bytes, mode: str = door_mode) -> bytes:
