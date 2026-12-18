@@ -165,7 +165,7 @@ fn native_download_programs(
         Some(d) => PathBuf::from(d),
         None => wasiverse_core::platform::default_artifacts_dir().ok_or_else(|| {
             NativeArtifactsMissing::new_err(
-                "cannot determine default artifacts directory; pass dir= or set $WASIVERSE_ARTIFACTS",
+                "cannot find the default store folder; pass store= or set $WASIVERSE_ARTIFACTS",
             )
         })?,
     };

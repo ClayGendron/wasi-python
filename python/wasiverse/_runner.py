@@ -1324,13 +1324,11 @@ def run(
     cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-    snapshot: bool | Snapshot = True,
+    snapshot: Snapshot | None = None,
     fuel: int | None = None,
     deadline_s: float | None = _UNSET,
     memory_bytes: int | None = _UNSET,
     output_bytes: int | None = _UNSET,
-    cache_dir: str | os.PathLike[str] | None | bool = None,
-    artifacts: Artifacts | None = None,
     cancel: threading.Event | None = None,
     max_file_calls: int | None = _UNSET,
     tools: Iterable[Tool | Callable[..., Any]] | None = None,
@@ -1347,7 +1345,7 @@ def run(
 ) -> Completed:
     """Run the program named `program` with `argv` in a sandbox, synchronously, and return its
     `Completed` result."""
-    return _run_sync_impl(locals())
+    return _run_sync_impl(_run.call_params(locals()))
 
 
 async def run_async(
@@ -1363,13 +1361,11 @@ async def run_async(
     cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-    snapshot: bool | Snapshot = True,
+    snapshot: Snapshot | None = None,
     fuel: int | None = None,
     deadline_s: float | None = _UNSET,
     memory_bytes: int | None = _UNSET,
     output_bytes: int | None = _UNSET,
-    cache_dir: str | os.PathLike[str] | None | bool = None,
-    artifacts: Artifacts | None = None,
     executor: concurrent.futures.Executor | None = None,
     max_file_calls: int | None = _UNSET,
     tools: Iterable[Tool | Callable[..., Any]] | None = None,
@@ -1386,7 +1382,7 @@ async def run_async(
 ) -> Completed:
     """Run the program named `program` with `argv` in a sandbox, asynchronously, without holding
     worker threads across awaits."""
-    params = dict(locals())
+    params = _run.call_params(locals())
     exec_arg = params.pop("executor")
     return await _run_async_impl(params, exec_arg)
 

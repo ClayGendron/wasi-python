@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import wasiverse
@@ -132,6 +133,15 @@ def test_a_library_run_never_fetches_and_names_the_command(
         assert server.hits == 0
 
 
+def _fetch(program: str, store: Path, manifest: Path, from_dir: Path | None = None) -> Any:
+    """A library download into `store` with no compile cache, from the catalogue `manifest`,
+    which only the library's own download seam takes."""
+    from wasiverse import _download
+
+    params = {"programs": program, "from_dir": from_dir, "store": str(store), "cache_dir": False}
+    return _download.fetch(params, manifest=manifest)
+
+
 @pytest.mark.usefixtures("current_install")
 def test_the_mirror_variable_serves_a_library_download(
     empty_roots: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -139,14 +149,12 @@ def test_the_mirror_variable_serves_a_library_download(
     demo = DemoCatalogue(tmp_path / "demo")
     with serving(demo.assets, DEMO_TAG) as server:
         monkeypatch.setenv("WASIVERSE_BASE_URL", server.url)
-        rows = wasiverse.download("demo", dir=empty_roots, cache_dir=False, manifest=demo.manifest)
+        rows = _fetch("demo", empty_roots, demo.manifest)
         assert {r["role"] for r in rows} == {"plain"}
         assert server.paths == [f"/{DEMO_TAG}/demo.wasm"]
     monkeypatch.setenv("WASIVERSE_BASE_URL", "http://example.com/mirror")
     with pytest.raises(Exception, match=r"\$WASIVERSE_BASE_URL"):
-        wasiverse.download(
-            "demo", dir=empty_roots / "other", cache_dir=False, manifest=demo.manifest
-        )
+        _fetch("demo", empty_roots / "other", demo.manifest)
 
 
 @pytest.mark.usefixtures("current_install")
@@ -156,9 +164,7 @@ def test_a_library_download_from_a_folder_makes_no_request(
     demo = DemoCatalogue(tmp_path / "demo")
     with serving(demo.assets, DEMO_TAG) as server:
         monkeypatch.setenv("WASIVERSE_BASE_URL", server.url)
-        rows = wasiverse.download(
-            "demo", dir=empty_roots, cache_dir=False, manifest=demo.manifest, from_dir=demo.assets
-        )
+        rows = _fetch("demo", empty_roots, demo.manifest, from_dir=demo.assets)
         assert {r["role"] for r in rows} == {"plain"}
         assert server.hits == 0
 

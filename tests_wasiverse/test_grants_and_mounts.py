@@ -427,8 +427,7 @@ def test_default_root_false_has_nothing_writable_and_symlink_root_never_mutates_
         wasiverse.run("python", ["-c", "pass"], env={"_PYTHON_SYSCONFIGDATA_PATH": "/bad"})
 
 
-@pytest.mark.parametrize("snapshot", [False, True])
-def test_a_guest_sees_only_its_root(artifacts_ready: Path, tmp_path: Path, snapshot: bool) -> None:
+def test_a_guest_sees_only_its_root(artifacts_ready: Path, tmp_path: Path) -> None:
     """A guest given a writable root lists exactly what that folder holds, cannot climb above it
     and sees nothing of the host. The runner makes `tmp` in a writable root, so the guest lists
     it and the folder keeps it; nothing else is added."""
@@ -449,7 +448,6 @@ def test_a_guest_sees_only_its_root(artifacts_ready: Path, tmp_path: Path, snaps
             "print(os.path.exists('/etc/hosts'))\n",
         ],
         root=root,
-        snapshot=snapshot,
     )
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
     root_listing = str(sorted(p.name for p in root.iterdir()))

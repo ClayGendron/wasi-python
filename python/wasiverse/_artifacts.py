@@ -10,8 +10,9 @@ import hashlib
 import json
 import os
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
-from typing import BinaryIO, NamedTuple
+from typing import Any, BinaryIO, NamedTuple
 
 from wasiverse._process import process
 from wasiverse._types import Artifacts, NotInstalled, NotSupported, Program, UnknownProgram
@@ -634,9 +635,13 @@ def catalog() -> tuple[Program, ...]:
     takes no network, opens and hashes no file, and compiles nothing; a run still checks them
     against their pins.
     """
+    return _catalog_of(None)
+
+
+def _catalog_of(p: Mapping[str, Any] | None) -> tuple[Program, ...]:
     from wasiverse import _run
 
-    door = _run.front_door(None, None, None)
+    door = _run.front_door(p, None, None)
     return tuple(
         Program(
             name=str(p["name"]),
@@ -657,7 +662,7 @@ def catalog() -> tuple[Program, ...]:
 def manual(name: str) -> str:
     """Return the manual of any name the catalogue answers to, whether or not it is installed.
 
-    Raises `ValueError` listing every name, programs and aliases alike, for an unknown name.
+    Raises `UnknownProgram` listing every name, programs and aliases alike, for an unknown name.
     """
     if not isinstance(name, str):
         raise TypeError(f"name must be a str, not {type(name).__name__}")

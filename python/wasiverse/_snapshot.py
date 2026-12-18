@@ -188,9 +188,15 @@ def make_snapshot(
     fixed while it runs, so nothing of the host's is kept in the image."""
     from wasiverse import _run
 
-    p = locals()
+    return _make_snapshot(_run.call_params(locals()))
+
+
+def _make_snapshot(p: Mapping[str, Any]) -> Snapshot:
+    from wasiverse import _run
+
+    program, packages = p["program"], p["packages"]
     _runner._check_program(program, entry="make_snapshot")
-    checked_code, wanted = _check_snapshot_source(code, packages)
+    checked_code, wanted = _check_snapshot_source(p["code"], packages)
     checked = _check_snapshot_args(p)
     opts = _run.options(
         layout=_run.Layout(checked.root, checked.grants, checked.mounts),
@@ -210,7 +216,7 @@ def make_snapshot(
         return dispatcher.handle_sync(0, req)
 
     source = (checked_code, wanted, packages is True)
-    door = _run.front_door(None, None, None)
+    door = _run.front_door(p, None, None)
     native = _run.make_snapshot(door, program, source, opts, serve, _raw_host(checked.host))
     return Snapshot(native)
 

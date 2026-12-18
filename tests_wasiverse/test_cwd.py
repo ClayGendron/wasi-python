@@ -102,7 +102,6 @@ class Variant:
 
 def _variants() -> list[Variant]:
     out = [Variant(name, READS[name], guest_files=GUEST_FILES.get(name, ())) for name in NINE]
-    out.append(Variant("python-plain", READS["python"], {"snapshot": False}))
     out.append(Variant("python-import-path", READS["python"], {"import_path": ["/lib"]}))
     out.append(
         Variant(
@@ -694,7 +693,7 @@ def test_with_no_other_guest_built_only_the_python_variants_run(
         done = _start(v, v.read.argv, folder, mounts=[Mount(provider, "/")], cwd="/work")
         assert (done.exit_code, done.stdout) == (0, v.read.stdout), (v.name, done.stderr)
         ran.append(v.name)
-    assert sorted(ran) == ["python", "python-import-path", "python-plain"]
-    assert len(skipped) == len(VARIANTS) - 3 == 9
+    assert sorted(ran) == ["python", "python-import-path"]
+    assert len(skipped) == len(VARIANTS) - 2 == 9
     for name, (guest, reason) in skipped.items():
         assert reason.startswith(f"the {guest} guest is not built: "), (name, reason)

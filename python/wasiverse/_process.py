@@ -43,9 +43,7 @@ class _Process:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self._native_mod: Any = None
-        self._front_doors: dict[
-            tuple[str | None, str | None, bool, bool, bool, str | None], Any
-        ] = {}
+        self._front_doors: dict[tuple[str | None, str | None, bool, bool, str | None], Any] = {}
         self._run_engines: dict[tuple[str | None, bool, bool], _native.NativeEngine] = {}
         self._session_engines: dict[tuple[str | None, bool, bool], _native.NativeEngine] = {}
         self._pre_modules: dict[
@@ -60,7 +58,6 @@ class _Process:
         self.versions: dict[tuple[str, int, int, int, int, int], str] = {}
         self.guest_packages: dict[str, tuple[tuple[int, int, int, int, int], bool]] = {}
         self.host_features: dict[str, tuple[tuple[int, int, int, int, int], frozenset[str]]] = {}
-        self.packages: dict[tuple[str, int, int, int, int, int], tuple[Any, ...]] = {}
         self._catalog: Any = None
         self._tool_threads_running: int = 0
         self._abandoned_tool_threads: int = 0
@@ -107,20 +104,20 @@ class _Process:
     def front_door(
         self,
         *,
+        store: str | None,
         cache_dir: str | None,
         disable_cache: bool,
-        canonicalize_nans: bool = False,
         memory_bytes: int | None = DEFAULT_MEMORY_BYTES,
         catalogue: str | None = None,
     ) -> Any:
-        """Return the front door over the store `$WASIVERSE_ARTIFACTS` names, else the default
-        one, kept for the process. A run of at most 1 GiB uses a pooled engine; a larger one, or
-        one with no memory limit, an engine that makes each instance on demand. `catalogue`, as
-        JSON, stands in for the built-in catalogue."""
+        """Return the front door over the store at `store`, else the one `$WASIVERSE_ARTIFACTS`
+        names, else the default one, kept for the process. A run of at most 1 GiB uses a pooled
+        engine; a larger one, or one with no memory limit, an engine that makes each instance on
+        demand. `catalogue`, as JSON, stands in for the built-in catalogue."""
         native = self.load_native()
-        store = os.environ.get("WASIVERSE_ARTIFACTS") or None
+        store = store or os.environ.get("WASIVERSE_ARTIFACTS") or None
         pooled = memory_bytes is not None and memory_bytes <= DEFAULT_MEMORY_BYTES
-        key = (store, cache_dir, disable_cache, canonicalize_nans, pooled, catalogue)
+        key = (store, cache_dir, disable_cache, pooled, catalogue)
         with self.lock:
             door = self._front_doors.get(key)
             if door is None:
@@ -130,7 +127,6 @@ class _Process:
                         cache_dir=cache_dir,
                         disable_cache=disable_cache,
                         pooling=pooled,
-                        canonicalize_nans=canonicalize_nans,
                         catalogue=catalogue,
                     )
                 except BaseException as exc:

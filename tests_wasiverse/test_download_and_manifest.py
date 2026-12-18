@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse import _artifacts, cli
+from wasiverse import _artifacts, _download, cli
 from wasiverse._process import process
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -203,31 +203,21 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
         custom_manifest = tmp_path / "custom.toml"
         shutil.copy2(REPO_ROOT / "manifests" / "artifacts.toml", custom_manifest)
         with pytest.raises(ValueError, match="explicit non-default cache_dir"):
-            wasiverse.download(
-                "python",
-                dir=store_dir,
+            _download.fetch(
+                {"programs": "python", "from_dir": None, "store": str(store_dir)},
                 manifest=custom_manifest,
                 allow_unattested_test_manifest=True,
             )
 
-        downloaded = wasiverse.download(
-            "python",
-            dir=store_dir,
-            cache_dir=cache_dir,
-            base_url=base_url,
-        )
+        monkeypatch.setenv("WASIVERSE_BASE_URL", base_url)
+        downloaded = wasiverse.Wasiverse(store=store_dir, cache_dir=cache_dir).download("python")
         roles = {row["role"] for row in downloaded}
         assert {"snapshot", "plain", "stdlib", "manifest", "checksums"}.issubset(roles)
         assert handler_cls.hits == 5
 
         # Read-only fast-path on second download makes 0 HTTP requests.
         handler_cls.hits = 0
-        again = wasiverse.download(
-            "python",
-            dir=store_dir,
-            cache_dir=cache_dir,
-            base_url=base_url,
-        )
+        again = wasiverse.Wasiverse(store=store_dir, cache_dir=cache_dir).download("python")
         assert len(again) == len(downloaded)
         assert handler_cls.hits == 0
 
@@ -253,7 +243,7 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
         monkeypatch.setattr(_artifacts, "_CHECKOUT_ARTIFACT_DIR", None)
         process()._pre_modules.clear()
 
-        assert wasiverse.artifact_dir() == (store_dir / "wasiverse-v0.1.0" / "python").resolve()
+        assert {p.name: p.installed for p in wasiverse.catalog()}["python"]
         done = wasiverse.run("python", ["-c", "print(6 * 7)"])
         assert done.exit_code == 0 and done.trapped is None and done.stdout == b"42\n"
 
@@ -392,10 +382,8 @@ def test_python_download_precompiled_cwasm_runs_with_zero_compile(tmp_path: Path
         store_dir = tmp_path / "store"
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir(mode=0o700)
-        wasiverse.download(
-            "demo",
-            dir=store_dir,
-            cache_dir=cache_dir,
+        _download.fetch(
+            {"programs": "demo", "from_dir": None, "store": str(store_dir), "cache_dir": cache_dir},
             base_url=base_url,
             manifest=manifest_path,
             allow_unattested_test_manifest=True,

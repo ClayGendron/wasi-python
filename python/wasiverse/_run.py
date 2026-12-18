@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from wasiverse import _artifacts, _drive, _mounts, _results
 from wasiverse._process import process, translate_native_error
@@ -105,20 +106,48 @@ def options(
             "advance_on_poll_sleep": det.advance_on_poll_sleep,
             "sort_readdir": det.sort_readdir,
             "normalize_filestat": det.normalize_filestat,
+            "canonicalize_nans": det.canonicalize_nans,
         },
         "snapshot": snapshot,
     }
 
 
+class Place(NamedTuple):
+    """Where a `Wasiverse` keeps its programs and its compiled modules; None is the default."""
+
+    store: str | None = None
+    cache_dir: str | os.PathLike[str] | bool | None = None
+
+
+def call_params(p: Mapping[str, Any], place: Place | None = None) -> dict[str, Any]:
+    """A public call's arguments as the layers below read them: where its programs are, and its
+    snapshot, if any, or the program's own start."""
+    from wasiverse._snapshot import Snapshot
+
+    q = dict(p)
+    if "snapshot" in q:
+        snap = q["snapshot"]
+        if snap is not None and not isinstance(snap, Snapshot):
+            raise TypeError(f"snapshot must be a Snapshot or None, not {type(snap).__name__}")
+        q["snapshot"] = True if snap is None else snap
+    q["artifacts"] = None
+    where = place or Place()
+    q["store"], q["cache_dir"] = where.store, where.cache_dir
+    return q
+
+
 def front_door(
-    cache_dir: Any, determinism: DeterminismConfig | None, memory_bytes: int | None
+    p: Mapping[str, Any] | None, determinism: DeterminismConfig | None, memory_bytes: int | None
 ) -> Any:
-    """The process's front door for this call's cache folder, NaN rule and memory limit."""
-    cache_path, disable_cache = _artifacts.resolve_cache_dir(cache_dir)
+    """The process's front door for this call's store, cache folder and memory limit."""
+    store = None if p is None else p.get("store")
+    cache_path, disable_cache = _artifacts.resolve_cache_dir(
+        None if p is None else p.get("cache_dir")
+    )
     return process().front_door(
+        store=store,
         cache_dir=cache_path,
         disable_cache=disable_cache,
-        canonicalize_nans=bool(determinism and determinism.canonicalize_nans),
         memory_bytes=memory_bytes,
         catalogue=_artifacts.catalogue_override(),
     )
@@ -320,7 +349,7 @@ def front_call(c: CheckedRun, p: Mapping[str, Any]) -> Call:
                 artifacts=None,
                 snapshot=snapshot,
             )
-        door = front_door(p["cache_dir"], c.determinism, c.limits.memory_bytes)
+        door = front_door(p, c.determinism, c.limits.memory_bytes)
     opts = options(
         layout=c.layout,
         env=c.env,

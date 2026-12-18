@@ -288,12 +288,8 @@ def test_what_only_python_has_is_refused_for_another_program(
     assert _open_count() == before
 
 
-def test_a_python_set_and_a_snapshot_are_refused_for_another_program(toy: Path) -> None:
+def test_a_snapshot_is_refused_for_another_program(toy: Path) -> None:
     before = _open_count()
-    arts = wasiverse.Artifacts(toy / "a", toy / "b", toy / "c", toy / "MANIFEST")
-    with pytest.raises(ValueError) as set_error:
-        wasiverse.open_session("toy", artifacts=arts)
-    assert str(set_error.value) == "artifacts= names a Python set: it is for 'python', not 'toy'"
     image = object.__new__(wasiverse.Snapshot)
     with pytest.raises(ValueError) as snap_error:
         wasiverse.open_session("toy", snapshot=image)
@@ -325,7 +321,6 @@ def test_a_run_of_another_program_refuses_a_snapshot_before_anything_starts(toy:
     [
         ({"import_path": ["/lib"]}, "import_path= is for the Python program alone, not 'toy'"),
         ({"results": True}, "results= is for the Python program alone, not 'toy'"),
-        ({"snapshot": False}, "snapshot=False is for the Python program alone, not 'toy'"),
     ],
 )
 def test_a_run_refuses_what_only_python_has_for_another_program(
@@ -335,17 +330,7 @@ def test_a_run_refuses_what_only_python_has_for_another_program(
     with pytest.raises(ValueError) as error:
         wasiverse.run("toy", [], grants=[wasiverse.Grant(str(toy), "/lib")], **options)
     assert str(error.value) == message
-    arts = wasiverse.Artifacts(toy / "a", toy / "b", toy / "c", toy / "MANIFEST")
-    with pytest.raises(ValueError) as set_error:
-        wasiverse.run("toy", [], artifacts=arts)
-    assert str(set_error.value) == "artifacts= names a Python set: it is for 'python', not 'toy'"
     assert wasiverse.stats()["loaded"] == before["loaded"]
-
-
-def test_a_session_refuses_the_plain_python_binary_for_another_program(toy: Path) -> None:
-    with pytest.raises(ValueError) as error:
-        wasiverse.open_session("toy", snapshot=False)
-    assert str(error.value) == "snapshot=False is for the Python program alone, not 'toy'"
 
 
 def test_a_program_with_snapshots_forks_from_its_checkpoint(

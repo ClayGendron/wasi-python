@@ -8,7 +8,7 @@ start no engine and compile nothing.
 
 from __future__ import annotations
 
-from wasiverse._artifacts import artifact_dir, artifacts, catalog, manual
+from wasiverse._artifacts import catalog, manual
 from wasiverse._download import download
 from wasiverse._packages import Package, packages
 from wasiverse._runner import (
@@ -21,7 +21,6 @@ from wasiverse._runner import (
 from wasiverse._session import Session, open_session
 from wasiverse._snapshot import Snapshot, make_snapshot
 from wasiverse._types import (
-    Artifacts,
     Completed,
     DeterminismConfig,
     Display,
@@ -46,12 +45,12 @@ from wasiverse._types import (
     UnknownProgram,
     WritableFileProvider,
 )
+from wasiverse._wasiverse import Wasiverse
 from wasiverse.tools import ToolDenied, ToolError
 
 __version__ = "0.1.0"
 
 __all__ = [
-    "Artifacts",
     "Completed",
     "DeterminismConfig",
     "Display",
@@ -79,9 +78,8 @@ __all__ = [
     "ToolDenied",
     "ToolError",
     "UnknownProgram",
+    "Wasiverse",
     "WritableFileProvider",
-    "artifact_dir",
-    "artifacts",
     "catalog",
     "download",
     "make_snapshot",

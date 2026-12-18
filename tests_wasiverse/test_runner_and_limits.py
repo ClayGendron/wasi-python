@@ -94,19 +94,14 @@ def test_packages_with_no_program_names_the_missing_argument() -> None:
         wasiverse.packages()  # type: ignore[call-arg]
 
 
-def test_artifacts_and_packages_round_trip(artifacts_ready: Path) -> None:
-    arts = wasiverse.artifacts()
-    assert arts.snapshot == artifacts_ready / "python-snapshot.wasm"
-    assert arts.stdlib_zip == artifacts_ready / "python-stdlib.zip"
-    assert wasiverse.artifact_dir() == artifacts_ready
-
+def test_packages_round_trip(artifacts_ready: Path) -> None:
     pkgs = wasiverse.packages("python")
     names = {p.name.lower() for p in pkgs}
     assert "numpy" in names
     assert "pandas" in names
     assert all(str(p) for p in pkgs)
     assert wasiverse.packages("python3") == pkgs
-    assert wasiverse.packages("python", arts) == pkgs
+    assert wasiverse.Wasiverse().packages("python") == pkgs
 
 
 def test_limits_are_given_on_each_call_and_nothing_changes_them_for_the_process() -> None:

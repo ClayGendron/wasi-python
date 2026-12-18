@@ -192,13 +192,11 @@ class Session:
         env: Mapping[str, str] | None = None,
         cwd: str | None = None,
         host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-        snapshot: bool | Snapshot = True,
+        snapshot: Snapshot | None = None,
         fuel: int | None = None,
         deadline_s: float | None = _UNSET,
         memory_bytes: int | None = _UNSET,
         output_bytes: int | None = _UNSET,
-        cache_dir: str | os.PathLike[str] | None | bool = None,
-        artifacts: Artifacts | None = None,
         max_file_calls: int | None = _UNSET,
         tools: Iterable[Tool | Callable[..., Any]] | None = None,
         gate: Callable[[ToolCall], Any] | None = None,
@@ -215,7 +213,7 @@ class Session:
     ) -> None:
         params = dict(locals())
         params.pop("self")
-        self._init_from_params(params)
+        self._init_from_params(_run.call_params(params))
 
     def _init_fields(self) -> None:
         """The session's state before it opens."""
@@ -350,7 +348,7 @@ class Session:
         )
         opts.update(idle_s=idle, lifetime_s=life, shutdown_s=shut)
         dispatcher = _run.dispatcher(layout.mounts, cl)
-        door = _run.front_door(p["cache_dir"], determinism, None)
+        door = _run.front_door(p, determinism, None)
 
         def serve(req: dict[str, Any]) -> dict[str, Any]:
             return dispatcher.handle_sync(0, req)
@@ -1351,13 +1349,11 @@ def open_session(
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-    snapshot: bool | Snapshot = True,
+    snapshot: Snapshot | None = None,
     fuel: int | None = None,
     deadline_s: float | None = _UNSET,
     memory_bytes: int | None = _UNSET,
     output_bytes: int | None = _UNSET,
-    cache_dir: str | os.PathLike[str] | None | bool = None,
-    artifacts: Artifacts | None = None,
     max_file_calls: int | None = _UNSET,
     tools: Iterable[Tool | Callable[..., Any]] | None = None,
     gate: Callable[[ToolCall], Any] | None = None,
@@ -1389,8 +1385,6 @@ def open_session(
         deadline_s=deadline_s,
         memory_bytes=memory_bytes,
         output_bytes=output_bytes,
-        cache_dir=cache_dir,
-        artifacts=artifacts,
         max_file_calls=max_file_calls,
         tools=tools,
         gate=gate,

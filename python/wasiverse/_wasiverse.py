@@ -1,0 +1,111 @@
+"""A `Wasiverse`: a store of programs and a compile cache of the caller's choosing, with every
+function of the package as a method."""
+
+from __future__ import annotations
+
+import inspect
+import os
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING, Any
+
+from wasiverse import _artifacts, _download, _packages, _run, _runner, _session, _snapshot
+from wasiverse._types import Completed, Program
+
+if TYPE_CHECKING:
+    from wasiverse._packages import Package
+    from wasiverse._session import Session
+    from wasiverse._snapshot import Snapshot
+
+
+def _bound(fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
+    """The call's arguments as the function of the same name takes them, defaults filled in. A
+    keyword it does not take is refused as the function refuses it."""
+    try:
+        bound = inspect.signature(fn).bind(*args, **kwargs)
+    except TypeError as exc:
+        raise TypeError(f"{fn.__name__}() {exc}") from None
+    bound.apply_defaults()
+    return dict(bound.arguments)
+
+
+class Wasiverse:
+    """Programs kept in the store folder `store`, and the modules compiled from them in
+    `cache_dir`, or nowhere with `cache_dir=False`. `None` is the default for each:
+    `$WASIVERSE_ARTIFACTS` or the platform's folder for the store, `$WASIVERSE_CACHE` or the
+    platform's cache folder for the modules. Each method takes what the function of the same name
+    takes."""
+
+    def __init__(
+        self,
+        store: str | os.PathLike[str] | None = None,
+        cache_dir: str | os.PathLike[str] | bool | None = None,
+    ) -> None:
+        if store is not None and not isinstance(store, (str, os.PathLike)):
+            raise TypeError(f"store must be a path or None, not {type(store).__name__}")
+        _artifacts.resolve_cache_dir(cache_dir)
+        folder = None if store is None else os.path.abspath(os.fspath(store))
+        self._place = _run.Place(folder, cache_dir)
+
+    @property
+    def store(self) -> str | None:
+        """The store's folder, or None for the default one."""
+        return self._place.store
+
+    def __repr__(self) -> str:
+        return f"Wasiverse(store={self._place.store!r}, cache_dir={self._place.cache_dir!r})"
+
+    def _params(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return _run.call_params(_bound(fn, args, kwargs), self._place)
+
+    def download(self, programs: str | Iterable[str] = "python", **options: Any) -> Any:
+        """Download programs into this store."""
+        return _download.fetch(self._params(_download.download, programs, **options))
+
+    def run(self, program: str, args: Iterable[str] = (), **options: Any) -> Completed:
+        """Run a program from this store."""
+        return _runner._run_sync_impl(self._params(_runner.run, program, args, **options))
+
+    async def run_async(self, program: str, args: Iterable[str] = (), **options: Any) -> Completed:
+        """Run a program from this store, without blocking."""
+        params = self._params(_runner.run_async, program, args, **options)
+        executor = params.pop("executor")
+        return await _runner._run_async_impl(params, executor)
+
+    def run_wasm(self, wasm: Any, args: Iterable[str] = (), **options: Any) -> Completed:
+        """Run a WebAssembly module of the caller's own."""
+        return _runner.run_wasm(wasm, args, **options)
+
+    async def run_wasm_async(
+        self, wasm: Any, args: Iterable[str] = (), **options: Any
+    ) -> Completed:
+        """Run a WebAssembly module of the caller's own, without blocking."""
+        return await _runner.run_wasm_async(wasm, args, **options)
+
+    def open_session(self, program: str, **options: Any) -> Session:
+        """Open a session of a program from this store."""
+        params = self._params(_session.open_session, program, **options)
+        session = _session.Session.__new__(_session.Session)
+        session._init_from_params(params)
+        return session
+
+    def make_snapshot(self, program: str, *args: Any, **options: Any) -> Snapshot:
+        """Make a snapshot of a program from this store."""
+        return _snapshot._make_snapshot(
+            self._params(_snapshot.make_snapshot, program, *args, **options)
+        )
+
+    def packages(self, program: str) -> tuple[Package, ...]:
+        """List the packages of a program in this store."""
+        return _packages._packages(self._params(_packages.packages, program))
+
+    def catalog(self) -> tuple[Program, ...]:
+        """List every program, and whether this store holds it."""
+        return _artifacts._catalog_of(self._params(_artifacts.catalog))
+
+    def manual(self, name: str) -> str:
+        """Return a program's manual."""
+        return _artifacts.manual(name)
+
+    def stats(self) -> dict[str, int]:
+        """Return the process's counters."""
+        return _runner.stats()
