@@ -501,7 +501,7 @@ fn the_mirror_variable_serves_a_download_and_must_be_https_or_loopback() {
     assert_eq!(refused.status.code(), Some(1));
     let err = text(&refused.stderr);
     assert!(
-        err.contains("refusing non-HTTPS artifact URL 'http://example.com/mirror'")
+        err.contains("refusing a download URL that is not HTTPS: 'http://example.com/mirror'")
             && err.contains("$WASIVERSE_BASE_URL"),
         "{err}"
     );

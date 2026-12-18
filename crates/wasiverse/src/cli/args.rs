@@ -49,7 +49,7 @@ pub fn resolve_store_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
         return Ok(p.to_path_buf());
     }
     default_artifacts_dir().ok_or_else(|| {
-        "cannot determine artifacts directory; pass --dir or set $WASIVERSE_ARTIFACTS".to_string()
+        "cannot find the store folder; pass --dir or set $WASIVERSE_ARTIFACTS".to_string()
     })
 }
 

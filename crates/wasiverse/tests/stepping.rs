@@ -574,7 +574,8 @@ fn a_writable_grant_may_not_reach_a_folder_the_caller_protects_or_the_store() {
             matches!(refused, wasiverse::Error::InvalidGrant { .. }),
             "{refused:?}"
         );
-        let _ = named;
+        assert!(refused.to_string().contains(named), "{refused}");
+        assert!(!refused.to_string().contains("artifact"), "{refused}");
     }
 }
 

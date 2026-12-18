@@ -258,7 +258,8 @@ impl Wasiverse {
         let default = wasiverse_core::platform::default_artifacts_dir();
         for dir in std::iter::once(store).chain(default) {
             if !base.artifacts_dirs.contains(&dir) {
-                base.artifacts_dirs.push(dir);
+                let label = format!("the program store ({})", dir.display());
+                base.extra_protected_dirs.push((label, dir));
             }
         }
         for dir in &self.protected {

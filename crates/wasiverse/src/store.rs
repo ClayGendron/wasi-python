@@ -15,7 +15,7 @@ use wasiverse_core::cache::ModuleCache;
 pub fn default_store() -> Result<ArtifactStore, Error> {
     let root = wasiverse_core::platform::default_artifacts_dir().ok_or_else(|| {
         Error::Store(wasiverse_catalog::CatalogError::Artifact(
-            "cannot determine default artifacts directory; set $WASIVERSE_ARTIFACTS or pass --dir"
+            "cannot find the default store folder; set $WASIVERSE_ARTIFACTS or pass --dir"
                 .to_string(),
         ))
     })?;

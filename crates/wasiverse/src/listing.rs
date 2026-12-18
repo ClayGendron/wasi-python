@@ -83,7 +83,9 @@ pub(crate) fn package_imports(
                     Some((_, names)) => add(names),
                     None if is_identifier(raw) => add(&[raw.to_string()]),
                     None => {
-                        return Err(invalid(format!("unknown package '{raw}' in artifact set")));
+                        return Err(invalid(format!(
+                            "unknown package '{raw}' in the program's package listing"
+                        )));
                     }
                 }
             }
@@ -330,11 +332,11 @@ mod tests {
         );
         assert_eq!(
             code(Some(&["no-such"])).unwrap_err(),
-            "unknown package 'no-such' in artifact set"
+            "unknown package 'no-such' in the program's package listing"
         );
         assert_eq!(
             code(Some(&["class"])).unwrap_err(),
-            "unknown package 'class' in artifact set"
+            "unknown package 'class' in the program's package listing"
         );
     }
 

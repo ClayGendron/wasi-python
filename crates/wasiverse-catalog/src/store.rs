@@ -113,7 +113,7 @@ impl ArtifactStore {
         let path = self.local_path_for(program, file);
         let f = File::open(&path).map_err(|e| {
             CatalogError::Artifact(format!(
-                "missing artifact '{}' at '{}': {e}",
+                "missing file '{}' at '{}': {e}",
                 file.asset_name,
                 path.display()
             ))
