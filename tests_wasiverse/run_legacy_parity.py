@@ -81,31 +81,96 @@ _RUN_IDS = itertools.count()
 # name; wasiverse's take the program's name first. The legacy checks call the first form, so the
 # shim turns it into the second.
 _LEGACY_RUN_SOURCE = """
+import os as _os
+from dataclasses import dataclass as _dataclass
+from pathlib import Path as _Path
+
 import wasiverse as _wasiverse
-from wasiverse._artifacts import artifact_dir, artifacts
-from wasiverse._types import Artifacts
+
+
+@_dataclass(frozen=True)
+class Artifacts:
+    snapshot: _Path
+    plain: _Path
+    stdlib_zip: _Path
+    manifest: _Path
+
+
+def artifact_dir():
+    # The staged Python set: the folder the artifacts variable names, as the checks stage it.
+    found = _os.environ.get("WASI_PYTHON_ARTIFACTS") or _os.environ.get("WASIVERSE_ARTIFACTS")
+    if not found or not (_Path(found) / "MANIFEST").is_file():
+        raise _wasiverse.NotInstalled(f"no staged Python set in {found!r}")
+    return _Path(found).resolve()
+
+
+def artifacts():
+    d = artifact_dir()
+    return Artifacts(
+        d / "python-snapshot.wasm", d / "python.wasm", d / "python-stdlib.zip", d / "MANIFEST"
+    )
 
 ArtifactsMissing = _wasiverse.NotInstalled
 HandleMount = _wasiverse.Mount
 
 
 def _legacy(fn, args, kwargs):
-    # wasi_python's calls name the Python set's files, its plain binary and a cache folder, which
-    # wasiverse's public calls no longer take, so they go to the layer below.
+    # wasi_python's calls name the Python set's files, its plain binary and a cache folder.
+    # wasiverse runs the one Python set its store holds, from its snapshot: a set named by its
+    # files must be that set, and the plain binary is no longer a choice.
     from wasiverse import _run
     from wasiverse._wasiverse import _bound
 
     legacy = {k: kwargs.pop(k) for k in ("snapshot", "artifacts", "cache_dir") if k in kwargs}
-    params = _run.call_params(_bound(fn, ("python", *args), kwargs))
-    snapshot = legacy.pop("snapshot", None)
-    params["snapshot"] = True if snapshot is None else snapshot
-    params.update(legacy)
-    return params
+    given = legacy.get("artifacts")
+    if given is not None and given.snapshot.resolve() != artifacts().snapshot.resolve():
+        raise NotImplementedError("wasiverse runs the Python set of its store alone")
+    if legacy.get("snapshot") is False:
+        raise NotImplementedError("wasiverse runs Python from its snapshot alone")
+    snapshot = legacy.get("snapshot")
+    if snapshot is not None and snapshot is not True:
+        kwargs["snapshot"] = snapshot
+    place = _run.Place(cache_dir=legacy.get("cache_dir"))
+    return _run.call_params(_bound(fn, ("python", *args), kwargs), place)
+
+
+def _own_module(argv, found, kwargs):
+    # A module of the check's own, named as a Python set's plain binary, runs as `run_wasm`
+    # runs a module of the caller's: the folders a Python run is given (its library, and an
+    # empty HOME unless the root is private) are granted by hand, and removed after.
+    import os
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    made = [Path(tempfile.mkdtemp(prefix="wv-lib-"))]
+    try:
+        os.link(found.stdlib_zip, made[0] / found.stdlib_zip.name)
+    except OSError:
+        shutil.copyfile(found.stdlib_zip, made[0] / found.stdlib_zip.name)
+    grants = [_wasiverse.Grant(str(made[0]), "/usr/local/lib"), *kwargs.pop("grants", ())]
+    if kwargs.get("root") is not True:
+        made.append(Path(tempfile.mkdtemp(prefix="wv-home-")))
+        grants.append(_wasiverse.Grant(str(made[1]), f"/tmp/.home-{made[1].name}", writable=True))
+    try:
+        return _wasiverse.run_wasm(
+            str(found.plain), ["/usr/local/bin/python.wasm", *argv], entrypoint="reactor",
+            allow_host_door=True, grants=grants, **kwargs,
+        )
+    finally:
+        for d in made:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def run(argv, **kwargs):
     from wasiverse import _runner
 
+    found = kwargs.get("artifacts")
+    if found is not None and kwargs.get("snapshot") is False:
+        if found.plain.resolve() != artifacts().plain.resolve():
+            for k in ("artifacts", "snapshot", "cache_dir"):
+                kwargs.pop(k, None)
+            return _own_module(list(argv), found, kwargs)
     return _runner._run_sync_impl(_legacy(_wasiverse.run, (argv,), kwargs))
 
 
@@ -137,14 +202,12 @@ class Session(_wasiverse.Session):
     def checkpoint(self):
         return self.snapshot()
 """
-_SHA_CACHE: dict[tuple[str, int, int], str] = {}
 
 
 def install_wasi_python_shim() -> None:
     """Bind `wasi_python` and submodules in `sys.modules` directly onto `wasiverse`."""
     import wasiverse
     import wasiverse._process as wv_process
-    import wasiverse._tool_host as wv_tool_host
     import wasiverse.cli as wv_cli
     import wasiverse.tools as wv_tools
 
@@ -159,13 +222,11 @@ def install_wasi_python_shim() -> None:
     shim.cli = wv_cli  # type: ignore[attr-defined]
     shim.runner = shim  # type: ignore[attr-defined]
     shim._process = wv_process  # type: ignore[attr-defined]
-    shim._tool_host = wv_tool_host  # type: ignore[attr-defined]
     sys.modules["wasi_python"] = shim
     sys.modules["wasi_python.tools"] = wv_tools
     sys.modules["wasi_python.cli"] = wv_cli
     sys.modules["wasi_python.runner"] = shim
     sys.modules["wasi_python._process"] = wv_process
-    sys.modules["wasi_python._tool_host"] = wv_tool_host
 
 
 def _write_subprocess_shim_package(parent: Path) -> Path:
@@ -176,7 +237,6 @@ def _write_subprocess_shim_package(parent: Path) -> Path:
         "from wasiverse import *  # noqa: F403\n"
         "from wasiverse import __all__ as __all__\n"
         "from wasiverse import _process as _process\n"
-        "from wasiverse import _tool_host as _tool_host\n"
         "from wasiverse import cli as cli\n"
         "from wasiverse import tools as tools\n"
         "import sys as _sys\n"
@@ -201,10 +261,6 @@ def _write_subprocess_shim_package(parent: Path) -> Path:
         "from wasiverse._process import *  # noqa: F403\n",
         encoding="utf-8",
     )
-    (pkg / "_tool_host.py").write_text(
-        "from wasiverse._tool_host import *  # noqa: F403\n",
-        encoding="utf-8",
-    )
     (pkg / "__main__.py").write_text(
         "from wasiverse.cli import main\nraise SystemExit(main())\n",
         encoding="utf-8",
@@ -213,59 +269,47 @@ def _write_subprocess_shim_package(parent: Path) -> Path:
 
 
 def install_guest_driver_shim() -> None:
-    """Route `harness.guest.run` through public `wasiverse.run` / `wasiverse` Rust engine."""
+    """Route `harness.guest.run` through wasiverse's front door: the Python set's snapshot as
+    `wasiverse.run` runs it, and any other module, the plain binary among them, as `run_wasm`
+    runs a module of the caller's own."""
     if str(TESTS_DIR) not in sys.path:
         sys.path.insert(0, str(TESTS_DIR))
-    import threading
+    import dataclasses
 
     import wasiverse
-    from wasiverse import _artifacts, _run, _runner
-    from wasiverse._process import process
+    from wasiverse import _drive, _run, _wasm_run
     from wasiverse._wasiverse import _bound
 
     from harness import guest as legacy_guest
     from harness import litter
 
-    peak_mem_tls = threading.local()
-    orig_build_completed = _runner._build_completed
+    def _drive_to_end(call: Any) -> dict[str, Any]:
+        # The front door's own output, whose peak memory the public `Completed` does not carry.
+        run = _run.start(call)
+        try:
+            return _drive.drive_sync(run, call.answers, cancel=None)
+        finally:
+            call.answers.close()
+            run.close()
 
-    def _recording_build_completed(
-        out: dict[str, Any],
-        *,
-        dispatcher: Any,
-        router: Any,
-        image_sha256: str | None,
-    ) -> Any:
-        peak_mem_tls.last = int(out.get("peak_memory_bytes") or 0)
-        return orig_build_completed(
-            out, dispatcher=dispatcher, router=router, image_sha256=image_sha256
-        )
-
-    _runner._build_completed = _recording_build_completed  # type: ignore[assignment]
-
-    def _can_use_public_python_run(
+    def _runs_the_snapshot(
         wasm_path: Path,
         stdlib: Path | None,
         root_writable: bool,
-        image: bytes | None,
         preopens: list[tuple[str, Path, bool]] | None,
-    ) -> tuple[bool, bool, Any | None]:
-        if image is not None or not root_writable or stdlib is None:
-            return False, False, None
+    ) -> bool:
+        if not root_writable or stdlib is None:
+            return False
         for guest_path, _, _ in preopens or ():
             if guest_path == "/usr/local/lib" or guest_path.startswith("/usr/local/lib/"):
-                return False, False, None
+                return False
         try:
-            found = _artifacts.artifacts()
+            found = sys.modules["wasi_python"].artifacts()
         except wasiverse.NotInstalled:
-            return False, False, None
-        if stdlib.resolve() != found.stdlib_zip.resolve():
-            return False, False, None
-        if wasm_path == found.snapshot.resolve():
-            return True, True, found
-        if wasm_path == found.plain.resolve():
-            return True, False, found
-        return False, False, None
+            return False
+        return (
+            stdlib.resolve() == found.stdlib_zip.resolve() and wasm_path == found.snapshot.resolve()
+        )
 
     def _watched(
         root: Path,
@@ -279,6 +323,35 @@ def install_guest_driver_shim() -> None:
         top = (str(root), "/", root_writable)
         extra = [(str(host_dir), guest_path, w) for guest_path, host_dir, w in preopens or ()]
         return [*extra, top] if preopens_first else [top, *extra]
+
+    def _stdlib_grants(
+        base: Path,
+        root: Path,
+        workdir: Path,
+        stdlib: Path | None,
+        python_version: str | None,
+        mpl_data: bool,
+    ) -> list[tuple[str, str, bool]]:
+        if stdlib is None:
+            return []
+        if python_version is None:
+            raise ValueError("a stdlib needs the python version that names it")
+        (root / "usr" / "local" / "lib").mkdir(parents=True, exist_ok=True)
+        lib_dir = base / "lib"
+        lib_dir.mkdir(parents=True, exist_ok=True)
+        dest_name = legacy_guest.stdlib_name(python_version, stdlib)
+        if stdlib.is_dir():
+            shutil.copytree(stdlib, lib_dir / dest_name)
+        else:
+            try:
+                os.link(stdlib, lib_dir / dest_name)
+            except OSError:
+                shutil.copyfile(stdlib, lib_dir / dest_name)
+        out = [(str(lib_dir), "/usr/local/lib", False)]
+        if mpl_data and stdlib.is_file():
+            mpl_dir = legacy_guest.mpl_data_dir(stdlib, workdir)
+            out.append((str(mpl_dir), f"/usr/local/lib/{dest_name}/matplotlib/mpl-data", False))
+        return out
 
     def _wasiverse_guest_run(
         wasm: Path,
@@ -303,6 +376,8 @@ def install_guest_driver_shim() -> None:
         memory_limit: int | None = None,
     ) -> Any:
         del own, measured, host_roots
+        if image is not None:
+            raise NotImplementedError("the front door starts no module from raw memory bytes")
         base = workdir / f"wv-run-{next(_RUN_IDS)}"
         root = base / "root"
         root.mkdir(parents=True, exist_ok=True)
@@ -320,197 +395,64 @@ def install_guest_driver_shim() -> None:
             normalize_filestat=True,
         )
         wasm_path = Path(wasm).resolve()
-        mem_cap = memory_limit if memory_limit is not None else 1024 * 1024 * 1024
-
-        use_pub, use_snap, found_art = _can_use_public_python_run(
-            wasm_path, stdlib, root_writable, image, preopens
-        )
-        if use_pub and found_art is not None:
+        caller_grants = [
+            wasiverse.Grant(str(host_dir), guest_path, writable=writable)
+            for guest_path, host_dir, writable in (preopens or ())
+        ]
+        common: dict[str, Any] = {
+            "env": dict(sorted((env or {}).items())),
+            "host": host,
+            "fuel": fuel,
+            "deadline_s": None,
+            "memory_bytes": memory_limit if memory_limit is not None else 1024 * 1024 * 1024,
+            "output_bytes": None,
+            "max_file_calls": None,
+            "max_host_request_bytes": 16 * 1024 * 1024,
+            "max_open_files": 4096,
+            "determinism": det,
+        }
+        snapshot = _runs_the_snapshot(wasm_path, stdlib, root_writable, preopens)
+        if snapshot:
             had_tmp = (root / "tmp").exists()
-            pub_grants = [
-                wasiverse.Grant(str(host_dir), guest_path, writable=writable)
-                for guest_path, host_dir, writable in (preopens or ())
-            ]
-            peak_mem_tls.last = 0
-            watch = litter.Watch(_watched(root, True, preopens, preopens_first))
-            # The legacy suite names the Python set's files and its plain binary, which the
-            # public call no longer takes, so the call goes to the layer below it.
-            params = _run.call_params(
+            runtime: list[tuple[str, str, bool]] = []
+            p = _run.call_params(
                 _bound(
                     wasiverse.run,
                     ("python", argv),
-                    {
-                        "root": str(root),
-                        "grants": pub_grants,
-                        "env": dict(sorted((env or {}).items())),
-                        "host": host,
-                        "fuel": fuel,
-                        "deadline_s": None,
-                        "memory_bytes": mem_cap,
-                        "output_bytes": None,
-                        "max_file_calls": None,
-                        "max_host_request_bytes": 16 * 1024 * 1024,
-                        "max_open_files": 4096,
-                        "determinism": det,
-                    },
+                    {"root": str(root), "grants": caller_grants, **common},
                 )
             )
-            params["snapshot"], params["artifacts"] = use_snap, found_art
-            completed = _runner._run_sync_impl(params)
-            if not had_tmp and (root / "tmp").is_dir():
-                try:
-                    (root / "tmp").rmdir()
-                except OSError:
-                    pass
-            exit_code = completed.exit_code
-            if completed.trapped == "out of fuel":
-                exit_code = None
-            result = legacy_guest.Result(
-                exit_code=exit_code,
-                stdout=completed.stdout,
-                stderr=completed.stderr,
-                trapped=completed.trapped,
-                fuel=int(completed.fuel_used or 0),
-                root=root,
-                trap_cause=completed.trapped,
-                memory_size=int(getattr(peak_mem_tls, "last", 0)),
+            call = _run.front_call(_run.check_run(p, asynchronous=False), p)
+        else:
+            had_tmp = True
+            runtime = _stdlib_grants(base, root, workdir, stdlib, python_version, mpl_data)
+            p = _bound(
+                wasiverse.run_wasm,
+                (str(wasm_path), [legacy_guest.ARGV0, *argv]),
+                {
+                    "entrypoint": "reactor",
+                    "root": str(root) if root_writable else False,
+                    "grants": [wasiverse.Grant(*g) for g in runtime] + caller_grants,
+                    "allow_host_door": True,
+                    **common,
+                },
             )
-            watch.after()
-            return result
-
-        grants: list[wasiverse.Grant] = []
-        runtime_dirs: list[tuple[str, str, bool]] = []
-        if stdlib is not None:
-            if python_version is None:
-                raise ValueError("a stdlib needs the python version that names it")
-            (root / "usr" / "local" / "lib").mkdir(parents=True, exist_ok=True)
-            lib_dir = base / "lib"
-            lib_dir.mkdir(parents=True, exist_ok=True)
-            dest_name = legacy_guest.stdlib_name(python_version, stdlib)
-            if stdlib.is_dir():
-                shutil.copytree(stdlib, lib_dir / dest_name)
-            else:
-                try:
-                    os.link(stdlib, lib_dir / dest_name)
-                except OSError:
-                    shutil.copyfile(stdlib, lib_dir / dest_name)
-            grants.append(wasiverse.Grant(str(lib_dir), "/usr/local/lib", writable=False))
-            runtime_dirs.append((str(lib_dir), "/usr/local/lib", False))
-            if mpl_data and stdlib.is_file():
-                mpl_dir = legacy_guest.mpl_data_dir(stdlib, workdir)
-                mpl_guest = f"/usr/local/lib/{dest_name}/matplotlib/mpl-data"
-                grants.append(wasiverse.Grant(str(mpl_dir), mpl_guest, writable=False))
-                runtime_dirs.append((str(mpl_dir), mpl_guest, False))
-
-        for guest_path, host_dir, writable in preopens or ():
-            grants.append(wasiverse.Grant(str(host_dir), guest_path, writable=writable))
-
-        # Low-level fallback for raw linear-memory `image` bytes, read-only root, or custom stdlib.
-        import hashlib
-
-        st = wasm_path.stat()
-        sha_key = (str(wasm_path), st.st_size, st.st_mtime_ns)
-        expected_sha = _SHA_CACHE.get(sha_key)
-        if expected_sha is None:
-            h = hashlib.sha256()
-            with wasm_path.open("rb") as fh:
-                for chunk in iter(lambda: fh.read(1 << 20), b""):
-                    h.update(chunk)
-            expected_sha = h.hexdigest()
-            _SHA_CACHE[sha_key] = expected_sha
-        proc_state = process()
-        eng = proc_state.run_engine(
-            cache_dir=None,
-            disable_cache=False,
-            canonicalize_nans=False,
-            memory_bytes=mem_cap,
-        )
-        pre = proc_state.load_pre_module(
-            eng, str(wasm_path), expected_sha256=expected_sha, allow_host_door=True
-        )
-        native_snap = None
-        if image is not None:
-            native_snap = proc_state.load_native().NativeSnapshot.from_raw_bytes(bytes(image))
-        target = _runner._RunTarget(
-            engine=eng,
-            pre=pre,
-            guest_args=[legacy_guest.ARGV0, *argv],
-            entrypoint="reactor",
-            stdlib_zip=None,
-            ver_tag=None,
-            native_snap=native_snap,
-            image_sha=None,
-            artifact_dirs=_artifacts.best_effort_artifact_dirs(),
-            inject_python_env=False,
-        )
-        checked_grants = _runner._check_grants(grants, reserve_stdlib=False)
-        fs_layout = _runner._prepare_filesystem_layout(
-            root=str(root) if root_writable else False,
-            grants=checked_grants,
-            mounts=(),
-            python_stdlib_zip=None,
-            python_version_tag=None,
-            memory_bytes=mem_cap,
-            inject_home=False,
-        )
-        if not root_writable:
-            native_grants, inline_mounts, dispatcher, guest_home, private_root = fs_layout
-            native_grants = [
-                (str(root), "/", False),
-                *native_grants,
-            ]
-            fs_layout = (native_grants, inline_mounts, dispatcher, guest_home, private_root)
-        limits = _runner._CheckedLimits(
-            fuel=fuel,
-            deadline_s=None,
-            memory_bytes=mem_cap,
-            output_bytes=None,
-            file_calls=None,
-            tool_calls=None,
-            host_request_bytes=16 * 1024 * 1024,
-            tool_request_bytes=16 * 1024 * 1024,
-            open_files=4096,
-        )
-        watch = litter.Watch(
-            [*runtime_dirs, *_watched(root, root_writable, preopens, preopens_first)]
-        )
-        ctx = _runner._start_prepared_run(
-            target=target,
-            fs_layout=fs_layout,
-            checked_env=dict(sorted((env or {}).items())),
-            checked_stdin=b"",
-            checked_on_output=None,
-            checked_keep="head",
-            host=host,
-            tools=None,
-            gate=None,
-            results_mode=None,
-            limits=limits,
-            determinism=det,
-            cancel=None,
-            loop=None,
-        )
-        machine = ctx["machine"]
-        try:
-            done = _runner._drive_step_machine_sync(
-                machine,
-                dispatcher=ctx["dispatcher"],
-                router=ctx["router"],
-                relay=ctx["relay"],
-                cancel=ctx["cancel"],
-                deadline_s=ctx["deadline_s"],
-            )
-            out = done["output"]
-        finally:
-            machine.close()
-            ctx["router"].close()
-            if ctx["private_root"] is not None:
-                ctx["private_root"].cleanup()
-
+            checked = _wasm_run._check_wasm_call(p, asynchronous=False)
+            if not root_writable:
+                # A read-only root is a grant of the whole sandbox, which the public checks
+                # keep for the root argument alone.
+                whole = wasiverse.Grant(str(root), "/", writable=False)
+                checked = dataclasses.replace(checked, grants=(whole, *checked.grants))
+            call = _wasm_run.wasm_call(checked, p)
+        watch = litter.Watch([*runtime, *_watched(root, root_writable, preopens, preopens_first)])
+        out = _drive_to_end(call)
+        if not had_tmp and (root / "tmp").is_dir():
+            try:
+                (root / "tmp").rmdir()
+            except OSError:
+                pass
         trapped = out.get("trapped")
-        exit_code = out.get("exit_code")
-        if trapped == "out of fuel":
-            exit_code = None
+        exit_code = None if trapped == "out of fuel" else out.get("exit_code")
         result = legacy_guest.Result(
             exit_code=exit_code,
             stdout=bytes(out.get("stdout", b"")),
@@ -676,20 +618,9 @@ def run_pytest_on_wasiverse(pytest_args: list[str], *, fail_on_skip: bool = Fals
     from wasiverse._process import process
 
     os.environ.setdefault("WASIVERSE_ARTIFACTS", str(REPO_ROOT / "build" / "artifacts"))
-    if "WASI_PYTHON_ARTIFACTS" not in os.environ:
-        try:
-            from wasiverse import _artifacts
-
-            resolved_py_dir = _artifacts.artifact_dir()
-            os.environ["WASI_PYTHON_ARTIFACTS"] = str(resolved_py_dir)
-        except Exception:
-            os.environ["WASI_PYTHON_ARTIFACTS"] = str(REPO_ROOT / "build" / "artifacts")
+    os.environ.setdefault("WASI_PYTHON_ARTIFACTS", os.environ["WASIVERSE_ARTIFACTS"])
     if "WASIVERSE_CACHE" not in os.environ:
-        default_cache = (
-            process()
-            .run_engine(cache_dir=None, disable_cache=False, canonicalize_nans=False)
-            .cache_dir()
-        )
+        default_cache = process().load_native().native_default_cache_dir()
         if default_cache:
             os.environ["WASIVERSE_CACHE"] = default_cache
     install_wasi_python_shim()

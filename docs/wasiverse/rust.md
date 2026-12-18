@@ -1,6 +1,6 @@
 # Rust
 
-The `wasiverse` crate runs the catalogue's programs from Rust. The catalogue is the list of programs built into the crate. This page goes from adding it to tools and sessions, then lists the names the crate offers. The general pages explain the ideas. This one shows the Rust for them.
+The `wasiverse` crate runs the catalogue's programs from Rust. The catalogue is the list of programs built into the crate. This page goes from adding it to tools, sessions, and results, then lists the names the crate offers. The general pages explain the ideas. This one shows the Rust for them.
 
 ## Install
 
@@ -42,6 +42,8 @@ fn main() -> Result<(), wasiverse::Error> {
 ```
 
 `run` takes the program's name, its arguments, and a `RunOptions`. It returns a `Completed`, the result of a finished run, with `exit_code`, `stdout`, `stderr`, `trapped`, and `fuel_used`. A program that is not downloaded returns `Error::NotInstalled`, whose message is "jq is not downloaded; run 'wasiverse download jq' first".
+
+## Standard Input
 
 `RunOptions` is a struct with public fields. Set the ones you need and take the rest from its default.
 
@@ -110,7 +112,50 @@ Some(0) None
 
 `cwd` names the folder the program starts in, and it must be a folder that a grant or a mount serves. A run whose `cwd` is not one returns `Error::InvalidGrant`. [The Sandbox](sandbox.md) shows what a program sees at each limit.
 
-`mounts` serves folders that are not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `source`, a `MountSource`. `MountSource::Memory` serves files from a map of paths to bytes, `MountSource::Zip` serves the files of a zip archive, and `MountSource::Provider` serves them from your own `MountProvider`.
+## Mounts
+
+A mount is a folder that is not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `source`, a `MountSource`. `MountSource::Memory` serves files from a map of paths to bytes, and `MountSource::Zip` serves the files of a zip archive. `MountSource::Provider` serves them from your own `MountProvider`, which answers each file operation. Paths in the map are relative to the mount.
+
+```rust
+use std::collections::BTreeMap;
+
+use wasiverse::{Mount, MountSource, RunOptions, Wasiverse};
+
+const CODE: &str = r#"
+import os
+
+for name in sorted(os.listdir("/reports")):
+    print(name, open(f"/reports/{name}").read().strip())
+"#;
+
+fn main() -> Result<(), wasiverse::Error> {
+    let files = BTreeMap::from([
+        ("q1.txt".to_string(), b"revenue 3632\n".to_vec()),
+        ("q2.txt".to_string(), b"revenue 3606\n".to_vec()),
+    ]);
+    // a read-only folder served from memory
+    let reports = Mount {
+        sandbox_path: "/reports".to_string(),
+        writable: false,
+        source: MountSource::Memory(files),
+    };
+    let wv = Wasiverse::new()?;
+    let opts = RunOptions {
+        mounts: vec![reports],
+        ..RunOptions::default()
+    };
+    let done = wv.run("python", &["-c", CODE], opts)?;
+    print!("{}", String::from_utf8_lossy(&done.stdout));
+    Ok(())
+}
+```
+
+```text
+q1.txt revenue 3632
+q2.txt revenue 3606
+```
+
+A writable mount keeps the program's writes for as long as the run or the session. A run that traps keeps none of them.
 
 ## Tools
 
@@ -162,9 +207,65 @@ fn main() -> Result<(), wasiverse::Error> {
 2 overdue, 1500 owed
 ```
 
-wasiverse checks every call's arguments against the schema before the closure runs. The closure fails a call with `Err(Error::ToolError { message })` and refuses it with `Err(Error::ToolDenied { message })`. The program reads the message. Any other error reaches the program as "internal error". `Tool::builder(name, about, schema, f).timeout(d).build()?` makes a tool whose calls stop waiting after `d`.
+wasiverse checks every call's arguments against the schema before the closure runs. The closure fails a call with `Err(Error::ToolError { message })` and refuses it with `Err(Error::ToolDenied { message })`. The program reads the message. Any other error reaches the program as "internal error". `Tool::builder(name, about, schema, f).timeout(d).build()?` makes a tool whose calls are answered `timeout` once they run past `d`.
 
-A `Gate`, in `RunOptions::gate`, sees each call first. `Gate::new` makes one from a closure that takes the `ToolCall`. It returns `Ok(true)` to allow the call, `Ok(false)` to refuse it, or `Err(Error::ToolDenied { message })` to refuse it with a reason. The result's `tools` records every call. [Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools.
+A program may pass a tool's arguments by position, in the order of the schema's properties. `serde_json::json!` sorts an object's keys by name unless serde_json's `preserve_order` feature is on. The examples here call tools by keyword, which does not depend on the order.
+
+A `Gate`, in `RunOptions::gate`, sees each call first. `Gate::new` makes one from a closure that takes the `ToolCall`, with the tool and its `arguments`. It returns `Ok(true)` to allow the call, `Ok(false)` to refuse it, or `Err(Error::ToolDenied { message })` to refuse it with a reason. The program catches a refusal as `ToolDenied`.
+
+```rust
+use serde_json::json;
+use wasiverse::tools::Value;
+use wasiverse::{Error, Gate, RunOptions, Tool, ToolCall, Wasiverse};
+
+const CODE: &str = r#"
+from host import ToolDenied, tools
+
+for amount in [300, 1200]:
+    try:
+        print(tools.send_reminder(email="ap@acme.example", amount=amount))
+    except ToolDenied as error:
+        print("held", amount, "-", error)
+"#;
+
+const HELD: &str = "reminders over 1,000 need a person to approve them";
+
+fn main() -> Result<(), wasiverse::Error> {
+    let schema = json!({
+        "type": "object",
+        "properties": {"email": {"type": "string"}, "amount": {"type": "integer"}},
+        "required": ["email", "amount"],
+    });
+    let about = "Send a payment reminder.";
+    let send = Tool::new("send_reminder", about, schema, |_args: Value| {
+        Ok(Value::from(json!("sent")))
+    })?;
+    // a person approves any reminder over 1,000
+    let gate = Gate::new(|call: &ToolCall| {
+        if call.arguments["amount"].as_i64().unwrap_or(0) > 1000 {
+            let message = HELD.to_string();
+            return Err(Error::ToolDenied { message });
+        }
+        Ok(true)
+    });
+    let wv = Wasiverse::new()?;
+    let opts = RunOptions {
+        tools: vec![send],
+        gate: Some(gate),
+        ..RunOptions::default()
+    };
+    let done = wv.run("python", &["-c", CODE], opts)?;
+    print!("{}", String::from_utf8_lossy(&done.stdout));
+    Ok(())
+}
+```
+
+```text
+sent
+held 1200 - reminders over 1,000 need a person to approve them
+```
+
+The result's `tools` records every call and what became of it. `max_tool_calls` and `max_tool_request_bytes` bound a run's calls and the bytes of its requests. [Tools](tools.md) covers the record and the pattern of one program that calls several tools.
 
 ## Sessions and Snapshots
 
@@ -204,7 +305,108 @@ A Python turn prints the value of its last expression, as the Python prompt does
 
 `wv.make_snapshot(program, from, SessionOptions)` runs code in a new session and returns its snapshot in one call. `from` is the code as a `&str`, or a `SnapshotFrom` that names Python packages to import.
 
-A session ends when you close it, after `idle` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended()` gives the reason. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`. In `TurnOptions`, a limit left unset is the session's. `TurnOptions::default().deadline(d)` gives one turn its own time limit, and `.no_deadline()` lifts it for that turn. `fuel_limit` and `output_bytes` have the same pair. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended()` gives the reason. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`. In `TurnOptions`, a limit left unset is the session's. `TurnOptions::default().deadline(d)` gives one turn its own time limit, and `.no_deadline()` lifts it for that turn. `fuel_limit` and `output_bytes` have the same pair. A turn may set its own fuel limit whether or not the session has one. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+
+## Results
+
+A Python program can return values as well as print them. With `results: Results::Values`, the value of the program's last expression is in the result's `value`, and each other display the program sends is in `displays`. A `Display` holds its content by MIME type, and `get` reads one. Text such as `text/plain` is `DisplayData::Text`.
+
+```rust
+use wasiverse::results::{DisplayData, Results};
+use wasiverse::{RunOptions, Wasiverse};
+
+const CODE: &str = r#"
+import pandas as pd
+
+sales = pd.Series({"east": 165, "west": 80})
+sales.sum()
+"#;
+
+fn main() -> Result<(), wasiverse::Error> {
+    let wv = Wasiverse::new()?;
+    // keep the value of the last expression
+    let opts = RunOptions {
+        results: Results::Values,
+        ..RunOptions::default()
+    };
+    let done = wv.run("python", &["-c", CODE], opts)?;
+    if let Some(value) = &done.value
+        && let Some(DisplayData::Text(text)) = value.get("text/plain")
+    {
+        println!("{text}");
+    }
+    Ok(())
+}
+```
+
+```text
+np.int64(245)
+```
+
+`Results::Figures` also returns each Matplotlib figure the program shows, as a display whose `image/png` is `DisplayData::Bytes`. Matplotlib needs a folder it can write to. `root: Some(Root::Private)` gives the program a new private folder as `/`, removed when the run ends.
+
+```rust
+use wasiverse::results::{DisplayData, Results};
+use wasiverse::{Root, RunOptions, Wasiverse};
+
+const CODE: &str = r#"
+import matplotlib.pyplot as plt
+
+plt.bar(["east", "west"], [165, 80])
+plt.title("Sales by region")
+plt.show()
+"#;
+
+fn main() -> Result<(), wasiverse::Error> {
+    let wv = Wasiverse::new()?;
+    // Matplotlib needs a writable folder, and a private root gives it one
+    let opts = RunOptions {
+        results: Results::Figures,
+        root: Some(Root::Private),
+        ..RunOptions::default()
+    };
+    let done = wv.run("python", &["-c", CODE], opts)?;
+    for display in &done.displays {
+        if let Some(DisplayData::Bytes(png)) = display.get("image/png") {
+            std::fs::write("sales.png", png)?;
+            println!("saved sales.png, {} figure in all", done.displays.len());
+        }
+    }
+    Ok(())
+}
+```
+
+```text
+saved sales.png, 1 figure in all
+```
+
+Results are for the `python` program, and `run_wasm` refuses them. A session takes `results` in its `SessionOptions`.
+
+## A Store of Your Own
+
+`Wasiverse::new()` uses the default store, `$WASIVERSE_ARTIFACTS` or your platform's folder for it. `Wasiverse::with_options` takes a `WasiverseOptions` with a store folder, a catalogue, and a compiled-module cache of your choosing.
+
+```rust
+use wasiverse::{RunOptions, Wasiverse, WasiverseOptions};
+
+fn main() -> Result<(), wasiverse::Error> {
+    // keep this application's programs in its own folder
+    let options = WasiverseOptions {
+        store_dir: Some("programs".into()),
+        ..WasiverseOptions::default()
+    };
+    let wv = Wasiverse::with_options(options)?;
+    let done = wv.run("jq", &["-n", "[1,2]|add"], RunOptions::default())?;
+    print!("{}", String::from_utf8_lossy(&done.stdout));
+    Ok(())
+}
+```
+
+```text
+3
+```
+
+[Running in Production](production.md) covers where to put the store and the cache when you deploy.
 
 ## Errors
 
@@ -274,6 +476,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `gate` | Allows or refuses each tool call | none |
 | `max_tool_calls` | Tool-call limit | 1,000 |
 | `max_tool_request_bytes` | Limit on the bytes of all tool requests in a run | 16 MiB |
+| `results` | `Results::Values` or `Results::Figures`, for the `python` program | `Results::Off` |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `cancel` | A `CancelHandle` that stops the run | none |
 | `snapshot` | A `Snapshot` to start from | none |
@@ -287,7 +490,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 
 | Type | What it holds |
 |---|---|
-| `Completed` | `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `image_sha256`, `files`, and `tools` |
+| `Completed` | `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `image_sha256`, `files`, `tools`, `value`, and `displays` |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `sandbox_path`, `writable`, and `source`, a `MountSource` |
 | `Session` | `run`, `snapshot`, `close`, `program`, and `ended` |
@@ -297,3 +500,4 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `Stats` | The process's counters, such as `compiled`, `loaded`, and `sessions_open` |
 | `Tool`, `Gate`, `ToolCall`, `ToolRecord`, `ToolOutcome` | A tool, the gate, what the gate sees, and the record of a run's calls |
 | `tools::Value` | A value a tool takes or returns |
+| `results::Display`, `results::DisplayData` | A value or a figure a Python program returned, by MIME type |

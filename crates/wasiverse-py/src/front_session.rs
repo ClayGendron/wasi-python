@@ -112,6 +112,7 @@ struct Status {
 pub struct NativeDoorSession {
     private_root: Option<String>,
     inner: Mutex<Option<Session>>,
+    running: wasiverse::tools::RunningCalls,
     turn_cancel: Mutex<Option<CancelHandle>>,
     status: Mutex<Status>,
 }
@@ -122,6 +123,7 @@ impl NativeDoorSession {
             private_root: session
                 .private_root()
                 .map(|p| p.to_string_lossy().into_owned()),
+            running: session.running_calls(),
             inner: Mutex::new(Some(session)),
             turn_cancel: Mutex::new(None),
             status: Mutex::new(Status::default()),
@@ -180,9 +182,52 @@ impl NativeDoorSession {
         self.with(py, move |s| s.answer(Answer::File(result)))
     }
 
-    fn answer_tool(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        let answer = crate::front_tools::value_answer(value)?;
+    #[pyo3(signature = (allowed, message=None, fault=None))]
+    fn answer_gate(
+        &self,
+        py: Python<'_>,
+        allowed: bool,
+        message: Option<String>,
+        fault: Option<String>,
+    ) -> PyResult<()> {
+        let answer = crate::front_tools::gate_answer(allowed, message, fault);
         self.with(py, move |s| s.answer(answer))
+    }
+
+    fn answer_tool(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let answer = crate::front_tools::value_answer(value);
+        self.with(py, move |s| s.answer(answer))
+    }
+
+    #[pyo3(signature = (denied, message=None, fault=None))]
+    fn answer_tool_failed(
+        &self,
+        py: Python<'_>,
+        denied: bool,
+        message: Option<String>,
+        fault: Option<String>,
+    ) -> PyResult<()> {
+        let answer = crate::front_tools::tool_failed(denied, message, fault);
+        self.with(py, move |s| s.answer(answer))
+    }
+
+    fn answer_timeout(&self, py: Python<'_>) -> PyResult<()> {
+        self.with(py, |s| s.answer(Answer::Timeout))
+    }
+
+    fn answer_cancelled(&self, py: Python<'_>) -> PyResult<()> {
+        self.with(py, |s| s.answer(Answer::Cancelled))
+    }
+
+    /// The calls this session's turns left running, counted across its turns.
+    fn running_calls(&self) -> crate::front_tools::NativeRunningCalls {
+        crate::front_tools::NativeRunningCalls(self.running.clone())
+    }
+
+    /// How long, in seconds, Python may wait on the gate or the tool the last step handed out.
+    fn wait_limit(&self, py: Python<'_>) -> PyResult<Option<f64>> {
+        let limit = self.with(py, |s| Ok(s.wait_limit()))?;
+        Ok(crate::front_tools::seconds(limit))
     }
 
     fn answer_ended(
@@ -204,14 +249,6 @@ impl NativeDoorSession {
         {
             cancel.cancel();
         }
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.turn_cancel
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(CancelHandle::is_cancelled))
-            .unwrap_or(false)
     }
 
     /// Keep the live session's memory as a snapshot, between turns.

@@ -1,7 +1,8 @@
-"""Single owner of Python-side process state, locks, engines, executors, sessions, and fork hooks.
+"""Single owner of Python-side process state, locks, front doors, executors, sessions, and fork
+hooks.
 
 Documented lock acquisition order (never acquire out of order):
-1. `_process.lock` (engine map, executor, live session weakset)
+1. `_process.lock` (front door map, executor, live session weakset)
 2. Core locks inside `wasiverse._native` (`live_dirs -> cache -> ticker`)
 
 Warning callbacks from `wasiverse-core` are dispatched after core releases all internal locks and
@@ -25,6 +26,7 @@ from wasiverse._types import (
     Completed,
     NotInstalled,
     NotSupported,
+    PoolExhausted,
     SessionEnded,
     SnapshotFailed,
     SnapshotMismatch,
@@ -33,7 +35,6 @@ from wasiverse._types import (
 )
 
 if TYPE_CHECKING:
-    from wasiverse import _native
     from wasiverse._session import Session
 
 
@@ -44,23 +45,13 @@ class _Process:
         self.lock = threading.RLock()
         self._native_mod: Any = None
         self._front_doors: dict[tuple[str | None, str | None, bool, bool, str | None], Any] = {}
-        self._run_engines: dict[tuple[str | None, bool, bool], _native.NativeEngine] = {}
-        self._session_engines: dict[tuple[str | None, bool, bool], _native.NativeEngine] = {}
-        self._pre_modules: dict[
-            tuple[int, str, bool], tuple[tuple[int, int, int, int, int], _native.NativePreModule]
-        ] = {}
         self._executor: concurrent.futures.ThreadPoolExecutor | None = None
         self._sessions: weakref.WeakSet[Session] = weakref.WeakSet()
         self._reaper_stop = threading.Event()
         self._reaper_thread: threading.Thread | None = None
         self.clock: Callable[[], float] = time.monotonic
-        self.digests: dict[tuple[str, int, int, int, int, int], str] = {}
-        self.versions: dict[tuple[str, int, int, int, int, int], str] = {}
-        self.guest_packages: dict[str, tuple[tuple[int, int, int, int, int], bool]] = {}
-        self.host_features: dict[str, tuple[tuple[int, int, int, int, int], frozenset[str]]] = {}
         self._catalog: Any = None
         self._tool_threads_running: int = 0
-        self._abandoned_tool_threads: int = 0
         self._warning_installed: bool = False
 
     def load_native(self) -> Any:
@@ -134,89 +125,6 @@ class _Process:
                 self._front_doors[key] = door
             return door
 
-    def run_engine(
-        self,
-        *,
-        cache_dir: str | None,
-        disable_cache: bool,
-        canonicalize_nans: bool = False,
-        memory_bytes: int | None = DEFAULT_MEMORY_BYTES,
-    ) -> _native.NativeEngine:
-        """Return a pooled `NativeEngine` for <= 1 GiB runs, or on-demand above 1 GiB / uncapped."""
-        if memory_bytes is None or memory_bytes > DEFAULT_MEMORY_BYTES:
-            return self.session_engine(
-                cache_dir=cache_dir,
-                disable_cache=disable_cache,
-                canonicalize_nans=canonicalize_nans,
-            )
-        native = self.load_native()
-        key = (cache_dir, disable_cache, canonicalize_nans)
-        with self.lock:
-            eng = self._run_engines.get(key)
-            if eng is None:
-                eng = native.NativeEngine(
-                    pooling=True,
-                    max_instances=16,
-                    max_memory_bytes=DEFAULT_MEMORY_BYTES,
-                    cache_dir=cache_dir,
-                    disable_cache=disable_cache,
-                    canonicalize_nans=canonicalize_nans,
-                )
-                self._run_engines[key] = eng
-            return eng
-
-    def session_engine(
-        self,
-        *,
-        cache_dir: str | None,
-        disable_cache: bool,
-        canonicalize_nans: bool = False,
-    ) -> _native.NativeEngine:
-        """Return an on-demand `NativeEngine` so idle sessions never starve pooled one-shot runs."""
-        native = self.load_native()
-        key = (cache_dir, disable_cache, canonicalize_nans)
-        with self.lock:
-            eng = self._session_engines.get(key)
-            if eng is None:
-                eng = native.NativeEngine(
-                    pooling=False,
-                    max_instances=16,
-                    max_memory_bytes=DEFAULT_MEMORY_BYTES,
-                    cache_dir=cache_dir,
-                    disable_cache=disable_cache,
-                    canonicalize_nans=canonicalize_nans,
-                )
-                self._session_engines[key] = eng
-            return eng
-
-    def load_pre_module(
-        self,
-        engine: _native.NativeEngine,
-        wasm_path: str,
-        *,
-        expected_sha256: str | None,
-        allow_host_door: bool,
-    ) -> _native.NativePreModule:
-        """Load or compile `wasm_path` and cache the `InstancePre` by file stat stamp."""
-        try:
-            st = os.stat(wasm_path)
-        except OSError as exc:
-            raise NotInstalled(f"{wasm_path} cannot be read ({exc})") from None
-        stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-        key = (id(engine), os.path.abspath(wasm_path), allow_host_door)
-        with self.lock:
-            hit = self._pre_modules.get(key)
-            if hit is not None and hit[0] == stamp:
-                if expected_sha256 is None or hit[1].sha256 == expected_sha256:
-                    return hit[1]
-        try:
-            pre = engine.load_or_compile_file(wasm_path, expected_sha256, allow_host_door)
-        except BaseException as exc:
-            raise translate_native_error(exc) from None
-        with self.lock:
-            self._pre_modules[key] = (stamp, pre)
-        return pre
-
     def register_session(self, session: Session) -> None:
         with self.lock:
             self._sessions.add(session)
@@ -263,15 +171,6 @@ class _Process:
         if native is not None:
             return int(native.native_set_tool_threads_delta(delta))
         return self._tool_threads_running
-
-    def adjust_abandoned_tool_threads(self, delta: int) -> int:
-        with self.lock:
-            self._abandoned_tool_threads = max(0, self._abandoned_tool_threads + delta)
-            return self._abandoned_tool_threads
-
-    def abandoned_tool_threads(self) -> int:
-        with self.lock:
-            return self._abandoned_tool_threads
 
     def shutdown_all(self) -> None:
         self._reaper_stop.set()
@@ -345,6 +244,8 @@ def translate_native_error(exc: BaseException) -> BaseException:
         return UnknownProgram(msg)
     if isinstance(exc, native.NativeNotSupported):
         return NotSupported(msg)
+    if isinstance(exc, native.NativePoolExhausted):
+        return PoolExhausted(msg)
     if isinstance(exc, native.NativeSnapshotFailed):
         return _translate_snapshot_failed(exc, msg)
     if isinstance(exc, native.NativeSessionEnded):

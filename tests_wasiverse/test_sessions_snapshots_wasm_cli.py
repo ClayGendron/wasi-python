@@ -88,6 +88,29 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
         s2.close()
 
 
+def test_a_turn_sets_fuel_in_a_session_opened_without_it(artifacts_ready: Path) -> None:
+    """A session opened with no fuel limit takes one for a turn: the turn that loops forever
+    stops out of fuel, and a turn before it with no limit runs to its end."""
+    with wasiverse.open_session("python") as sess:
+        first = sess.run("print(sum(range(10)))\n")
+        assert (first.exit_code, first.stdout) == (0, b"45\n")
+        stopped = sess.run("while True:\n    pass\n", fuel=1_000_000)
+        assert stopped.trapped == "out of fuel"
+        assert stopped.fuel_used is None or stopped.fuel_used <= 1_000_000
+
+
+def test_a_refused_snapshot_keeps_how_its_code_ended(artifacts_ready: Path) -> None:
+    """A snapshot whose code exits with a failure is refused with reason "exit", and the output
+    it carries says the code's exit status, as the front door saw it."""
+    with pytest.raises(wasiverse.SnapshotFailed) as refused:
+        wasiverse.make_snapshot("python", "1/0")
+    assert refused.value.reason == "exit"
+    done = refused.value.completed
+    assert done is not None
+    assert (done.exit_code, done.trapped) == (1, None)
+    assert b"ZeroDivisionError" in done.stderr
+
+
 def test_make_snapshot_from_code_and_from_packages(artifacts_ready: Path, tmp_path: Path) -> None:
     snap = wasiverse.make_snapshot("python", "PRELUDE_N = 77\n")
     assert snap.origin.kind == "prelude"
@@ -259,11 +282,10 @@ def test_typed_exception_translation_for_snapshot_mismatch_and_missing_artifacts
     with pytest.raises(wasiverse.SnapshotMismatch):
         wasiverse.open_session("python", snapshot=snap, memory_bytes=1024 * 1024)
 
-    eng = process().run_engine(cache_dir=None, disable_cache=True)
+    empty = tmp_path / "empty-store"
+    empty.mkdir()
     with pytest.raises(wasiverse.NotInstalled):
-        process().load_pre_module(
-            eng, str(tmp_path / "does-not-exist.wasm"), expected_sha256=None, allow_host_door=False
-        )
+        wasiverse.Wasiverse(store=str(empty)).run("python", ["-c", "pass"])
 
 
 def test_session_mid_turn_close_waits_for_turn_before_releasing_root(
@@ -358,6 +380,63 @@ def test_session_abandoned_tool_limit_holds_across_turns(artifacts_ready: Path) 
             assert fifth.exit_code == 0
             assert b"4 earlier tool calls are still running" in fifth.stdout
             assert entered_count[0] == 4
+    finally:
+        release.set()
+
+
+def test_calls_left_running_free_their_places_when_they_end(artifacts_ready: Path) -> None:
+    """Four tool calls time out in a session and are left running. Once their functions finish,
+    the front door hears it, and the next turn's tool call is served."""
+    import threading
+
+    fake_now = [300.0]
+    release = threading.Event()
+    stuck_in = [0]
+    ended = threading.Semaphore(0)
+
+    def _clock() -> float:
+        if stuck_in[0] > 0 and not release.is_set():
+            fake_now[0] += 15.0
+        return fake_now[0]
+
+    process().clock = _clock
+
+    @tool(timeout_s=10.0)
+    def stuck(n: int) -> str:
+        """Block until released when n is zero; answer at once otherwise."""
+        if n == 0:
+            stuck_in[0] += 1
+            try:
+                release.wait(30.0)
+            finally:
+                ended.release()
+        return f"served {n}"
+
+    code = (
+        "from host import tools\n"
+        "try:\n"
+        "    print(tools.stuck(n=N))\n"
+        "except Exception as e:\n"
+        "    print(e)\n"
+    )
+    try:
+        with wasiverse.open_session(
+            "python", tools=[stuck], idle_s=None, lifetime_s=None, deadline_s=None
+        ) as sess:
+            for _ in range(4):
+                r = sess.run(code.replace("N", "0"))
+                assert b"timed out" in r.stdout
+            release.set()
+            for _ in range(4):
+                assert ended.acquire(timeout=30.0)
+            # Each call's thread says the call ended as the thread ends, just after the function.
+            for _ in range(500):
+                if wasiverse.stats()["tool_threads_running"] == 0:
+                    break
+                threading.Event().wait(0.01)
+            served = sess.run(code.replace("N", "7"))
+            assert served.stdout == b"served 7\n", served.stdout
+            assert served.tools is not None and served.tools.outcomes[-1].outcome == "ok"
     finally:
         release.set()
 

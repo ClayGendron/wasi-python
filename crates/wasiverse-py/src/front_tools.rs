@@ -5,9 +5,11 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString};
+use pyo3::types::{
+    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyMemoryView, PyString, PyTuple,
+};
 use std::time::Duration;
-use wasiverse::tools::{Tool, ToolCall, ToolRecord, Value};
+use wasiverse::tools::{RunningCalls, Tool, ToolCall, ToolRecord, Value};
 use wasiverse::{Answer, Error};
 
 /// Each of the caller's tools, from the descriptors Python's layer builds. The front door never
@@ -72,68 +74,188 @@ pub(crate) fn tools_from_py(list: Option<Bound<'_, PyList>>) -> PyResult<Vec<Too
     Ok(out)
 }
 
-/// A call as Python reads it: its number, its tool's name, its arguments as JSON and its size.
+/// A call as Python reads it: its number, its tool's name, its arguments as Python objects and
+/// its size.
 pub(crate) fn call_to_py(py: Python<'_>, d: &Bound<'_, PyDict>, call: &ToolCall) -> PyResult<()> {
-    let _ = py;
     d.set_item("seq", call.seq)?;
     d.set_item("tool", call.tool.name())?;
-    d.set_item("arguments", call.arguments.to_json())?;
+    d.set_item("arguments", value_to_py(py, &call.arguments)?)?;
     d.set_item("request_bytes", call.request_bytes)?;
     Ok(())
 }
 
-/// The tool's value for the call that waits: None, a bool, an int, a float, a str, bytes, a
-/// list or a dict with str keys, which Python's layer has already checked has a JSON form.
-pub(crate) fn value_answer(value: &Bound<'_, PyAny>) -> PyResult<Answer> {
-    Ok(Answer::Tool(Ok(value_of(value)?)))
+/// A value the front door read from a frame, as the Python object a tool takes.
+fn value_to_py(py: Python<'_>, v: &Value) -> PyResult<PyObject> {
+    Ok(match v {
+        Value::Null => py.None(),
+        Value::Bool(b) => b.into_pyobject(py)?.to_owned().into_any().unbind(),
+        Value::Int(i) => i.into_pyobject(py)?.into_any().unbind(),
+        Value::BigInt(text) => py.get_type::<PyInt>().call1((text.as_str(),))?.unbind(),
+        Value::Float(f) => f.into_pyobject(py)?.into_any().unbind(),
+        Value::String(s) => s.into_pyobject(py)?.into_any().unbind(),
+        Value::Bytes(b) => PyBytes::new(py, b).into_any().unbind(),
+        Value::Array(items) => {
+            let list = PyList::empty(py);
+            for i in items {
+                list.append(value_to_py(py, i)?)?;
+            }
+            list.into_any().unbind()
+        }
+        Value::Object(pairs) => {
+            let d = PyDict::new(py);
+            for (k, i) in pairs {
+                d.set_item(k, value_to_py(py, i)?)?;
+            }
+            d.into_any().unbind()
+        }
+    })
 }
 
-fn value_of(v: &Bound<'_, PyAny>) -> PyResult<Value> {
+/// The tool's value for the call that waits: None, a bool, an int, a float, a str, bytes, a
+/// list or tuple, or a dict with str keys. A value with no JSON form fails the call as an internal
+/// error, the reason kept in the record.
+pub(crate) fn value_answer(value: &Bound<'_, PyAny>) -> Answer {
+    Answer::Tool(value_of(value, 0).map_err(|why| Error::Invalid {
+        message: format!("_NotJSON: {why}"),
+    }))
+}
+
+/// How deep a value may nest before it is refused here; the front door refuses shallower ones
+/// with its own words, and this bound only keeps the conversion off the stack's end.
+const VALUE_DEPTH: usize = 1000;
+
+fn value_of(v: &Bound<'_, PyAny>, depth: usize) -> Result<Value, String> {
+    if depth > VALUE_DEPTH {
+        return Err(format!("the value nests deeper than {VALUE_DEPTH} levels"));
+    }
+    let text = |e: PyErr| e.to_string();
     if v.is_none() {
         return Ok(Value::Null);
     }
     if let Ok(b) = v.downcast::<PyBool>() {
         return Ok(Value::Bool(b.is_true()));
     }
+    let integer = |i: &Bound<'_, PyAny>| -> Result<Value, String> {
+        Ok(match i.extract::<i64>() {
+            Ok(n) => Value::Int(n),
+            Err(_) => Value::BigInt(i.str().map_err(text)?.to_string()),
+        })
+    };
     if v.is_instance_of::<PyInt>() {
-        return Ok(match v.extract::<i64>() {
-            Ok(i) => Value::Int(i),
-            Err(_) => Value::BigInt(v.str()?.to_string()),
-        });
+        return integer(v);
     }
     if let Ok(f) = v.downcast::<PyFloat>() {
         return Ok(Value::Float(f.value()));
     }
     if let Ok(s) = v.downcast::<PyString>() {
-        return Ok(Value::String(s.to_str()?.to_string()));
+        return Ok(Value::String(s.to_str().map_err(text)?.to_string()));
     }
     if let Ok(b) = v.downcast::<PyBytes>() {
         return Ok(Value::Bytes(b.as_bytes().to_vec()));
     }
-    if let Ok(items) = v.downcast::<PyList>() {
-        return items
-            .iter()
-            .map(|i| value_of(&i))
-            .collect::<PyResult<_>>()
-            .map(Value::Array);
+    if v.is_instance_of::<PyByteArray>() || v.is_instance_of::<PyMemoryView>() {
+        let py = v.py();
+        let bytes = py
+            .get_type::<PyBytes>()
+            .call1((v,))
+            .map_err(text)?
+            .extract::<Vec<u8>>()
+            .map_err(text)?;
+        return Ok(Value::Bytes(bytes));
+    }
+    if v.is_instance_of::<PyList>() || v.is_instance_of::<PyTuple>() {
+        let mut items = Vec::new();
+        for i in v.try_iter().map_err(text)? {
+            items.push(value_of(&i.map_err(text)?, depth + 1)?);
+        }
+        return Ok(Value::Array(items));
     }
     if let Ok(d) = v.downcast::<PyDict>() {
         let mut pairs = Vec::with_capacity(d.len());
         for (k, i) in d.iter() {
+            let Ok(key) = k.downcast::<PyString>() else {
+                let kind = k.get_type().name().map_err(text)?;
+                return Err(format!("a dict key of type {kind}, not str"));
+            };
             pairs.push((
-                k.downcast::<PyString>()?.to_str()?.to_string(),
-                value_of(&i)?,
+                key.to_str().map_err(text)?.to_string(),
+                value_of(&i, depth + 1)?,
             ));
         }
         return Ok(Value::Object(pairs));
     }
-    Err(PyValueError::new_err(format!(
-        "a tool's value has no JSON form: {}",
-        v.get_type().name()?
-    )))
+    // A number of another type (a NumPy scalar, a Fraction) by the protocols Python's own
+    // numbers keep: an integer by `__index__`, a real by `__float__`.
+    let py = v.py();
+    let numbers = py.import("numbers").map_err(text)?;
+    if v.is_instance(&numbers.getattr("Integral").map_err(text)?)
+        .map_err(text)?
+    {
+        let operator = py.import("operator").map_err(text)?;
+        return integer(&operator.call_method1("index", (v,)).map_err(text)?);
+    }
+    if v.is_instance(&numbers.getattr("Real").map_err(text)?)
+        .map_err(text)?
+    {
+        let f: f64 = py
+            .get_type::<PyFloat>()
+            .call1((v,))
+            .map_err(text)?
+            .extract()
+            .map_err(text)?;
+        return Ok(Value::Float(f));
+    }
+    let kind = v.get_type().name().map_err(text)?;
+    Err(format!("a {kind} has no JSON form"))
 }
 
-/// The call that waits, ended as Python's tool host ended it.
+/// The gate's verdict for the call that waits: allowed or refused, refused with the message a
+/// `ToolError` gave, or failed closed with the fault kept in the record.
+pub(crate) fn gate_answer(allowed: bool, message: Option<String>, fault: Option<String>) -> Answer {
+    Answer::Gate(match (message, fault) {
+        (Some(message), _) => Err(Error::ToolDenied { message }),
+        (None, Some(fault)) => Err(Error::Invalid { message: fault }),
+        (None, None) => Ok(allowed),
+    })
+}
+
+/// The tool's failure for the call that waits: refused or failed with the message a
+/// `ToolDenied` or `ToolError` gave, or an internal error with the fault kept in the record.
+pub(crate) fn tool_failed(denied: bool, message: Option<String>, fault: Option<String>) -> Answer {
+    Answer::Tool(Err(match message {
+        Some(message) if denied => Error::ToolDenied { message },
+        Some(message) => Error::ToolError { message },
+        None => Error::Invalid {
+            message: fault.unwrap_or_default(),
+        },
+    }))
+}
+
+/// The tool calls a run or a session answered without waiting for and that are still running.
+/// Python says here when each one ends, from the thread or the task it ran on.
+#[pyclass(name = "NativeRunningCalls", module = "wasiverse._native", frozen)]
+pub struct NativeRunningCalls(pub(crate) RunningCalls);
+
+#[pymethods]
+impl NativeRunningCalls {
+    /// The calls left running now.
+    fn count(&self) -> usize {
+        self.0.count()
+    }
+
+    /// Say that one call left running has ended.
+    fn ended(&self) {
+        self.0.ended();
+    }
+}
+
+/// How long Python may wait on the gate or the tool the last step handed out, in seconds.
+pub(crate) fn seconds(limit: Option<Duration>) -> Option<f64> {
+    limit.map(|d| d.as_secs_f64())
+}
+
+/// The call that waits, ended before its tool is asked: a keyword a bound function fixes, which
+/// an open schema let through, is refused as an unknown argument.
 pub(crate) fn ended_answer(
     kind: String,
     message: String,

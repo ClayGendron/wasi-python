@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse import Mount, _drive, _runner, _wasm_run
+from wasiverse import Mount, _drive, _run, _wasm_run
 
 from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
 from tests_wasiverse._stored_modules import (
@@ -337,17 +337,16 @@ def test_the_sync_calls_refuse_an_async_read_before_any_work(
     assert provider.calls == []
     assert wasiverse.stats()["compiled"] == before
 
-    resolved: list[int] = []
-    real_resolve = _runner._resolve_run_target
+    started: list[int] = []
 
-    def counted_resolve(**kwargs: Any) -> Any:
-        resolved.append(1)
-        return real_resolve(**kwargs)
+    def counted_start(call: Any) -> Any:
+        started.append(1)
+        raise AssertionError("the run started")
 
-    monkeypatch.setattr(_runner, "_resolve_run_target", counted_resolve)
+    monkeypatch.setattr(_run, "start", counted_start)
     with pytest.raises(TypeError, match=r"mounts\[0\].*'read'.*run_async"):
         wasiverse.run("python", ["-c", "pass"], mounts=[Mount(provider, "/data")])
-    assert resolved == []
+    assert started == []
     assert provider.calls == []
 
 

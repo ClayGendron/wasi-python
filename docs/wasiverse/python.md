@@ -244,7 +244,7 @@ done = wv.run("python", ["-c", "print('hello')"])
 
 [When a Run Fails](when-a-run-fails.md) shows each failure and what to do about it.
 
-`ToolError` and `ToolDenied` are in `wasiverse` and in `wasiverse.tools`. A tool raises them to fail a call with a message the program reads. The program receives them, and `run` does not raise. `@tool(timeout_s=5)` bounds one call of a tool, and a call past it reaches the program as `ToolTimeout`.
+`ToolError` and `ToolDenied` are in `wasiverse` and in `wasiverse.tools`. A tool raises them to fail a call with a message the program reads. The program receives them, and `run` does not raise. `@tool(timeout_s=5)` bounds one call of a tool, and a call past it reaches the program as `ToolTimeout`. While four calls are left running past their limits, the run refuses further calls until one ends.
 
 A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-trapped) lists every value of `trapped`.
 
@@ -298,7 +298,7 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `determinism` | A `DeterminismConfig` that seeds random bytes and fixes clocks | none |
 | `cancel` | A `threading.Event` that stops the run when set, in `run` | none |
 
-`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_s`, `lifetime_s`, and `shutdown_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. A turn, `session.run(code, ...)`, takes `stdin`, `deadline_s`, `fuel`, `output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn can set `fuel` only in a session opened with `fuel=`. In any other session it raises `ValueError`.
+`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_s`, `lifetime_s`, and `shutdown_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. A turn, `session.run(code, ...)`, takes `stdin`, `deadline_s`, `fuel`, `output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `fuel` in any session, one opened without a fuel limit too.
 
 ### Types
 

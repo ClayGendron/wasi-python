@@ -2,25 +2,19 @@
 //! PyO3 stable-ABI (`abi3-py311`) native extension module `wasiverse._native`.
 
 mod convert;
-mod engine;
 mod front;
 mod front_session;
 mod front_tools;
-mod session;
 mod snapshot;
-mod step;
 
-use engine::{NativeEngine, NativePreModule};
 use front::{NativeRun, NativeWasiverse};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use session::{NativeSession, NativeTurnFinished, NativeTurnStepMachine};
 use snapshot::NativeSnapshot;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use step::{NativeCancelHandle, NativeStepMachine};
 use wasiverse_core::process::{Warning, process, set_warning_sink, stats};
 
 create_exception!(wasiverse._native, NativeArtifactsMissing, PyRuntimeError);
@@ -29,6 +23,7 @@ create_exception!(wasiverse._native, NativeSnapshotFailed, PyRuntimeError);
 create_exception!(wasiverse._native, NativeSessionEnded, PyRuntimeError);
 create_exception!(wasiverse._native, NativeUnknownProgram, PyValueError);
 create_exception!(wasiverse._native, NativeNotSupported, PyValueError);
+create_exception!(wasiverse._native, NativePoolExhausted, PyRuntimeError);
 
 /// Return a snapshot of all 7 process-wide observability counters.
 #[pyfunction]
@@ -115,10 +110,32 @@ fn native_default_artifacts_dir() -> Option<String> {
     wasiverse_core::platform::default_artifacts_dir().map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Return the host-platform default folder of compiled modules, if computable.
+#[pyfunction]
+fn native_default_cache_dir() -> Option<String> {
+    wasiverse_core::platform::default_cache_dir().map(|p| p.to_string_lossy().into_owned())
+}
+
+/// The bytes a run's writable mounts may hold together, as the front door decides it from the
+/// caller's `max_staged_bytes` and memory limit; Python's served mounts count against it.
+#[pyfunction]
+#[pyo3(signature = (max_staged_bytes=None, memory_bytes=None))]
+fn native_staged_bytes_limit(
+    max_staged_bytes: Option<usize>,
+    memory_bytes: Option<usize>,
+) -> usize {
+    let options = wasiverse::RunOptions {
+        max_staged_bytes,
+        memory_bytes,
+        ..wasiverse::RunOptions::default()
+    };
+    options.staged_bytes_limit()
+}
+
 /// Download and SHA-256 verify pinned catalog program assets (and matching platform `.cwasm`
 /// into the guarded module cache) using `wasiverse_catalog::ArtifactStore`.
 #[pyfunction]
-#[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, allow_unattested_test_manifest=false, from_dir=None))]
+#[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, allow_unattested_test_manifest=false, from_dir=None, catalogue=None))]
 #[allow(clippy::too_many_arguments)]
 fn native_download_programs(
     py: Python<'_>,
@@ -131,6 +148,7 @@ fn native_download_programs(
     manifest_path: Option<String>,
     allow_unattested_test_manifest: bool,
     from_dir: Option<String>,
+    catalogue: Option<String>,
 ) -> PyResult<Vec<PyObject>> {
     use std::path::PathBuf;
     use wasiverse::internal::{ArtifactStore, CacheConfig, PoolConfig};
@@ -146,8 +164,15 @@ fn native_download_programs(
         return Err(PyValueError::new_err("programs must not be empty"));
     }
 
-    let is_custom_manifest = manifest_path.is_some();
+    if manifest_path.is_some() && catalogue.is_some() {
+        return Err(PyValueError::new_err(
+            "a catalogue file and a catalogue that stands in cannot be combined",
+        ));
+    }
+    // A catalogue that stands in for the built-in one is the only one this download reads.
+    let is_custom_manifest = manifest_path.is_some() || catalogue.is_some();
     let manifest = match manifest_path.as_deref() {
+        None if catalogue.is_some() => front::parse_catalogue(catalogue.as_deref().unwrap_or(""))?,
         Some(path) => {
             let text = std::fs::read_to_string(path).map_err(|e| {
                 PyRuntimeError::new_err(format!("cannot read manifest '{path}': {e}"))
@@ -193,9 +218,15 @@ fn native_download_programs(
             }
         } else {
             let Some(entry) = manifest.resolve_program(item) else {
-                return Err(PyValueError::new_err(format!(
-                    "unknown catalog program '{item}'"
-                )));
+                // The words and the class a run gives an unknown name.
+                let mut known: Vec<String> =
+                    manifest.programs.iter().map(|p| p.name.clone()).collect();
+                known.sort();
+                return Err(front::error_to_py(wasiverse::Error::UnknownProgram {
+                    name: item.clone(),
+                    known,
+                    listed: wasiverse::KnownNames::Programs,
+                }));
             };
             if !selected.contains(&entry.name) {
                 selected.push(entry.name.clone());
@@ -287,14 +318,8 @@ fn native_reset_stats_for_test() {
 fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeWasiverse>()?;
     m.add_class::<NativeRun>()?;
+    m.add_class::<front_tools::NativeRunningCalls>()?;
     m.add_class::<front_session::NativeDoorSession>()?;
-    m.add_class::<NativeEngine>()?;
-    m.add_class::<NativePreModule>()?;
-    m.add_class::<NativeCancelHandle>()?;
-    m.add_class::<NativeStepMachine>()?;
-    m.add_class::<NativeSession>()?;
-    m.add_class::<NativeTurnStepMachine>()?;
-    m.add_class::<NativeTurnFinished>()?;
     m.add_class::<NativeSnapshot>()?;
     m.add(
         "NativeArtifactsMissing",
@@ -314,6 +339,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
         py.get_type::<NativeUnknownProgram>(),
     )?;
     m.add("NativeNotSupported", py.get_type::<NativeNotSupported>())?;
+    m.add("NativePoolExhausted", py.get_type::<NativePoolExhausted>())?;
     m.add_function(wrap_pyfunction!(native_stats, m)?)?;
     m.add_function(wrap_pyfunction!(front::deterministic_preset, m)?)?;
     m.add_function(wrap_pyfunction!(native_set_tool_threads_delta, m)?)?;
@@ -321,6 +347,8 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_catalog_manifest_toml, m)?)?;
     m.add_function(wrap_pyfunction!(native_manual_text, m)?)?;
     m.add_function(wrap_pyfunction!(native_default_artifacts_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(native_default_cache_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(native_staged_bytes_limit, m)?)?;
     m.add_function(wrap_pyfunction!(native_download_programs, m)?)?;
     m.add_function(wrap_pyfunction!(native_check_cwd, m)?)?;
     m.add_function(wrap_pyfunction!(native_reset_stats_for_test, m)?)?;

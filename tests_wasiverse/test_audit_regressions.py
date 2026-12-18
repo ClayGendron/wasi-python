@@ -57,19 +57,16 @@ def _minimal_wasm_with_initial_pages(pages: int) -> bytes:
 
 
 def test_default_disk_cache_enabled_when_env_unset(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When WASIVERSE_CACHE and WASI_PYTHON_CACHE are unset, NativeEngine uses default_cache_dir."""
+    """When WASIVERSE_CACHE and WASI_PYTHON_CACHE are unset, a call keeps the disk cache on, in
+    the platform's default folder; `cache_dir=False` turns it off."""
     monkeypatch.delenv("WASIVERSE_CACHE", raising=False)
     monkeypatch.delenv("WASI_PYTHON_CACHE", raising=False)
     explicit_dir, disable_cache = _artifacts.resolve_cache_dir(None)
     assert explicit_dir is None
     assert disable_cache is False
-
-    eng = _native.NativeEngine(cache_dir=explicit_dir, disable_cache=disable_cache)
-    resolved = eng.cache_dir()
+    resolved = _native.native_default_cache_dir()
     assert resolved is not None and len(resolved) > 0
-
-    disabled = _native.NativeEngine(cache_dir=None, disable_cache=True)
-    assert disabled.cache_dir() is None
+    assert _artifacts.resolve_cache_dir(False) == (None, True)
 
 
 def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tamper(
@@ -94,7 +91,6 @@ def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tam
         shutil.copy2(src, dest)
 
     monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store_root))
-    monkeypatch.setattr(_artifacts, "_REPO_ROOT", None)
 
     assert _artifacts.canonical_program_name("python3") == "python"
     assert _artifacts.canonical_program_name("node") == "js"
@@ -116,7 +112,6 @@ def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tam
     data = bytearray(tampered_awk.read_bytes())
     data[-1] ^= 0xFF
     tampered_awk.write_bytes(bytes(data))
-    process()._pre_modules.clear()
     with pytest.raises(wasiverse.NotInstalled):
         wasiverse.run("awk", ["BEGIN { print 1 }"])
 
@@ -140,7 +135,6 @@ def test_perl_program_mounts_stdlib_and_runs_from_catalog(
         shutil.copy2(src, dest)
 
     monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store_root))
-    monkeypatch.setattr(_artifacts, "_REPO_ROOT", None)
 
     r = wasiverse.run("perl", ["-e", "use Cpanel::JSON::XS; print encode_json([6*7]);"])
     assert r.exit_code == 0 and not r.trapped and r.stdout == b"[42]"
@@ -325,25 +319,16 @@ def test_abandoned_session_runs_guest_shutdown_on_gc(tmp_path: Path) -> None:
     assert (out / "atexit.txt").read_text(encoding="utf-8") == "flushed"
 
 
-def test_post_fork_refuses_inherited_step_machine_and_session(tmp_path: Path) -> None:
-    """In a forked child on POSIX, inherited StepMachine and Session refuse execution cleanly."""
+def test_post_fork_refuses_a_run_and_an_inherited_session(tmp_path: Path) -> None:
+    """In a forked child on POSIX, a run and a session the parent opened refuse to start, with
+    the front door's words: they name the fork and say what to do instead."""
     import os
 
     if not hasattr(os, "fork"):
         pytest.skip("os.fork not available on this platform")
 
-    wasm_path = tmp_path / "noop.wasm"
-    wasm_path.write_bytes(_minimal_wasm_with_initial_pages(1))
-    eng = _native.NativeEngine(
-        pooling=False,
-        max_instances=1,
-        max_memory_bytes=16 * 1024 * 1024,
-        cache_dir=None,
-        disable_cache=True,
-        canonicalize_nans=False,
-    )
-    pre = eng.load_or_compile_file(str(wasm_path), None, False)
-    machine = eng.start_step_machine(pre, {"args": ["prog"]}, [], {})
+    wasm = _minimal_wasm_with_initial_pages(1)
+    assert wasiverse.run_wasm(wasm).trapped is None
 
     sess: wasiverse.Session | None = None
     try:
@@ -351,14 +336,18 @@ def test_post_fork_refuses_inherited_step_machine_and_session(tmp_path: Path) ->
     except wasiverse.NotInstalled:
         sess = None
 
+    def told(exc: BaseException) -> bool:
+        words = str(exc).lower()
+        return "fork" in words and "spawn" in words
+
     pid = os.fork()
     if pid == 0:
         code = 0
         try:
-            machine.step(None)
+            wasiverse.run_wasm(wasm)
             code = 11
         except RuntimeError as exc:
-            if "fork" not in str(exc).lower():
+            if not told(exc):
                 code = 12
         except BaseException:
             code = 13
@@ -367,7 +356,7 @@ def test_post_fork_refuses_inherited_step_machine_and_session(tmp_path: Path) ->
                 sess.run("1")
                 code = 21
             except RuntimeError as exc:
-                if "fork" not in str(exc).lower():
+                if not told(exc):
                     code = 22
             except BaseException:
                 code = 23
@@ -380,4 +369,3 @@ def test_post_fork_refuses_inherited_step_machine_and_session(tmp_path: Path) ->
     finally:
         if sess is not None:
             sess.close()
-        machine.close()

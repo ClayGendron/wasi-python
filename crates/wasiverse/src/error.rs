@@ -34,7 +34,7 @@ pub enum Error {
     SnapshotFailed {
         reason: String,
         message: String,
-        output: Option<SnapshotOutput>,
+        output: Option<Box<SnapshotOutput>>,
     },
     /// A tool failed, with the message the program reads.
     ToolError { message: String },
@@ -340,6 +340,10 @@ impl std::error::Error for Error {
 pub struct SnapshotOutput {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    /// The code's exit status, when it exited.
+    pub exit_code: Option<u8>,
+    /// How the code was stopped, when it was: "out of fuel", "deadline", or a trap's message.
+    pub trapped: Option<String>,
 }
 
 impl From<CoreError> for Error {
@@ -354,9 +358,13 @@ impl From<CoreError> for Error {
             } => Self::SnapshotFailed {
                 reason,
                 message,
-                output: output.map(|o| SnapshotOutput {
-                    stdout: o.stdout,
-                    stderr: o.stderr,
+                output: output.map(|o| {
+                    Box::new(SnapshotOutput {
+                        exit_code: o.termination.exit_code(),
+                        trapped: o.termination.trapped_string(),
+                        stdout: o.stdout,
+                        stderr: o.stderr,
+                    })
                 }),
             },
             e @ (CoreError::InvalidGrant(_) | CoreError::InvalidCwd(_)) => Self::InvalidGrant {

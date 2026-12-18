@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from wasiverse._types import (
-    MAX_MEMORY_BYTES,
     Errno,
     FileFault,
     FileRecord,
@@ -139,7 +138,7 @@ class _StagedHandle:
 class _MountRecorder:
     """Shared `FileRecord` and aggregate staging-byte accumulator across all host mounts."""
 
-    def __init__(self, *, staging_limit: int = MAX_MEMORY_BYTES) -> None:
+    def __init__(self, *, staging_limit: int) -> None:
         self.calls: dict[str, int] = {m: 0 for m in _ALL_METHODS}
         self.faults: list[FileFault] = []
         self.refused: list[RefusedWrite] = []
@@ -1134,7 +1133,7 @@ class _MountDispatcher:
         self,
         mounts: tuple[Mount, ...],
         *,
-        staging_limit: int = MAX_MEMORY_BYTES,
+        staging_limit: int,
     ) -> None:
         self.recorder = _MountRecorder(staging_limit=staging_limit)
         self._adapters: dict[int, _PathMountAdapter | _HandleMountAdapter] = {}

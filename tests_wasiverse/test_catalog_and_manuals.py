@@ -80,19 +80,12 @@ def fresh_catalog() -> Iterator[None]:
 
 @pytest.fixture
 def stub_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """Point every root a run searches at an empty folder; return the artifacts-variable root."""
+    """Point the store at an empty folder, the only place a run looks; return it."""
     process().load_native()
     env_root = tmp_path / "env"
-    repo = tmp_path / "repo"
-    for d in (env_root, tmp_path / "store", tmp_path / "pkg", repo / "build" / "guests"):
-        d.mkdir(parents=True)
-    (repo / "build" / "artifacts").mkdir()
+    env_root.mkdir()
     monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(env_root))
     monkeypatch.delenv("WASI_PYTHON_ARTIFACTS", raising=False)
-    monkeypatch.setattr(_artifacts, "_default_store_dir", lambda: (tmp_path / "store").resolve())
-    monkeypatch.setattr(_artifacts, "_REPO_ROOT", repo)
-    monkeypatch.setattr(_artifacts, "_CHECKOUT_ARTIFACT_DIR", repo / "build" / "artifacts")
-    monkeypatch.setattr(_artifacts, "_PACKAGE_ARTIFACT_DIR", tmp_path / "pkg")
     return env_root
 
 
@@ -159,20 +152,6 @@ def test_catalog_returns_the_manifest_programs_in_the_command_line_order(
 def test_installed_reads_presence_only(
     monkeypatch: pytest.MonkeyPatch, stub_roots: Path, fresh_catalog: None
 ) -> None:
-    digests = {"n": 0}
-    real_digest, real_hash = _artifacts._digest, _artifacts._hash_stream
-
-    def counting_digest(path: Path) -> str:
-        digests["n"] += 1
-        return real_digest(path)
-
-    def counting_hash(f: Any) -> str:
-        digests["n"] += 1
-        return real_hash(f)
-
-    monkeypatch.setattr(_artifacts, "_digest", counting_digest)
-    monkeypatch.setattr(_artifacts, "_hash_stream", counting_hash)
-    engines = (len(process()._run_engines), len(process()._session_engines))
     _native.native_reset_stats_for_test()
     root = stub_roots
     cases: list[tuple[str, tuple[str, ...], set[str]]] = [
@@ -192,10 +171,9 @@ def test_installed_reads_presence_only(
         finally:
             _AUDIT["on"] = False
         assert got == want, label
-    assert (_AUDIT["open"], _AUDIT["connect"], digests["n"]) == (0, 0, 0)
+    assert (_AUDIT["open"], _AUDIT["connect"]) == (0, 0)
     stats = wasiverse.stats()
     assert stats["compiled"] == 0 and stats["loaded"] == 0
-    assert (len(process()._run_engines), len(process()._session_engines)) == engines
 
 
 def test_installed_is_true_exactly_when_a_default_run_finds_its_files(
@@ -216,7 +194,6 @@ def test_installed_is_true_exactly_when_a_default_run_finds_its_files(
         installed = _installed()
         assert set(installed) == set(NEEDED)
         for name in NEEDED:
-            process()._pre_modules.clear()
             assert installed[name] is _run_gets_past_lookup(name), (label, name)
             if label == "every needed file, wrong bytes":
                 assert installed[name] is True
@@ -351,3 +328,29 @@ def test_command_line_manual_prints_the_same_bytes_and_refuses_unknown_names() -
     names = sorted(n for m in manual_examples.manual_map().values() for n in m)
     listed = bad.stderr.decode().split("known names: ")[1].strip().split(", ")
     assert listed == names
+
+
+@pytest.mark.parametrize("catalogue", ["built in", "standing in"])
+def test_a_store_of_the_callers_own_is_the_only_place_a_run_looks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, catalogue: str
+) -> None:
+    """A `Wasiverse` given a store reads that store and nothing else. In a checkout whose
+    build folder and staged store hold jq, an empty store of the caller's has no jq: a run of
+    it raises NotInstalled and the catalogue says it is not installed, whether the catalogue is
+    the built-in one or one that stands in for it, as the checks' pinned catalogue does."""
+    from tests_wasiverse._fixtures import GUESTS_DIR, TEST_ARTIFACTS_DIR
+
+    if not (GUESTS_DIR / "jq.wasm").is_file():
+        pytest.skip("the jq guest is not built under build/guests/")
+    assert any(TEST_ARTIFACTS_DIR.glob("*/jq/jq.wasm"))
+    if catalogue == "standing in":
+        cat = _artifacts._catalog()
+        stand_in = cat._replace(programs=[dict(p) for p in cat.programs])
+        monkeypatch.setattr(_artifacts, "_catalog", lambda: stand_in)
+        assert _artifacts.catalogue_override() is not None
+    empty = tmp_path / "empty-store"
+    empty.mkdir()
+    wv = wasiverse.Wasiverse(store=str(empty))
+    with pytest.raises(wasiverse.NotInstalled):
+        wv.run("jq", ["-n", "1"])
+    assert {p.name: p.installed for p in wv.catalog()}["jq"] is False

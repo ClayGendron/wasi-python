@@ -25,14 +25,23 @@ PAGE = REPO_ROOT / "docs" / "wasiverse" / "rust.md"
 SOURCES = REPO_ROOT / "crates" / "wasiverse" / "examples" / "rust_page"
 AS_SHOWN = "Wasiverse::new()"
 AS_TESTED = "Wasiverse::with_options(page_options())"
+# An example that fills its own options takes the rest from the page's options in place of the
+# default ones.
+REST_SHOWN = "..WasiverseOptions::default()"
+REST_TESTED = "..page_options()"
 
 # Each example by its file's name, in the page's order, with the programs it runs.
 EXAMPLES = {
     "download_then_run": ("jq",),
     "standard_input": ("python",),
     "grants": ("python",),
+    "mounts": ("python",),
     "tools": ("python",),
+    "gate": ("python",),
     "sessions": ("python",),
+    "results": ("python",),
+    "figures": ("python",),
+    "own_store": ("jq",),
 }
 
 # The files the grants example reads, under the folder it runs in.
@@ -42,8 +51,9 @@ GRANTED = {"data/sales.csv": "region,amount\neast,165\nwest,80\n"}
 def as_shown(name: str) -> str:
     """The example's file as the page shows it."""
     source = (SOURCES / f"{name}.rs").read_text(encoding="utf-8")
-    assert source.count(AS_TESTED) == 1, f"{name}.rs opens its front door {AS_TESTED} once"
-    return source.replace(AS_TESTED, AS_SHOWN)
+    tested = source.count(AS_TESTED) + source.count(REST_TESTED)
+    assert tested == 1, f"{name}.rs takes the page's options once, by {AS_TESTED} or {REST_TESTED}"
+    return source.replace(AS_TESTED, AS_SHOWN).replace(REST_TESTED, REST_SHOWN)
 
 
 def page_examples(text: str) -> list[tuple[str, str]]:
@@ -89,6 +99,8 @@ def test_each_example_prints_what_the_page_says(name: str, tmp_path: Path) -> No
         (work / path).parent.mkdir(parents=True, exist_ok=True)
         (work / path).write_text(body, encoding="utf-8")
     (work / "out").mkdir()
+    # the own-store example keeps its programs in `programs`, here the test's store
+    (work / "programs").symlink_to(store, target_is_directory=True)
     exe = built_example("rust_page")
     with serving() as server:
         env = clean_env(
@@ -106,3 +118,5 @@ def test_each_example_prints_what_the_page_says(name: str, tmp_path: Path) -> No
         assert server.hits == 0
     if name == "grants":
         assert (work / "out" / "total.txt").read_text(encoding="utf-8") == "245"
+    if name == "figures":
+        assert (work / "sales.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")

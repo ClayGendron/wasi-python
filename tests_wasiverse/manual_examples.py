@@ -219,26 +219,44 @@ class _Guest:
     grants: list[object]
 
 
+def _find_file(guests: Path, tag: str, local_path: str) -> Path | None:
+    """A catalogue file in `guests`: where a store keeps it, at its catalogue path, or by name."""
+    rel = Path(local_path)
+    for cand in (guests / tag / rel, guests / rel, guests / rel.name):
+        if cand.is_file():
+            return cand
+    return None
+
+
 def _locate_guest(name: str, guests: Path, workdir: Path) -> _Guest:
-    """Find a program's files in `guests` by the lookup a default `run` uses, without its pins."""
+    """Find a program's guest file, and its library if it has one, in `guests`, without its pins:
+    the snapshot first, then the plain file, then the reactor, a reactor program's reactor before
+    its plain file."""
     import os
 
     from wasiverse import _artifacts
 
     root = Path(os.path.abspath(guests))
-    os.environ["WASIVERSE_ARTIFACTS"] = str(root)
-    files = _artifacts.default_run_files(name)
-    if files.missing:
-        raise FileNotFoundError(f"{name}: {', '.join(files.missing)} not found in {guests}")
-    for path in files.found.values():
-        if not Path(os.path.abspath(path)).is_relative_to(root):
-            raise FileNotFoundError(f"{name}: {path} was found outside {guests}")
-    assert files.guest_role is not None
-    entry = _artifacts._catalog().by_name[name]
-    grants = _library_grants(files.found["stdlib"], workdir) if "stdlib" in files.found else []
+    cat = _artifacts._catalog()
+    entry = cat.by_name[name]
+    tag = str(entry.get("release_tag") or cat.default_tag)
+    reactor = str(entry.get("exec_model", "command")) == "reactor"
+    order = ("snapshot", "reactor", "plain") if reactor else ("snapshot", "plain", "reactor")
+    files = {str(f["role"]): str(f["local_path"]) for f in entry["files"]}
+    role = next((r for r in order if r in files and _find_file(root, tag, files[r])), None)
+    if role is None:
+        raise FileNotFoundError(f"{name}: no guest file found in {guests}")
+    wasm = _find_file(root, tag, files[role])
+    assert wasm is not None
+    grants: list[object] = []
+    if "stdlib" in files:
+        stdlib = _find_file(root, tag, files["stdlib"])
+        if stdlib is None:
+            raise FileNotFoundError(f"{name}: {Path(files['stdlib']).name} not found in {guests}")
+        grants = _library_grants(stdlib, workdir)
     return _Guest(
-        wasm=files.found[files.guest_role],
-        entrypoint=_artifacts.entrypoint_for(entry, files.guest_role),
+        wasm=wasm,
+        entrypoint="reactor" if reactor and role in ("snapshot", "reactor") else "command",
         allow_host_door=bool(entry.get("has_host_door", False)),
         grants=grants,
     )

@@ -174,7 +174,7 @@ def drive_sync(run: Any, answers: Answers, *, cancel: threading.Event | None) ->
                 run.answer_raw(answers.raw(bytes(event["request"])))
             elif kind == "fs":
                 run.answer_file(answers.dispatcher.handle_sync(0, event["request"]))
-            elif kind == "tool" and answers.tools is not None:
+            elif kind in ("gate", "tool") and answers.tools is not None:
                 answers.tools.answer_sync(run, event)
     finally:
         done_ev.set()
@@ -234,7 +234,7 @@ async def drive_async(
                 run.cancel()
                 raise
             run.answer_file(reply)
-        elif kind == "tool" and answers.tools is not None:
+        elif kind in ("gate", "tool") and answers.tools is not None:
             try:
                 await answers.tools.answer_async(run, event)
             except asyncio.CancelledError:
