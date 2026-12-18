@@ -18,6 +18,9 @@ DESCRIPTION
     FILE registers with bun:test and prints one line per test and a
     count.
 
+    A session opened as bun takes TypeScript in every turn. Sessions,
+    turns, and snapshots are described in the js manual.
+
 OPTIONS
     run FILE
         Run FILE, as bun FILE does.

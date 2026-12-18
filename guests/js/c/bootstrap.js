@@ -2,8 +2,9 @@
 (function initWasiverseJs(G) {
   "use strict";
 
-  // 1. Reseed Math.random() from WASI random_get at run() entry for deterministic replay.
-  (function initDeterministicRandom() {
+  // 1. Reseed Math.random() from WASI random_get at run() entry for deterministic replay. A session
+  // started from a snapshot seeds it again, so two sessions from one snapshot draw apart.
+  function seedMathRandom() {
     const seed = G.__wasi_random_bytes(16);
     const dv = new DataView(seed.buffer, seed.byteOffset, seed.byteLength);
     let s0 = dv.getUint32(0, true) || 0x9e3779b9;
@@ -24,7 +25,8 @@
       s3 = rotl(s3, 11);
       return result / 4294967296;
     };
-  })();
+  }
+  seedMathRandom();
 
   // 2. UTF-8 TextEncoder / TextDecoder + Base64 atob / btoa
   function utf8Encode(str) {
@@ -302,6 +304,11 @@
     now: () => Number(G.__wasi_mono_ns()) / 1e6 - t0,
     timeOrigin: G.__wasi_now_ms(),
   };
+  // A session started from a snapshot: performance.now() goes on from the snapshot's last reading,
+  // and timeOrigin moves so that timeOrigin plus now() is the time of day.
+  function resumeClock() {
+    G.performance.timeOrigin = G.__wasi_now_ms() - G.performance.now();
+  }
 
   G.crypto = {
     getRandomValues(typedArray) {
@@ -336,6 +343,8 @@
   };
   G.clearImmediate = G.clearTimeout;
 
+  // Runs the timer that falls due first, waiting for it. Returns whether one ran, so the caller
+  // runs the jobs its callback queued before it looks for the next timer.
   G.__step_timers = function __step_timers() {
     if (timers.size === 0) return false;
     let earliestId = null;
@@ -354,7 +363,7 @@
     const entry = timers.get(earliestId);
     timers.delete(earliestId);
     if (entry) entry.fn(...entry.args);
-    return timers.size > 0;
+    return true;
   };
 
   G.fetch = function fetch() {
@@ -796,13 +805,46 @@
   };
 
   // 9. process global
+  // The 'exit' event runs once: when a run ends, at process.exit in a run, and when a session
+  // closes. In a session, process.exit ends the turn and the session's close runs the handlers.
+  const procEvents = new EventEmitter();
+  let exitEmitted = false;
+  function emitExit(code) {
+    if (exitEmitted) return;
+    exitEmitted = true;
+    procEvents.emit("exit", code);
+  }
+  G.__wasiverse_emit_exit = emitExit;
   const proc = {
     argv: G.__raw_argv.slice(),
     env: G.__proc_env(),
     cwd: () => G.__proc_cwd(),
     chdir: (d) => G.__proc_chdir(String(d)),
-    exit: (c = 0) => G.__proc_exit(c),
+    exit: (c = 0) => {
+      if (!G.__wasiverse_session) emitExit(c);
+      G.__proc_exit(c);
+    },
     exitCode: 0,
+    on(ev, fn) {
+      procEvents.on(ev, fn);
+      return proc;
+    },
+    addListener(ev, fn) {
+      return proc.on(ev, fn);
+    },
+    once(ev, fn) {
+      procEvents.once(ev, fn);
+      return proc;
+    },
+    off(ev, fn) {
+      procEvents.off(ev, fn);
+      return proc;
+    },
+    removeListener(ev, fn) {
+      return proc.off(ev, fn);
+    },
+    emit: (ev, ...args) => procEvents.emit(ev, ...args),
+    listeners: (ev) => procEvents.listeners(ev),
     platform: "wasi",
     arch: "wasm32",
     version: "v0.1.0-wasiverse",
@@ -1214,6 +1256,82 @@
     G.console.log(`${passed} pass, ${failed} fail`);
     if (failed > 0) proc.exitCode = 1;
   }
+
+  // 13. A session's turns (js-reactor.wasm). A turn is a global script with top-level await, as
+  // QuickJS's own prompt evaluates a line, so its declarations stay for the next turn. A session
+  // opened as `bun` takes TypeScript, as `bun -e` does; the types are stripped first.
+  const sessionAlias = (() => {
+    const base = nodePath.basename(proc.argv[0] || "js").replace(/\.wasm$/, "");
+    return ["bun", "node", "js", "qjs"].includes(base) ? base : "js";
+  })();
+
+  // A static import cannot run in a script. The parser's own message names a token; this one
+  // says what to write instead.
+  function staticImportRefusal(err, code) {
+    if (!(err instanceof SyntaxError)) return null;
+    const m = /^[ \t]*import\s*(?:[\w$*{][^;\n]*?\bfrom\s*)?(["'])([^"'\n]+)\1/m.exec(code);
+    if (!m) return null;
+    const refusal = new SyntaxError(
+      `a turn cannot use a static import; write const m = await import(${JSON.stringify(m[2])}) instead`
+    );
+    refusal.stack = "";
+    return refusal;
+  }
+
+  G.__wasiverse_turn_begin = function __wasiverse_turn_begin(source) {
+    proc.exitCode = 0;
+    const state = { done: false, ok: false };
+    let code;
+    try {
+      code = sessionAlias === "bun" ? G.__oxc_transpile(source, "turn.ts") : source;
+    } catch (e) {
+      G.__print_error(e);
+      state.done = true;
+      return state;
+    }
+    let promise;
+    try {
+      promise = G.__eval_turn(code, "<turn>");
+    } catch (e) {
+      G.__print_error(staticImportRefusal(e, code) || e);
+      state.done = true;
+      return state;
+    }
+    // The last value is printed, or the error, as soon as the code settles, before any timer
+    // that falls due later prints, as Node's prompt prints it.
+    promise.then(
+      (r) => {
+        Object.assign(state, { done: true, ok: true });
+        if (r && r.value !== undefined) G.console.log(r.value);
+      },
+      (e) => {
+        Object.assign(state, { done: true });
+        G.__print_error(e);
+      }
+    );
+    return state;
+  };
+
+  // The turn's status once its jobs and timers are done: 0, 1 for an error, or 13 for a
+  // top-level await that nothing will settle, as Node gives.
+  G.__wasiverse_turn_end = function __wasiverse_turn_end(state) {
+    if (!state.done) {
+      G.__io_write(2, "wasiverse: the turn's top-level await never settled\n");
+      return 13;
+    }
+    return state.ok ? 0 : 1;
+  };
+
+  // The first turn of a session started from a snapshot, after it entered its working directory:
+  // its own arguments and environment, a fresh seed for Math.random, and the clock's origin.
+  G.__wasiverse_resume = function __wasiverse_resume(argv) {
+    seedMathRandom();
+    resumeClock();
+    proc.argv = argv.slice();
+    G.__raw_argv = argv.slice();
+    proc.env = G.__proc_env();
+    G.require = makeRequire(proc.cwd() + "/index.js");
+  };
 
   G.__wasiverse_main = function __wasiverse_main() {
     const argv = proc.argv;
