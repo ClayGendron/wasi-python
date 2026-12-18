@@ -168,6 +168,7 @@ function prepareOptions(options, kind) {
     native.outputKeep = o.outputKeep;
     native.streamOutput = Boolean(handlers.onStdout || handlers.onStderr);
     native.entrypoint = o.entrypoint;
+    native.allowHostDoor = o.allowHostDoor;
   }
   assertNoBigInt(native, "options");
   mounts.budget.limitBytes = rethrow(() => loadNative().stagedBytesLimit(native));
@@ -637,12 +638,14 @@ class Wasiverse {
   }
 
   // Fetch each named catalogue program once, checking every file against its pin.
-  async download(names) {
+  async download(names, options) {
     if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) {
       throw invalid("download takes an array of program names");
     }
+    const fromDir = options?.fromDir ?? null;
+    if (fromDir !== null && typeof fromDir !== "string") throw invalid("fromDir must be a folder's path");
     try {
-      return await this._native.download(names);
+      return await this._native.download(names, fromDir);
     } catch (err) {
       throw normalizeError(err);
     }
@@ -759,7 +762,11 @@ function front() {
   return defaultWasiverse;
 }
 
+// The tool protocol's version, as the program sees it; a check holds it to the library's.
+const PROTOCOL = 1;
+
 module.exports = {
+  PROTOCOL,
   Wasiverse,
   Session,
   Snapshot,
@@ -772,7 +779,7 @@ module.exports = {
   ERROR_CODES,
   tool,
   deterministic,
-  download: (names) => front().download(names),
+  download: (names, options) => front().download(names, options),
   run: (program, args, options) => front().run(program, args, options),
   runAsync: (program, args, options) => front().runAsync(program, args, options),
   runWasm: (wasm, args, options) => front().runWasm(wasm, args, options),

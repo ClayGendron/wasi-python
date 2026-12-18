@@ -354,6 +354,11 @@ pub fn run_options(o: &Value) -> napi::Result<RunOptions> {
         on_output: streams(o),
         determinism: s.determinism,
         results: s.results,
+        allow_host_door: match o.get("allowHostDoor") {
+            None | Some(Value::Null) => d.allow_host_door,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(invalid("allowHostDoor must be true or false")),
+        },
         ..d
     })
 }

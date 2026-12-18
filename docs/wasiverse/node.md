@@ -317,7 +317,7 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 
 | Function | What it does |
 |---|---|
-| `download(names)` | Downloads programs and checks each file, and resolves to the files |
+| `download(names, { fromDir })` | Downloads programs and checks each file, and resolves to the files. With `fromDir`, it reads a release's files from that folder |
 | `run(program, args, options)` | Runs a program and returns a `Completed` |
 | `runAsync(program, args, options)` | The same, off the JavaScript thread, as a promise |
 | `runWasm(wasm, args, options)` | Runs a module of your own, from its bytes or its path |
@@ -328,7 +328,7 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `packages(program)` | Lists a program's packages. Only `python` has a listing |
 | `catalog()` | Lists every program |
 | `manual(name)` | Returns a program's manual, or `null` for an unknown name |
-| `stats()` | Returns the process's counters |
+| `stats()` | Returns the process's counters, `toolThreadsRunning` among them |
 
 ### Options of a Run
 
@@ -360,7 +360,7 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 
 `null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A `maxStagedBytes` you name is not bounded by `memoryBytes`, since the staged files are held in your process's memory.
 
-`runWasm` also takes `entrypoint`. `openSession` takes the same options, apart from `stdin` and the output callbacks, and three of its own, `idleMs`, `lifetimeMs`, and `shutdownMs`. The last is the time the program's own shutdown may take at a close, 5,000 by default. A turn, `session.run(code, options)`, takes `stdin`, `deadlineMs`, `fuelLimit`, `outputBytes`, `outputKeep`, `onStdout`, `onStderr`, and `signal`. A turn's limit you leave out is the session's.
+`runWasm` also takes `entrypoint`, and `allowHostDoor`, which lets a module that imports the raw callback start with no `host` and no `tools`. `openSession` takes the same options, apart from `stdin` and the output callbacks, and three of its own, `idleMs`, `lifetimeMs`, and `shutdownMs`. The last is the time the program's own shutdown may take at a close, 5,000 by default. A turn, `session.run(code, options)`, takes `stdin`, `deadlineMs`, `fuelLimit`, `outputBytes`, `outputKeep`, `onStdout`, `onStderr`, and `signal`. A turn's limit you leave out is the session's.
 
 `determinism` takes `seed`, `realtimeStartNs`, `monotonicStartNs`, `tickPerCallNs`, `advanceOnPollSleep`, `sortReaddir`, `normalizeFilestat`, and `canonicalizeNans`, the fields Python and Rust name. A field left out changes nothing. `deterministic(seed)` returns them all fixed, the same preset the other libraries give.
 
@@ -371,7 +371,7 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | Source | What it serves |
 |---|---|
 | `{ files, dirs }` | Files from memory, by path, and empty folders |
-| `{ stat, list, read }` | Files your code serves by path |
+| `{ stat, list, read }` | Files your code serves by path. A stat's `kind` is `"file"` or `"dir"` |
 | `{ handle(request) }` | Every file call, answered by your code |
 
 ### Types
