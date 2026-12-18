@@ -47,8 +47,7 @@ fn shared(o: &Value) -> napi::Result<Shared> {
             .map_err(|_| invalid("env must be an object of strings"))?,
     };
     let mounts = mounts(o)?;
-    let max_staged_bytes =
-        limit_usize(o, "maxStagedBytes", RunOptions::default().max_staged_bytes)?;
+    let max_staged_bytes = limit_usize(o, "maxStagedBytes", None)?;
     let tools = tools(o)?;
     let gate = o
         .get("gate")
@@ -267,6 +266,18 @@ fn streams(o: &Value) -> Option<OnOutput> {
         .and_then(Value::as_bool)
         .unwrap_or(false)
         .then(|| OnOutput::new(|_| {}))
+}
+
+/// The bytes the writable mounts of a run or a session with options `o` may hold together, the
+/// library's default resolved: the mounts JavaScript serves count against the same bound.
+pub fn staged_bytes_limit(o: &Value) -> napi::Result<usize> {
+    let d = RunOptions::default();
+    let opts = RunOptions {
+        max_staged_bytes: limit_usize(o, "maxStagedBytes", None)?,
+        memory_bytes: limit_usize(o, "memoryBytes", d.memory_bytes)?,
+        ..d
+    };
+    Ok(opts.staged_bytes_limit())
 }
 
 /// A run's options.

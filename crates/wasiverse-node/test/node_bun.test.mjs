@@ -616,10 +616,18 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
     "/",
     { writable: true }
   );
+  // The default bound is the library's: the smaller of the memory limit and 64 MiB, and `null`
+  // means that default, never no bound.
   const capRes = await runWasmAsync(stageWasm, ["stage"], {
-    maxStagedBytes: 64 * 1024,
+    memoryBytes: 64 * 1024,
     mounts: [cappedMount],
   });
+  const nullRes = await runWasmAsync(stageWasm, ["stage"], {
+    memoryBytes: 64 * 1024,
+    maxStagedBytes: null,
+    mounts: [cappedMount],
+  });
+  assert.deepEqual(nullRes.stdout, capRes.stdout);
   assert.equal(capRes.exitCode, 0);
   assert.equal(capRes.stdout.length, 8);
   assert.equal(capRes.stdout.readUInt32LE(0), 0, "first 40 KiB handle must fit in 64 KiB budget");
@@ -1058,6 +1066,16 @@ testCase("a_run_with_no_deadline_named_waits_the_libraries_sixty_seconds", async
   }
 });
 
+testCase("a_tag_is_decided_after_the_keys_json_drops", async () => {
+  const wasm = loadWasm("tool_frames");
+  const call = frames({ v: 1, id: 1, op: "call", tool: "give", args: {} });
+  const give = (value) => [tool({ name: "give", description: "Give.", inputSchema: EMPTY, fn: () => value })];
+  const big = runWasm(wasm, ["tags"], { stdin: call, tools: give({ $bigint: "12345678901234567890123", note: undefined }) });
+  assert.deepEqual(answers(big)[0].value, { $bigint: "12345678901234567890123" });
+  const bytes = runWasm(wasm, ["tags"], { stdin: call, tools: give({ $bytes: "aGk=", f() {} }) });
+  assert.match(bytes.tools.outcomes[0].fault, /would read as bytes/);
+});
+
 // ---------------------------------------------------------------------------------------------
 // Sessions by name
 
@@ -1133,6 +1151,40 @@ function throwsWith(fn, code, message) {
     return true;
   });
 }
+
+testCase("a_refused_second_turn_keeps_the_first_turns_cancel", async () => {
+  const wv = storeFront(doorStore());
+  let entered;
+  const inDoor = new Promise((resolve) => (entered = resolve));
+  const sess = wv.openSession("door", {
+    deadlineMs: 30_000,
+    host: () => {
+      entered();
+      return new Promise(() => {});
+    },
+  });
+  const abort = new AbortController();
+  const first = sess.runAsync("d-held", { signal: abort.signal });
+  await inDoor;
+  throwsWith(() => sess.run("i"), ERROR_CODES.INVALID, "a turn is already running in this session");
+  abort.abort();
+  const done = await first;
+  assert.equal(done.trapped, "cancelled");
+  sess.close();
+});
+
+testCase("a_close_during_a_step_closes_after_it_and_nothing_waits_on_the_step", async () => {
+  const wv = storeFront(sessionStore());
+  const sess = wv.openSession("toy");
+  const pending = sess.runAsync("s;", { stdin: Buffer.alloc(8 * 1024 * 1024, 120), outputBytes: 16 });
+  assert.equal(sess.endedReason, null);
+  assert.equal(sess.shutdownOutcome, null);
+  throwsWith(() => sess.snapshot(), ERROR_CODES.INVALID, "a step is in flight; wait for it");
+  sess.close();
+  await pending.catch(() => {});
+  assert.notEqual(sess.endedReason, null, "the close took effect once the step returned");
+  assert.throws(() => sess.run("i"), (err) => err.code === ERROR_CODES.SESSION_ENDED);
+});
 
 testCase("session_stateful_turns_streaming_door_and_error_end", async () => {
   const store = doorStore();

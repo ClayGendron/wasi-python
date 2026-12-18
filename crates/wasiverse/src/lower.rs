@@ -11,9 +11,7 @@ use wasiverse_catalog::{ArtifactStore, CatalogError};
 use wasiverse_core::config::HostGrant;
 use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_manifest::ProgramEntry;
-use wasiverse_wasi_p1::{
-    DEFAULT_MAX_STAGED_BYTES, MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs,
-};
+use wasiverse_wasi_p1::{MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs};
 
 /// The guest's argument that turns on Python's local imports.
 const LOCAL_IMPORTS_FLAG: &str = "-Xhost-local-imports";
@@ -55,9 +53,9 @@ pub(crate) fn grants(grants: &[Grant]) -> Vec<HostGrant> {
 /// The engine's mounts for the caller's, and the table of those the caller serves.
 pub(crate) fn mounts(
     mounts: &[Mount],
-    max_staged_bytes: Option<usize>,
+    staged_bytes: usize,
 ) -> Result<(Vec<MountSpec>, ProviderTable), Error> {
-    let budget = StagedByteBudget::new(max_staged_bytes.unwrap_or(DEFAULT_MAX_STAGED_BYTES));
+    let budget = StagedByteBudget::new(staged_bytes);
     let mut specs = Vec::with_capacity(mounts.len());
     let mut table = ProviderTable::default();
     for (i, m) in mounts.iter().enumerate() {

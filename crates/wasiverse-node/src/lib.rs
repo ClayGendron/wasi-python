@@ -31,11 +31,11 @@ use wasiverse::{
     WasiverseOptions,
 };
 
-/// The library's defaults JavaScript needs before a run starts: the bytes the writable mounts
-/// may hold together, which the mounts JavaScript serves count against too.
+/// The bytes the writable mounts of a run or a session with these options may hold together;
+/// the mounts JavaScript serves count against the same bound.
 #[napi]
-pub fn defaults() -> Value {
-    json!({ "maxStagedBytes": wasiverse::RunOptions::default().max_staged_bytes })
+pub fn staged_bytes_limit(options: Value) -> Result<f64> {
+    options::staged_bytes_limit(&options).map(|n| n as f64)
 }
 
 /// The first warning about the compiled-module cache that JavaScript has not yet taken.
@@ -380,7 +380,7 @@ impl<T: Stepper> Stepped<T> {
     fn step_sync(&self, done_ends: bool) -> Result<Value> {
         self.claim()?;
         let out = step_locked(&self.inner, done_ends, &self.close_requested);
-        self.in_flight.store(false, Ordering::Release);
+        step_ended(&self.inner, &self.in_flight, &self.close_requested);
         out
     }
 
@@ -412,7 +412,7 @@ impl<T: Stepper> Stepped<T> {
                         "a worker panicked mid-step",
                     ))
                 });
-            in_flight.store(false, Ordering::Release);
+            step_ended(&inner, &in_flight, &close);
             if !guard.is_env_alive() {
                 deferred.reject(coded_error(
                     "ERR_WASIVERSE_RUNTIME",
@@ -445,6 +445,17 @@ fn step_locked<T: Stepper>(
     }
     close_if_asked(&mut guard, close);
     next.map(next_json).map_err(lib_err)
+}
+
+/// Mark the step over, then do a close asked for after the step looked for one and before it was
+/// marked over. A step that holds the value by then does the close itself.
+fn step_ended<T: Stepper>(inner: &Mutex<Option<T>>, in_flight: &AtomicBool, close: &AtomicBool) {
+    in_flight.store(false, Ordering::Release);
+    if close.load(Ordering::Acquire)
+        && let Ok(mut guard) = inner.try_lock()
+    {
+        close_if_asked(&mut guard, close);
+    }
 }
 
 /// Do a close that was asked for, once.
@@ -657,5 +668,45 @@ impl NativeSession {
     pub fn close(&self) {
         self.cancel_handle().cancel();
         self.stepped.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A value that steps to an error and counts its closes.
+    struct Toy(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Stepper for Toy {
+        fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error> {
+            Err(wasiverse::Error::SessionEnded {
+                reason: "toy".into(),
+            })
+        }
+        fn wait_limit(&self) -> Option<std::time::Duration> {
+            None
+        }
+        fn close_now(&mut self) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+    }
+
+    #[test]
+    fn a_close_after_the_step_looked_and_before_it_was_marked_over_is_done() {
+        let closes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stepped = Stepped::new(Toy(Arc::clone(&closes)));
+        stepped.claim().unwrap();
+        let _ = step_locked(&stepped.inner, false, &stepped.close_requested);
+        stepped.close();
+        assert_eq!(
+            closes.load(Ordering::SeqCst),
+            0,
+            "a close during a step waits"
+        );
+        step_ended(&stepped.inner, &stepped.in_flight, &stepped.close_requested);
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+        assert!(stepped.inner.lock().unwrap().is_none());
     }
 }

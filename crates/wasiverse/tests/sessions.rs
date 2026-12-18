@@ -590,3 +590,17 @@ fn a_private_root_lasts_as_long_as_its_session() {
     let plain = wv.open_session("toy", SessionOptions::default()).unwrap();
     assert!(plain.private_root().is_none());
 }
+
+/// An answer to a session that has ended says so, as a turn would.
+#[test]
+fn an_answer_to_an_ended_session_says_it_ended() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
+    s.close();
+    let err = s.answer(wasiverse::Answer::Raw(None)).unwrap_err();
+    assert!(
+        matches!(err, wasiverse::Error::SessionEnded { .. }),
+        "{err:?}"
+    );
+}

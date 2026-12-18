@@ -106,13 +106,12 @@ function toWire(value) {
     if (Array.isArray(v)) return v.map(walk);
     if (v && typeof v === "object") {
       if (typeof v.toJSON === "function") return walk(v.toJSON());
-      const tag = tagShaped(v);
-      if (tag) return { $object: [[tag, walk(v[tag])]] };
-      const out = {};
-      for (const [k, item] of Object.entries(v)) {
-        if (item !== undefined && typeof item !== "function") out[k] = walk(item);
+      // JSON drops `undefined` and functions; the tag shape is read from what remains.
+      const kept = Object.entries(v).filter(([, item]) => item !== undefined && typeof item !== "function");
+      if (kept.length === 1 && TAGS.includes(kept[0][0])) {
+        return { $object: [[kept[0][0], walk(kept[0][1])]] };
       }
-      return out;
+      return Object.fromEntries(kept.map(([k, item]) => [k, walk(item)]));
     }
     return v === undefined ? null : v;
   };

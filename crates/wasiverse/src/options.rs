@@ -323,8 +323,9 @@ pub struct RunOptions {
     pub max_open_files: Option<usize>,
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
     pub max_host_request_bytes: Option<usize>,
-    /// The most bytes the writable mounts may hold together, counted in one budget. 1 GiB by
-    /// default; `None` is the same 1 GiB.
+    /// The most bytes the writable mounts may hold together, counted in one budget, files open
+    /// on a mount the caller serves included. `None` for the default: the smaller of
+    /// `memory_bytes` and 64 MiB, so what a program stages stays within what it may use.
     pub max_staged_bytes: Option<usize>,
     /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
     pub host: Option<RawHost>,
@@ -373,7 +374,7 @@ impl Default for RunOptions {
             max_file_calls: d.max_file_calls,
             max_open_files: d.max_open_files,
             max_host_request_bytes: d.max_host_request_bytes,
-            max_staged_bytes: Some(wasiverse_wasi_p1::DEFAULT_MAX_STAGED_BYTES),
+            max_staged_bytes: None,
             host: None,
             allow_host_door: false,
             tools: Vec::new(),
@@ -423,8 +424,9 @@ pub struct SessionOptions {
     pub max_open_files: Option<usize>,
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
     pub max_host_request_bytes: Option<usize>,
-    /// The most bytes the writable mounts may hold together, counted in one budget. 1 GiB by
-    /// default; `None` is the same 1 GiB.
+    /// The most bytes the writable mounts may hold together, counted in one budget, files open
+    /// on a mount the caller serves included. `None` for the default: the smaller of
+    /// `memory_bytes` and 64 MiB, so what a program stages stays within what it may use.
     pub max_staged_bytes: Option<usize>,
     /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
     pub host: Option<RawHost>,
@@ -447,6 +449,30 @@ pub struct SessionOptions {
     pub snapshot: Option<Snapshot>,
 }
 
+/// The staged-bytes default's ceiling.
+const STAGED_CEILING: usize = 64 << 20;
+
+/// The bytes the writable mounts may hold together: `max_staged_bytes`, or the smaller of the
+/// memory limit and 64 MiB.
+fn staged_bytes_limit(max_staged_bytes: Option<usize>, memory_bytes: Option<usize>) -> usize {
+    max_staged_bytes
+        .unwrap_or_else(|| memory_bytes.map_or(STAGED_CEILING, |m| m.min(STAGED_CEILING)))
+}
+
+impl RunOptions {
+    /// The bytes the run's writable mounts may hold together, the default resolved.
+    pub fn staged_bytes_limit(&self) -> usize {
+        staged_bytes_limit(self.max_staged_bytes, self.memory_bytes)
+    }
+}
+
+impl SessionOptions {
+    /// The bytes the session's writable mounts may hold together, the default resolved.
+    pub fn staged_bytes_limit(&self) -> usize {
+        staged_bytes_limit(self.max_staged_bytes, self.memory_bytes)
+    }
+}
+
 impl Default for SessionOptions {
     fn default() -> Self {
         let d = Defaults::default();
@@ -466,7 +492,7 @@ impl Default for SessionOptions {
             max_file_calls: d.max_file_calls,
             max_open_files: d.max_open_files,
             max_host_request_bytes: d.max_host_request_bytes,
-            max_staged_bytes: Some(wasiverse_wasi_p1::DEFAULT_MAX_STAGED_BYTES),
+            max_staged_bytes: None,
             host: None,
             tools: Vec::new(),
             gate: None,
@@ -572,5 +598,32 @@ pub(crate) fn check_tools(
 pub(crate) fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid {
         message: message.into(),
+    }
+}
+
+#[cfg(test)]
+mod staged_bytes {
+    use super::*;
+
+    #[test]
+    fn the_staged_bytes_default_is_the_smaller_of_the_memory_limit_and_64_mib() {
+        let small = RunOptions {
+            memory_bytes: Some(64 * 1024),
+            ..RunOptions::default()
+        };
+        assert_eq!(small.staged_bytes_limit(), 64 * 1024);
+        assert_eq!(RunOptions::default().staged_bytes_limit(), 64 << 20);
+        let unlimited = RunOptions {
+            memory_bytes: None,
+            ..RunOptions::default()
+        };
+        assert_eq!(unlimited.staged_bytes_limit(), 64 << 20);
+        let named = RunOptions {
+            max_staged_bytes: Some(10),
+            ..RunOptions::default()
+        };
+        assert_eq!(named.staged_bytes_limit(), 10);
+        assert_eq!(SessionOptions::default().staged_bytes_limit(), 64 << 20);
+        assert_eq!(RunOptions::default().max_staged_bytes, None);
     }
 }

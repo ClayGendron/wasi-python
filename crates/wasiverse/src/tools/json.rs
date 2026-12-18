@@ -19,6 +19,8 @@ pub enum Value {
     Null,
     Bool(bool),
     Int(i64),
+    /// An integer too wide for 64 bits, as its decimal text. Make one with [`Value::big_int`],
+    /// which checks the text; other text is never written into a frame, but written as `null`.
     BigInt(String),
     Float(f64),
     String(String),
@@ -396,7 +398,13 @@ pub(crate) fn encode(out: &mut Vec<u8>, v: &Value) {
         Value::Bool(false) => out.extend_from_slice(b"false"),
         Value::Int(i) => out.extend_from_slice(i.to_string().as_bytes()),
         Value::BigInt(t) if is_integer_text(t) => out.extend_from_slice(t.as_bytes()),
-        Value::BigInt(_) => out.extend_from_slice(b"null"),
+        Value::BigInt(t) => {
+            debug_assert!(
+                is_integer_text(t),
+                "a BigInt holds text that is not digits: {t:?}"
+            );
+            out.extend_from_slice(b"null");
+        }
         Value::Float(f) => out.extend_from_slice(float_repr(*f).as_bytes()),
         Value::String(s) => encode_units(out, &units(s)),
         Value::Bytes(b) => {
@@ -939,7 +947,11 @@ fn bytes_of(mut pairs: Vec<(Vec<u16>, P)>) -> Result<Value, Refused> {
 /// digits, nothing else.
 pub(crate) fn is_integer_text(t: &str) -> bool {
     let digits = t.strip_prefix('-').unwrap_or(t);
-    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    match digits.as_bytes() {
+        [b'0'] => true,
+        [b'1'..=b'9', rest @ ..] => rest.iter().all(u8::is_ascii_digit),
+        _ => false,
+    }
 }
 
 /// How deeply JSON text [`Value::parse`] reads may nest; deeper text is refused before it is
@@ -1019,10 +1031,20 @@ mod untrusted_text {
 
     #[test]
     fn a_bigint_that_is_not_an_integers_text_is_never_written_raw() {
-        let mut out = Vec::new();
-        encode(&mut out, &Value::BigInt("1,\"injected\":true".into()));
-        assert_eq!(out, b"null");
+        let bad = Value::BigInt("1,\"injected\":true".into());
+        let written = std::panic::catch_unwind(|| {
+            let mut out = Vec::new();
+            encode(&mut out, &bad);
+            out
+        });
+        #[cfg(not(debug_assertions))]
+        assert_eq!(written.unwrap(), b"null");
+        #[cfg(debug_assertions)]
+        assert!(written.is_err(), "a debug build stops on it");
+        assert!(Value::big_int("00012").is_err());
         assert!(is_integer_text("-12345678901234567890123"));
+        assert!(is_integer_text("0") && is_integer_text("-0"));
+        assert!(!is_integer_text("00012") && !is_integer_text("-01"));
         assert!(!is_integer_text("-") && !is_integer_text("1e5") && !is_integer_text(""));
     }
 

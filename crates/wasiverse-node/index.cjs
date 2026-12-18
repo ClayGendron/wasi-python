@@ -106,8 +106,7 @@ function bigintToText(determinism) {
 function prepareOptions(options, kind) {
   const o = options || {};
   if (typeof o !== "object") throw invalid("options must be an object");
-  const limit = o.maxStagedBytes === undefined ? loadNative().defaults().maxStagedBytes : o.maxStagedBytes;
-  const mounts = prepareMounts(o.mounts, limit);
+  const mounts = prepareMounts(o.mounts);
   const tools = prepareTools(o.tools);
   const handlers = {
     host: checkFunction(o.host, "host"),
@@ -151,6 +150,7 @@ function prepareOptions(options, kind) {
     native.entrypoint = o.entrypoint;
   }
   assertNoBigInt(native, "options");
+  mounts.budget.limitBytes = rethrow(() => loadNative().stagedBytesLimit(native));
   return { native, handlers };
 }
 

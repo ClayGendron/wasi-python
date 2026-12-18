@@ -87,6 +87,8 @@ impl Drop for Finished {
 }
 
 /// `work`'s result, or an internal error when it panics. The panic's text stays on the host.
+/// The payload is dropped here; a payload whose own drop panics would unwind from this call,
+/// which on a call's own thread ends that thread and on the run's thread is the run's panic.
 fn guarded<T>(work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     catch_unwind(AssertUnwindSafe(work))
         .unwrap_or_else(|_| Err(crate::options::invalid("the function panicked")))

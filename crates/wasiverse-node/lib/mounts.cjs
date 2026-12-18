@@ -398,12 +398,13 @@ class PathMountAdapter {
 
 // The mounts as the native options carry them, and the adapters that serve the caller's own,
 // keyed by the sandbox path a file event names. The files the path handlers' open handles hold
-// share the run's `maxStagedBytes`, the bound the library puts on its writable mounts.
-function prepareMounts(mounts, limit) {
-  const budget = new StagingBudget(limit === null ? Infinity : Number(limit));
+// share the run's bound on its writable mounts, which the library resolves and the caller sets
+// on the budget before the run starts.
+function prepareMounts(mounts) {
+  const budget = new StagingBudget(0);
   const served = new Map();
   const native = [];
-  if (mounts === undefined || mounts === null) return { native, served };
+  if (mounts === undefined || mounts === null) return { native, served, budget };
   if (!Array.isArray(mounts)) throw invalid("mounts must be an array of Mount");
   for (const m of mounts) {
     if (!(m instanceof Mount)) throw invalid("each mount must be a Mount");
@@ -428,7 +429,7 @@ function prepareMounts(mounts, limit) {
     served.set(m.sandboxPath, adapter);
     native.push({ kind: "served", sandboxPath: m.sandboxPath, writable: m.writable });
   }
-  return { native, served };
+  return { native, served, budget };
 }
 
 module.exports = {

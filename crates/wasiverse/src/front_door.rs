@@ -595,7 +595,7 @@ impl Started {
                 opts.max_tool_request_bytes,
             )
         });
-        let (mounts, providers) = lower::mounts(&opts.mounts, opts.max_staged_bytes)?;
+        let (mounts, providers) = lower::mounts(&opts.mounts, opts.staged_bytes_limit())?;
         let writable_home = lower::root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
         let (root_grant, scratch) = lower::root(opts.root.as_ref())?;
         let mut grants: Vec<_> = root_grant.into_iter().collect();

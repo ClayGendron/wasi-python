@@ -220,7 +220,8 @@ export interface CommonOptions {
   maxFileCalls?: number | null;
   maxOpenFiles?: number | null;
   maxHostRequestBytes?: number | null;
-  /** The most bytes the writable mounts hold together, its files open included. 1 GiB by default. */
+  /** The most bytes the writable mounts hold together, files open included. By default, and
+   * with `null`, the smaller of `memoryBytes` and 64 MiB. */
   maxStagedBytes?: number | bigint | null;
   /** The raw host door: the function answers each frame, or `null` for none. */
   host?: (

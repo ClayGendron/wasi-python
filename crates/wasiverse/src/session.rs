@@ -106,6 +106,7 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
     let judge = wv.judge(python.judge(&opts.grants));
     crate::options::check_tools(&opts.tools, opts.gate.as_ref(), opts.host.as_ref())?;
     crate::results::check(opts.results, opts.host.is_some())?;
+    let staged_bytes = opts.staged_bytes_limit();
     let turn_defaults = TurnDefaults {
         deadline: opts.deadline,
         output_bytes: opts.output_bytes,
@@ -117,7 +118,7 @@ fn lower_session(wv: &crate::Wasiverse, name: &str, opts: SessionOptions) -> Res
     };
     let serves_tools = !turn_defaults.tools.is_empty();
     let first_results = turn_defaults.result_host(opts.output_bytes);
-    let (mounts, providers) = lower::mounts(&opts.mounts, opts.max_staged_bytes)?;
+    let (mounts, providers) = lower::mounts(&opts.mounts, staged_bytes)?;
     let writable_home = lower::root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
     let (root_grant, scratch) = lower::root(opts.root.as_ref())?;
     let mut grants: Vec<_> = root_grant.into_iter().collect();
