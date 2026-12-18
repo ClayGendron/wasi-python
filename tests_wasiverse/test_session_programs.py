@@ -123,23 +123,23 @@ def _open_count() -> tuple[int, int]:
 
 
 def test_a_session_takes_the_program_first(artifacts_ready: Path) -> None:
-    with wasiverse.Session("python") as s:
+    with wasiverse.open_session("python") as s:
         assert s.run("x = 40").exit_code == 0
         assert s.run("print(x + 2)").stdout == b"42\n"
-    with wasiverse.Session(program="python3") as s:
+    with wasiverse.open_session(program="python3") as s:
         assert s.run("print('alias')").stdout == b"alias\n"
 
 
 def test_a_python_checkpoint_starts_forks_that_name_the_program_first(
     artifacts_ready: Path,
 ) -> None:
-    with wasiverse.Session("python") as base:
+    with wasiverse.open_session("python") as base:
         base.run("import json\nseen = [1]")
-        image = base.checkpoint()
+        image = base.snapshot()
         base.run("seen.append('base')")
     with (
-        wasiverse.Session("python", snapshot=image) as a,
-        wasiverse.Session("python", snapshot=image) as b,
+        wasiverse.open_session("python", snapshot=image) as a,
+        wasiverse.open_session("python", snapshot=image) as b,
     ):
         a.run("seen.append('a')")
         assert b.run("print(json.dumps(seen))").stdout == b"[1]\n"
@@ -154,49 +154,49 @@ def test_a_session_program_that_is_not_a_name_is_refused_before_any_work(
 ) -> None:
     before = _open_count()
     with pytest.raises(TypeError) as error:
-        wasiverse.Session(program)  # type: ignore[arg-type]
+        wasiverse.open_session(program)  # type: ignore[arg-type]
     got = "an empty str" if program == "" else type(program).__name__
     assert str(error.value) == (
-        f'Session() takes the program name first, as in Session("python"); got {got}'
+        f'open_session() takes the program name first, as in open_session("python"); got {got}'
     )
     assert _open_count() == before
 
 
 def test_a_session_with_no_program_is_refused() -> None:
     with pytest.raises(TypeError, match="program"):
-        wasiverse.Session()  # type: ignore[call-arg]
+        wasiverse.open_session()  # type: ignore[call-arg]
     with pytest.raises(TypeError, match="program"):
-        wasiverse.Session(root=True)  # type: ignore[call-arg]
+        wasiverse.open_session(root=True)  # type: ignore[call-arg]
 
 
 def test_a_program_without_sessions_is_refused_by_name_before_anything_starts() -> None:
     before = _open_count()
     with pytest.raises(ValueError) as error:
-        wasiverse.Session("jq")
+        wasiverse.open_session("jq")
     assert str(error.value) == "'jq' has no sessions; programs with sessions: js, perl, python"
     with pytest.raises(ValueError) as alias_error:
-        wasiverse.Session("jaq")
+        wasiverse.open_session("jaq")
     assert (
         str(alias_error.value) == "'jaq' has no sessions; programs with sessions: js, perl, python"
     )
     # The program is the first thing checked, so a bad option after it is not what is reported.
     with pytest.raises(ValueError, match="has no sessions"):
-        wasiverse.Session("sqlite3", fuel="lots")  # type: ignore[arg-type]
+        wasiverse.open_session("sqlite3", fuel="lots")  # type: ignore[arg-type]
     with pytest.raises(ValueError) as unknown:
-        wasiverse.Session("nope")
+        wasiverse.open_session("nope")
     assert str(unknown.value).startswith("unknown program 'nope'; known programs: ")
     assert _open_count() == before
 
 
 def test_the_programs_with_sessions_are_read_from_the_manifest(toy: Path) -> None:
     with pytest.raises(ValueError) as error:
-        wasiverse.Session("jq")
+        wasiverse.open_session("jq")
     assert str(error.value) == "'jq' has no sessions; programs with sessions: js, perl, python, toy"
 
 
 def test_a_session_drives_another_program_through_its_turn(toy: Path) -> None:
     before = wasiverse.stats()["sessions_open"]
-    s = wasiverse.Session("toy")
+    s = wasiverse.open_session("toy")
     assert wasiverse.stats()["sessions_open"] == before + 1
     first = s.run("one;")
     assert (first.exit_code, first.stdout) == (0, b"one;")
@@ -215,13 +215,13 @@ def test_a_session_drives_another_program_through_its_turn(toy: Path) -> None:
 
 
 def test_another_programs_session_gets_its_own_argv_and_environment(toy: Path) -> None:
-    with wasiverse.Session("toy-alias", env={"K": "v"}) as s:
+    with wasiverse.open_session("toy-alias", env={"K": "v"}) as s:
         assert s.run("a").stdout == b"toy-alias\0"
         assert s.run("e").stdout == b"K=v\0"
 
 
 def test_a_session_ends_cleanly_through_the_programs_shutdown(toy: Path) -> None:
-    s = wasiverse.Session("toy")
+    s = wasiverse.open_session("toy")
     s.run("one;")
     s.close()
     assert (s.ended, s.shutdown_outcome) == ("closed", "finished")
@@ -232,7 +232,10 @@ def test_a_session_has_no_lifetime_unless_one_is_given(
 ) -> None:
     now = [1000.0]
     monkeypatch.setattr(process(), "clock", lambda: now[0])
-    with wasiverse.Session("toy") as kept, wasiverse.Session("toy", lifetime_s=60.0) as bounded:
+    with (
+        wasiverse.open_session("toy") as kept,
+        wasiverse.open_session("toy", lifetime_s=60.0) as bounded,
+    ):
         # Two hours of calls, each within the idle bound: only the session given a lifetime ends.
         for _ in range(12):
             now[0] += 600.0
@@ -251,7 +254,7 @@ def test_a_program_without_its_session_file_is_refused(toy: Path) -> None:
     (toy / "toy-reactor.wasm").unlink()
     before = _open_count()
     with pytest.raises(wasiverse.ArtifactsMissing) as error:
-        wasiverse.Session("toy")
+        wasiverse.open_session("toy")
     assert "missing artifact 'toy-reactor.wasm'" in str(error.value)
     assert str(error.value).endswith("run 'wasiverse download toy' to fetch it again")
     assert _open_count() == before
@@ -260,7 +263,7 @@ def test_a_program_without_its_session_file_is_refused(toy: Path) -> None:
 def test_a_session_file_that_does_not_match_its_pin_is_refused(toy: Path) -> None:
     (toy / "toy-reactor.wasm").write_bytes(bytes(wasmtime.wat2wasm(TOY_COMMAND_WAT)))
     with pytest.raises(wasiverse.ArtifactsMissing, match="SHA-256 mismatch for 'toy-reactor.wasm'"):
-        wasiverse.Session("toy")
+        wasiverse.open_session("toy")
 
 
 @pytest.mark.parametrize(
@@ -280,7 +283,7 @@ def test_what_only_python_has_is_refused_for_another_program(
 ) -> None:
     before = _open_count()
     with pytest.raises(ValueError) as error:
-        wasiverse.Session("toy", grants=[wasiverse.Grant(str(toy), "/lib")], **options)
+        wasiverse.open_session("toy", grants=[wasiverse.Grant(str(toy), "/lib")], **options)
     assert str(error.value) == message
     assert _open_count() == before
 
@@ -289,11 +292,11 @@ def test_a_python_set_and_a_snapshot_are_refused_for_another_program(toy: Path) 
     before = _open_count()
     arts = wasiverse.Artifacts(toy / "a", toy / "b", toy / "c", toy / "MANIFEST")
     with pytest.raises(ValueError) as set_error:
-        wasiverse.Session("toy", artifacts=arts)
+        wasiverse.open_session("toy", artifacts=arts)
     assert str(set_error.value) == "artifacts= names a Python set: it is for 'python', not 'toy'"
     image = object.__new__(wasiverse.Snapshot)
     with pytest.raises(ValueError) as snap_error:
-        wasiverse.Session("toy", snapshot=image)
+        wasiverse.open_session("toy", snapshot=image)
     assert str(snap_error.value) == (
         "'toy' has no snapshots, so a session of it cannot start from one; "
         "programs with snapshots: js, perl, python"
@@ -341,21 +344,21 @@ def test_a_run_refuses_what_only_python_has_for_another_program(
 
 def test_a_session_refuses_the_plain_python_binary_for_another_program(toy: Path) -> None:
     with pytest.raises(ValueError) as error:
-        wasiverse.Session("toy", snapshot=False)
+        wasiverse.open_session("toy", snapshot=False)
     assert str(error.value) == "snapshot=False is for the Python program alone, not 'toy'"
 
 
 def test_a_program_with_snapshots_forks_from_its_checkpoint(
     toy_with_snapshots: Path, tmp_path: Path
 ) -> None:
-    with wasiverse.Session("toy") as base:
+    with wasiverse.open_session("toy") as base:
         base.run("one;")
-        image = base.checkpoint()
+        image = base.snapshot()
         base.run("base;")
     assert (image.origin.program, image.origin.kind) == ("toy", "checkpoint")
     with (
-        wasiverse.Session("toy", snapshot=image) as a,
-        wasiverse.Session("toy", snapshot=image) as b,
+        wasiverse.open_session("toy", snapshot=image) as a,
+        wasiverse.open_session("toy", snapshot=image) as b,
     ):
         assert a.run("two;").stdout == b"one;two;"
         assert b.run("three;").stdout == b"one;three;"
@@ -364,28 +367,28 @@ def test_a_program_with_snapshots_forks_from_its_checkpoint(
     loaded = wasiverse.Snapshot.load(saved)
     loaded.check()
     assert loaded.origin == image.origin
-    with wasiverse.Session("toy-alias", snapshot=loaded) as c:
+    with wasiverse.open_session("toy-alias", snapshot=loaded) as c:
         assert c.run("four;").stdout == b"one;four;"
     out = wasiverse.run("toy", [], snapshot=loaded)
     assert (out.exit_code, out.stdout) == (0, b"one;")
 
 
 def test_one_programs_image_is_refused_by_name_for_another(toy_beside_python: Path) -> None:
-    with wasiverse.Session("toy") as toy_session:
+    with wasiverse.open_session("toy") as toy_session:
         toy_session.run("one;")
-        toy_image = toy_session.checkpoint()
-    with wasiverse.Session("python") as py_session:
+        toy_image = toy_session.snapshot()
+    with wasiverse.open_session("python") as py_session:
         py_session.run("x = 1")
-        python_image = py_session.checkpoint()
+        python_image = py_session.snapshot()
     assert python_image.origin.program == "python"
     made_by_toy = "this snapshot was made by 'toy', so 'python' cannot start from it"
     made_by_python = "this snapshot was made by 'python', so 'toy' cannot start from it"
     with pytest.raises(wasiverse.SnapshotMismatch, match=made_by_toy):
-        wasiverse.Session("python", snapshot=toy_image)
+        wasiverse.open_session("python", snapshot=toy_image)
     with pytest.raises(wasiverse.SnapshotMismatch, match=made_by_toy):
         wasiverse.run("python", ["-c", "pass"], snapshot=toy_image)
     with pytest.raises(wasiverse.SnapshotMismatch, match=made_by_python):
-        wasiverse.Session("toy", snapshot=python_image)
+        wasiverse.open_session("toy", snapshot=python_image)
     with pytest.raises(wasiverse.SnapshotMismatch, match=made_by_python):
         wasiverse.run("toy", [], snapshot=python_image)
 
@@ -393,9 +396,9 @@ def test_one_programs_image_is_refused_by_name_for_another(toy_beside_python: Pa
 def test_a_python_image_saved_before_images_named_their_program_still_starts(
     artifacts_ready: Path, tmp_path: Path
 ) -> None:
-    with wasiverse.Session("python") as s:
+    with wasiverse.open_session("python") as s:
         s.run("x = 41")
-        image = s.checkpoint()
+        image = s.snapshot()
     saved = tmp_path / "old.wpsnap"
     image.save(saved)
     magic, header, rest = saved.read_bytes().split(b"\n", 2)
@@ -404,17 +407,17 @@ def test_a_python_image_saved_before_images_named_their_program_still_starts(
     saved.write_bytes(magic + b"\n" + json.dumps(fields).encode() + b"\n" + rest)
     old = wasiverse.Snapshot.load(saved)
     assert old.origin.program == "python"
-    with wasiverse.Session("python", snapshot=old) as fork:
+    with wasiverse.open_session("python", snapshot=old) as fork:
         assert fork.run("print(x + 1)").stdout == b"42\n"
 
 
 def test_a_checkpoint_is_refused_for_a_program_without_snapshots(toy: Path) -> None:
-    with wasiverse.Session("toy") as s:
+    with wasiverse.open_session("toy") as s:
         s.run("one;")
         with pytest.raises(ValueError) as error:
-            s.checkpoint()
+            s.snapshot()
         assert str(error.value) == (
-            "'toy' has no snapshots, so its session cannot be checkpointed; "
+            "'toy' has no snapshots, so its session cannot be snapshotted; "
             "programs with snapshots: js, perl, python"
         )
         assert s.run("two;").stdout == b"one;two;"

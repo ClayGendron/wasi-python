@@ -281,14 +281,14 @@ def test_builtin_stdlib_mounts_excluded_from_max_file_calls(tmp_path: Path) -> N
 
 
 def test_unclosed_session_cleans_up_private_root_on_gc() -> None:
-    """An abandoned Session("python", root=True) removes its temporary root directory on GC."""
+    """An abandoned open_session("python", root=True) removes its temporary root directory on GC."""
     try:
         wasiverse.artifacts()
     except wasiverse.ArtifactsMissing:
         pytest.skip("Python guest artifacts not staged")
     import gc
 
-    sess = wasiverse.Session("python", root=True)
+    sess = wasiverse.open_session("python", root=True)
     assert sess._private_root is not None
     root_path = sess._private_root.path
     assert root_path.is_dir()
@@ -306,13 +306,13 @@ def test_session_turn_none_overrides_and_lifetime_cap() -> None:
     except wasiverse.ArtifactsMissing:
         pytest.skip("Python guest artifacts not staged")
 
-    with wasiverse.Session("python", deadline_s=0.15) as sess:
+    with wasiverse.open_session("python", deadline_s=0.15) as sess:
         # Default turn inherits session deadline_s=0.15 and traps.
         bounded = sess.run("from time import sleep as _s; _s(5)")
         assert bounded.exit_code is None
         assert bounded.trapped == "deadline"
 
-    with wasiverse.Session("python", deadline_s=0.15) as sess:
+    with wasiverse.open_session("python", deadline_s=0.15) as sess:
         # Explicit deadline_s=None lifts the session's 0.15s default so a 0.25s sleep completes.
         lifted = sess.run(
             "from time import sleep as _s; _s(0.25); print('lifted')", deadline_s=None
@@ -320,18 +320,18 @@ def test_session_turn_none_overrides_and_lifetime_cap() -> None:
         assert lifted.exit_code == 0, lifted.stderr
         assert lifted.stdout.strip() == b"lifted"
 
-    with wasiverse.Session("python", lifetime_s=0.25, deadline_s=5.0) as sess:
+    with wasiverse.open_session("python", lifetime_s=0.25, deadline_s=5.0) as sess:
         # Even with explicit deadline_s=None, remaining session lifetime_s still bounds the turn.
         capped = sess.run("from time import sleep as _s; _s(5)", deadline_s=None)
         assert capped.exit_code is None
         assert capped.trapped == "deadline"
 
-    with wasiverse.Session("python", fuel=50_000) as sess:
+    with wasiverse.open_session("python", fuel=50_000) as sess:
         trapped = sess.run("sum(range(50_000))")
         assert trapped.exit_code is None
         assert trapped.trapped == "out of fuel"
 
-    with wasiverse.Session("python", fuel=50_000) as sess:
+    with wasiverse.open_session("python", fuel=50_000) as sess:
         uncapped = sess.run("print(sum(range(50_000)))", fuel=None)
         assert uncapped.exit_code == 0, uncapped.stderr
         assert uncapped.stdout.strip() == b"1249975000"
@@ -347,7 +347,7 @@ def test_abandoned_session_runs_guest_shutdown_on_gc(tmp_path: Path) -> None:
 
     out = tmp_path / "out"
     out.mkdir()
-    sess = wasiverse.Session("python", grants=[wasiverse.Grant(out, "/out", writable=True)])
+    sess = wasiverse.open_session("python", grants=[wasiverse.Grant(out, "/out", writable=True)])
     res = sess.run(
         "import atexit\n"
         "def _flush():\n"
@@ -384,7 +384,7 @@ def test_post_fork_refuses_inherited_step_machine_and_session(tmp_path: Path) ->
     sess: wasiverse.Session | None = None
     try:
         wasiverse.artifacts()
-        sess = wasiverse.Session("python")
+        sess = wasiverse.open_session("python")
     except wasiverse.ArtifactsMissing:
         sess = None
 

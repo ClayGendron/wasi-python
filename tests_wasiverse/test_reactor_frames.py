@@ -42,5 +42,5 @@ def test_a_program_sees_the_published_number_of_frames(
         done = wasiverse.run("python", ["-c", DEPTH], snapshot=snapshot, **kw)
         assert (done.exit_code, done.stdout) == (0, want), (kw, done.stderr)
     for kw in ({}, {"grants": lib, "import_path": ["/lib"], "cwd": "/work", "mounts": mounts}):
-        with wasiverse.Session("python", snapshot=snapshot, **kw) as s:
+        with wasiverse.open_session("python", snapshot=snapshot, **kw) as s:
             assert s.run(DEPTH).stdout == b"3\n", kw

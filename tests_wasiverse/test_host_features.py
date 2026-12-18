@@ -137,7 +137,7 @@ def _entries(provider: SyncProvider) -> dict[str, Callable[..., Any]]:
     code = "print(open('/work/data.txt').read().strip())"
 
     def session(**kw: Any) -> Any:
-        with wasiverse.Session("python", mounts=mounts, **kw) as s:
+        with wasiverse.open_session("python", mounts=mounts, **kw) as s:
             return s.run(code)
 
     return {

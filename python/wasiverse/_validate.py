@@ -313,7 +313,7 @@ def _check_program(program: Any, *, entry: str) -> str:
     got = "an empty str" if isinstance(program, str) else type(program).__name__
     if entry == "Session":
         raise TypeError(
-            f'Session() takes the program name first, as in Session("python"); got {got}'
+            f'open_session() takes the program name first, as in open_session("python"); got {got}'
         )
     shown = 'run("python", ["-c", "pass"])'
     if entry == "run_async":
