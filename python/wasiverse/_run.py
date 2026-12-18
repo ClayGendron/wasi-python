@@ -158,6 +158,22 @@ def open_session(door: Any, program: str, opts: dict[str, Any], serve: Any) -> A
         raise translate_native_error(exc) from None
 
 
+def make_snapshot(
+    door: Any,
+    program: str,
+    source: tuple[str | None, list[str] | None, bool],
+    opts: dict[str, Any],
+    serve: Any,
+    host: Any,
+) -> Any:
+    """Make a snapshot at the front door, from code, named packages or every listed package."""
+    code, packages, every = source
+    try:
+        return door.make_snapshot(program, code, packages, every, opts, serve, host)
+    except BaseException as exc:
+        raise translate_native_error(exc) from None
+
+
 @dataclass
 class Call:
     """One call, checked: how to start its run, and the caller's code that answers it."""

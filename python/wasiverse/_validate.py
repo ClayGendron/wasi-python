@@ -316,6 +316,11 @@ def _check_program(program: Any, *, entry: str) -> str:
         raise TypeError(
             f'open_session() takes the program name first, as in open_session("python"); got {got}'
         )
+    if entry == "make_snapshot":
+        raise TypeError(
+            "make_snapshot() takes the program name first, as in "
+            f'make_snapshot("python", "import json"); got {got}'
+        )
     shown = 'run("python", ["-c", "pass"])'
     if entry == "run_async":
         shown = 'await run_async("python", ["-c", "pass"])'

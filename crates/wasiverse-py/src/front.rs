@@ -20,7 +20,7 @@ use std::time::Duration;
 use wasiverse::{
     Answer, CancelHandle, Completed, DeterminismConfig, Errno, Error, Event, FsError, FsReply,
     FsRequest, Grant, Mount, MountProvider, MountSource, Next, OnOutput, OutputKeep, OutputStream,
-    PrepareStep, RawHost, Root, Run, RunOptions, Wasiverse,
+    PrepareStep, RawHost, Root, Run, RunOptions, SnapshotFrom, Wasiverse,
 };
 use wasiverse_catalog::{ArtifactStore, CatalogError};
 use wasiverse_core::cache::CacheConfig;
@@ -190,6 +190,53 @@ impl NativeWasiverse {
             .allow_threads(move || wv.open_session(&program, opts))
             .map_err(error_to_py)?;
         Ok(NativeDoorSession::new(session))
+    }
+
+    /// Run code, or the imports of `packages` (every listed package with `all_packages`), in a
+    /// new session of `program`, and keep its memory as a snapshot. `serve` answers the file
+    /// operations under the caller's mounts, and `host` the program's raw requests.
+    #[pyo3(signature = (program, code, packages, all_packages, options, serve=None, host=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn make_snapshot(
+        &self,
+        py: Python<'_>,
+        program: String,
+        code: Option<String>,
+        packages: Option<Vec<String>>,
+        all_packages: bool,
+        options: &Bound<'_, PyDict>,
+        serve: Option<Py<PyAny>>,
+        host: Option<Py<PyAny>>,
+    ) -> PyResult<NativeSnapshot> {
+        let from = match (code, packages) {
+            (Some(code), _) => SnapshotFrom::Code(code),
+            (None, Some(names)) => SnapshotFrom::Packages(names),
+            (None, None) if all_packages => SnapshotFrom::AllPackages,
+            (None, None) => SnapshotFrom::Code(String::new()),
+        };
+        let mut opts = front_session::session_options(options, serve)?;
+        if let Some(host) = host {
+            opts.host = Some(RawHost::new(move |frame| {
+                Python::with_gil(|py| {
+                    let reply = host.call1(py, (PyBytes::new(py, frame),)).ok()?;
+                    reply.extract::<Option<Vec<u8>>>(py).ok().flatten()
+                })
+            }));
+        }
+        let wv = Arc::clone(&self.inner);
+        let snap = py
+            .allow_threads(move || wv.make_snapshot(&program, from, opts))
+            .map_err(error_to_py)?;
+        Ok(NativeSnapshot::from_core(snap))
+    }
+
+    /// Check that `snapshot` can start a session or a run here: the program that made it is in
+    /// the store with the same files.
+    fn check_snapshot(&self, py: Python<'_>, snapshot: &NativeSnapshot) -> PyResult<()> {
+        let snap = snapshot.inner.clone();
+        let wv = Arc::clone(&self.inner);
+        py.allow_threads(move || wv.check_snapshot(&snap))
+            .map_err(error_to_py)
     }
 
     /// Start the catalogue program `program` with `args` after its name, to step by hand.

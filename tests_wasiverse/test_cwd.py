@@ -423,6 +423,7 @@ def module_work(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(_runner, "_resolve_run_target", spy("run target"))
     monkeypatch.setattr(_run, "start", spy("front door start"))
     monkeypatch.setattr(_run, "open_session", spy("front door session"))
+    monkeypatch.setattr(_run, "make_snapshot", spy("front door snapshot"))
     monkeypatch.setattr(_wasm_run, "_prepare_wasm_target", spy("module compile"))
     return reached
 
@@ -469,8 +470,10 @@ def test_the_reserved_runtime_path_is_refused_for_python() -> None:
 
 
 MAKERS = {
-    "make_snapshot": lambda **kw: wasiverse.make_snapshot("x = 1", **kw),
-    "make_package_snapshot": lambda **kw: wasiverse.make_package_snapshot(None, **kw),
+    "make_snapshot": lambda **kw: wasiverse.make_snapshot("python", "x = 1", **kw),
+    "make_snapshot of packages": lambda **kw: wasiverse.make_snapshot(
+        "python", packages=True, **kw
+    ),
 }
 
 
@@ -490,7 +493,7 @@ def test_the_spies_sit_on_the_path_a_snapshot_maker_takes(
 ) -> None:
     with pytest.raises(_Reached):
         MAKERS[maker](env={"HOME_ALIKE": "/work"})
-    assert module_work == ["python set lookup"]
+    assert module_work == ["front door snapshot"]
 
 
 # Criterion 6: a session's directory is set once, at its opening.

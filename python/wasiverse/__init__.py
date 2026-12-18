@@ -19,7 +19,7 @@ from wasiverse._runner import (
     stats,
 )
 from wasiverse._session import Session, open_session
-from wasiverse._snapshot import Snapshot, make_package_snapshot, make_snapshot
+from wasiverse._snapshot import Snapshot, make_snapshot
 from wasiverse._types import (
     Artifacts,
     Completed,
@@ -84,7 +84,6 @@ __all__ = [
     "artifacts",
     "catalog",
     "download",
-    "make_package_snapshot",
     "make_snapshot",
     "manual",
     "open_session",

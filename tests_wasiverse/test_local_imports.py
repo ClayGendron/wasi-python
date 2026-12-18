@@ -336,7 +336,7 @@ def test_a_stored_pyarrow_is_imported_by_pandas(
 def test_a_starting_image_that_imported_pandas_asks_the_folder_for_nothing(
     python_from_this_tree: Path,
 ) -> None:
-    image = wasiverse.make_snapshot("import pandas")
+    image = wasiverse.make_snapshot("python", "import pandas")
     done, provider = _run(
         ["-c", "import pandas; print('ok')"],
         PANDAS_MISS,
@@ -524,7 +524,7 @@ def test_python3_takes_the_switch(python_from_this_tree: Path) -> None:
 
 
 def test_a_run_from_a_starting_image_follows_its_own_switch(python_from_this_tree: Path) -> None:
-    image = wasiverse.make_snapshot("import json")
+    image = wasiverse.make_snapshot("python", "import json")
     on, _ = _run(["/work/main.py"], LAYOUT, snapshot=image, local_imports=True)
     assert (on.exit_code, on.stdout) == (0, PRINTED), on.stderr
     off, _ = _run(["-c", PATH], LAYOUT, snapshot=image, cwd="/work")
