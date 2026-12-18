@@ -21,7 +21,9 @@ names=$(find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C awk '{ print tolower($0) 
     | LC_ALL=C sort -t "$tab" -k1,1 | cut -f2)
 [ -n "$names" ] || fail "$1 holds nothing to index"
 count=$(printf '%s\n' "$names" | wc -l | tr -d ' ')
-hex=$(printf '%s\n' "$names" | sha256sum | cut -d' ' -f1)
+# sha256sum on Linux, shasum on macOS; both print the digest first.
+if command -v sha256sum >/dev/null 2>&1; then sum="sha256sum"; else sum="shasum -a 256"; fi
+hex=$(printf '%s\n' "$names" | $sum | cut -d' ' -f1)
 
 {
     echo "/* Sorted library index relative to /usr/local/lib/perl5. */"
