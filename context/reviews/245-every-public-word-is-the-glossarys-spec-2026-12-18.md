@@ -35,6 +35,7 @@
    - `ArtifactsMissing` bound to `NotDownloaded`;
    - `"timeout"` mapped back to `"deadline"` for stop reasons and ended reasons only, never for `ToolOutcome.outcome`, whose `"timeout"` both products share;
    - the same code in the subprocess shim package.
+
    It can be done, at about 150 to 250 lines. **Fix:** say the layer is new, put it in one place in the adapter, and list it as a judge change. Rough counts in the fast slice's 47 checks, by a scan of test bodies (helpers not counted): `trapped` 9, `ended` 6, `fuel=` 11, `host=` 5, `image_sha256` 2, `deadline_s` 2, `memory_bytes` 2, the value `"deadline"` 1, `output_bytes` 1, `max_tool_calls` 1, `idle_s`/`shutdown_s` 1, `provider=` 0 (checks write `Mount(provider, path)` by position), `DeterminismConfig` 0, `NotInstalled` 0. Across all of `tests/checks/`: `.trapped` 135 lines in 15 files, `fuel=` 103 lines, `host=` 64 lines, `deadline_s` 47 lines.
 
 6. **Medium. Places the Scope does not reach, which break only in the release.**

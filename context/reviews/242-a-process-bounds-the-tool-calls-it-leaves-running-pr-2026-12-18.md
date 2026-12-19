@@ -62,6 +62,7 @@ Findings:
 5. Accepted as answered. The glossary's specification rewrites the command's `stats` block.
 
 New findings:
+
 6. **Low: the reset still zeroes two live gauges, and the new wait reads one of them** (`crates/wasiverse-core/src/process.rs:97-98`). `sessions_open` and `tool_threads_running` count live things, as the calls left running do. The new comment calls them counters that only observe. If a tool thread is alive at the reset, the thread count goes to zero, and its later `-1` saturates. The count then reads low while another thread runs. The wait at `tests_wasiverse/test_tools_results_output.py:216` can then pass too soon. Fix: leave both gauges out of `reset()`, for the same reason as the calls left running.
 7. **Low: the wait gives up without a word** (`tests_wasiverse/test_tools_results_output.py:216-219`). If the thread count never reaches zero in 30 s (for example a session's tool loop still alive), the test reads `before` anyway and the old race returns. Fix: after the loop, `assert wasiverse.stats()["tool_threads_running"] == 0`, so the test fails by name.
 

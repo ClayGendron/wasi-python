@@ -73,8 +73,9 @@ Reader: an agent (Claude), a fresh sub-agent of https://claude.ai/code/session_0
 - EXECUTED: `cargo test -p wasiverse --test reader_surface` 9 passed; `cargo test -p wasiverse-core --lib` 10 passed; `tests_wasiverse/test_session_programs.py` passed (63 with two other files).
 
 Findings:
-1 to 5. Closed, as the second reading said.
-6. Accepted as answered. The no-news-file ruling is the one 235 to 238 cite. The decision "The words of wasiverse, assessed whole" is in `context/decisions.md`. The landing notes' names, tests and counts match the tree.
+
+- Findings 1 to 5. Closed, as the second reading said.
+- Finding 6. Accepted as answered. The no-news-file ruling is the one 235 to 238 cite. The decision "The words of wasiverse, assessed whole" is in `context/decisions.md`. The landing notes' names, tests and counts match the tree.
 
 No new finding.
 
