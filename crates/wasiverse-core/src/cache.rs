@@ -64,13 +64,13 @@ pub fn engine_compat_hash(engine: &Engine) -> Result<String, CoreError> {
 /// Build the canonical `.cwasm` filename for a guest digest, Wasmtime version, host platform,
 /// CPU profile (`"native"` or `"portable"`), and engine compatibility hash.
 pub fn cwasm_filename(
-    guest_sha256: &str,
+    program_sha256: &str,
     wasmtime_ver: &str,
     platform: &str,
     cpu_profile: &str,
     engine_hash: &str,
 ) -> String {
-    let short_guest = &guest_sha256[..guest_sha256.len().min(32)];
+    let short_guest = &program_sha256[..program_sha256.len().min(32)];
     let short_eng = &engine_hash[..engine_hash.len().min(16)];
     format!("{short_guest}-wt{wasmtime_ver}-{platform}-{cpu_profile}-{short_eng}.cwasm")
 }
@@ -80,7 +80,7 @@ pub fn cwasm_filename(
 /// compilation of verified `.wasm` bytes.
 pub struct VerifiedCompiledBytes {
     bytes: Vec<u8>,
-    guest_sha256: String,
+    program_sha256: String,
     cpu_profile: String,
     has_start_section: bool,
 }
@@ -92,7 +92,7 @@ impl VerifiedCompiledBytes {
     pub(crate) fn from_pinned_download(
         cwasm_bytes: Vec<u8>,
         expected_cwasm_sha256: &str,
-        guest_sha256: String,
+        program_sha256: String,
         cpu_profile: String,
         asset_name: &str,
         has_start_section: bool,
@@ -104,7 +104,7 @@ impl VerifiedCompiledBytes {
         })?;
         Ok(Self {
             bytes: cwasm_bytes,
-            guest_sha256,
+            program_sha256,
             cpu_profile,
             has_start_section,
         })
@@ -114,20 +114,20 @@ impl VerifiedCompiledBytes {
     #[cfg(feature = "cranelift")]
     pub(crate) fn from_local_compile(
         bytes: Vec<u8>,
-        guest_sha256: String,
+        program_sha256: String,
         cpu_profile: String,
         has_start_section: bool,
     ) -> Self {
         Self {
             bytes,
-            guest_sha256,
+            program_sha256,
             cpu_profile,
             has_start_section,
         }
     }
 
-    pub fn guest_sha256(&self) -> &str {
-        &self.guest_sha256
+    pub fn program_sha256(&self) -> &str {
+        &self.program_sha256
     }
 
     pub fn cpu_profile(&self) -> &str {
@@ -190,13 +190,13 @@ fn deserialize_verified_file(engine: &Engine, file: File) -> Result<Module, Core
 
 /// The pin of a downloaded precompiled module: its program, its own hash and file name, the
 /// hash of the module it was compiled from, the CPU profile it was compiled for, and the engine
-/// it was compiled by, when the catalogue names one.
+/// it was compiled by, when the catalog names one.
 #[derive(Debug, Clone, Copy)]
 pub struct PinnedPrecompiled<'a> {
     pub program: &'a str,
     pub sha256: &'a str,
     pub asset_name: &'a str,
-    pub guest_sha256: &'a str,
+    pub program_sha256: &'a str,
     pub cpu_profile: &'a str,
     pub engine_compat_hash: Option<&'a str>,
 }
@@ -240,9 +240,9 @@ impl ModuleCache {
     }
 
     /// Return the exact `.cwasm` filename for this engine's compatibility hash and CPU profile.
-    pub fn candidate_filenames(&self, guest_sha256: &str) -> Vec<String> {
+    pub fn candidate_filenames(&self, program_sha256: &str) -> Vec<String> {
         vec![cwasm_filename(
-            guest_sha256,
+            program_sha256,
             &self.wasmtime_ver,
             &self.platform,
             &self.cpu_profile,
@@ -251,8 +251,8 @@ impl ModuleCache {
     }
 
     /// Read-only check whether a verified cached module already exists in memory or on disk.
-    pub fn has_cached_for(&self, guest_sha256: &str) -> bool {
-        if self.in_memory.lock().unwrap().contains_key(guest_sha256) {
+    pub fn has_cached_for(&self, program_sha256: &str) -> bool {
+        if self.in_memory.lock().unwrap().contains_key(program_sha256) {
             return true;
         }
         let Some(dir) = self.config.dir.as_deref() else {
@@ -262,7 +262,7 @@ impl ModuleCache {
         else {
             return false;
         };
-        for filename in self.candidate_filenames(guest_sha256) {
+        for filename in self.candidate_filenames(program_sha256) {
             if open_verified_cache_file(&resolved_dir, &filename, self.config.allow_system_cache)
                 .is_ok()
             {
@@ -294,7 +294,7 @@ impl ModuleCache {
             )));
         }
         let has_start_section = match guest_path.map(std::fs::read) {
-            Some(Ok(bytes)) if sha256_hex(&bytes) == pin.guest_sha256 => {
+            Some(Ok(bytes)) if sha256_hex(&bytes) == pin.program_sha256 => {
                 crate::imports::wasm_has_start_section(&bytes)
             }
             _ => true,
@@ -302,7 +302,7 @@ impl ModuleCache {
         let verified = VerifiedCompiledBytes::from_pinned_download(
             cwasm_bytes,
             pin.sha256,
-            pin.guest_sha256.to_string(),
+            pin.program_sha256.to_string(),
             pin.cpu_profile.to_string(),
             pin.asset_name,
             has_start_section,
@@ -321,7 +321,7 @@ impl ModuleCache {
             ));
         };
         let filename = cwasm_filename(
-            verified.guest_sha256(),
+            verified.program_sha256(),
             &self.wasmtime_ver,
             &self.platform,
             verified.cpu_profile(),
@@ -355,10 +355,10 @@ impl ModuleCache {
     pub fn try_load_cached(
         &self,
         engine: &Engine,
-        guest_sha256: &str,
+        program_sha256: &str,
     ) -> Result<Option<Module>, CoreError> {
         Ok(self
-            .try_load_cached_with_start_info(engine, guest_sha256)?
+            .try_load_cached_with_start_info(engine, program_sha256)?
             .map(|(m, _)| m))
     }
 
@@ -367,9 +367,9 @@ impl ModuleCache {
     pub(crate) fn try_load_cached_with_start_info(
         &self,
         engine: &Engine,
-        guest_sha256: &str,
+        program_sha256: &str,
     ) -> Result<Option<(Module, bool)>, CoreError> {
-        if let Some((m, has_start)) = self.in_memory.lock().unwrap().get(guest_sha256).cloned() {
+        if let Some((m, has_start)) = self.in_memory.lock().unwrap().get(program_sha256).cloned() {
             return Ok(Some((m, has_start)));
         }
         let Some(dir) = self.config.dir.as_deref() else {
@@ -382,7 +382,7 @@ impl ModuleCache {
                 process().emit_warning(
                     "cache",
                     format!(
-                        "ignoring untrusted module cache at '{}': {e}; compiling in memory",
+                        "ignoring untrusted compile cache at '{}': {e}; compiling in memory",
                         dir.display()
                     ),
                 );
@@ -390,7 +390,7 @@ impl ModuleCache {
             }
         };
 
-        for filename in self.candidate_filenames(guest_sha256) {
+        for filename in self.candidate_filenames(program_sha256) {
             match open_verified_cache_file(&resolved_dir, &filename, self.config.allow_system_cache)
             {
                 Ok(mut file) => {
@@ -411,7 +411,7 @@ impl ModuleCache {
                             self.in_memory
                                 .lock()
                                 .unwrap()
-                                .insert(guest_sha256.to_string(), (module.clone(), has_start));
+                                .insert(program_sha256.to_string(), (module.clone(), has_start));
                             return Ok(Some((module, has_start)));
                         }
                         Err(e) => {

@@ -13,11 +13,11 @@ use std::time::Duration;
 use wasiverse::tools::{self, Value};
 use wasiverse::{
     AccessMode, DirEntry, DirPage, Errno, FdFlags, FileStat, FileType, FsError, FsReply, FsRequest,
-    MountProvider, OpenFlags, OpenedHandle, TimeSpec, WriteTarget,
+    HandleFileProvider, OpenFlags, OpenedHandle, TimeSpec, WriteTarget,
 };
-use wasiverse::{Cache, Catalogue, Grant, SessionOptions, Snapshot, SnapshotOrigin, Wasiverse};
+use wasiverse::{Cache, Catalog, Grant, SessionOptions, Snapshot, SnapshotOrigin, Wasiverse};
+use wasiverse::{DownloadedFile, WasiverseOptions};
 use wasiverse::{Error, Gate, Tool, ToolCall, ToolOutcome, ToolRecord, TurnOptions};
-use wasiverse::{VerifiedFile, WasiverseOptions};
 
 #[test]
 fn the_tool_types_are_the_same_at_the_root_and_under_tools() {
@@ -81,22 +81,22 @@ fn a_value_becomes_the_serde_json_value_the_protocol_would_write() {
 #[test]
 fn a_turn_sets_or_lifts_each_limit_in_one_call() {
     let set = TurnOptions::default()
-        .deadline(Duration::from_secs(5))
-        .fuel_limit(1_000)
-        .output_bytes(64);
-    assert_eq!(set.deadline, Some(Some(Duration::from_secs(5))));
-    assert_eq!(set.fuel_limit, Some(Some(1_000)));
-    assert_eq!(set.output_bytes, Some(Some(64)));
+        .timeout(Duration::from_secs(5))
+        .max_fuel(1_000)
+        .max_output_bytes(64);
+    assert_eq!(set.timeout, Some(Some(Duration::from_secs(5))));
+    assert_eq!(set.max_fuel, Some(Some(1_000)));
+    assert_eq!(set.max_output_bytes, Some(Some(64)));
     let lifted = TurnOptions::default()
-        .no_deadline()
-        .no_fuel_limit()
-        .no_output_bytes();
-    assert_eq!(lifted.deadline, Some(None));
-    assert_eq!(lifted.fuel_limit, Some(None));
-    assert_eq!(lifted.output_bytes, Some(None));
+        .no_timeout()
+        .no_max_fuel()
+        .no_max_output_bytes();
+    assert_eq!(lifted.timeout, Some(None));
+    assert_eq!(lifted.max_fuel, Some(None));
+    assert_eq!(lifted.max_output_bytes, Some(None));
     let left = TurnOptions::default();
     assert_eq!(
-        (left.deadline, left.fuel_limit, left.output_bytes),
+        (left.timeout, left.max_fuel, left.max_output_bytes),
         (None, None, None)
     );
 }
@@ -136,7 +136,7 @@ fn stat(file_type: FileType, ino: u64, size: u64) -> FileStat {
     }
 }
 
-impl MountProvider for OneFile {
+impl HandleFileProvider for OneFile {
     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
         match request {
             FsRequest::StatPath { path, .. } if path.is_empty() => {
@@ -254,7 +254,7 @@ fn a_mount_of_the_readers_own_is_written_from_the_crates_names_alone() {
     assert_eq!(touched.unwrap_err().errno, Errno::Rofs);
 }
 
-/// A front door over `store` whose catalogue holds one program, `toy`, a reactor with sessions
+/// A front door over `store` whose catalog holds one program, `toy`, a reactor with sessions
 /// and snapshots, in the store.
 fn toy_door(store: &std::path::Path) -> Wasiverse {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -274,11 +274,11 @@ version = "1.0"
 tier = 3
 exec_model = "command"
 description = "a program written for these checks"
-licence = "MIT"
+license = "MIT"
 upstream = "toy 1.0"
-has_host_door = false
-supports_sessions = true
-supports_snapshots = true
+tools = false
+sessions = true
+snapshots = true
 
 [[programs.files]]
 role = "reactor"
@@ -295,7 +295,7 @@ sha256 = "{sha}"
     std::fs::write(dir.join("toy.wasm"), &module).unwrap();
     Wasiverse::with_options(WasiverseOptions {
         store: Some(store.to_path_buf()),
-        catalogue: Some(Catalogue::from_toml_str(&toml).unwrap()),
+        catalog: Some(Catalog::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -311,10 +311,10 @@ fn a_snapshots_life_is_written_from_the_crates_names_alone() {
     let made: Snapshot = session.snapshot().unwrap();
     let origin: &SnapshotOrigin = made.origin();
     assert_eq!(
-        (origin.program.as_str(), origin.kind.as_str()),
-        ("toy", "checkpoint")
+        (origin.program.as_str(), origin.made_from.as_str()),
+        ("toy", "session")
     );
-    assert_eq!(origin.snapshot_bytes, made.memory().len());
+    assert_eq!(origin.memory_bytes, made.memory().len());
     assert!(origin.sandbox_paths.iter().all(|p| p.starts_with('/')));
 
     let folder = tempfile::tempdir().unwrap();
@@ -326,7 +326,7 @@ fn a_snapshots_life_is_written_from_the_crates_names_alone() {
     assert_eq!(loaded.origin(), made.origin());
     assert_eq!(loaded.memory(), made.memory());
     wv.check_snapshot(&loaded).unwrap();
-    let (binary, library) = (&origin.snapshot_sha256, &origin.stdlib_zip_sha256);
+    let (binary, library) = (&origin.wasm_sha256, &origin.library_sha256);
     let checked: Result<(), Error> = loaded.check("toy", binary, library, None);
     checked.unwrap();
 
@@ -394,12 +394,12 @@ fn the_snapshot_types_name_no_lower_crates_type() {
     }
     type EngineOrigin = wasiverse_core::snapshot::SnapshotOrigin;
     type EngineSnapshot = wasiverse_core::snapshot::Snapshot;
-    type StoreFile = wasiverse_catalog::VerifiedFile;
+    type StoreFile = wasiverse_catalog::DownloadedFile;
     assert!(!made_from!(SnapshotOrigin, &EngineOrigin));
     assert!(!made_from!(SnapshotOrigin, EngineOrigin));
     assert!(!made_from!(Snapshot, EngineSnapshot));
-    assert!(!made_from!(VerifiedFile, StoreFile));
-    assert!(!made_from!(VerifiedFile, &StoreFile));
+    assert!(!made_from!(DownloadedFile, StoreFile));
+    assert!(!made_from!(DownloadedFile, &StoreFile));
     assert!(made_from!(String, &str));
 }
 
@@ -407,7 +407,7 @@ fn the_snapshot_types_name_no_lower_crates_type() {
 #[cfg(feature = "download")]
 #[test]
 fn a_download_answers_with_the_crates_own_file_record() {
-    fn fields(file: &VerifiedFile) -> (&str, &str, &std::path::Path, &str, u64) {
+    fn fields(file: &DownloadedFile) -> (&str, &str, &std::path::Path, &str, u64) {
         (
             &file.program,
             &file.role,
@@ -416,6 +416,6 @@ fn a_download_answers_with_the_crates_own_file_record() {
             file.size_bytes,
         )
     }
-    let _: fn(&Wasiverse, &[&str]) -> Result<Vec<VerifiedFile>, Error> = Wasiverse::download;
+    let _: fn(&Wasiverse, &[&str]) -> Result<Vec<DownloadedFile>, Error> = Wasiverse::download;
     let _ = fields;
 }

@@ -115,29 +115,29 @@ def test_a_call_sends_only_the_limits_it_names() -> None:
     # reads its limits through this one check. A limit the call omits is not sent, so the front
     # door fills it in; None is sent, and lifts the limit.
     assert _check_limits({}) == {}
-    assert _check_limits({"fuel": None}) == {}
-    given = _check_limits({"deadline_s": 10, "memory_bytes": 256 << 20, "max_open_files": 8})
-    assert given == {"deadline_s": 10.0, "memory_bytes": 256 << 20, "max_open_files": 8}
-    lifted = _check_limits({"deadline_s": None, "memory_bytes": None, "output_bytes": None})
-    assert lifted == {"deadline_s": None, "memory_bytes": None, "output_bytes": None}
+    assert _check_limits({"max_fuel": None}) == {}
+    given = _check_limits({"timeout_s": 10, "max_memory_bytes": 256 << 20, "max_open_files": 8})
+    assert given == {"timeout_s": 10.0, "max_memory_bytes": 256 << 20, "max_open_files": 8}
+    lifted = _check_limits({"timeout_s": None, "max_memory_bytes": None, "max_output_bytes": None})
+    assert lifted == {"timeout_s": None, "max_memory_bytes": None, "max_output_bytes": None}
     every = {
-        "fuel": 5,
-        "deadline_s": 1.5,
-        "memory_bytes": 1 << 20,
-        "output_bytes": 0,
+        "max_fuel": 5,
+        "timeout_s": 1.5,
+        "max_memory_bytes": 1 << 20,
+        "max_output_bytes": 0,
         "max_file_calls": 0,
-        "max_tool_calls": 0,
-        "max_host_request_bytes": 0,
+        "max_tool_requests": 0,
+        "max_host_call_bytes": 0,
         "max_tool_request_bytes": 0,
         "max_open_files": 1,
     }
     assert _check_limits(every) == every
     # A session's own bounds are sent the same way.
-    unset = {"idle_s": _UNSET, "lifetime_s": _UNSET, "shutdown_s": _UNSET}
+    unset = {"idle_timeout_s": _UNSET, "lifetime_s": _UNSET, "shutdown_timeout_s": _UNSET}
     assert _session_bounds(unset) == {}
-    assert _session_bounds({**unset, "idle_s": None, "shutdown_s": 0}) == {
-        "idle_s": None,
-        "shutdown_s": 0.0,
+    assert _session_bounds({**unset, "idle_timeout_s": None, "shutdown_timeout_s": 0}) == {
+        "idle_timeout_s": None,
+        "shutdown_timeout_s": 0.0,
     }
 
 
@@ -151,17 +151,22 @@ def test_the_python_library_holds_no_limit_of_its_own() -> None:
 
 
 RUN_LIMITS = {
-    "memory_bytes": 1 << 30,
-    "deadline_s": 60.0,
-    "fuel": None,
-    "output_bytes": 16 << 20,
+    "max_memory_bytes": 1 << 30,
+    "timeout_s": 60.0,
+    "max_fuel": None,
+    "max_output_bytes": 16 << 20,
     "max_file_calls": 10_000,
     "max_open_files": 1024,
-    "max_host_request_bytes": 1 << 20,
-    "max_tool_calls": 1000,
+    "max_host_call_bytes": 1 << 20,
+    "max_tool_requests": 1000,
     "max_tool_request_bytes": 16 << 20,
 }
-SESSION_LIMITS = {**RUN_LIMITS, "idle_s": 900.0, "lifetime_s": None, "shutdown_s": 5.0}
+SESSION_LIMITS = {
+    **RUN_LIMITS,
+    "idle_timeout_s": 900.0,
+    "lifetime_s": None,
+    "shutdown_timeout_s": 5.0,
+}
 
 
 @pytest.mark.parametrize("session", [False, True])
@@ -174,7 +179,7 @@ def test_the_binding_gives_the_front_door_each_limit_as_its_caller_left_it(sessi
     for name in built_in:
         value = 7.0 if name.endswith("_s") else 7
         assert _native.native_settled_limits({name: value}, session) == {**built_in, name: value}
-        if name != "shutdown_s":
+        if name != "shutdown_timeout_s":
             lifted = _native.native_settled_limits({name: None}, session)
             assert lifted == {**built_in, name: None}, name
 
@@ -183,14 +188,14 @@ def test_a_snapshots_deadline_is_the_one_its_caller_named() -> None:
     # Making a snapshot waits ten minutes when its caller names no deadline, and exactly what
     # the caller named otherwise, a session's own minute included.
     def settled(options: dict[str, object]) -> object:
-        return _native.native_settled_limits(options, snapshot=True)["deadline_s"]
+        return _native.native_settled_limits(options, snapshot=True)["timeout_s"]
 
     assert settled({}) == 600.0
-    assert settled({"deadline_s": 60.0}) == 60.0
-    assert settled({"deadline_s": 5.0}) == 5.0
-    assert settled({"deadline_s": None}) is None
+    assert settled({"timeout_s": 60.0}) == 60.0
+    assert settled({"timeout_s": 5.0}) == 5.0
+    assert settled({"timeout_s": None}) is None
     # A session's turns keep their own minute when none is named.
-    assert _native.native_settled_limits({}, True)["deadline_s"] == 60.0
+    assert _native.native_settled_limits({}, True)["timeout_s"] == 60.0
 
 
 @wasiverse.tools.tool
@@ -238,10 +243,10 @@ def test_omitted_file_and_tool_limits_hold_in_a_run_and_in_a_session(
         assert session.run(OPEN_PAST_THE_LIMIT).stdout == b"refused\n8\n"
     called = wasiverse.run("python", ["-c", CALL_PAST_THE_LIMIT], **given)
     assert called.stdout == b"ToolBudgetExceeded\n999\n", called.stderr
-    assert wasiverse.run("python", ["-c", STAT_PAST_THE_LIMIT], **given).trapped == (
+    assert wasiverse.run("python", ["-c", STAT_PAST_THE_LIMIT], **given).stopped == (
         "out of file calls"
     )
-    lifted = {"max_tool_calls": None, "max_file_calls": None}
+    lifted = {"max_tool_requests": None, "max_file_calls": None}
     assert wasiverse.run("python", ["-c", CALL_PAST_THE_LIMIT], **given, **lifted).stdout == (
         b"1100\n"
     )
@@ -250,7 +255,7 @@ def test_omitted_file_and_tool_limits_hold_in_a_run_and_in_a_session(
         assert session.run(CALL_PAST_THE_LIMIT).stdout == b"ToolBudgetExceeded\n999\n"
         printed = session.run("import sys; sys.stdout.write('x' * ((16 << 20) + 7))")
         assert len(printed.stdout) == 16 << 20 and "stdout" in printed.truncated
-        assert session.run(STAT_PAST_THE_LIMIT).trapped == "out of file calls"
+        assert session.run(STAT_PAST_THE_LIMIT).stopped == "out of file calls"
     with wasiverse.open_session("python", **given, **lifted) as session:
         assert session.run(CALL_PAST_THE_LIMIT).stdout == b"1100\n"
         assert session.run(STAT_PAST_THE_LIMIT).exit_code == 0
@@ -261,7 +266,7 @@ def test_a_session_reads_its_idle_and_lifetime_bounds_from_the_front_door(
 ) -> None:
     with wasiverse.open_session("python") as omitted:
         assert omitted._native.bounds() == (900.0, None)
-    with wasiverse.open_session("python", idle_s=None, lifetime_s=30) as named:
+    with wasiverse.open_session("python", idle_timeout_s=None, lifetime_s=30) as named:
         assert named._native.bounds() == (None, 30.0)
 
 
@@ -284,7 +289,7 @@ def test_omitted_output_host_request_and_memory_limits_hold_in_a_run(
             "except OSError:\n"
             "    print('refused')\n",
         ],
-        host=lambda req: req,
+        on_host_call=lambda req: req,
     )
     assert (door.exit_code, door.stdout) == (0, b"refused\n"), door.stderr
     fits = wasiverse.run("python", ["-c", "b = bytearray(800 << 20); print(len(b) >> 20)"])
@@ -306,26 +311,26 @@ def test_run_basic_stdin_env_and_numpy(artifacts_ready: Path) -> None:
         stdin=b"world\n",
     )
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
-    assert done.trapped is None
+    assert done.stopped is None
     assert done.stdout.strip() == b"hello world 45"
     assert done.fuel_used is not None and done.fuel_used > 0
 
 
 def test_run_limits_fuel_output_keep_and_memory(artifacts_ready: Path) -> None:
-    zero_fuel = wasiverse.run("python", ["-c", "print(1)"], fuel=0)
+    zero_fuel = wasiverse.run("python", ["-c", "print(1)"], max_fuel=0)
     assert zero_fuel.exit_code is None
-    assert zero_fuel.trapped == "out of fuel"
+    assert zero_fuel.stopped == "out of fuel"
     assert zero_fuel.fuel_used == 0
 
-    tight_fuel = wasiverse.run("python", ["-c", "while True: pass"], fuel=500_000)
+    tight_fuel = wasiverse.run("python", ["-c", "while True: pass"], max_fuel=500_000)
     assert tight_fuel.exit_code is None
-    assert tight_fuel.trapped == "out of fuel"
+    assert tight_fuel.stopped == "out of fuel"
     assert tight_fuel.fuel_used is not None and tight_fuel.fuel_used <= 500_000
 
     head = wasiverse.run(
         "python",
         ["-c", "import sys; sys.stdout.write('A' * 200)"],
-        output_bytes=32,
+        max_output_bytes=32,
         output_keep="head",
     )
     assert head.exit_code == 0
@@ -335,7 +340,7 @@ def test_run_limits_fuel_output_keep_and_memory(artifacts_ready: Path) -> None:
     tail = wasiverse.run(
         "python",
         ["-c", "import sys; sys.stdout.write('0123456789' * 20)"],
-        output_bytes=40,
+        max_output_bytes=40,
         output_keep="tail",
     )
     assert tail.exit_code == 0
@@ -346,13 +351,13 @@ def test_run_limits_fuel_output_keep_and_memory(artifacts_ready: Path) -> None:
     mem_cap = wasiverse.run(
         "python",
         ["-c", "x = bytearray(200 * 1024 * 1024)"],
-        memory_bytes=128 * 1024 * 1024,
+        max_memory_bytes=128 * 1024 * 1024,
     )
-    assert mem_cap.exit_code != 0 or mem_cap.trapped is not None
+    assert mem_cap.exit_code != 0 or mem_cap.stopped is not None
 
 
 def test_determinism_replay_produces_identical_output_and_fuel(artifacts_ready: Path) -> None:
-    det = wasiverse.DeterminismConfig.deterministic(bytes(range(32)))
+    det = wasiverse.Determinism.deterministic(bytes(range(32)))
     code = "import os, time; print(os.urandom(16).hex(), int(time.time()), time.monotonic_ns())"
     r1 = wasiverse.run("python", ["-c", code], determinism=det)
     r2 = wasiverse.run("python", ["-c", code], determinism=det)
@@ -366,7 +371,7 @@ def test_cancel_event_pre_set_and_mid_loop(artifacts_ready: Path) -> None:
     ev.set()
     pre_cancelled = wasiverse.run("python", ["-c", "print('never')"], cancel=ev)
     assert pre_cancelled.exit_code is None
-    assert pre_cancelled.trapped == "cancelled"
+    assert pre_cancelled.stopped == "cancelled"
 
     mid_ev = threading.Event()
     started = threading.Event()
@@ -382,12 +387,12 @@ def test_cancel_event_pre_set_and_mid_loop(artifacts_ready: Path) -> None:
             "-c",
             "import _host; _host.call(b'go');\nwhile True:\n    pass\n",
         ],
-        host=_host_trigger,
+        on_host_call=_host_trigger,
         cancel=mid_ev,
     )
     assert started.is_set()
     assert mid.exit_code is None
-    assert mid.trapped == "cancelled"
+    assert mid.stopped == "cancelled"
 
 
 def test_run_async_concurrency_executor_and_cancelled_error_draining(artifacts_ready: Path) -> None:
@@ -413,7 +418,7 @@ def test_run_async_concurrency_executor_and_cancelled_error_draining(artifacts_r
             wasiverse.run_async(
                 "python",
                 ["-c", "import _host; _host.call(b'hi');\nwhile True:\n    pass\n"],
-                host=_signal_started,
+                on_host_call=_signal_started,
             )
         )
         while not entered.is_set():
@@ -434,7 +439,7 @@ def test_fuel_parity_within_two_percent_against_wasi_python(artifacts_ready: Pat
     import wasi_python
 
     code = "import numpy as np; print(int(np.arange(10000, dtype=np.int64).sum()))"
-    wv = wasiverse.run("python", ["-c", code], fuel=5_000_000_000)
+    wv = wasiverse.run("python", ["-c", code], max_fuel=5_000_000_000)
     wp = wasi_python.run(["-c", code], fuel=5_000_000_000)
     assert wv.exit_code == 0, wv.stderr.decode("utf-8", "replace")
     assert wp.exit_code == 0, wp.stderr.decode("utf-8", "replace")

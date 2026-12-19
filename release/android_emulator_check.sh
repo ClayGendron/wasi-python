@@ -5,7 +5,7 @@
 #
 # The binary goes to /data/local/tmp by adb, where a shell user may run programs, and the program
 # store and the compiled-module cache sit beside it. With a folder, `download jq --from` reads
-# jq's files from it (pushed first), else from the catalogue's release. Then `run jq -n 1` must
+# jq's files from it (pushed first), else from the catalog's release. Then `run jq -n 1` must
 # print 1, and a run with `--json` must report `compiled` 0: the module came precompiled for
 # android-x86_64 and was loaded, not compiled on the device.
 set -eu
@@ -13,7 +13,7 @@ set -eu
 bin="$1"
 from="${2:-}"
 dev=/data/local/tmp/wasiverse-check
-envs="WASIVERSE_ARTIFACTS=$dev/store WASIVERSE_CACHE=$dev/cache"
+envs="WASIVERSE_STORE=$dev/store WASIVERSE_CACHE=$dev/cache"
 
 fail() {
   echo "FAIL: $*" >&2

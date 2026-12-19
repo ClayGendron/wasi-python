@@ -1,7 +1,7 @@
-"""Starting images (`Snapshot`, `make_snapshot`).
+"""Snapshots (`Snapshot`, `make_snapshot`).
 
-Wraps `wasiverse-core`'s `.wpsnap` zlib format, provenance metadata (`SnapshotOrigin`), and
-guarded `save()`/`load()`/`check()` verification.
+A snapshot holds a program's memory and where it came from (`SnapshotOrigin`). `save()`,
+`load()` and `check()` guard and verify its file.
 """
 
 from __future__ import annotations
@@ -25,26 +25,26 @@ from wasiverse._types import (
 
 def _origin_from_dict(d: dict[str, Any]) -> SnapshotOrigin:
     return SnapshotOrigin(
-        prelude=str(d["prelude"]),
-        prelude_sha256=str(d["prelude_sha256"]),
-        prelude_fuel=d["prelude_fuel"],
-        snapshot_bytes=int(d["snapshot_bytes"]),
-        image_sha256=str(d["image_sha256"]),
+        code=str(d["code"]),
+        code_sha256=str(d["code_sha256"]),
+        code_fuel_used=d["code_fuel_used"],
+        memory_bytes=int(d["memory_bytes"]),
+        memory_sha256=str(d["memory_sha256"]),
         home=str(d["home"]),
         sandbox_paths=tuple(d["sandbox_paths"]),
         env_names=tuple(d["env_names"]),
-        snapshot_sha256=str(d["snapshot_sha256"]),
-        stdlib_zip_sha256=str(d["stdlib_zip_sha256"]),
-        engine_version=str(d["engine_version"]),
+        wasm_sha256=str(d["wasm_sha256"]),
+        library_sha256=str(d["library_sha256"]),
+        wasiverse_version=str(d["wasiverse_version"]),
         made_at=str(d["made_at"]),
-        kind=str(d.get("kind", "prelude")),
-        parent_sha256=d.get("parent_sha256"),
+        made_from=str(d.get("made_from", "code")),
+        parent_memory_sha256=d.get("parent_memory_sha256"),
         program=str(d.get("program", "python")),
     )
 
 
 class Snapshot:
-    """Immutable captured linear memory image paired with its validated `SnapshotOrigin`."""
+    """A program's captured memory, immutable, paired with its validated `SnapshotOrigin`."""
 
     def __init__(self, native_snapshot: Any) -> None:
         self._native = native_snapshot
@@ -64,7 +64,7 @@ class Snapshot:
 
     @classmethod
     def load(cls, path: str | os.PathLike[str]) -> Snapshot:
-        """Load and verify a `.wpsnap` snapshot file from `path`."""
+        """Load and verify a snapshot file from `path`."""
         target = _check_file(path)
         native = process().load_native()
         try:
@@ -112,7 +112,7 @@ def _check_snapshot_args(p: Mapping[str, Any]) -> _SnapshotArgs:
     # An image carries no directory of a call: `cwd` is not taken here, and the front door
     # refuses `PWD` in `env`.
     checked_env = _validate._check_env(p["env"])
-    host = _validate._check_sync_host(p["host"])
+    host = _validate._check_sync_host(p["on_host_call"])
     cl = _validate._check_limits(p)
     return _SnapshotArgs(
         checked_root, checked_grants, checked_mounts, checked_import_path, checked_env, host, cl
@@ -140,7 +140,7 @@ def _check_snapshot_source(code: Any, packages: Any) -> tuple[str | None, list[s
 def _raw_host(
     host: Callable[[bytes], bytes | bytearray | memoryview] | None,
 ) -> Callable[[bytes], bytes | None] | None:
-    """The caller's raw host as the front door calls it: an answer, or None for no answer."""
+    """The caller's `on_host_call` as wasiverse calls it: an answer, or None for no answer."""
     if host is None:
         return None
 
@@ -164,17 +164,17 @@ def make_snapshot(
     mounts: Iterable[Mount] = (),
     import_path: Iterable[str] = (),
     env: Mapping[str, str] | None = None,
-    host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-    fuel: int | None = None,
-    deadline_s: float | None = _UNSET,
-    memory_bytes: int | None = _UNSET,
-    output_bytes: int | None = _UNSET,
+    on_host_call: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
+    max_fuel: int | None = None,
+    timeout_s: float | None = _UNSET,
+    max_memory_bytes: int | None = _UNSET,
+    max_output_bytes: int | None = _UNSET,
     max_file_calls: int | None = _UNSET,
     max_open_files: int | None = _UNSET,
 ) -> Snapshot:
     """Run `code`, or import `packages` (`True` for every package the program lists), once in a
     new session of `program`, and keep its memory as a `Snapshot`. Clocks and random bytes are
-    fixed while it runs, so nothing of the host's is kept in the image."""
+    fixed while it runs, so nothing of the host's is kept in the snapshot."""
     from wasiverse import _run
 
     return _make_snapshot(_run.call_params(locals()))

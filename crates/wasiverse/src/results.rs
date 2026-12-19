@@ -3,11 +3,11 @@
 //! With results on, Python starts with `-Xhost-results` (`-Xhost-results=figures` with figures
 //! too) before the program, and sends each display as a `display` frame: one with `"value":
 //! true` for the last expression's value, others for `display()` and, with figures, for each
-//! figure shown. The front door reads those frames here and keeps what fits; the caller sees no
+//! figure shown. Wasiverse reads those frames here and keeps what fits; the caller sees no
 //! event for them. A run that also serves tools shares the door: a frame that is not a display
 //! goes to the tools.
 //!
-//! The displays of a run or a turn have the room `output_bytes` gives, apart from the room of
+//! The displays of a run or a turn have the room `max_output_bytes` gives, apart from the room of
 //! its output streams; a display that does not fit is refused with the room left, and the door's
 //! pre-copy cap shrinks as the room does, so a frame far past it is refused from its length
 //! before its body is copied. A thousand frames are read at most; after that a display is

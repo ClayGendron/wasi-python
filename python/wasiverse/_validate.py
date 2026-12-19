@@ -11,7 +11,7 @@ from wasiverse._mounts import _READ_METHODS as _MOUNT_READ_METHODS
 from wasiverse._mounts import _WRITE_METHODS as _MOUNT_WRITE_METHODS
 from wasiverse._types import (
     _UNSET,
-    DeterminismConfig,
+    Determinism,
     Grant,
     Mount,
     OutputChunk,
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 
 def _check_guest_path(where: str, value: Any) -> str:
-    """A sandbox path is a `str`. Its shape, and where it may be, are the front door's."""
+    """A sandbox path is a `str`. Its shape, and where it may be, are wasiverse's."""
     if not isinstance(value, str):
         raise TypeError(f"{where}: sandbox path must be a str, not {type(value).__name__}")
     return _check_text(f"{where}: sandbox path", value)
@@ -85,12 +85,12 @@ def _check_mounts(mounts: Any) -> tuple[Mount, ...]:
             raise TypeError(f"mounts[{i}]: writable must be bool")
         if not m.serves_handles:
             for req in _MOUNT_READ_METHODS:
-                if not callable(getattr(m.provider, req, None)):
-                    raise TypeError(f"mounts[{i}].provider is missing method {req!r}")
+                if not callable(getattr(m.source, req, None)):
+                    raise TypeError(f"mounts[{i}].source is missing method {req!r}")
             if m.writable:
                 for req in _MOUNT_WRITE_METHODS:
-                    if not callable(getattr(m.provider, req, None)):
-                        raise TypeError(f"writable mounts[{i}].provider is missing method {req!r}")
+                    if not callable(getattr(m.source, req, None)):
+                        raise TypeError(f"writable mounts[{i}].source is missing method {req!r}")
         out.append(m)
     return tuple(out)
 
@@ -107,7 +107,7 @@ def _check_sync_providers(mounts: tuple[Mount, ...], *, async_entry: str) -> Non
         else:
             names = _MOUNT_READ_METHODS + (_MOUNT_WRITE_METHODS if m.writable else ())
         for name in names:
-            fn = getattr(m.provider, name, None)
+            fn = getattr(m.source, name, None)
             if callable(fn) and _is_async_callable(fn):
                 raise TypeError(
                     f"mounts[{i}] at {m.sandbox_path!r}: provider method {name!r} is async, and a "
@@ -116,7 +116,7 @@ def _check_sync_providers(mounts: tuple[Mount, ...], *, async_entry: str) -> Non
 
 
 def _check_import_path(import_path: Any) -> tuple[str, ...]:
-    """An iterable of `str`. Which folders may be on it is the front door's to say."""
+    """An iterable of `str`. Which folders may be on it is wasiverse's to say."""
     if isinstance(import_path, (str, bytes, bytearray)) or not isinstance(import_path, Iterable):
         raise TypeError(f"import_path must be an iterable of str, not {type(import_path).__name__}")
     return tuple(_check_guest_path(f"import_path[{i}]", raw) for i, raw in enumerate(import_path))
@@ -138,7 +138,7 @@ def _check_env(env: Any) -> dict[str, str]:
 
 def _check_cwd(cwd: Any) -> str | None:
     """The call's working directory is a `str` or None. Its spelling, `PWD` in `env`, and
-    whether the call's root, a grant or a mount serves it are the front door's to say, before
+    whether the call's root, a grant or a mount serves it are wasiverse's to say, before
     any module is compiled or loaded."""
     if cwd is not None and not isinstance(cwd, str):
         raise TypeError(f"cwd must be a str or None, not {type(cwd).__name__}")
@@ -184,7 +184,7 @@ def _check_argv(argv: Any) -> tuple[str, ...]:
 
 def _check_local_imports(value: Any) -> bool:
     """`local_imports` is a bool. Which program takes it, and Python's own flag for it among
-    the arguments, are the front door's to say."""
+    the arguments, are wasiverse's to say."""
     if type(value) is not bool:
         raise TypeError(f"local_imports must be True or False; got {type(value).__name__}")
     return value
@@ -195,7 +195,7 @@ def _check_entrypoint(value: Any) -> str:
 
 
 def _check_wasm_source(wasm: Any) -> bytes | str:
-    """Return a bytes-like module as a private copy, or a path to read it from, as a `str`."""
+    """A WebAssembly file given as bytes, as a private copy, or a path to read it from."""
     if isinstance(wasm, (bytes, bytearray, memoryview)):
         return bytes(wasm)
     try:
@@ -227,7 +227,7 @@ def _claim_output_feed(on_output: Callable[[OutputChunk], object] | None) -> Out
 
     It runs on the calling thread after every check Python makes, so a reused feed is refused
     before any folder is made or any work is scheduled, and a call that a check of Python's
-    refuses leaves the feed unused. A call that the front door then refuses has used the feed,
+    refuses leaves the feed unused. A call that wasiverse then refuses has used the feed,
     as a call that fails as it starts has.
     """
     if not isinstance(on_output, OutputFeed):
@@ -248,7 +248,7 @@ def _check_tools(
     tools: Any, gate: Any
 ) -> tuple[tuple[Tool, ...] | None, Callable[[ToolCall], Any] | None]:
     """The tools are an iterable of `Tool` or callables, each made a `Tool`, and the gate is
-    callable. Which may be passed together, and whether two share a name, are the front door's
+    callable. Which may be passed together, and whether two share a name, are wasiverse's
     to say."""
     if gate is not None and not callable(gate):
         raise TypeError(f"gate must be callable or None; got {type(gate).__name__}")
@@ -265,10 +265,10 @@ def _check_tools(
 
 # Each limit a call may name that is a count or a size.
 _COUNTED_LIMITS = (
-    "output_bytes",
+    "max_output_bytes",
     "max_file_calls",
-    "max_tool_calls",
-    "max_host_request_bytes",
+    "max_tool_requests",
+    "max_host_call_bytes",
     "max_tool_request_bytes",
     "max_open_files",
 )
@@ -276,22 +276,22 @@ _COUNTED_LIMITS = (
 
 def _check_limits(p: Mapping[str, Any]) -> dict[str, Any]:
     """The limits the call names, each a number of the kind its limit takes, under the names
-    the front door reads them by. A limit the call omits is not here: the front door fills it
+    wasiverse reads them by. A limit the call omits is not here: wasiverse fills it
     in, and says which values a limit may take. `None` lifts a limit."""
     named: dict[str, Any] = {}
-    memory = p.get("memory_bytes", _UNSET)
+    memory = p.get("max_memory_bytes", _UNSET)
     if memory is not _UNSET:
-        named["memory_bytes"] = _check_count("memory_bytes", memory)
+        named["max_memory_bytes"] = _check_count("max_memory_bytes", memory)
     det = p.get("determinism")
-    if det is not None and not isinstance(det, DeterminismConfig):
-        raise TypeError(f"determinism must be DeterminismConfig or None, not {type(det).__name__}")
-    # No budget is what a call that omits `fuel` gets, so `None` is sent as an omission.
-    fuel = _check_count("fuel", p.get("fuel"))
+    if det is not None and not isinstance(det, Determinism):
+        raise TypeError(f"determinism must be Determinism or None, not {type(det).__name__}")
+    # No limit is what a call that omits `max_fuel` gets, so `None` is sent as an omission.
+    fuel = _check_count("max_fuel", p.get("max_fuel"))
     if fuel is not None:
-        named["fuel"] = fuel
-    deadline = p.get("deadline_s", _UNSET)
+        named["max_fuel"] = fuel
+    deadline = p.get("timeout_s", _UNSET)
     if deadline is not _UNSET:
-        named["deadline_s"] = _check_seconds("deadline_s", deadline)
+        named["timeout_s"] = _check_seconds("timeout_s", deadline)
     for key in _COUNTED_LIMITS:
         value = p.get(key, _UNSET)
         if value is not _UNSET:
@@ -303,17 +303,17 @@ def _check_sync_host(host: Any) -> Callable[[bytes], bytes | bytearray | memoryv
     if host is None:
         return None
     if not callable(host):
-        raise TypeError(f"host must be callable or None, not {type(host).__name__}")
+        raise TypeError(f"on_host_call must be callable or None, not {type(host).__name__}")
     if _is_async_callable(host):
-        raise TypeError("raw host= callback must be synchronous; use tools= for async handlers")
+        raise TypeError("on_host_call= must be synchronous; use tools= for async handlers")
     fn: Callable[[bytes], bytes | bytearray | memoryview] = host
     return fn
 
 
 def _check_results(results: Any, figures: Any) -> str | None:
-    """`results` and `figures` are bools, and figures need results: the front door has no way
+    """`results` and `figures` are bools, and figures need results: wasiverse has no way
     to say figures alone. Which program takes them, what they may be passed beside, and Python's
-    own flag for them among the arguments are the front door's to say."""
+    own flag for them among the arguments are wasiverse's to say."""
     for name, flag in (("results", results), ("figures", figures)):
         if type(flag) is not bool:
             raise TypeError(f"{name} must be True or False; got {type(flag).__name__}")

@@ -46,4 +46,4 @@ print(done.stdout.decode(), end="")
 - [Install](https://claygendron.github.io/wasiverse/install/) covers every platform and how to check a download.
 - [The source](https://github.com/ClayGendron/wasiverse) is on GitHub.
 
-wasiverse is licensed under the Apache License 2.0. The wheel's `THIRD-PARTY-NOTICES.md` holds the licences of the code compiled into it.
+wasiverse is licensed under the Apache License 2.0. The wheel's `THIRD-PARTY-NOTICES.md` holds the licenses of the code compiled into it.

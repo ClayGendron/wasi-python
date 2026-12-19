@@ -1,9 +1,9 @@
-"""The catalogue of programs, the cache folder a call names, and what the catalogue answers.
+"""The catalog of programs, the cache folder a call names, and what the catalog answers.
 
-The front door finds a program's files in its store, checks them against their pins and runs
-them, and answers every question of the catalogue: a name it holds, a program's manual, and
-whether a program takes an option. Python reads the catalogue only to hand one of its own, when
-one stands in, to the front door.
+Wasiverse finds a program's files in its store, checks them against their pins and runs
+them, and answers every question of the catalog: a name it holds, a program's manual, and
+whether a program takes an option. Python reads the catalog only to hand one of its own, when
+one stands in, to wasiverse.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ from wasiverse._process import process, translate_native_error
 from wasiverse._types import Program
 
 _WASIVERSE_CACHE_ENV = "WASIVERSE_CACHE"
-_LEGACY_CACHE_ENV = "WASI_PYTHON_CACHE"
 
 
 def resolve_cache_dir(cache_dir: str | os.PathLike[str] | None | bool) -> tuple[str | None, bool]:
@@ -30,7 +29,7 @@ def resolve_cache_dir(cache_dir: str | os.PathLike[str] | None | bool) -> tuple[
         raise TypeError("cache_dir must be a path, None, or False; not True")
     if cache_dir is not None:
         return str(Path(os.fspath(cache_dir)).resolve()), False
-    env = os.environ.get(_WASIVERSE_CACHE_ENV) or os.environ.get(_LEGACY_CACHE_ENV)
+    env = os.environ.get(_WASIVERSE_CACHE_ENV)
     if env:
         return str(Path(env).resolve()), False
     return None, False
@@ -67,7 +66,7 @@ def _parse_catalog() -> _Catalog:
 
 
 def _catalog() -> _Catalog:
-    """Return the compiled-in catalogue, parsed once in a process and held on the process object."""
+    """Return the compiled-in catalog, parsed once in a process and held on the process object."""
     cat: _Catalog = process().catalog(_parse_catalog)
     return cat
 
@@ -77,8 +76,8 @@ def _files_of(entry: dict[str, object]) -> list[dict[str, object]]:
     return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
 
 
-def catalogue_override() -> str | None:
-    """The catalogue in force as JSON, when it is not the one built in, else None. The store
+def catalog_override() -> str | None:
+    """The catalog in force as JSON, when it is not the one built in, else None. The store
     reads each file at its own path under the store folder, as it reads the built-in one's."""
     cat = _catalog()
     if cat is process().catalog(_parse_catalog):
@@ -97,9 +96,9 @@ def catalogue_override() -> str | None:
 
 
 def catalog() -> tuple[Program, ...]:
-    """Every catalogue program, by tier and then name, as the command line lists them.
+    """Every catalog program, by tier and then name, as the command line lists them.
 
-    `installed` is true when the store holds the files a run of the program reads. Finding them
+    `downloaded` is true when the store holds the files a run of the program reads. Finding them
     takes no network, opens and hashes no file, and compiles nothing; a run still checks them
     against their pins.
     """
@@ -115,9 +114,9 @@ def _catalog_of(p: Mapping[str, Any] | None) -> tuple[Program, ...]:
             name=str(p["name"]),
             aliases=tuple(str(a) for a in p["aliases"]),
             version=str(p["version"]),
-            licence=str(p["licence"]),
+            license=str(p["license"]),
             description=str(p["description"]),
-            installed=bool(p["installed"]),
+            downloaded=bool(p["downloaded"]),
             sessions=bool(p["sessions"]),
             snapshots=bool(p["snapshots"]),
             tools=bool(p["tools"]),
@@ -128,7 +127,7 @@ def _catalog_of(p: Mapping[str, Any] | None) -> tuple[Program, ...]:
 
 
 def manual(name: str) -> str:
-    """Return the manual of any name the catalogue answers to, whether or not it is installed.
+    """Return the manual of any name the catalog answers to, whether or not it is downloaded.
 
     Raises `UnknownProgram` listing every name, programs and aliases alike, for an unknown name.
     """

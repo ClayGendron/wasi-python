@@ -5,9 +5,9 @@
 //! otherwise answer "not installed", and those a later step would answer with an engine failure,
 //! show the refusal comes first.
 //!
-//! The stand-in catalogue holds `toy` (sessions and snapshots), `plain` (a command with neither),
+//! The stand-in catalog holds `toy` (sessions and snapshots), `plain` (a command with neither),
 //! both in the store, and `quiet` (sessions alone) and `bare` (neither), whose files the store
-//! does not hold. Python is the built-in catalogue's, over an empty store.
+//! does not hold. Python is the built-in catalog's, over an empty store.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -43,11 +43,11 @@ version = "1.0"
 tier = 3
 exec_model = "command"
 description = "a program written for these checks"
-licence = "MIT"
+license = "MIT"
 upstream = "{name} 1.0"
-has_host_door = false
-supports_sessions = {sessions}
-supports_snapshots = {snapshots}
+tools = false
+sessions = {sessions}
+snapshots = {snapshots}
 
 [[programs.files]]
 role = "{role}"
@@ -61,7 +61,7 @@ sha256 = "{sha}"
     )
 }
 
-/// A front door over `store` with the stand-in catalogue; only `toy` and `plain` are in the store.
+/// A front door over `store` with the stand-in catalog; only `toy` and `plain` are in the store.
 fn door(store: &Path) -> Wasiverse {
     let (reactor, command) = (reactor(), command());
     let mut toml = String::from(
@@ -79,14 +79,14 @@ fn door(store: &Path) -> Wasiverse {
     }
     Wasiverse::with_options(WasiverseOptions {
         store: Some(store.to_path_buf()),
-        catalogue: Some(wasiverse::Catalogue::from_toml_str(&toml).unwrap()),
+        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
     .unwrap()
 }
 
-/// A front door with the built-in catalogue over an empty store: no program is installed.
+/// A front door with the built-in catalog over an empty store: no program is installed.
 fn empty_door(store: &Path) -> Wasiverse {
     Wasiverse::with_options(WasiverseOptions {
         store: Some(store.to_path_buf()),
@@ -133,7 +133,7 @@ fn memory_mount(at: &str) -> Mount {
     }
 }
 
-/// The run of `plain` and of a module that is not WebAssembly with `opts`: a catalogue program
+/// The run of `plain` and of a module that is not WebAssembly with `opts`: a catalog program
 /// in the store, and bytes that would fail if the front door compiled them.
 fn run_both(wv: &Wasiverse, opts: RunOptions) -> [(&'static str, String); 2] {
     [
@@ -290,18 +290,18 @@ fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
     let store = TempDir::new().unwrap();
     let wv = door(store.path());
     let positive = |name: &str| invalid(&format!("{name} must be positive, or None for no bound"));
-    let past = invalid("memory_bytes cannot exceed 4 GiB (4294967296)");
+    let past = invalid("max_memory_bytes cannot exceed 4 GiB (4294967296)");
     for (opts, expected) in [
         (
             RunOptions {
-                memory_bytes: Some(0),
+                max_memory_bytes: Some(0),
                 ..RunOptions::default()
             },
-            positive("memory_bytes"),
+            positive("max_memory_bytes"),
         ),
         (
             RunOptions {
-                memory_bytes: Some((4 << 30) + 1),
+                max_memory_bytes: Some((4 << 30) + 1),
                 ..RunOptions::default()
             },
             past.clone(),
@@ -315,10 +315,10 @@ fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
         ),
         (
             RunOptions {
-                deadline: Some(Duration::ZERO),
+                timeout: Some(Duration::ZERO),
                 ..RunOptions::default()
             },
-            positive("deadline"),
+            positive("timeout"),
         ),
     ] {
         assert_eq!(run_both(&wv, opts), [expected.clone(), expected]);
@@ -326,14 +326,14 @@ fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
     for (opts, expected) in [
         (
             SessionOptions {
-                memory_bytes: Some(0),
+                max_memory_bytes: Some(0),
                 ..SessionOptions::default()
             },
-            positive("memory_bytes"),
+            positive("max_memory_bytes"),
         ),
         (
             SessionOptions {
-                memory_bytes: Some((4 << 30) + 1),
+                max_memory_bytes: Some((4 << 30) + 1),
                 ..SessionOptions::default()
             },
             past,
@@ -347,10 +347,10 @@ fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
         ),
         (
             SessionOptions {
-                deadline: Some(Some(Duration::ZERO)),
+                timeout: Some(Some(Duration::ZERO)),
                 ..SessionOptions::default()
             },
-            positive("deadline"),
+            positive("timeout"),
         ),
         (
             SessionOptions {
@@ -365,19 +365,19 @@ fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
         assert_eq!(refused(wv.open_session("quiet", opts)), expected);
     }
     let lifted = SessionOptions {
-        memory_bytes: Some(4 << 30),
-        deadline: Some(None),
+        max_memory_bytes: Some(4 << 30),
+        timeout: Some(None),
         lifetime: None,
         max_open_files: None,
-        shutdown: Duration::ZERO,
+        shutdown_timeout: Duration::ZERO,
         ..SessionOptions::default()
     };
     let mut s = wv.open_session("toy", lifted).unwrap();
     assert_eq!(
-        refused(s.run("one;", TurnOptions::default().deadline(Duration::ZERO))),
-        positive("deadline")
+        refused(s.run("one;", TurnOptions::default().timeout(Duration::ZERO))),
+        positive("timeout")
     );
-    let done = s.run("one;", TurnOptions::default().no_deadline()).unwrap();
+    let done = s.run("one;", TurnOptions::default().no_timeout()).unwrap();
     assert_eq!(done.stdout, b"one;");
 }
 
@@ -576,19 +576,19 @@ fn the_name_and_what_the_program_lacks_come_before_the_options() {
     let store = TempDir::new().unwrap();
     let wv = door(store.path());
     let bad_run = RunOptions {
-        memory_bytes: Some(0),
+        max_memory_bytes: Some(0),
         grants: vec![Grant::read_only("", "lib")],
         ..RunOptions::default()
     };
     assert_eq!(refused(wv.run("nope", &[], bad_run)).0, "UNKNOWN_PROGRAM");
-    // An option that is a module's alone is refused for a catalogue program, after its name.
+    // An option that is a module's alone is refused for a catalog program, after its name.
     for of_a_module in [
         RunOptions {
             entrypoint: Entrypoint::Reactor,
             ..RunOptions::default()
         },
         RunOptions {
-            allow_host_door: true,
+            allow_host_call: true,
             ..RunOptions::default()
         },
     ] {
@@ -597,8 +597,8 @@ fn the_name_and_what_the_program_lacks_come_before_the_options() {
         assert_eq!(refused(wv.run("plain", &[], of_a_module)).0, "INVALID");
     }
     let bad_session = SessionOptions {
-        idle: Some(Duration::ZERO),
-        memory_bytes: Some(0),
+        idle_timeout: Some(Duration::ZERO),
+        max_memory_bytes: Some(0),
         ..SessionOptions::default()
     };
     assert_eq!(

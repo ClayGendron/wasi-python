@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-//! What the crate's own command and bindings need beyond the front door: the store and the
-//! engine a front door holds, the folder and cache a download fills, and the parts a front door
+//! What the crate's own command and bindings need beyond wasiverse: the store and the
+//! engine a `Wasiverse` holds, the folder and cache a download fills, and the parts a `Wasiverse`
 //! is built from. Nothing here is the library's API; it may change in any release.
 
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use wasiverse_core::error::CoreError;
 use wasiverse_manifest::CatalogManifest;
 
 use crate::front_door::{Stats, Wasiverse};
-use crate::{Catalogue, EngineError, Error};
+use crate::{Catalog, EngineError, Error};
 
 pub use crate::store::{EngineCache, default_store, system_cache_folder};
 pub use wasiverse_catalog::ArtifactStore;
@@ -21,44 +21,44 @@ pub use wasiverse_core::cache::CacheConfig;
 pub use wasiverse_core::config::PoolConfig;
 pub use wasiverse_core::grants::check_unattested_cache_dir;
 
-/// A catalogue a caller parsed itself, from the form it was given.
-pub fn catalogue(manifest: CatalogManifest) -> Catalogue {
-    Catalogue::from_manifest(manifest)
+/// A catalog a caller parsed itself, from the form it was given.
+pub fn catalog(manifest: CatalogManifest) -> Catalog {
+    Catalog::from_manifest(manifest)
 }
 
-/// The built-in catalogue as the TOML the crate was built with.
-pub fn built_in_catalogue_toml() -> &'static str {
+/// The built-in catalog as the TOML the crate was built with.
+pub fn built_in_catalog_toml() -> &'static str {
     wasiverse_manifest::EMBEDDED_MANIFEST_TOML
 }
 
 /// The manual built into the crate under the file name `file`, such as `jq.txt`, or `None` when
-/// no manual has that file name. A catalogue names the file of each of its manuals;
+/// no manual has that file name. A catalog names the file of each of its manuals;
 /// [`Wasiverse::manual`] finds one by a program's name.
 pub fn manual_text(file: &str) -> Option<&'static str> {
     wasiverse_manifest::manual_text(file)
 }
 
-/// The catalogue `text` writes as TOML, checked as the built-in one is, for a binding that
+/// The catalog `text` writes as TOML, checked as the built-in one is, for a binding that
 /// words a refusal itself: the error is why the text is refused, with no words before it.
-pub fn catalogue_from_toml(text: &str) -> Result<Catalogue, String> {
+pub fn catalog_from_toml(text: &str) -> Result<Catalog, String> {
     CatalogManifest::from_toml_str(text)
-        .map(Catalogue::from_manifest)
+        .map(Catalog::from_manifest)
         .map_err(|e| e.to_string())
 }
 
-/// The catalogue `json` writes, in the shape of the built-in one and checked as it is: it is
-/// read, written again as TOML, and read as [`catalogue_from_toml`] reads one. The error is why
+/// The catalog `json` writes, in the shape of the built-in one and checked as it is: it is
+/// read, written again as TOML, and read as [`catalog_from_toml`] reads one. The error is why
 /// it is refused, with no words before it.
-pub fn catalogue_from_json(json: &str) -> Result<Catalogue, String> {
+pub fn catalog_from_json(json: &str) -> Result<Catalog, String> {
     let parsed: CatalogManifest = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let text = toml::to_string(&parsed).map_err(|e| e.to_string())?;
-    catalogue_from_toml(&text)
+    catalog_from_toml(&text)
 }
 
-/// A store in the folder `root` that reads `catalogue`, to make a front door of with
+/// A store in the folder `root` that reads `catalog`, to make a `Wasiverse` of with
 /// [`from_parts`].
-pub fn store_of(root: PathBuf, catalogue: Catalogue) -> ArtifactStore {
-    ArtifactStore::new(root, catalogue.into_manifest())
+pub fn store_of(root: PathBuf, catalog: Catalog) -> ArtifactStore {
+    ArtifactStore::new(root, catalog.into_manifest())
 }
 
 /// What a store error is, for the bindings that name each kind with an error of their own.
@@ -98,7 +98,7 @@ pub fn check_cwd<'a>(
 }
 
 /// The process's counters, as [`Wasiverse::stats`] gives them, for a binding that reads them
-/// with no front door at hand.
+/// with no `Wasiverse` at hand.
 pub fn stats() -> Stats {
     Stats::now()
 }
@@ -145,20 +145,20 @@ pub fn on_warning(f: Option<OnWarning>) {
     }));
 }
 
-/// The package listing over a store, for the command, which reads a store without a front door.
+/// The package listing over a store, for the command, which reads a store without a `Wasiverse`.
 pub mod listing {
     pub use crate::listing::{check_listed, packages};
 }
 
-/// Let a catalogue other than the built-in one put the compiled modules it pins into `wv`'s
+/// Let a catalog other than the built-in one put the compiled modules it pins into `wv`'s
 /// cache, for tests; the cache must be a folder of the caller's own.
 #[cfg(feature = "download")]
 pub fn allow_unattested_test_manifest(wv: &mut Wasiverse) -> Result<(), Error> {
     wv.allow_unattested_test_manifest()
 }
 
-/// A front door over `store`, with an engine made from `pool` and `cache` as the command and the
-/// bindings choose them; it protects the store's folder as every front door does.
+/// A `Wasiverse` over `store`, with an engine made from `pool` and `cache` as the command and the
+/// bindings choose them; it protects the store's folder as every `Wasiverse` does.
 pub fn from_parts(
     store: ArtifactStore,
     pool: PoolConfig,
@@ -167,18 +167,18 @@ pub fn from_parts(
     Wasiverse::from_parts(store, pool, cache)
 }
 
-/// The store a front door reads.
+/// The store a `Wasiverse` reads.
 pub fn store(wv: &Wasiverse) -> &ArtifactStore {
     wv.store()
 }
 
-/// The engine that runs a front door's programs when no determinism asks for another.
+/// The engine that runs a `Wasiverse`'s programs when no determinism asks for another.
 pub fn engine(wv: &Wasiverse) -> &SandboxEngine {
     wv.engine()
 }
 
-/// The cache a download by this front door may install precompiled modules into: the engine's,
-/// for the built-in catalogue, or for another one the caller allowed; `None` otherwise.
+/// The cache a download by this `Wasiverse` may install precompiled modules into: the engine's,
+/// for the built-in catalog, or for another one the caller allowed; `None` otherwise.
 #[cfg(feature = "download")]
 pub fn precompiled_cache(wv: &Wasiverse) -> Option<&wasiverse_core::cache::ModuleCache> {
     wv.installs_precompiled()

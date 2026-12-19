@@ -1,7 +1,7 @@
 """Public data types, protocols, enums, and exceptions for wasiverse.
 
-Adapted from `wasi_python`'s public contract so embedders can move cleanly to the Rust-backed
-multi-runtime sandbox with zero runtime Python dependencies.
+These are what a caller passes and gets back. The package has no Python dependency at run
+time.
 """
 
 from __future__ import annotations
@@ -28,13 +28,13 @@ def _default_async_workers() -> int:
     return min(8, os.cpu_count() or 1)
 
 
-class NotInstalled(RuntimeError):
-    """The program is in the catalogue and its files are not in the store, or do not match
+class NotDownloaded(RuntimeError):
+    """The program is in the catalog and its files are not in the store, or do not match
     their pins."""
 
 
 class UnknownProgram(ValueError):
-    """The name is not in the catalogue."""
+    """The name is not in the catalog."""
 
 
 class NotSupported(ValueError):
@@ -54,7 +54,7 @@ class SessionEnded(RuntimeError):
 
 
 class SnapshotFailed(RuntimeError):
-    """Raised when capturing a snapshot or checkpoint fails."""
+    """Raised when making a snapshot fails."""
 
     def __init__(
         self,
@@ -73,7 +73,7 @@ class SnapshotMismatch(ValueError):
 
 
 class Errno(enum.IntEnum):
-    """Closed set of WASI preview1 errno values a virtual mount provider may return."""
+    """Closed set of WASI preview1 errno values a mount provider may return."""
 
     EACCES = 2
     EBUSY = 10
@@ -100,7 +100,7 @@ class Errno(enum.IntEnum):
 
 @dataclass(frozen=True)
 class Stat:
-    """Metadata returned by a virtual mount provider's `stat` operation."""
+    """Metadata returned by a mount provider's `stat` operation."""
 
     kind: str
     size: int = 0
@@ -155,7 +155,7 @@ class HandleFileProvider(Protocol):
     ) -> Any: ...
     def stat_path(self, path: str, *, follow_symlinks: bool = True) -> Any: ...
     def mkdir(self, path: str) -> Any: ...
-    def unlink(self, path: str) -> Any: ...
+    def remove(self, path: str) -> Any: ...
     def rmdir(self, path: str) -> Any: ...
     def rename(self, old_path: str, new_path: str) -> Any: ...
 
@@ -172,24 +172,24 @@ class Grant:
 
 @dataclass(frozen=True)
 class Mount:
-    """A folder a program sees at `sandbox_path`, whose files the caller's `provider` serves.
+    """A folder a program sees at `sandbox_path`, whose files the caller's `source` serves.
 
-    A provider answers by path (`FileProvider`, or `WritableFileProvider` for a writable mount),
+    A source answers by path (`FileProvider`, or `WritableFileProvider` for a writable mount),
     or by open handle (`HandleFileProvider`): one with a `read_at` method is taken as the latter."""
 
-    provider: FileProvider | HandleFileProvider
+    source: FileProvider | HandleFileProvider
     sandbox_path: str
     writable: bool = field(default=False, kw_only=True)
 
     @property
     def serves_handles(self) -> bool:
-        """Whether the provider answers by open handle rather than by path."""
-        return callable(getattr(self.provider, "read_at", None))
+        """Whether the source answers by open handle rather than by path."""
+        return callable(getattr(self.source, "read_at", None))
 
 
 @dataclass(frozen=True)
 class FileFault:
-    """One virtual mount provider call that raised an unexpected exception or bad answer."""
+    """One mount provider call that raised an unexpected exception or bad answer."""
 
     method: str
     path: str
@@ -224,7 +224,7 @@ class OutputChunk:
 
     stream: str
     data: bytes
-    cut: bool = False
+    truncated: bool = False
 
 
 class OutputFeed:
@@ -271,7 +271,7 @@ class OutputFeed:
 
 @dataclass(frozen=True, slots=True)
 class Display:
-    """One rich value or `display()` output captured from a guest when `results=True`."""
+    """One rich value or `display()` output captured from a program when `results=True`."""
 
     __hash__ = None  # type: ignore[assignment]  # unhashable dataclass with Mapping field
 
@@ -287,42 +287,42 @@ class Display:
 
 @dataclass(frozen=True)
 class SnapshotOrigin:
-    """Where a starting image came from: the program that made it and the exact files it ran.
+    """Where a snapshot came from: the program that made it and the exact files it ran.
 
-    `program` is the catalogue name of that program; a start of any other program is refused by
-    name. `snapshot_sha256` is the SHA-256 of the module whose memory the image is,
-    `stdlib_zip_sha256` that of the program's library file (empty when it has none), and
-    `engine_version` the version of the engine that made it."""
+    `program` is the catalog name of that program; a start of any other program is refused by
+    name. `wasm_sha256` is the SHA-256 of the WebAssembly file whose memory the snapshot holds,
+    `library_sha256` that of the program's library file (empty when it has none), and
+    `wasiverse_version` the version of the engine that made it."""
 
-    prelude: str
-    prelude_sha256: str
-    prelude_fuel: int | None
-    snapshot_bytes: int
-    image_sha256: str
+    code: str
+    code_sha256: str
+    code_fuel_used: int | None
+    memory_bytes: int
+    memory_sha256: str
     home: str
     sandbox_paths: tuple[str, ...]
     env_names: tuple[str, ...]
-    snapshot_sha256: str
-    stdlib_zip_sha256: str
-    engine_version: str
+    wasm_sha256: str
+    library_sha256: str
+    wasiverse_version: str
     made_at: str
-    kind: str = "prelude"
-    parent_sha256: str | None = None
+    made_from: str = "code"
+    parent_memory_sha256: str | None = None
     program: str = "python"
 
 
 @dataclass(frozen=True)
 class Program:
-    """One catalogue program: its names, version, licence and description, whether the store
+    """One catalog program: its names, version, license and description, whether the store
     holds the files a run of it reads, and whether it has sessions, snapshots, tools and a
     package listing."""
 
     name: str
     aliases: tuple[str, ...]
     version: str
-    licence: str
+    license: str
     description: str
-    installed: bool
+    downloaded: bool
     sessions: bool
     snapshots: bool
     tools: bool
@@ -330,8 +330,20 @@ class Program:
 
 
 @dataclass(frozen=True)
-class DeterminismConfig:
-    """WASI-boundary determinism configuration for repeatable guest replay."""
+class DownloadedFile:
+    """One file `download()` placed in the store and checked against its pin: the program it
+    belongs to, its role in that program, where it is, its SHA-256 and its size in bytes."""
+
+    program: str
+    role: str
+    path: str
+    sha256: str
+    size_bytes: int
+
+
+@dataclass(frozen=True)
+class Determinism:
+    """WASI-boundary determinism configuration for repeatable program replay."""
 
     seed: bytes | None = None
     realtime_start_ns: int | None = None
@@ -345,23 +357,23 @@ class DeterminismConfig:
     def __post_init__(self) -> None:
         if self.seed is not None:
             if not isinstance(self.seed, (bytes, bytearray)) or len(self.seed) != 32:
-                raise ValueError("DeterminismConfig.seed must be exactly 32 bytes or None")
+                raise ValueError("Determinism.seed must be exactly 32 bytes or None")
             object.__setattr__(self, "seed", bytes(self.seed))
         for name in ("realtime_start_ns", "monotonic_start_ns"):
             val = getattr(self, name)
             if val is not None and (type(val) is not int or val < 0):
-                raise ValueError(f"DeterminismConfig.{name} must be a non-negative int or None")
+                raise ValueError(f"Determinism.{name} must be a non-negative int or None")
         if type(self.tick_per_call_ns) is not int or self.tick_per_call_ns < 0:
-            raise ValueError("DeterminismConfig.tick_per_call_ns must be a non-negative int")
+            raise ValueError("Determinism.tick_per_call_ns must be a non-negative int")
 
     @classmethod
-    def deterministic(cls, seed: bytes) -> DeterminismConfig:
-        """Preset for deterministic replay, as the front door defines it: seeded random bytes,
+    def deterministic(cls, seed: bytes) -> Determinism:
+        """Preset for deterministic replay, as wasiverse defines it: seeded random bytes,
         virtual clocks, sorted folders, fixed file times, and canonical NaNs."""
         from wasiverse._process import process
 
         if not isinstance(seed, (bytes, bytearray)) or len(seed) != 32:
-            raise ValueError("DeterminismConfig.seed must be exactly 32 bytes or None")
+            raise ValueError("Determinism.seed must be exactly 32 bytes or None")
         preset: dict[str, Any] = process().load_native().deterministic_preset(bytes(seed))
         return cls(**preset)
 
@@ -373,12 +385,12 @@ class Completed:
     exit_code: int | None
     stdout: bytes
     stderr: bytes
-    trapped: str | None
+    stopped: str | None
     fuel_used: int | None
     truncated: tuple[str, ...] = ()
     files: FileRecord | None = None
     tools: ToolRecord | None = None
-    image_sha256: str | None = None
+    snapshot_memory_sha256: str | None = None
     value: Display | None = None
     displays: tuple[Display, ...] = ()
 
@@ -389,7 +401,7 @@ _MAX_COUNT = 2**64 - 1
 
 def _check_count(name: str, value: Any, *, allow_none: bool = True) -> int | None:
     """A count or a size: an int that an unsigned 64-bit field can hold, so not negative and not
-    past its top. Whether zero or a large value below that is allowed is the front door's to
+    past its top. Whether zero or a large value below that is allowed is wasiverse's to
     say."""
     if value is None:
         if allow_none:
@@ -410,7 +422,7 @@ def _check_count(name: str, value: Any, *, allow_none: bool = True) -> int | Non
 
 def _check_seconds(name: str, value: Any, *, allow_none: bool = True) -> float | None:
     """Seconds: a number that is finite and not negative, which no duration can hold otherwise.
-    Whether zero is allowed is the front door's to say."""
+    Whether zero is allowed is wasiverse's to say."""
     if value is None:
         if allow_none:
             return None
@@ -426,8 +438,8 @@ def _check_seconds(name: str, value: Any, *, allow_none: bool = True) -> float |
 
 
 def _check_text(name: str, value: Any, *, refuse_nul: bool = True) -> str:
-    """A `str` that UTF-8 can encode. A NUL is refused here only where the front door does not
-    refuse it: `refuse_nul=False` leaves it to the front door."""
+    """A `str` that UTF-8 can encode. A NUL is refused here only where wasiverse does not
+    refuse it: `refuse_nul=False` leaves it to wasiverse."""
     if not isinstance(value, str):
         raise TypeError(f"{name} must be a str, not {type(value).__name__}")
     if refuse_nul and "\x00" in value:

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! `wasiverse catalog` subcommand printing tier-sorted programs, aliases, roles, and sizes, and
-//! `wasiverse manual` printing the compiled-in manual of one catalogue name.
+//! `wasiverse manual` printing the compiled-in manual of one catalog name.
 
 use crate::args::{format_bytes, load_manifest, next_val};
 use crate::output::{self, errln};
@@ -8,7 +8,7 @@ use serde_json::json;
 use std::path::PathBuf;
 use wasiverse_manifest::{CatalogManifest, ExecModel};
 
-const CATALOG_USAGE: &str = "Usage: wasiverse catalog [--json] [--manifest <path>]";
+const CATALOG_USAGE: &str = "Usage: wasiverse catalog [--json] [--catalog <path>]";
 const MANUAL_USAGE: &str = "Usage: wasiverse manual <name>";
 
 pub fn cmd_catalog(args: &[String]) -> u8 {
@@ -21,7 +21,7 @@ pub fn cmd_catalog(args: &[String]) -> u8 {
                 return output::out_line(CATALOG_USAGE).err().unwrap_or(0);
             }
             "--json" => json_mode = true,
-            "--manifest" => match next_val(args, &mut idx, "--manifest") {
+            "--catalog" => match next_val(args, &mut idx, "--catalog") {
                 Ok(v) => manifest_path = Some(PathBuf::from(v)),
                 Err(e) => {
                     errln!("error: {e}");
@@ -103,7 +103,7 @@ fn print_catalog_json(manifest: &CatalogManifest) -> Result<(), u8> {
                 "name": p.name,
                 "tier": p.tier,
                 "version": p.version,
-                "licence": p.licence,
+                "license": p.license,
                 "exec_model": match p.exec_model {
                     ExecModel::Command => "command",
                     ExecModel::Reactor => "reactor",
@@ -112,9 +112,9 @@ fn print_catalog_json(manifest: &CatalogManifest) -> Result<(), u8> {
                 "roles": roles,
                 "download_bytes": p.total_download_bytes(),
                 "unpacked_bytes": p.total_unpacked_bytes(),
-                "has_host_door": p.has_host_door,
-                "supports_sessions": p.supports_sessions,
-                "supports_snapshots": p.supports_snapshots,
+                "tools": p.tools,
+                "sessions": p.sessions,
+                "snapshots": p.snapshots,
                 "description": p.description,
             })
         })
@@ -128,7 +128,7 @@ fn print_catalog_json(manifest: &CatalogManifest) -> Result<(), u8> {
     output::out_line(&serde_json::to_string_pretty(&payload).unwrap_or_default())
 }
 
-/// Print the manual of any catalogue name; an unknown name lists every name and exits 2.
+/// Print the manual of any catalog name; an unknown name lists every name and exits 2.
 pub fn cmd_manual(args: &[String]) -> u8 {
     let name = match args {
         [flag] if flag == "-h" || flag == "--help" => {
@@ -143,7 +143,7 @@ pub fn cmd_manual(args: &[String]) -> u8 {
     let manifest = match CatalogManifest::embedded() {
         Ok(m) => m,
         Err(e) => {
-            errln!("error: failed to parse embedded manifest: {e}");
+            errln!("error: failed to parse the built-in catalog: {e}");
             return 1;
         }
     };

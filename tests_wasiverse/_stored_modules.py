@@ -296,7 +296,7 @@ def run_wasm_both(wasm: Any, *args: Any, **kwargs: Any) -> wasiverse.Completed:
     """
     sync = wasiverse.run_wasm(wasm, *args, **kwargs)
     via_async = run_wasm_through_async(wasm, *args, **kwargs)
-    for field in ("exit_code", "stdout", "stderr", "trapped", "fuel_used"):
+    for field in ("exit_code", "stdout", "stderr", "stopped", "fuel_used"):
         assert getattr(via_async, field) == getattr(sync, field), field
     return sync
 

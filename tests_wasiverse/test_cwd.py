@@ -1,7 +1,7 @@
 """A call names its working directory: `cwd` on `run`, `run_async`, `run_wasm`,
 `run_wasm_async` and `Session`.
 
-Each catalogue program enters the directory as its first act, with one counted `stat`, and a
+Each catalog program enters the directory as its first act, with one counted `stat`, and a
 relative name then resolves against it, through any root, grant or mount. A directory that cannot
 be entered ends the run with status 125 and one line on stderr. A bad `cwd`, `PWD` in `env`, or a
 directory nothing serves is refused before any module is compiled or loaded.
@@ -75,7 +75,7 @@ READS = {
 }
 
 
-# The files under `build/guests` each of the eight other programs' catalogue runs needs. Python's
+# The files under `build/guests` each of the eight other programs' catalog runs needs. Python's
 # variants need only the staged Python set.
 GUEST_FILES = {
     "utils": ("wasiverse-utils.wasm",),
@@ -91,7 +91,7 @@ GUEST_FILES = {
 
 @dataclass
 class Variant:
-    """A way to start one of the nine: the catalogue entry, or another binary or module."""
+    """A way to start one of the nine: the catalog entry, or another binary or module."""
 
     name: str
     read: Read
@@ -123,7 +123,7 @@ def _guest(v: Variant) -> str:
     return next(name for name in NINE if READS[name] is v.read)
 
 
-def _catalogue_for(v: Variant, monkeypatch: pytest.MonkeyPatch, tmp: Path) -> Path:
+def _catalog_for(v: Variant, monkeypatch: pytest.MonkeyPatch, tmp: Path) -> Path:
     """Find the variant's own guest in `build/guests`, or Python in `build/artifacts`, as built
     here; a variant skips only for its own guest's files."""
     if v.read.program == "python":
@@ -135,10 +135,10 @@ def _catalogue_for(v: Variant, monkeypatch: pytest.MonkeyPatch, tmp: Path) -> Pa
 
 
 @pytest.fixture
-def catalogue(
+def catalog(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> Path:
-    return _catalogue_for(request.node.callspec.params["v"], monkeypatch, tmp_path)
+    return _catalog_for(request.node.callspec.params["v"], monkeypatch, tmp_path)
 
 
 def _library_grants(tmp: Path) -> list[Grant]:
@@ -164,7 +164,7 @@ def _start(
         return wasiverse.run_wasm(
             v.command_module,
             ["perl", *argv],
-            allow_host_door=True,
+            allow_host_call=True,
             grants=[*grants, *_library_grants(tmp)],
             **kwargs,
         )
@@ -201,11 +201,11 @@ def _assert_entered_once(calls: list[tuple[str, str]], cwd: str = "/work") -> No
 
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
-def test_a_relative_name_resolves_under_cwd_with_one_stat(v: Variant, catalogue: Path) -> None:
+def test_a_relative_name_resolves_under_cwd_with_one_stat(v: Variant, catalog: Path) -> None:
     _needs_the_step(v)
     provider = _provider(v)
-    done = _start(v, v.read.argv, catalogue, mounts=[Mount(provider, "/")], cwd="/work")
-    assert (done.exit_code, done.trapped, done.stdout) == (0, None, v.read.stdout), done.stderr
+    done = _start(v, v.read.argv, catalog, mounts=[Mount(provider, "/")], cwd="/work")
+    assert (done.exit_code, done.stopped, done.stdout) == (0, None, v.read.stdout), done.stderr
     _assert_entered_once(provider.calls)
     assert ("read", "/work/data.txt") in provider.calls
     assert not [c for c in provider.calls if c[1] == "/data.txt"], provider.calls
@@ -215,20 +215,20 @@ def test_a_relative_name_resolves_under_cwd_with_one_stat(v: Variant, catalogue:
 
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
-def test_the_read_works_under_a_grant_and_under_a_root(v: Variant, catalogue: Path) -> None:
+def test_the_read_works_under_a_grant_and_under_a_root(v: Variant, catalog: Path) -> None:
     _needs_the_step(v)
-    data = catalogue / "data" / "work"
+    data = catalog / "data" / "work"
     data.mkdir(parents=True)
     (data / "data.txt").write_bytes(v.read.content)
     under_grant = _start(
         v,
         v.read.argv,
-        catalogue,
-        grants=[Grant(str(catalogue / "data"), "/data")],
+        catalog,
+        grants=[Grant(str(catalog / "data"), "/data")],
         cwd="/data/work",
     )
     assert (under_grant.exit_code, under_grant.stdout) == (0, v.read.stdout), under_grant.stderr
-    under_root = _start(v, v.read.argv, catalogue, root=str(catalogue / "data"), cwd="/work")
+    under_root = _start(v, v.read.argv, catalog, root=str(catalog / "data"), cwd="/work")
     assert (under_root.exit_code, under_root.stdout) == (0, v.read.stdout), under_root.stderr
 
 
@@ -239,23 +239,23 @@ def test_a_cwd_inside_a_fresh_root_serves_a_relative_name(python_from_this_tree:
 
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
-def test_cwd_root_beside_one_grant_costs_no_file_call(v: Variant, catalogue: Path) -> None:
+def test_cwd_root_beside_one_grant_costs_no_file_call(v: Variant, catalog: Path) -> None:
     _needs_the_step(v)
-    (catalogue / "data").mkdir()
-    grant = [Grant(str(catalogue / "data"), "/data")]
+    (catalog / "data").mkdir()
+    grant = [Grant(str(catalog / "data"), "/data")]
     stdin = v.read.quiet_stdin
     # Where the program starts with no file call of its own, a budget of none shows it.
-    unset = _start(v, v.read.quiet, catalogue, grants=grant, max_file_calls=0, stdin=stdin)
-    if unset.trapped is None:
+    unset = _start(v, v.read.quiet, catalog, grants=grant, max_file_calls=0, stdin=stdin)
+    if unset.stopped is None:
         assert unset.exit_code == 0, unset.stderr
         at_root = _start(
-            v, v.read.quiet, catalogue, grants=grant, cwd="/", max_file_calls=0, stdin=stdin
+            v, v.read.quiet, catalog, grants=grant, cwd="/", max_file_calls=0, stdin=stdin
         )
-        assert (at_root.exit_code, at_root.trapped) == (0, None), at_root.stderr
+        assert (at_root.exit_code, at_root.stopped) == (0, None), at_root.stderr
         spent = _start(
-            v, v.read.quiet, catalogue, grants=grant, cwd="/data", max_file_calls=0, stdin=stdin
+            v, v.read.quiet, catalog, grants=grant, cwd="/data", max_file_calls=0, stdin=stdin
         )
-        assert (spent.exit_code, spent.trapped) == (None, "out of file calls")
+        assert (spent.exit_code, spent.stopped) == (None, "out of file calls")
     else:
         assert v.name == "perl-command"  # it reads its library through a grant as it starts
     # And a recording provider beside the root sees the step only when there is one to take.
@@ -263,30 +263,33 @@ def test_cwd_root_beside_one_grant_costs_no_file_call(v: Variant, catalogue: Pat
     for cwd in (None, "/", "/data"):
         provider = SyncProvider({"/data/x": b""})
         done = _start(
-            v, v.read.quiet, catalogue, mounts=[Mount(provider, "/data")], cwd=cwd, stdin=stdin
+            v, v.read.quiet, catalog, mounts=[Mount(provider, "/data")], cwd=cwd, stdin=stdin
         )
-        assert (done.exit_code, done.trapped) == (0, None), done.stderr
+        assert (done.exit_code, done.stopped) == (0, None), done.stderr
         records.append(provider.calls)
     assert records == [[], [], [("stat", "/")]]  # a mount sees paths from its own root
 
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
-def test_a_cwd_outside_the_grant_is_refused_before_any_work(v: Variant, catalogue: Path) -> None:
-    (catalogue / "data").mkdir()
+def test_a_cwd_outside_the_grant_is_refused_before_any_work(v: Variant, catalog: Path) -> None:
+    (catalog / "data").mkdir()
     provider = _provider(v)
     before = wasiverse.stats()
     with pytest.raises(ValueError, match="no root, grant or mount of this call serves it"):
         _start(
             v,
             v.read.argv,
-            catalogue,
-            grants=[Grant(str(catalogue / "data"), "/data")],
+            catalog,
+            grants=[Grant(str(catalog / "data"), "/data")],
             mounts=[Mount(provider, "/m")],
             cwd="/elsewhere",
         )
     after = wasiverse.stats()
     assert provider.calls == []
-    assert (after["compiled"], after["loaded"]) == (before["compiled"], before["loaded"])
+    assert (after["compiled"], after["loaded_from_cache"]) == (
+        before["compiled"],
+        before["loaded_from_cache"],
+    )
 
 
 def test_a_folder_that_only_holds_two_grants_is_served_by_nothing(tmp_path: Path) -> None:
@@ -316,9 +319,9 @@ def test_cwd_unset_sets_no_pwd_and_makes_no_call() -> None:
 
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
-def test_cwd_unset_reads_from_root_with_no_step(v: Variant, catalogue: Path) -> None:
+def test_cwd_unset_reads_from_root_with_no_step(v: Variant, catalog: Path) -> None:
     provider = SyncProvider({"/data.txt": v.read.content})
-    done = _start(v, v.read.argv, catalogue, mounts=[Mount(provider, "/")])
+    done = _start(v, v.read.argv, catalog, mounts=[Mount(provider, "/")])
     assert (done.exit_code, done.stdout) == (0, v.read.stdout), done.stderr
     assert ("read", "/data.txt") in provider.calls
     assert ("stat", "/") not in provider.calls
@@ -342,12 +345,12 @@ def test_python_sees_no_pwd_without_cwd_and_pwd_with_it(python_from_this_tree: P
     [("/nowhere", b"No such file or directory"), ("/work/data.txt", b"Not a directory")],
 )
 def test_a_missing_folder_or_a_file_ends_the_run_with_125(
-    v: Variant, cwd: str, reason: bytes, catalogue: Path
+    v: Variant, cwd: str, reason: bytes, catalog: Path
 ) -> None:
     _needs_the_step(v)
     provider = _provider(v)
-    done = _start(v, v.read.argv, catalogue, mounts=[Mount(provider, "/")], cwd=cwd)
-    assert (done.exit_code, done.trapped, done.stdout) == (125, None, b"")
+    done = _start(v, v.read.argv, catalog, mounts=[Mount(provider, "/")], cwd=cwd)
+    assert (done.exit_code, done.stopped, done.stdout) == (125, None, b"")
     assert done.stderr == LINE + cwd.encode() + b": " + reason + b"\n"
     assert _program_calls(provider.calls) == [("stat", cwd)]
     if v.name != "python-plain":
@@ -355,13 +358,13 @@ def test_a_missing_folder_or_a_file_ends_the_run_with_125(
 
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
-def test_no_file_calls_at_all_traps_before_the_step_reports(v: Variant, catalogue: Path) -> None:
+def test_no_file_calls_at_all_traps_before_the_step_reports(v: Variant, catalog: Path) -> None:
     _needs_the_step(v)
     provider = _provider(v)
     done = _start(
-        v, v.read.argv, catalogue, mounts=[Mount(provider, "/")], cwd="/work", max_file_calls=0
+        v, v.read.argv, catalog, mounts=[Mount(provider, "/")], cwd="/work", max_file_calls=0
     )
-    assert (done.exit_code, done.trapped) == (None, "out of file calls")
+    assert (done.exit_code, done.stopped) == (None, "out of file calls")
     assert LINE not in done.stderr
 
 
@@ -446,7 +449,10 @@ def test_each_bad_cwd_is_refused_with_no_call_and_no_module(
     assert type(refused.value) is exc
     assert reached == []
     assert provider.calls == []
-    assert (after["compiled"], after["loaded"]) == (before["compiled"], before["loaded"])
+    assert (after["compiled"], after["loaded_from_cache"]) == (
+        before["compiled"],
+        before["loaded_from_cache"],
+    )
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
@@ -474,7 +480,10 @@ def test_the_reserved_runtime_path_is_refused_for_python() -> None:
         "mounting the library of 'python' failed: sandbox path '/usr/local/lib' is reserved "
         "for Python's library (/usr/local/lib)"
     )
-    assert (after["compiled"], after["loaded"]) == (before["compiled"], before["loaded"])
+    assert (after["compiled"], after["loaded_from_cache"]) == (
+        before["compiled"],
+        before["loaded_from_cache"],
+    )
 
 
 MAKERS = {
@@ -494,7 +503,10 @@ def test_the_snapshot_makers_refuse_pwd(maker: str) -> None:
     after = wasiverse.stats()
     assert type(refused.value) is ValueError
     assert str(refused.value) == "env must not set PWD; name the working directory with cwd"
-    assert (after["compiled"], after["loaded"]) == (before["compiled"], before["loaded"])
+    assert (after["compiled"], after["loaded_from_cache"]) == (
+        before["compiled"],
+        before["loaded_from_cache"],
+    )
     assert (after["snapshots_made"], after["sessions_open"]) == (
         before["snapshots_made"],
         before["sessions_open"],
@@ -538,7 +550,7 @@ def test_a_session_on_a_missing_folder_ends_at_its_first_run(python_from_this_tr
         s.run("open('/work/data.txt').read()")
     reason = "wasiverse: cannot enter working directory /nowhere: No such file or directory"
     assert caught.value.reason == reason
-    assert s.ended == reason
+    assert s.ended_reason == reason
     assert provider.calls == [("stat", "/nowhere")]  # the turn's code never ran
     with pytest.raises(wasiverse.SessionEnded):
         s.run("1")
@@ -557,7 +569,7 @@ def test_a_turn_that_exits_125_is_not_taken_for_the_step(
         line = f"wasiverse: cannot enter working directory {named}: No such file or directory"
         done = s.run(f"import sys; sys.stderr.write({line + chr(10)!r}); exit(125)")
         assert done.exit_code == 125
-        assert s.ended == "quit"
+        assert s.ended_reason == "quit"
 
 
 # Criterion 7: a stored module is given PWD and nothing more.
@@ -628,14 +640,14 @@ PLANT_RUNS = {
 
 
 @pytest.mark.parametrize("v", VARIANTS, ids=IDS)
-def test_no_program_loads_code_from_its_working_directory(v: Variant, catalogue: Path) -> None:
+def test_no_program_loads_code_from_its_working_directory(v: Variant, catalog: Path) -> None:
     _needs_the_step(v)
     family = "python" if v.name.startswith("python") else "perl" if "perl" in v.name else v.name
     files = {f"/work/{name}": body for name, body in PLANTS[family].items()}
     provider = SyncProvider(files)
     stdin = b"ok\n" if family in ("rg", "sed") else b"ko\n" if family == "utils" else b""
     done = _start(
-        v, PLANT_RUNS[family], catalogue, mounts=[Mount(provider, "/")], cwd="/work", stdin=stdin
+        v, PLANT_RUNS[family], catalog, mounts=[Mount(provider, "/")], cwd="/work", stdin=stdin
     )
     assert done.exit_code == 0, done.stderr
     assert PLANTED not in done.stdout + done.stderr
@@ -700,7 +712,7 @@ def test_with_no_other_guest_built_only_the_python_variants_run(
         tmp = tmp_path / v.name
         tmp.mkdir()
         try:
-            folder = _catalogue_for(v, monkeypatch, tmp)
+            folder = _catalog_for(v, monkeypatch, tmp)
         except pytest.skip.Exception as skip:
             skipped[v.name] = (_guest(v), str(skip))
             continue

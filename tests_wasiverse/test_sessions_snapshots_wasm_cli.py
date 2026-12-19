@@ -25,7 +25,7 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
     fake_now = [1000.0]
     process().clock = lambda: fake_now[0]
 
-    with wasiverse.open_session("python", idle_s=10.0, lifetime_s=60.0) as sess:
+    with wasiverse.open_session("python", idle_timeout_s=10.0, lifetime_s=60.0) as sess:
         assert wasiverse.stats()["sessions_open"] >= 1
         t1 = sess.run("x = 21 * 2\nprint(x)\n")
         assert t1.exit_code == 0 and t1.stdout.strip() == b"42"
@@ -37,7 +37,7 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
         assert t2.exit_code == 0 and t2.stdout.strip() == b"50"
 
         ckpt = sess.snapshot()
-        assert ckpt.origin.kind == "checkpoint"
+        assert ckpt.origin.made_from == "session"
         snap_path = tmp_path / "ckpt.wpsnap"
         ckpt.save(snap_path)
         # A failure of the host's file system is OSError in the system's own words, with no
@@ -53,7 +53,7 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
         restored = wasiverse.run("python", ["-c", "print(x)"], snapshot=reloaded)
         assert restored.exit_code == 0
         assert restored.stdout.strip() == b"50"
-        assert restored.image_sha256 == reloaded.origin.image_sha256
+        assert restored.snapshot_memory_sha256 == reloaded.origin.memory_sha256
 
         # Open FD blocks checkpoint with SnapshotFailed.
         sess.run("_f = open('/usr/local/lib/python315.zip', 'rb')\n")
@@ -61,11 +61,11 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
             sess.snapshot()
         sess.run("_f.close()\n")
 
-        # Advance injectable clock past idle_s (10s) and reap with zero wall-clock sleeps!
+        # Advance injectable clock past idle_timeout_s (10s) and reap with zero wall-clock sleeps!
         fake_now[0] += 15.0
         reaped = process().reap_sessions()
         assert reaped == 1
-        assert sess.ended == "idle"
+        assert sess.ended_reason == "idle"
         with pytest.raises(wasiverse.SessionEnded):
             sess.run("print(1)\n")
 
@@ -88,7 +88,7 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
         q = s2.run("print('bye'); quit(3)\n")
         assert q.exit_code == 3
         assert q.stdout.strip() == b"bye"
-        assert s2.ended == "quit"
+        assert s2.ended_reason == "quit"
         assert s2.shutdown_outcome == "finished"
     finally:
         s2.close()
@@ -100,8 +100,8 @@ def test_a_turn_sets_fuel_in_a_session_opened_without_it(artifacts_ready: Path) 
     with wasiverse.open_session("python") as sess:
         first = sess.run("print(sum(range(10)))\n")
         assert (first.exit_code, first.stdout) == (0, b"45\n")
-        stopped = sess.run("while True:\n    pass\n", fuel=1_000_000)
-        assert stopped.trapped == "out of fuel"
+        stopped = sess.run("while True:\n    pass\n", max_fuel=1_000_000)
+        assert stopped.stopped == "out of fuel"
         assert stopped.fuel_used is None or stopped.fuel_used <= 1_000_000
 
 
@@ -113,18 +113,18 @@ def test_a_refused_snapshot_keeps_how_its_code_ended(artifacts_ready: Path) -> N
     assert refused.value.reason == "exit"
     done = refused.value.completed
     assert done is not None
-    assert (done.exit_code, done.trapped) == (1, None)
+    assert (done.exit_code, done.stopped) == (1, None)
     assert b"ZeroDivisionError" in done.stderr
 
 
 def test_make_snapshot_from_code_and_from_packages(artifacts_ready: Path, tmp_path: Path) -> None:
     snap = wasiverse.make_snapshot("python", "PRELUDE_N = 77\n")
-    assert snap.origin.kind == "prelude"
-    assert snap.origin.prelude_fuel is not None and snap.origin.prelude_fuel > 0
+    assert snap.origin.made_from == "code"
+    assert snap.origin.code_fuel_used is not None and snap.origin.code_fuel_used > 0
 
     out = wasiverse.run("python", ["-c", "print(PRELUDE_N)"], snapshot=snap)
     assert out.exit_code == 0 and out.stdout.strip() == b"77"
-    assert out.image_sha256 == snap.origin.image_sha256
+    assert out.snapshot_memory_sha256 == snap.origin.memory_sha256
 
     # Corrupt file must raise SnapshotMismatch.
     bad = tmp_path / "bad.wpsnap"
@@ -204,7 +204,7 @@ def test_run_wasm_arbitrary_binary_and_import_sealing(tmp_path: Path) -> None:
     )
     done = run_wasm_both(wasm_exit_7)
     assert done.exit_code == 7
-    assert done.trapped is None
+    assert done.stopped is None
 
     # Disallowed import module ("env::evil") must be refused with RuntimeError.
     wasm_bad_import = bytes(
@@ -241,7 +241,7 @@ def test_run_wasm_arbitrary_binary_and_import_sealing(tmp_path: Path) -> None:
             0x00,
         ]
     )
-    raises_both(RuntimeError, "disallowed guest import", wasm_bad_import)
+    raises_both(RuntimeError, "disallowed import", wasm_bad_import)
 
 
 def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -284,13 +284,13 @@ def test_typed_exception_translation_for_snapshot_mismatch_and_missing_artifacts
 ) -> None:
     snap = wasiverse.make_snapshot("python", "M = 1\n")
     with pytest.raises(wasiverse.SnapshotMismatch):
-        wasiverse.run("python", ["-c", "print(M)"], snapshot=snap, memory_bytes=1024 * 1024)
+        wasiverse.run("python", ["-c", "print(M)"], snapshot=snap, max_memory_bytes=1024 * 1024)
     with pytest.raises(wasiverse.SnapshotMismatch):
-        wasiverse.open_session("python", snapshot=snap, memory_bytes=1024 * 1024)
+        wasiverse.open_session("python", snapshot=snap, max_memory_bytes=1024 * 1024)
 
     empty = tmp_path / "empty-store"
     empty.mkdir()
-    with pytest.raises(wasiverse.NotInstalled):
+    with pytest.raises(wasiverse.NotDownloaded):
         wasiverse.Wasiverse(store=str(empty)).run("python", ["-c", "pass"])
 
 
@@ -308,7 +308,7 @@ def test_session_mid_turn_close_waits_for_turn_before_releasing_root(
         release_cb.wait(5.0)
         return b"ok"
 
-    sess = wasiverse.open_session("python", root=True, host=_host)
+    sess = wasiverse.open_session("python", root=True, on_host_call=_host)
     priv_path = sess._private_root.path if sess._private_root is not None else None
     assert priv_path is not None and priv_path.is_dir()
 
@@ -338,7 +338,7 @@ def test_session_mid_turn_close_waits_for_turn_before_releasing_root(
     assert not turn_t.is_alive()
     assert close_done.is_set()
     assert not priv_path.exists()
-    assert sess.ended == "closed"
+    assert sess.ended_reason == "closed"
 
 
 def test_session_abandoned_tool_limit_holds_across_turns(artifacts_ready: Path) -> None:
@@ -364,7 +364,7 @@ def test_session_abandoned_tool_limit_holds_across_turns(artifacts_ready: Path) 
 
     try:
         with wasiverse.open_session(
-            "python", tools=[stuck], idle_s=None, lifetime_s=None, deadline_s=None
+            "python", tools=[stuck], idle_timeout_s=None, lifetime_s=None, timeout_s=None
         ) as sess:
             for _ in range(4):
                 r = sess.run(
@@ -427,7 +427,7 @@ def test_calls_left_running_free_their_places_when_they_end(artifacts_ready: Pat
     )
     try:
         with wasiverse.open_session(
-            "python", tools=[stuck], idle_s=None, lifetime_s=None, deadline_s=None
+            "python", tools=[stuck], idle_timeout_s=None, lifetime_s=None, timeout_s=None
         ) as sess:
             for _ in range(4):
                 r = sess.run(code.replace("N", "0"))
@@ -493,11 +493,11 @@ def test_run_wasm_protects_artifacts_and_validates_memory_and_determinism(
     )
     raises_both(
         ValueError,
-        r"^memory_bytes cannot exceed 4 GiB \(4294967296\)$",
+        r"^max_memory_bytes cannot exceed 4 GiB \(4294967296\)$",
         minimal_wasm,
-        memory_bytes=(4 << 30) + 1,
+        max_memory_bytes=(4 << 30) + 1,
     )
-    raises_both(TypeError, "DeterminismConfig", minimal_wasm, determinism="bad")
+    raises_both(TypeError, "Determinism", minimal_wasm, determinism="bad")
 
 
 def test_a_sync_tool_in_an_async_run_that_finished_is_never_called_timed_out(
@@ -540,7 +540,7 @@ def test_a_sync_tool_in_an_async_run_that_finished_is_never_called_timed_out(
         return f"served {n}"
 
     code = "from host import tools\nprint(tools.plain(n=3))\n"
-    done = asyncio.run(wasiverse.run_async("python", ["-c", code], tools=[plain], deadline_s=None))
+    done = asyncio.run(wasiverse.run_async("python", ["-c", code], tools=[plain], timeout_s=None))
     assert done.stdout == b"served 3\n", done
     assert abandoned == []
 

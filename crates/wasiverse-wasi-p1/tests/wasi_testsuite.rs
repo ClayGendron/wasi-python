@@ -11,7 +11,7 @@ use tempfile::TempDir;
 #[cfg(feature = "os-fs")]
 use wasiverse_wasi_p1::HostDirFs;
 use wasiverse_wasi_p1::{
-    ALL_WASI_P1_FUNCTIONS, ClockMode, DeterminismConfig, Errno, MemFs, MountBackend, MountSpec,
+    ALL_WASI_P1_FUNCTIONS, ClockMode, Determinism, Errno, MemFs, MountBackend, MountSpec,
     RandomMode, WasiConfig, WasiExit, WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState,
     register_wasi_p1,
 };
@@ -97,7 +97,7 @@ fn run_full_fs_conformance(mount_backend: MountBackend) {
     let cfg = WasiConfig {
         args: vec!["suite".to_string(), "arg1".to_string()],
         env,
-        determinism: DeterminismConfig {
+        determinism: Determinism {
             random: RandomMode::Seeded([0x5a; 32]),
             clocks: ClockMode::Virtual {
                 realtime_start_ns: 1_700_000_000_000_000_000,

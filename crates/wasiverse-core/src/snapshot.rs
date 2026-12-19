@@ -20,9 +20,11 @@ pub const SNAPSHOT_MAGIC: &[u8] = b"wasiverse snapshot\n";
 /// The first line of the files another product writes, which share the name of this one's
 /// format but not its header; such a file is refused by name.
 const OTHER_PRODUCTS_MAGIC: &[u8] = b"wasi-python snapshot\n";
-/// The header's format. The second names the image's size and its sandbox paths as
-/// `snapshot_bytes` and `sandbox_paths`; a file of the first is refused by its version.
-pub const SNAPSHOT_FORMAT_VERSION: u32 = 2;
+/// The header's format. The second named the image's size and its sandbox paths in
+/// other words; the third names every field of the origin as the
+/// caller reads it (`memory_bytes`, `memory_sha256`, `code`, `made_from`, and so on). A file of
+/// an earlier one is refused by its version.
+pub const SNAPSHOT_FORMAT_VERSION: u32 = 3;
 pub const SNAPSHOT_PAGE_BYTES: usize = 65536;
 pub const MAX_SNAPSHOT_HEADER_BYTES: usize = 17 * 1024 * 1024;
 pub const MAX_SNAPSHOT_IMAGE_BYTES: usize = 4 * 1024 * 1024 * 1024;
@@ -33,25 +35,25 @@ pub const MAX_SNAPSHOT_IMAGE_BYTES: usize = 4 * 1024 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SnapshotOrigin {
-    /// The catalogue name of the program that made the image.
+    /// The catalog name of the program that made the image.
     pub program: String,
-    pub prelude: String,
-    pub prelude_sha256: String,
-    pub prelude_fuel: Option<u64>,
-    pub snapshot_bytes: usize,
-    pub image_sha256: String,
+    pub code: String,
+    pub code_sha256: String,
+    pub code_fuel_used: Option<u64>,
+    pub memory_bytes: usize,
+    pub memory_sha256: String,
     pub home: String,
     pub sandbox_paths: Vec<String>,
     pub env_names: Vec<String>,
     /// The SHA-256 of the module whose memory the image is.
-    pub snapshot_sha256: String,
+    pub wasm_sha256: String,
     /// The SHA-256 of the program's library file, or empty for a program that has none.
-    pub stdlib_zip_sha256: String,
+    pub library_sha256: String,
     /// The version of the engine that made the image.
-    pub engine_version: String,
+    pub wasiverse_version: String,
     pub made_at: String,
-    pub kind: String,
-    pub parent_sha256: Option<String>,
+    pub made_from: String,
+    pub parent_memory_sha256: Option<String>,
 }
 
 /// What the maker of a starting image knows that the image does not: the program, its files, and
@@ -59,7 +61,7 @@ pub struct SnapshotOrigin {
 /// [`SnapshotProvenance::prelude_origin`] turn it into a [`SnapshotOrigin`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SnapshotProvenance {
-    /// The catalogue name of the program, or empty for a module that is not a catalogue program.
+    /// The catalog name of the program, or empty for a module that is not a catalog program.
     pub program: String,
     /// The SHA-256 of the module the session runs.
     pub binary_sha256: String,
@@ -69,38 +71,44 @@ pub struct SnapshotProvenance {
     pub sandbox_paths: Vec<String>,
     pub env_names: Vec<String>,
     /// The image the session started from, if it started from one.
-    pub parent_sha256: Option<String>,
+    pub parent_memory_sha256: Option<String>,
     pub made_at: String,
 }
 
 impl SnapshotProvenance {
     /// The origin of a live session's memory, taken between two turns.
     pub fn checkpoint_origin(self, image: &[u8]) -> SnapshotOrigin {
-        self.origin(image, "checkpoint", "", None)
+        self.origin(image, "session", "", None)
     }
 
     /// The origin of an image made by running `prelude` once in a fresh instance.
     pub fn prelude_origin(self, image: &[u8], prelude: &str, fuel: Option<u64>) -> SnapshotOrigin {
-        self.origin(image, "prelude", prelude, fuel)
+        self.origin(image, "code", prelude, fuel)
     }
 
-    fn origin(self, image: &[u8], kind: &str, prelude: &str, fuel: Option<u64>) -> SnapshotOrigin {
+    fn origin(
+        self,
+        image: &[u8],
+        made_from: &str,
+        prelude: &str,
+        fuel: Option<u64>,
+    ) -> SnapshotOrigin {
         SnapshotOrigin {
             program: self.program,
-            prelude: prelude.to_string(),
-            prelude_sha256: sha256_hex(prelude.as_bytes()),
-            prelude_fuel: fuel,
-            snapshot_bytes: image.len(),
-            image_sha256: sha256_hex(image),
+            code: prelude.to_string(),
+            code_sha256: sha256_hex(prelude.as_bytes()),
+            code_fuel_used: fuel,
+            memory_bytes: image.len(),
+            memory_sha256: sha256_hex(image),
             home: self.home,
             sandbox_paths: self.sandbox_paths,
             env_names: self.env_names,
-            snapshot_sha256: self.binary_sha256,
-            stdlib_zip_sha256: self.library_sha256,
-            engine_version: env!("CARGO_PKG_VERSION").to_string(),
+            wasm_sha256: self.binary_sha256,
+            library_sha256: self.library_sha256,
+            wasiverse_version: env!("CARGO_PKG_VERSION").to_string(),
             made_at: self.made_at,
-            kind: kind.to_string(),
-            parent_sha256: self.parent_sha256,
+            made_from: made_from.to_string(),
+            parent_memory_sha256: self.parent_memory_sha256,
         }
     }
 }
@@ -124,14 +132,14 @@ impl Snapshot {
     pub fn from_raw(image: Vec<u8>, mut origin: SnapshotOrigin) -> Result<Self, CoreError> {
         validate_snapshot_bytes(&image)?;
         let digest = sha256_hex(&image);
-        if !origin.image_sha256.is_empty() && origin.image_sha256 != digest {
+        if !origin.memory_sha256.is_empty() && origin.memory_sha256 != digest {
             return Err(CoreError::SnapshotMismatch(format!(
                 "snapshot image digest mismatch: header {}, actual {digest}",
-                origin.image_sha256
+                origin.memory_sha256
             )));
         }
-        origin.image_sha256 = digest;
-        origin.snapshot_bytes = image.len();
+        origin.memory_sha256 = digest;
+        origin.memory_bytes = image.len();
         process()
             .stats
             .snapshots_made
@@ -147,14 +155,14 @@ impl Snapshot {
         &self.origin
     }
 
-    /// Verify that this snapshot was made by `program` (a catalogue name), with the binary and the
+    /// Verify that this snapshot was made by `program` (a catalog name), with the binary and the
     /// library whose SHA-256 digests are given, and that it fits the memory cap. Another program's
     /// image is refused by name before any digest is compared.
     pub fn check(
         &self,
         program: &str,
-        snapshot_sha256: &str,
-        stdlib_zip_sha256: &str,
+        wasm_sha256: &str,
+        library_sha256: &str,
         memory_limit: Option<usize>,
     ) -> Result<(), CoreError> {
         if self.origin.program != program {
@@ -163,16 +171,16 @@ impl Snapshot {
                 self.origin.program
             )));
         }
-        if self.origin.snapshot_sha256 != snapshot_sha256 {
+        if self.origin.wasm_sha256 != wasm_sha256 {
             return Err(CoreError::SnapshotMismatch(format!(
-                "snapshot was made with binary {}, current binary is {snapshot_sha256}; make it again with this set",
-                self.origin.snapshot_sha256
+                "snapshot was made with WebAssembly file {}, this program's is {wasm_sha256}; make the snapshot again",
+                self.origin.wasm_sha256
             )));
         }
-        if self.origin.stdlib_zip_sha256 != stdlib_zip_sha256 {
+        if self.origin.library_sha256 != library_sha256 {
             return Err(CoreError::SnapshotMismatch(format!(
-                "snapshot was made with library {}, current library is {stdlib_zip_sha256}; make it again with this set",
-                self.origin.stdlib_zip_sha256
+                "snapshot was made with library {}, this program's is {library_sha256}; make the snapshot again",
+                self.origin.library_sha256
             )));
         }
         if let Some(limit) = memory_limit
@@ -190,7 +198,7 @@ impl Snapshot {
     /// not overlap any active writable guest grant.
     pub fn save(&self, path: &Path) -> Result<(), CoreError> {
         let parent = path.parent().ok_or_else(|| {
-            CoreError::SnapshotMismatch("snapshot save path has no parent directory".to_string())
+            CoreError::SnapshotMismatch("snapshot save path has no parent folder".to_string())
         })?;
         let _ = path
             .file_name()
@@ -242,7 +250,7 @@ impl Snapshot {
         max_snapshot_bytes: Option<usize>,
     ) -> Result<Self, CoreError> {
         let parent = path.parent().ok_or_else(|| {
-            CoreError::SnapshotMismatch("snapshot load path has no parent directory".to_string())
+            CoreError::SnapshotMismatch("snapshot load path has no parent folder".to_string())
         })?;
         let _guard = check_snapshot_dir_against_writable_grants(parent)?;
         let file = open_verified_private_file(path).map_err(|e| {
@@ -281,38 +289,38 @@ impl Snapshot {
         let cap = max_snapshot_bytes
             .unwrap_or(MAX_SNAPSHOT_IMAGE_BYTES)
             .min(MAX_SNAPSHOT_IMAGE_BYTES);
-        if header.origin.snapshot_bytes == 0
-            || header.origin.snapshot_bytes > cap
+        if header.origin.memory_bytes == 0
+            || header.origin.memory_bytes > cap
             || !header
                 .origin
-                .snapshot_bytes
+                .memory_bytes
                 .is_multiple_of(SNAPSHOT_PAGE_BYTES)
         {
             return Err(CoreError::SnapshotMismatch(format!(
                 "invalid snapshot declared image size {} (limit {cap})",
-                header.origin.snapshot_bytes
+                header.origin.memory_bytes
             )));
         }
 
-        let max_read = (header.origin.snapshot_bytes as u64).saturating_add(1);
+        let max_read = (header.origin.memory_bytes as u64).saturating_add(1);
         let mut decoder = ZlibDecoder::new(reader).take(max_read);
-        let mut image = Vec::with_capacity(header.origin.snapshot_bytes.min(64 * 1024 * 1024));
+        let mut image = Vec::with_capacity(header.origin.memory_bytes.min(64 * 1024 * 1024));
         decoder.read_to_end(&mut image).map_err(|e| {
-            CoreError::SnapshotMismatch(format!("failed decompressing snapshot image: {e}"))
+            CoreError::SnapshotMismatch(format!("failed decompressing snapshot memory: {e}"))
         })?;
-        if image.len() != header.origin.snapshot_bytes {
+        if image.len() != header.origin.memory_bytes {
             return Err(CoreError::SnapshotMismatch(format!(
                 "decompressed snapshot length {} does not match header {}",
                 image.len(),
-                header.origin.snapshot_bytes
+                header.origin.memory_bytes
             )));
         }
         validate_snapshot_bytes(&image)?;
         let actual_sha = sha256_hex(&image);
-        if actual_sha != header.origin.image_sha256 {
+        if actual_sha != header.origin.memory_sha256 {
             return Err(CoreError::SnapshotMismatch(format!(
                 "snapshot image SHA-256 mismatch: expected {}, got {actual_sha}",
-                header.origin.image_sha256
+                header.origin.memory_sha256
             )));
         }
         Ok(Self {
@@ -403,7 +411,7 @@ mod tests {
             home: "/tmp/.home".to_string(),
             sandbox_paths: Vec::new(),
             env_names: Vec::new(),
-            parent_sha256: None,
+            parent_memory_sha256: None,
             made_at: "2026-12-17T00:00:00Z".to_string(),
         }
     }
@@ -442,14 +450,14 @@ mod tests {
         let made = provenance("perl").checkpoint_origin(&image());
         assert_eq!(
             (
-                made.kind.as_str(),
-                made.snapshot_sha256.as_str(),
-                made.stdlib_zip_sha256.as_str(),
-                made.snapshot_bytes,
-                made.engine_version.as_str(),
+                made.made_from.as_str(),
+                made.wasm_sha256.as_str(),
+                made.library_sha256.as_str(),
+                made.memory_bytes,
+                made.wasiverse_version.as_str(),
             ),
             (
-                "checkpoint",
+                "session",
                 "aa".repeat(32).as_str(),
                 "bb".repeat(32).as_str(),
                 SNAPSHOT_PAGE_BYTES,
@@ -459,12 +467,12 @@ mod tests {
         let prelude = provenance("python").prelude_origin(&image(), "x = 1", Some(9));
         assert_eq!(
             (
-                prelude.kind.as_str(),
-                prelude.prelude.as_str(),
-                prelude.prelude_fuel
+                prelude.made_from.as_str(),
+                prelude.code.as_str(),
+                prelude.code_fuel_used
             ),
-            ("prelude", "x = 1", Some(9))
+            ("code", "x = 1", Some(9))
         );
-        assert_eq!(prelude.prelude_sha256, sha256_hex(b"x = 1"));
+        assert_eq!(prelude.code_sha256, sha256_hex(b"x = 1"));
     }
 }

@@ -16,7 +16,7 @@ pub const HOST_DOOR_FUNC: &str = "call";
 /// Rejects every non-function import (memories, tables, globals, tags) and every function import
 /// outside the 46 WASI preview1 functions and the single host door (`wasiverse_host::call` or
 /// legacy alias `host::call` with signature `(i32, i32, i32, i32) -> i32`).
-pub fn validate_imports(module: &Module, allow_host_door: bool) -> Result<(), CoreError> {
+pub fn validate_imports(module: &Module, allow_host_call: bool) -> Result<(), CoreError> {
     for import in module.imports() {
         let mod_name = import.module();
         let name = import.name();
@@ -68,11 +68,11 @@ pub fn validate_imports(module: &Module, allow_host_door: bool) -> Result<(), Co
         if (mod_name == HOST_DOOR_MODULE || mod_name == LEGACY_HOST_DOOR_MODULE)
             && name == HOST_DOOR_FUNC
         {
-            if !allow_host_door {
+            if !allow_host_call {
                 return Err(CoreError::DisallowedImport {
                     module: mod_name.to_string(),
                     name: name.to_string(),
-                    reason: "host door import is not enabled for this run".to_string(),
+                    reason: "the host call import is not enabled for this run".to_string(),
                 });
             }
             let params_ok =
@@ -83,7 +83,8 @@ pub fn validate_imports(module: &Module, allow_host_door: bool) -> Result<(), Co
                 return Err(CoreError::DisallowedImport {
                     module: mod_name.to_string(),
                     name: name.to_string(),
-                    reason: "host door signature must be (i32, i32, i32, i32) -> i32".to_string(),
+                    reason: "the host call signature must be (i32, i32, i32, i32) -> i32"
+                        .to_string(),
                 });
             }
             continue;
@@ -92,7 +93,7 @@ pub fn validate_imports(module: &Module, allow_host_door: bool) -> Result<(), Co
         return Err(CoreError::DisallowedImport {
             module: mod_name.to_string(),
             name: name.to_string(),
-            reason: "only wasi_snapshot_preview1 and the host door may be imported".to_string(),
+            reason: "only wasi_snapshot_preview1 and the host call may be imported".to_string(),
         });
     }
     Ok(())

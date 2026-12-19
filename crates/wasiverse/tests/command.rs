@@ -30,7 +30,7 @@ fn cmd() -> Command {
     for var in [
         "WASIVERSE_BASE_URL",
         "WASIVERSE_NO_DOWNLOAD",
-        "WASIVERSE_ARTIFACTS",
+        "WASIVERSE_STORE",
         "WASIVERSE_CACHE",
     ] {
         c.env_remove(var);
@@ -61,7 +61,7 @@ fn guest_wasm(code: u32) -> Vec<u8> {
     wat::parse_str(src).expect("valid wat")
 }
 
-/// A catalogue of one program, `demo`, whose one file is `demo.wasm.zst`.
+/// A catalog of one program, `demo`, whose one file is `demo.wasm.zst`.
 struct Demo {
     tmp: TempDir,
     manifest: PathBuf,
@@ -91,7 +91,7 @@ name = "demo"
 aliases = []
 tier = 1
 version = "1.0.0"
-licence = "MIT"
+license = "MIT"
 exec_model = "command"
 description = "A test guest"
 
@@ -126,12 +126,12 @@ compressed_size_bytes = {asset_len}
         BTreeMap::from([("/v9.9.9-test/demo.wasm.zst".to_string(), self.asset.clone())])
     }
 
-    /// `wasiverse <subcommand> --manifest <m> --dir <store> --cache-dir <tmp> <args…>`.
+    /// `wasiverse <subcommand> --catalog <m> --store <store> --cache-dir <tmp> <args…>`.
     fn cmd(&self, sub: &str, args: &[&str]) -> Command {
         let mut c = cmd();
         c.arg(sub);
-        c.args(["--manifest", self.manifest.to_str().unwrap()]);
-        c.args(["--dir", self.store().to_str().unwrap()]);
+        c.args(["--catalog", self.manifest.to_str().unwrap()]);
+        c.args(["--store", self.store().to_str().unwrap()]);
         c.args([
             "--cache-dir",
             self.tmp.path().join("cache").to_str().unwrap(),
@@ -272,12 +272,12 @@ fn help_asked_for_goes_to_standard_output_and_a_usage_error_to_standard_error() 
 }
 
 #[test]
-fn the_version_line_names_the_target_and_the_catalogue() {
+fn the_version_line_names_the_target_and_the_catalog() {
     let out = cmd().arg("--version").output().unwrap();
     assert_eq!(out.status.code(), Some(0));
     let line = text(&out.stdout);
     let want = format!(
-        "wasiverse {} ({}; catalogue wasiverse-v0.1.0)\n",
+        "wasiverse {} ({}; catalog wasiverse-v0.1.0)\n",
         env!("CARGO_PKG_VERSION"),
         target_triple()
     );
@@ -564,7 +564,8 @@ fn two_downloads_at_once_both_end_with_the_pinned_file() {
 
 #[test]
 fn packages_takes_the_program_and_refuses_one_with_no_listing() {
-    let usage = "Usage: wasiverse packages <program> [--json] [--dir <path>] [--manifest <path>]\n";
+    let usage =
+        "Usage: wasiverse packages <program> [--json] [--store <path>] [--catalog <path>]\n";
     let bare = cmd().arg("packages").output().unwrap();
     assert_eq!(bare.status.code(), Some(2));
     assert!(bare.stdout.is_empty());
@@ -602,8 +603,8 @@ fn packages_takes_the_program_and_refuses_one_with_no_listing() {
     let empty = TempDir::new().unwrap();
     let dir = empty.path().to_str().unwrap();
     for args in [
-        vec!["packages", "python", "--dir", dir],
-        vec!["packages", "--json", "--dir", dir, "python3"],
+        vec!["packages", "python", "--store", dir],
+        vec!["packages", "--json", "--store", dir, "python3"],
     ] {
         let out = cmd().args(&args).output().unwrap();
         assert_eq!(
@@ -613,7 +614,7 @@ fn packages_takes_the_program_and_refuses_one_with_no_listing() {
             text(&out.stderr)
         );
         assert!(
-            text(&out.stderr).starts_with("error: the Python set is not downloaded; run "),
+            text(&out.stderr).starts_with("error: Python's files are not downloaded; run "),
             "{args:?}: {}",
             text(&out.stderr)
         );
@@ -648,7 +649,7 @@ fn verify_names_the_file_it_checked() {
     assert_eq!(out.status.code(), Some(1));
     let err = text(&out.stderr);
     assert!(err.starts_with("FAIL: program demo: "), "{err}");
-    // The catalogue names the file with a forward slash, which Windows shows as written.
+    // The catalog names the file with a forward slash, which Windows shows as written.
     let shown = |path: &Path| path.display().to_string().replace('\\', "/");
     let named = format!(
         "SHA-256 mismatch for '{}': expected {}, got ",

@@ -399,7 +399,7 @@ PERL_FILES = {
     "/work/old.pl": b"sub old_double { 2 * $_[0] }\n1;\n",
     "/work/bare.pl": b"use Helper;\nprint Helper::double(21), qq{\\n};\n",
 }
-PERL_MODULES = ("catalogue", "perl.wasm")
+PERL_MODULES = ("catalog", "perl.wasm")
 # The folders the runtime puts in @INC, and nothing else.
 RUNTIME_INC = (
     "/usr/local/lib/perl5/5.42/site_perl/wasm32-wasi",
@@ -410,7 +410,7 @@ RUNTIME_INC = (
 
 
 def _library_grants(tmp: Path) -> list[Grant]:
-    """perl.wasm's library, unpacked and granted where the catalogue's run mounts it."""
+    """perl.wasm's library, unpacked and granted where the catalog's run mounts it."""
     root = tmp / "perl-lib"
     if not root.is_dir():
         with zipfile.ZipFile(GUESTS_DIR / "perl-lib.zip") as zf:
@@ -424,13 +424,13 @@ def _library_grants(tmp: Path) -> list[Grant]:
 def _perl(
     module: str, argv: list[str], served: Served, tmp: Path, **kw: Any
 ) -> wasiverse.Completed:
-    if module == "catalogue":
+    if module == "catalog":
         done = wasiverse.run("perl", argv, **served.kwargs, **kw)
     else:
         kwargs = dict(served.kwargs)
         kwargs["grants"] = [*kwargs.get("grants", []), *_library_grants(tmp)]
         done = wasiverse.run_wasm(
-            GUESTS_DIR / "perl.wasm", ["perl", *argv], allow_host_door=True, **kwargs, **kw
+            GUESTS_DIR / "perl.wasm", ["perl", *argv], allow_host_call=True, **kwargs, **kw
         )
     _check_record(served)
     return done
@@ -597,7 +597,7 @@ def test_a_perl_variable_in_the_environment_loads_a_planted_file(
 ) -> None:
     _ready("perl", monkeypatch)
     served = _serve("read-only mount", ENV_PLANTS, tmp_path)
-    done = _perl("catalogue", argv, served, tmp_path, env={variable: value})
+    done = _perl("catalog", argv, served, tmp_path, env={variable: value})
     assert _out(done) == (0, b"PLANTED\nok\n"), done.stderr
     assert ("read", "/work/planted/Helper.pm") in served.calls
 

@@ -33,7 +33,7 @@ DATA = {"/data.txt": b"hello world\n"}
 def test_an_async_provider_at_root_serves_a_stored_module() -> None:
     provider = AsyncProvider(DATA)
     done = run_wasm_through_async(cat_module(), mounts=[Mount(provider, "/")])
-    assert done.exit_code == 0 and done.trapped is None
+    assert done.exit_code == 0 and done.stopped is None
     assert done.stdout == b"hello world\n"
     assert [c for c in provider.calls if c[0] == "read"] == [("read", "/data.txt")]
 
@@ -43,19 +43,19 @@ def test_an_async_provider_at_root_serves_a_stored_module() -> None:
     [
         (
             spin_module(),
-            {"fuel": 10_000},
-            lambda d: d.trapped == "out of fuel" and d.fuel_used == 10_000,
+            {"max_fuel": 10_000},
+            lambda d: d.stopped == "out of fuel" and d.fuel_used == 10_000,
         ),
-        (spin_module(), {"deadline_s": 0.05}, lambda d: d.trapped == "deadline"),
-        (cat_module(), {"output_bytes": 4}, lambda d: d.exit_code == 0 and d.stdout == b"hell"),
-        (cat_module(), {"max_file_calls": 0}, lambda d: d.trapped == "out of file calls"),
+        (spin_module(), {"timeout_s": 0.05}, lambda d: d.stopped == "timeout"),
+        (cat_module(), {"max_output_bytes": 4}, lambda d: d.exit_code == 0 and d.stdout == b"hell"),
+        (cat_module(), {"max_file_calls": 0}, lambda d: d.stopped == "out of file calls"),
         (
             cat_module(open_twice=True),
             {"max_open_files": 1},
             lambda d: d.exit_code == 1 and d.stdout == b"",
         ),
     ],
-    ids=["fuel", "deadline_s", "output_bytes", "max_file_calls", "max_open_files"],
+    ids=["fuel", "timeout_s", "max_output_bytes", "max_file_calls", "max_open_files"],
 )
 def test_each_limit_gives_the_same_result_through_both_entries(
     wasm: bytes, limit: dict[str, Any], check: Callable[[wasiverse.Completed], bool]
@@ -78,7 +78,7 @@ def test_the_read_and_the_compile_run_off_the_loop_thread(
         monkeypatch.setattr(_wasm_run, name, wrapper)
 
     async def _run(wasm: Any) -> int:
-        await wasiverse.run_wasm_async(wasm, fuel=1_000)
+        await wasiverse.run_wasm_async(wasm, max_fuel=1_000)
         return threading.get_ident()
 
     stored = tmp_path / "stored.wasm"
@@ -101,10 +101,10 @@ async def _async_host(request: bytes) -> bytes:
         ({"entrypoint": 5}, TypeError, 0),
         ({"entrypoint": ""}, ValueError, 1),
         ({"wasm": 5}, TypeError, 0),
-        ({"allow_host_door": 1}, TypeError, 0),
+        ({"allow_host_call": 1}, TypeError, 0),
         ({"host": _async_host}, TypeError, 0),
     ],
-    ids=["args", "entrypoint-type", "entrypoint-empty", "wasm", "allow_host_door", "async-host"],
+    ids=["args", "entrypoint-type", "entrypoint-empty", "wasm", "allow_host_call", "async-host"],
 )
 def test_a_bad_argument_raises_before_the_executor_gets_work(
     override: dict[str, Any], exc: type[BaseException], on_the_executor: int
@@ -168,7 +168,7 @@ def test_cancelling_a_running_guest_leaves_nothing_behind() -> None:
                 cat_module(repeat=True),
                 mounts=[Mount(provider, "/")],
                 on_output=lambda _chunk: printed.set(),
-                deadline_s=60.0,
+                timeout_s=60.0,
                 **unlimited,
             )
         )
@@ -188,7 +188,7 @@ def test_cancelling_a_running_guest_leaves_nothing_behind() -> None:
         return calls_at_cancel, later
 
     calls_at_cancel, later = asyncio.run(_cancel_after_output())
-    assert later.trapped == "out of file calls"
+    assert later.stopped == "out of file calls"
     assert ("read", "/data.txt") in calls_at_cancel
     assert provider.calls == calls_at_cancel
     stats = wasiverse.stats()
@@ -223,7 +223,7 @@ def test_a_cancel_during_the_compile_waits_for_it_and_starts_nothing(
     pool = CountingExecutor()
 
     async def _cancel_during_compile() -> None:
-        task = asyncio.create_task(wasiverse.run_wasm_async(wasm, executor=pool, fuel=1_000))
+        task = asyncio.create_task(wasiverse.run_wasm_async(wasm, executor=pool, max_fuel=1_000))
         await asyncio.to_thread(entered.wait, 60.0)
         task.cancel()
         for _ in range(3):
@@ -282,7 +282,7 @@ def test_a_reused_output_feed_is_refused_before_any_work(
     def _call() -> Any:
         if entry == "run_wasm_async":
             return wasiverse.run_wasm_async(
-                spin_module(), fuel=1_000, root=True, on_output=feed, executor=pool
+                spin_module(), max_fuel=1_000, root=True, on_output=feed, executor=pool
             )
         return wasiverse.run_async(
             "python", ["-c", "pass"], root=True, on_output=feed, executor=pool
@@ -309,7 +309,7 @@ def test_a_failed_call_ends_the_feed_it_claimed() -> None:
         feed = wasiverse.OutputFeed()
         task = asyncio.create_task(wasiverse.run_wasm_async(_bad_import_module(), on_output=feed))
         chunks = [chunk async for chunk in feed.follow(task)]
-        with pytest.raises(RuntimeError, match="disallowed guest import"):
+        with pytest.raises(RuntimeError, match="disallowed import"):
             await task
         assert feed._ended
         return chunks
@@ -324,9 +324,9 @@ def test_the_compiled_module_cache_is_shared_by_both_entries() -> None:
     ]
     for first, second in (entries, entries[::-1]):
         wasm = with_nonce(spin_module())
-        first(wasm, fuel=1_000)
+        first(wasm, max_fuel=1_000)
         before = wasiverse.stats()["compiled"]
-        second(wasm, fuel=1_000)
+        second(wasm, max_fuel=1_000)
         assert wasiverse.stats()["compiled"] == before
 
 
@@ -410,7 +410,7 @@ _HANDLE_ALWAYS = (
     "stat_path",
     "set_flags",
 )
-_HANDLE_WRITE = ("write", "set_size", "sync", "mkdir", "unlink", "rmdir", "rename")
+_HANDLE_WRITE = ("write", "set_size", "sync", "mkdir", "remove", "rmdir", "rename")
 
 
 def _handle_provider_with_async(name: str) -> Any:
@@ -429,17 +429,17 @@ def _handle_provider_with_async(name: str) -> Any:
 def test_a_handle_mount_refuses_an_async_method_it_always_reaches(name: str) -> None:
     mount = Mount(_handle_provider_with_async(name), "/h")
     with pytest.raises(TypeError, match=f"'{name}'.*run_wasm_async"):
-        wasiverse.run_wasm(spin_module(), mounts=[mount], fuel=1_000)
+        wasiverse.run_wasm(spin_module(), mounts=[mount], max_fuel=1_000)
 
 
 @pytest.mark.parametrize("name", _HANDLE_WRITE)
 def test_a_handle_mount_refuses_an_async_write_method_only_when_writable(name: str) -> None:
     read_only = Mount(_handle_provider_with_async(name), "/h")
-    done = wasiverse.run_wasm(spin_module(), mounts=[read_only], fuel=1_000)
-    assert done.trapped == "out of fuel"
+    done = wasiverse.run_wasm(spin_module(), mounts=[read_only], max_fuel=1_000)
+    assert done.stopped == "out of fuel"
     writable = Mount(_handle_provider_with_async(name), "/h", writable=True)
     with pytest.raises(TypeError, match=f"'{name}'.*run_wasm_async"):
-        wasiverse.run_wasm(spin_module(), mounts=[writable], fuel=1_000)
+        wasiverse.run_wasm(spin_module(), mounts=[writable], max_fuel=1_000)
 
 
 class _AwaitableAnswerProvider(SyncProvider):

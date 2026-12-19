@@ -38,7 +38,7 @@ Run = Callable[[list[str], dict[str, str], Path], subprocess.CompletedProcess[by
 def _env(store: Path, base_url: str) -> dict[str, str]:
     return clean_env(
         WASIVERSE_BASE_URL=base_url,
-        WASIVERSE_ARTIFACTS=str(store),
+        WASIVERSE_STORE=str(store),
         WASIVERSE_CACHE=str(TEST_CACHE_DIR),
     )
 
@@ -147,7 +147,7 @@ def test_a_node_run_of_a_program_not_downloaded_throws_not_installed(tmp_path: P
         assert done.returncode == 0, done.stderr.decode()
         for line in done.stdout.decode().splitlines():
             code, message = json.loads(line)
-            assert code == "ERR_WASIVERSE_NOT_INSTALLED"
+            assert code == "ERR_WASIVERSE_NOT_DOWNLOADED"
             assert "wasiverse download jq" in message
         assert len(done.stdout.decode().splitlines()) == 2
         assert server.hits == 0

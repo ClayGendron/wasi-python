@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use wasiverse::{
-    Answer, CancelHandle, DeterminismConfig, Errno, Event, FsError, FsReply, FsRequest, Grant,
-    Mount, MountProvider, MountSource, Next, OnOutput, OutputChunk, OutputStream, RawHost, Root,
-    Run, RunOptions, Wasiverse,
+    Answer, CancelHandle, Determinism, Errno, Event, FsError, FsReply, FsRequest, Grant,
+    HandleFileProvider, Mount, MountSource, Next, OnHostCall, OnOutput, OutputChunk, OutputStream,
+    Root, Run, RunOptions, Wasiverse,
 };
 use wasiverse::{Cache, WasiverseOptions};
 
@@ -35,8 +35,8 @@ fn front_door() -> Wasiverse {
     .unwrap()
 }
 
-fn pong() -> RawHost {
-    RawHost::new(|request| {
+fn pong() -> OnHostCall {
+    OnHostCall::new(|request| {
         let mut reply = b"pong:".to_vec();
         reply.extend_from_slice(request);
         Some(reply)
@@ -47,7 +47,7 @@ fn pong() -> RawHost {
 fn a_run_steps_on_a_worker_thread_and_is_answered_on_another() {
     let wv = front_door();
     let opts = RunOptions {
-        host: Some(pong()),
+        on_host_call: Some(pong()),
         ..RunOptions::default()
     };
     let mut run: Run = wv
@@ -63,11 +63,11 @@ fn a_run_steps_on_a_worker_thread_and_is_answered_on_another() {
         run = back;
         match next.unwrap() {
             Next::Done(done) => break done,
-            Next::Event(Event::Raw { request }) => {
+            Next::Event(Event::HostCall { request }) => {
                 events.push(request.clone());
                 let mut reply = b"pong:".to_vec();
                 reply.extend_from_slice(&request);
-                run.answer(Answer::Raw(Some(reply))).unwrap();
+                run.answer(Answer::HostCall(Some(reply))).unwrap();
             }
             Next::Event(other) => panic!("unexpected event {other:?}"),
         }
@@ -81,7 +81,7 @@ fn a_run_steps_on_a_worker_thread_and_is_answered_on_another() {
 fn a_step_before_the_last_event_is_answered_is_refused() {
     let wv = front_door();
     let opts = RunOptions {
-        host: Some(pong()),
+        on_host_call: Some(pong()),
         ..RunOptions::default()
     };
     let mut run = wv
@@ -89,7 +89,7 @@ fn a_step_before_the_last_event_is_answered_is_refused() {
         .unwrap();
     assert!(matches!(
         run.step().unwrap(),
-        Next::Event(Event::Raw { .. })
+        Next::Event(Event::HostCall { .. })
     ));
     let refused = run.step().unwrap_err();
     assert_eq!(
@@ -108,7 +108,7 @@ fn a_blocking_run_answers_from_its_callbacks_and_a_missing_host_faults() {
     let wv = front_door();
     let wasm = fixture("host_door.wat");
     let opts = RunOptions {
-        host: Some(pong()),
+        on_host_call: Some(pong()),
         ..RunOptions::default()
     };
     assert_eq!(
@@ -116,7 +116,7 @@ fn a_blocking_run_answers_from_its_callbacks_and_a_missing_host_faults() {
         b"pong:ping"
     );
     let refusing = RunOptions {
-        host: Some(RawHost::new(|_| None)),
+        on_host_call: Some(OnHostCall::new(|_| None)),
         ..RunOptions::default()
     };
     assert_eq!(
@@ -131,7 +131,7 @@ fn output_streams_as_written_and_is_cut_at_the_limit() {
     let seen: Arc<Mutex<Vec<OutputChunk>>> = Arc::default();
     let sink = Arc::clone(&seen);
     let opts = RunOptions {
-        output_bytes: Some(8),
+        max_output_bytes: Some(8),
         on_output: Some(OnOutput::new(move |c| sink.lock().unwrap().push(c.clone()))),
         ..RunOptions::default()
     };
@@ -143,7 +143,7 @@ fn output_streams_as_written_and_is_cut_at_the_limit() {
     let chunks = seen.lock().unwrap().clone();
     let shown: Vec<_> = chunks
         .iter()
-        .map(|c| (c.stream, c.data.clone(), c.cut))
+        .map(|c| (c.stream, c.data.clone(), c.truncated))
         .collect();
     assert_eq!(
         shown,
@@ -176,7 +176,7 @@ fn a_stepped_run_hands_out_output_that_needs_no_answer() {
 /// One file the program may read, served by the caller.
 struct OneFile;
 
-impl MountProvider for OneFile {
+impl HandleFileProvider for OneFile {
     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
         match request {
             FsRequest::StatPath { .. } | FsRequest::Open { .. } => {
@@ -239,13 +239,13 @@ fn a_cancelled_handle_stops_a_run_that_starts_after() {
     cancel.cancel();
     let opts = RunOptions {
         cancel: Some(cancel),
-        fuel_limit: None,
+        max_fuel: None,
         ..RunOptions::default()
     };
     let done = wv
         .run_wasm(&fixture("spin_infinite.wat"), &["spin"], opts)
         .unwrap();
-    assert_eq!(done.trapped.as_deref(), Some("cancelled"));
+    assert_eq!(done.stopped.as_deref(), Some("cancelled"));
     assert_eq!(done.fuel_used, None);
 }
 
@@ -253,8 +253,8 @@ fn a_cancelled_handle_stops_a_run_that_starts_after() {
 fn a_run_handle_cancels_from_another_thread() {
     let wv = front_door();
     let opts = RunOptions {
-        fuel_limit: None,
-        deadline: None,
+        max_fuel: None,
+        timeout: None,
         ..RunOptions::default()
     };
     let mut run = wv
@@ -266,7 +266,7 @@ fn a_run_handle_cancels_from_another_thread() {
     let Next::Done(done) = run.step().unwrap() else {
         panic!("expected the end");
     };
-    assert_eq!(done.trapped.as_deref(), Some("cancelled"));
+    assert_eq!(done.stopped.as_deref(), Some("cancelled"));
 }
 
 #[test]
@@ -403,7 +403,7 @@ fn determinism_repeats_a_run_and_the_seed_keys_its_random_bytes() {
     let wv = front_door();
     let run = |seed: u8| {
         let opts = RunOptions {
-            determinism: DeterminismConfig::deterministic([seed; 32]),
+            determinism: Determinism::deterministic([seed; 32]),
             ..RunOptions::default()
         };
         wv.run_wasm(&fixture("determinism.wat"), &["det"], opts)
@@ -416,7 +416,7 @@ fn determinism_repeats_a_run_and_the_seed_keys_its_random_bytes() {
     assert_ne!(a[..16], c[..16]);
     assert_eq!(a[16..], c[16..]);
     let realtime = u64::from_le_bytes(a[16..24].try_into().unwrap());
-    let start = DeterminismConfig::deterministic([0; 32])
+    let start = Determinism::deterministic([0; 32])
         .realtime_start_ns
         .unwrap();
     assert!((start..start + 1_000_000).contains(&realtime), "{realtime}");
@@ -629,7 +629,7 @@ fn a_module_of_the_callers_own_starts_at_the_entry_point_it_names() {
 }
 
 #[test]
-fn a_catalogue_program_takes_its_entry_point_from_the_catalogue() {
+fn a_catalog_program_takes_its_entry_point_from_the_catalog() {
     let wv = front_door();
     let opts = RunOptions {
         entrypoint: wasiverse::Entrypoint::Reactor,

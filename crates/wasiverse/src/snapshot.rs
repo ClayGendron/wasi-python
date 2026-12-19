@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! A program's memory kept to start from again ([`Snapshot`]), where it came from
-//! ([`SnapshotOrigin`]), and a file a download checked ([`VerifiedFile`]). Each is the crate's
+//! ([`SnapshotOrigin`]), and a file a download checked ([`DownloadedFile`]). Each is the crate's
 //! own type, so the engine below may change its own without changing what a caller reads.
 
 use std::path::{Path, PathBuf};
@@ -13,18 +13,18 @@ use crate::error::Error;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SnapshotOrigin {
-    /// The catalogue name of the program that made the snapshot.
+    /// The catalog name of the program that made the snapshot.
     pub program: String,
-    /// The code run to make it, or empty for a checkpoint of a session.
-    pub prelude: String,
-    /// The SHA-256 of `prelude`.
-    pub prelude_sha256: String,
-    /// The fuel `prelude` was given, if any.
-    pub prelude_fuel: Option<u64>,
+    /// The code run to make it, or empty for a snapshot of a session.
+    pub code: String,
+    /// The SHA-256 of `code`.
+    pub code_sha256: String,
+    /// The fuel `code` was given, if any.
+    pub code_fuel_used: Option<u64>,
     /// The memory's size: a whole number of 64 KiB pages.
-    pub snapshot_bytes: usize,
-    /// The SHA-256 of the memory, which [`crate::Completed::image_sha256`] repeats.
-    pub image_sha256: String,
+    pub memory_bytes: usize,
+    /// The SHA-256 of the memory, which [`crate::Completed::snapshot_memory_sha256`] repeats.
+    pub memory_sha256: String,
     /// The home folder of the program that made it.
     pub home: String,
     /// The paths in the sandbox of the making's root, grants and mounts.
@@ -32,17 +32,17 @@ pub struct SnapshotOrigin {
     /// The names of the environment variables it was made with.
     pub env_names: Vec<String>,
     /// The SHA-256 of the module whose memory it is.
-    pub snapshot_sha256: String,
+    pub wasm_sha256: String,
     /// The SHA-256 of the program's library file, or empty for a program that has none.
-    pub stdlib_zip_sha256: String,
+    pub library_sha256: String,
     /// The version of the engine that made it.
-    pub engine_version: String,
+    pub wasiverse_version: String,
     /// When it was made.
     pub made_at: String,
-    /// `checkpoint` for a session's memory between two turns, `prelude` for code run once.
-    pub kind: String,
-    /// For a checkpoint, the `image_sha256` of the snapshot its session started from.
-    pub parent_sha256: Option<String>,
+    /// `session` for a session's memory between two turns, `code` for code run once.
+    pub made_from: String,
+    /// For a snapshot of a session, the `memory_sha256` of the snapshot its session started from.
+    pub parent_memory_sha256: Option<String>,
 }
 
 impl SnapshotOrigin {
@@ -50,20 +50,20 @@ impl SnapshotOrigin {
     fn of(o: &wasiverse_core::snapshot::SnapshotOrigin) -> Self {
         Self {
             program: o.program.clone(),
-            prelude: o.prelude.clone(),
-            prelude_sha256: o.prelude_sha256.clone(),
-            prelude_fuel: o.prelude_fuel,
-            snapshot_bytes: o.snapshot_bytes,
-            image_sha256: o.image_sha256.clone(),
+            code: o.code.clone(),
+            code_sha256: o.code_sha256.clone(),
+            code_fuel_used: o.code_fuel_used,
+            memory_bytes: o.memory_bytes,
+            memory_sha256: o.memory_sha256.clone(),
             home: o.home.clone(),
             sandbox_paths: o.sandbox_paths.clone(),
             env_names: o.env_names.clone(),
-            snapshot_sha256: o.snapshot_sha256.clone(),
-            stdlib_zip_sha256: o.stdlib_zip_sha256.clone(),
-            engine_version: o.engine_version.clone(),
+            wasm_sha256: o.wasm_sha256.clone(),
+            library_sha256: o.library_sha256.clone(),
+            wasiverse_version: o.wasiverse_version.clone(),
             made_at: o.made_at.clone(),
-            kind: o.kind.clone(),
-            parent_sha256: o.parent_sha256.clone(),
+            made_from: o.made_from.clone(),
+            parent_memory_sha256: o.parent_memory_sha256.clone(),
         }
     }
 }
@@ -111,29 +111,29 @@ impl Snapshot {
         Ok(self.engine.save(path)?)
     }
 
-    /// Check that the snapshot was made by `program` (a catalogue name), from the binary and the
+    /// Check that the snapshot was made by `program` (a catalog name), from the binary and the
     /// library whose SHA-256 digests are given, and that its memory fits `memory_limit`. Another
     /// program's snapshot is refused by name before any digest is compared.
     pub fn check(
         &self,
         program: &str,
-        snapshot_sha256: &str,
-        stdlib_zip_sha256: &str,
+        wasm_sha256: &str,
+        library_sha256: &str,
         memory_limit: Option<usize>,
     ) -> Result<(), Error> {
         Ok(self
             .engine
-            .check(program, snapshot_sha256, stdlib_zip_sha256, memory_limit)?)
+            .check(program, wasm_sha256, library_sha256, memory_limit)?)
     }
 }
 
 /// A file of a program that a download fetched, or found in place, and checked against its pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct VerifiedFile {
-    /// The catalogue name of the program the file belongs to.
+pub struct DownloadedFile {
+    /// The catalog name of the program the file belongs to.
     pub program: String,
-    /// What the file is to the program, as the catalogue names it.
+    /// What the file is to the program, as the catalog names it.
     pub role: String,
     /// Where the file is in the store.
     pub path: PathBuf,
@@ -144,9 +144,9 @@ pub struct VerifiedFile {
 }
 
 #[cfg(feature = "download")]
-impl VerifiedFile {
+impl DownloadedFile {
     /// The store's record of a file, as this crate names it.
-    pub(crate) fn of(f: wasiverse_catalog::VerifiedFile) -> Self {
+    pub(crate) fn of(f: wasiverse_catalog::DownloadedFile) -> Self {
         Self {
             program: f.program,
             role: f.role,

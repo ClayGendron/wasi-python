@@ -12,14 +12,14 @@ use std::time::Duration;
 use wasiverse::results::Results;
 use wasiverse::tools::{Gate, Tool, Value as ToolValue};
 use wasiverse::{
-    DeterminismConfig, Entrypoint, Errno, FsError, FsReply, FsRequest, Grant, Mount, MountProvider,
-    MountSource, OnOutput, OutputKeep, RawHost, Root, RunOptions, SessionOptions, TurnOptions,
+    Determinism, Entrypoint, Errno, FsError, FsReply, FsRequest, Grant, HandleFileProvider, Mount,
+    MountSource, OnHostCall, OnOutput, OutputKeep, Root, RunOptions, SessionOptions, TurnOptions,
 };
 
 /// A mount JavaScript serves: a stepped run hands each operation out, so this is never called.
 struct ServedByJavaScript;
 
-impl MountProvider for ServedByJavaScript {
+impl HandleFileProvider for ServedByJavaScript {
     fn serve(&self, _request: FsRequest) -> Result<FsReply, FsError> {
         Err(FsError::errno(Errno::NoSys))
     }
@@ -35,10 +35,10 @@ struct Shared {
     cwd: Option<String>,
     import_path: Vec<String>,
     local_imports: bool,
-    host: Option<RawHost>,
+    host: Option<OnHostCall>,
     tools: Vec<Tool>,
     gate: Option<Gate>,
-    determinism: DeterminismConfig,
+    determinism: Determinism,
     results: Results,
 }
 
@@ -57,10 +57,10 @@ fn shared(o: &Value) -> napi::Result<Shared> {
         .unwrap_or(false)
         .then(|| Gate::new(|_| Ok(true)));
     let host = o
-        .get("host")
+        .get("onHostCall")
         .and_then(Value::as_bool)
         .unwrap_or(false)
-        .then(|| RawHost::new(|_| None));
+        .then(|| OnHostCall::new(|_| None));
     Ok(Shared {
         env,
         grants: grants(o)?,
@@ -233,8 +233,8 @@ fn tools(o: &Value) -> napi::Result<Vec<Tool>> {
 
 /// The determinism fields, each as the library's field of the same name; one left out is the
 /// library's default.
-fn determinism(d: Option<&Value>) -> napi::Result<DeterminismConfig> {
-    let d0 = DeterminismConfig::default();
+fn determinism(d: Option<&Value>) -> napi::Result<Determinism> {
+    let d0 = Determinism::default();
     let Some(d) = d.filter(|d| d.is_object()) else {
         return Ok(d0);
     };
@@ -247,7 +247,7 @@ fn determinism(d: Option<&Value>) -> napi::Result<DeterminismConfig> {
         Some(v) => u64_of(v, &format!("determinism.{f}")).map(Some),
         None => Ok(None),
     };
-    Ok(DeterminismConfig {
+    Ok(Determinism {
         seed: text(d, "seed").map(seed).transpose()?,
         realtime_start_ns: ns("realtimeStartNs")?,
         monotonic_start_ns: ns("monotonicStartNs")?,
@@ -262,7 +262,7 @@ fn determinism(d: Option<&Value>) -> napi::Result<DeterminismConfig> {
 /// The library's deterministic preset for `seed_hex`, as JavaScript's determinism fields; the
 /// clock's values are decimal text, since they pass 2^53.
 pub fn deterministic(seed_hex: &str) -> napi::Result<Value> {
-    let d = DeterminismConfig::deterministic(seed(seed_hex)?);
+    let d = Determinism::deterministic(seed(seed_hex)?);
     let text_of = |n: Option<u64>| n.map(|n| n.to_string());
     Ok(serde_json::json!({
         "seed": seed_hex,
@@ -313,7 +313,7 @@ pub fn staged_bytes_limit(o: &Value) -> napi::Result<usize> {
     let d = RunOptions::default();
     let opts = RunOptions {
         max_staged_bytes: limit_usize(o, "maxStagedBytes", None)?,
-        memory_bytes: limit_usize(o, "memoryBytes", d.memory_bytes)?,
+        max_memory_bytes: limit_usize(o, "maxMemoryBytes", d.max_memory_bytes)?,
         ..d
     };
     Ok(opts.staged_bytes_limit())
@@ -337,27 +337,27 @@ pub fn run_options(o: &Value) -> napi::Result<RunOptions> {
         cwd: s.cwd,
         import_path: s.import_path,
         local_imports: s.local_imports,
-        memory_bytes: limit_usize(o, "memoryBytes", d.memory_bytes)?,
-        deadline: millis(o, "deadlineMs", d.deadline)?,
-        fuel_limit: limit(o, "fuelLimit", d.fuel_limit)?,
-        output_bytes: limit_usize(o, "outputBytes", d.output_bytes)?,
+        max_memory_bytes: limit_usize(o, "maxMemoryBytes", d.max_memory_bytes)?,
+        timeout: millis(o, "timeoutMs", d.timeout)?,
+        max_fuel: limit(o, "maxFuel", d.max_fuel)?,
+        max_output_bytes: limit_usize(o, "maxOutputBytes", d.max_output_bytes)?,
         output_keep: keep(o)?,
         max_file_calls: limit(o, "maxFileCalls", d.max_file_calls)?,
         max_open_files: limit_usize(o, "maxOpenFiles", d.max_open_files)?,
-        max_host_request_bytes: limit_usize(o, "maxHostRequestBytes", d.max_host_request_bytes)?,
+        max_host_call_bytes: limit_usize(o, "maxHostCallBytes", d.max_host_call_bytes)?,
         max_staged_bytes: s.max_staged_bytes,
-        host: s.host,
+        on_host_call: s.host,
         tools: s.tools,
         gate: s.gate,
-        max_tool_calls: limit(o, "maxToolCalls", d.max_tool_calls)?,
+        max_tool_requests: limit(o, "maxToolRequests", d.max_tool_requests)?,
         max_tool_request_bytes: limit_usize(o, "maxToolRequestBytes", d.max_tool_request_bytes)?,
         on_output: streams(o),
         determinism: s.determinism,
         results: s.results,
-        allow_host_door: match o.get("allowHostDoor") {
-            None | Some(Value::Null) => d.allow_host_door,
+        allow_host_call: match o.get("allowHostCall") {
+            None | Some(Value::Null) => d.allow_host_call,
             Some(Value::Bool(b)) => *b,
-            Some(_) => return Err(invalid("allowHostDoor must be true or false")),
+            Some(_) => return Err(invalid("allowHostCall must be true or false")),
         },
         ..d
     })
@@ -367,11 +367,11 @@ pub fn run_options(o: &Value) -> napi::Result<RunOptions> {
 pub fn session_options(o: &Value) -> napi::Result<SessionOptions> {
     let d = SessionOptions::default();
     let s = shared(o)?;
-    let shutdown = match o.get("shutdownMs") {
-        None => d.shutdown,
+    let shutdown_timeout = match o.get("shutdownTimeoutMs") {
+        None => d.shutdown_timeout,
         Some(v) => match v.as_f64() {
             Some(ms) if ms.is_finite() && ms >= 0.0 => Duration::from_secs_f64(ms / 1000.0),
-            _ => return Err(invalid("shutdownMs must be finite and not negative")),
+            _ => return Err(invalid("shutdownTimeoutMs must be finite and not negative")),
         },
     };
     Ok(SessionOptions {
@@ -382,35 +382,35 @@ pub fn session_options(o: &Value) -> napi::Result<SessionOptions> {
         cwd: s.cwd,
         import_path: s.import_path,
         local_imports: s.local_imports,
-        memory_bytes: limit_usize(o, "memoryBytes", d.memory_bytes)?,
-        deadline: deadline_named(o)?,
-        fuel_limit: limit(o, "fuelLimit", d.fuel_limit)?,
-        output_bytes: limit_usize(o, "outputBytes", d.output_bytes)?,
+        max_memory_bytes: limit_usize(o, "maxMemoryBytes", d.max_memory_bytes)?,
+        timeout: timeout_named(o)?,
+        max_fuel: limit(o, "maxFuel", d.max_fuel)?,
+        max_output_bytes: limit_usize(o, "maxOutputBytes", d.max_output_bytes)?,
         max_file_calls: limit(o, "maxFileCalls", d.max_file_calls)?,
         max_open_files: limit_usize(o, "maxOpenFiles", d.max_open_files)?,
-        max_host_request_bytes: limit_usize(o, "maxHostRequestBytes", d.max_host_request_bytes)?,
+        max_host_call_bytes: limit_usize(o, "maxHostCallBytes", d.max_host_call_bytes)?,
         max_staged_bytes: s.max_staged_bytes,
-        host: s.host,
+        on_host_call: s.host,
         tools: s.tools,
         gate: s.gate,
-        max_tool_calls: limit(o, "maxToolCalls", d.max_tool_calls)?,
+        max_tool_requests: limit(o, "maxToolRequests", d.max_tool_requests)?,
         max_tool_request_bytes: limit_usize(o, "maxToolRequestBytes", d.max_tool_request_bytes)?,
         determinism: s.determinism,
         results: s.results,
-        idle: millis(o, "idleMs", d.idle)?,
+        idle_timeout: millis(o, "idleTimeoutMs", d.idle_timeout)?,
         lifetime: millis(o, "lifetimeMs", d.lifetime)?,
-        shutdown,
+        shutdown_timeout,
         ..d
     })
 }
 
-/// A deadline as the caller left it, for a session or a turn: a field left out names none,
+/// A timeout as the caller left it, for a session or a turn: a field left out names none,
 /// `null` lifts it, and a value sets it.
-fn deadline_named(o: &Value) -> napi::Result<Option<Option<Duration>>> {
-    match o.get("deadlineMs") {
+fn timeout_named(o: &Value) -> napi::Result<Option<Option<Duration>>> {
+    match o.get("timeoutMs") {
         None => Ok(None),
         Some(Value::Null) => Ok(Some(None)),
-        Some(_) => Ok(Some(millis(o, "deadlineMs", None)?)),
+        Some(_) => Ok(Some(millis(o, "timeoutMs", None)?)),
     }
 }
 
@@ -418,7 +418,7 @@ fn deadline_named(o: &Value) -> napi::Result<Option<Option<Duration>>> {
 /// for no bound.
 pub fn snapshot_deadline_ms(o: &Value) -> napi::Result<Option<f64>> {
     let opts = session_options(o)?;
-    Ok(opts.snapshot_deadline().map(|d| d.as_secs_f64() * 1000.0))
+    Ok(opts.snapshot_timeout().map(|d| d.as_secs_f64() * 1000.0))
 }
 
 /// A turn's options: a limit left out is the session's, and `null` lifts it for this turn.
@@ -426,14 +426,14 @@ pub fn turn_options(o: &Value) -> napi::Result<TurnOptions> {
     let lifted = |field: &str| o.get(field).map(|v| v.is_null());
     Ok(TurnOptions {
         stdin: stdin(o)?,
-        deadline: deadline_named(o)?,
-        fuel_limit: match lifted("fuelLimit") {
+        timeout: timeout_named(o)?,
+        max_fuel: match lifted("maxFuel") {
             None => None,
-            Some(_) => Some(limit(o, "fuelLimit", None)?),
+            Some(_) => Some(limit(o, "maxFuel", None)?),
         },
-        output_bytes: match lifted("outputBytes") {
+        max_output_bytes: match lifted("maxOutputBytes") {
             None => None,
-            Some(_) => Some(limit_usize(o, "outputBytes", None)?),
+            Some(_) => Some(limit_usize(o, "maxOutputBytes", None)?),
         },
         output_keep: keep(o)?,
         on_output: streams(o),

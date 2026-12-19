@@ -14,7 +14,7 @@ import pytest
 from tests_wasiverse._fixtures import REPO_ROOT
 from tests_wasiverse._install import (
     EXE,
-    DemoCatalogue,
+    DemoCatalog,
     check_the_commands,
     check_the_help,
     clean_env,
@@ -73,9 +73,9 @@ def test_the_packed_crate_installs_a_command_that_passes(tmp_path: Path) -> None
         args += ["--config", patch]
     _cargo(args, tmp_path, log, env)
     command = root / "bin" / f"wasiverse{EXE}"
-    demo = DemoCatalogue(tmp_path / "demo")
+    demo = DemoCatalog(tmp_path / "demo")
     store = demo.stock(command, tmp_path / "store")
-    run_env = clean_env(WASIVERSE_ARTIFACTS=str(store), WASIVERSE_NO_DOWNLOAD="1")
+    run_env = clean_env(WASIVERSE_STORE=str(store), WASIVERSE_NO_DOWNLOAD="1")
     expected = version_line(command)
     assert expected.startswith(b"wasiverse ")
     # Help needs no guest and runs everywhere; the commands need Linux.

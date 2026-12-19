@@ -113,9 +113,9 @@ pub fn all_computable_cache_dirs(explicit_cache: Option<&Path>) -> Vec<PathBuf> 
     dedup
 }
 
-/// Default persistent artifact directory (`$WASIVERSE_ARTIFACTS`, `$XDG_DATA_HOME`, etc.).
+/// Default persistent artifact directory (`$WASIVERSE_STORE`, `$XDG_DATA_HOME`, etc.).
 pub fn default_artifacts_dir() -> Option<PathBuf> {
-    if let Ok(val) = std::env::var("WASIVERSE_ARTIFACTS")
+    if let Ok(val) = std::env::var("WASIVERSE_STORE")
         && !val.is_empty()
     {
         return Some(PathBuf::from(val));

@@ -25,7 +25,7 @@ overdue = [row for row in tools.list_invoices("EMEA") if row["overdue"]]
 print(len(overdue), "overdue,", sum(row["amount"] for row in overdue), "owed")
 `;
 
-// the gate sees each call first and may refuse it
+// the gate sees each call first and may deny it
 const gate = (call) => call.tool.name === "list_invoices";
 const done = await runAsync("python", ["-c", code], { tools: [listInvoices], gate });
 process.stdout.write(done.stdout);

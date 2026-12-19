@@ -2,7 +2,7 @@
 
 Importing this package loads no native WebAssembly engine until execution (`run`, `run_async`,
 `run_wasm`, `run_wasm_async`, `open_session`, `make_snapshot`, `Snapshot.load`, or `stats`).
-`catalog()` and `manual()` load the native module to read the compiled-in catalogue, but they
+`catalog()` and `manual()` load the native module to read the compiled-in catalog, but they
 start no engine and compile nothing.
 """
 
@@ -22,8 +22,9 @@ from wasiverse._session import Session, open_session
 from wasiverse._snapshot import Snapshot, make_snapshot
 from wasiverse._types import (
     Completed,
-    DeterminismConfig,
+    Determinism,
     Display,
+    DownloadedFile,
     Errno,
     FileFault,
     FileProvider,
@@ -31,7 +32,7 @@ from wasiverse._types import (
     Grant,
     HandleFileProvider,
     Mount,
-    NotInstalled,
+    NotDownloaded,
     NotSupported,
     OutputChunk,
     OutputFeed,
@@ -53,8 +54,9 @@ __version__ = "0.1.0"
 
 __all__ = [
     "Completed",
-    "DeterminismConfig",
+    "Determinism",
     "Display",
+    "DownloadedFile",
     "Errno",
     "FileFault",
     "FileProvider",
@@ -62,7 +64,7 @@ __all__ = [
     "Grant",
     "HandleFileProvider",
     "Mount",
-    "NotInstalled",
+    "NotDownloaded",
     "NotSupported",
     "OutputChunk",
     "OutputFeed",

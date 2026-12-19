@@ -63,15 +63,15 @@ fn collect_protected_dirs(ctx: &GrantJudgeContext) -> Result<Vec<ProtectedDir>, 
         }
     };
     for cache_path in all_computable_cache_dirs(ctx.explicit_cache_dir.as_deref()) {
-        let label = format!("the module cache ({})", cache_path.display());
+        let label = format!("the compile cache ({})", cache_path.display());
         push_protected(label, cache_path)?;
     }
     for art in &ctx.artifacts_dirs {
-        let label = format!("the runtime artifacts directory ({})", art.display());
+        let label = format!("the store ({})", art.display());
         push_protected(label, art.clone())?;
     }
     for snap in &ctx.snapshot_dirs {
-        let label = format!("the snapshot directory ({})", snap.display());
+        let label = format!("the snapshot folder ({})", snap.display());
         push_protected(label, snap.clone())?;
     }
     for (label, p) in &ctx.extra_protected_dirs {

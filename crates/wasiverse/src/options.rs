@@ -63,7 +63,7 @@ pub enum MountSource {
     Zip(PathBuf),
     /// The caller's own code, which answers each file operation. A run with callbacks calls it;
     /// a run stepped by hand hands each operation out as [`crate::Event::File`].
-    Provider(Arc<dyn MountProvider>),
+    Provider(Arc<dyn HandleFileProvider>),
 }
 
 impl fmt::Debug for MountSource {
@@ -88,7 +88,7 @@ impl fmt::Debug for Mount {
 
 /// The caller's own file system for a mount: it answers each file operation the program makes
 /// under the mount, with paths relative to it.
-pub trait MountProvider: Send + Sync {
+pub trait HandleFileProvider: Send + Sync {
     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError>;
 }
 
@@ -106,7 +106,7 @@ pub enum Root {
 /// Fixed clocks, a seeded random source, and stable file listings, so a run can repeat exactly.
 /// The default changes nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeterminismConfig {
+pub struct Determinism {
     /// The key of the random source; `None` draws from the host.
     pub seed: Option<[u8; 32]>,
     /// The realtime clock's start; with `monotonic_start_ns`, either one makes the clocks
@@ -126,7 +126,7 @@ pub struct DeterminismConfig {
     pub canonicalize_nans: bool,
 }
 
-impl DeterminismConfig {
+impl Determinism {
     /// Everything fixed: the random source keyed by `seed`, virtual clocks from 2026-01-01, and
     /// stable listings and file details.
     pub fn deterministic(seed: [u8; 32]) -> Self {
@@ -142,7 +142,7 @@ impl DeterminismConfig {
         }
     }
 
-    pub(crate) fn lower(&self) -> wasiverse_wasi_p1::DeterminismConfig {
+    pub(crate) fn lower(&self) -> wasiverse_wasi_p1::Determinism {
         use wasiverse_wasi_p1::{ClockMode, RandomMode};
         let random = self.seed.map_or(RandomMode::Host, RandomMode::Seeded);
         let virtual_clock = self.realtime_start_ns.is_some() || self.monotonic_start_ns.is_some();
@@ -156,7 +156,7 @@ impl DeterminismConfig {
         } else {
             ClockMode::Host
         };
-        wasiverse_wasi_p1::DeterminismConfig {
+        wasiverse_wasi_p1::Determinism {
             random,
             clocks,
             sort_readdir: self.sort_readdir,
@@ -165,14 +165,14 @@ impl DeterminismConfig {
     }
 }
 
-/// One piece of a program's output, delivered as it is written. `cut` marks the piece at which
-/// the stream reached its byte limit; nothing of that stream follows it.
+/// One piece of a program's output, delivered as it is written. `truncated` marks the piece at
+/// which the stream reached its byte limit; nothing of that stream follows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OutputChunk {
     pub stream: OutputStream,
     pub data: Vec<u8>,
-    pub cut: bool,
+    pub truncated: bool,
 }
 
 /// The callback that receives output as it is written.
@@ -194,20 +194,20 @@ impl fmt::Debug for OnOutput {
 /// The callback that answers the program's raw requests: the bytes it sent in, the bytes it
 /// reads back. `None` tells the program the host failed.
 #[derive(Clone)]
-pub struct RawHost(pub Arc<RawHostFn>);
+pub struct OnHostCall(pub Arc<OnHostCallFn>);
 
-/// The function a [`RawHost`] holds.
-pub type RawHostFn = dyn Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync;
+/// The function a [`OnHostCall`] holds.
+pub type OnHostCallFn = dyn Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync;
 
-impl RawHost {
+impl OnHostCall {
     pub fn new(f: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static) -> Self {
         Self(Arc::new(f))
     }
 }
 
-impl fmt::Debug for RawHost {
+impl fmt::Debug for OnHostCall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("RawHost(..)")
+        f.write_str("OnHostCall(..)")
     }
 }
 
@@ -231,7 +231,7 @@ impl CancelHandle {
         Self::default()
     }
 
-    /// Stop every run this handle was given. The run ends with `trapped` set to `"cancelled"`.
+    /// Stop every run this handle was given. The run ends with `stopped` set to `"cancelled"`.
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::Release);
         for (_, engine) in self.running().iter() {
@@ -270,7 +270,7 @@ impl fmt::Debug for CancelHandle {
     }
 }
 
-/// Where a module of the caller's own starts. A catalogue program's entry is its catalogue's.
+/// Where a module of the caller's own starts. A catalog program's entry is its catalog's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Entrypoint {
     /// A command: its `_start` export.
@@ -287,7 +287,7 @@ pub enum Entrypoint {
 #[derive(Debug, Clone)]
 pub struct RunOptions {
     /// Where a module of the caller's own starts: [`Entrypoint::Command`] by default. A
-    /// catalogue program refuses any other.
+    /// catalog program refuses any other.
     pub entrypoint: Entrypoint,
     /// The program's environment.
     pub env: BTreeMap<String, String>,
@@ -306,42 +306,42 @@ pub struct RunOptions {
     /// Whether Python imports the source files beside the script it runs. Python only.
     pub local_imports: bool,
     /// The results Python sends: its last value, its displays and, with figures, each figure
-    /// shown, kept in [`crate::Completed`] within `output_bytes` of room. Python only.
+    /// shown, kept in [`crate::Completed`] within `max_output_bytes` of room. Python only.
     pub results: crate::results::Results,
     /// Memory limit in bytes; `None` for none.
-    pub memory_bytes: Option<usize>,
+    pub max_memory_bytes: Option<usize>,
     /// Wall-clock limit; `None` for none.
-    pub deadline: Option<Duration>,
-    /// Instruction budget; `None` for none.
-    pub fuel_limit: Option<u64>,
+    pub timeout: Option<Duration>,
+    /// The fuel limit; `None` for none.
+    pub max_fuel: Option<u64>,
     /// Bytes kept of each output stream; `None` for no limit.
-    pub output_bytes: Option<usize>,
-    /// Which bytes of a stream past `output_bytes` are kept: the first or the last.
+    pub max_output_bytes: Option<usize>,
+    /// Which bytes of a stream past `max_output_bytes` are kept: the first or the last.
     pub output_keep: OutputKeep,
     /// File calls allowed; `None` for no limit.
     pub max_file_calls: Option<u64>,
     /// Files open at once; `None` for no limit.
     pub max_open_files: Option<usize>,
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
-    pub max_host_request_bytes: Option<usize>,
-    /// The most bytes the writable mounts may hold together, counted in one budget, files open
+    pub max_host_call_bytes: Option<usize>,
+    /// The most bytes the writable mounts may hold together, counted in one limit, files open
     /// on a mount the caller serves included. `None` for the default: the smaller of
-    /// `memory_bytes` and 64 MiB, so what a program stages stays within what it may use. Staged
+    /// `max_memory_bytes` and 64 MiB, so what a program stages stays within what it may use. Staged
     /// bytes are the host's memory, not the program's: a value named here is not bounded by
-    /// `memory_bytes`. Unlike other limits, `None` is never "no bound".
+    /// `max_memory_bytes`. Unlike other limits, `None` is never "no bound".
     pub max_staged_bytes: Option<usize>,
     /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
-    pub host: Option<RawHost>,
-    /// Whether a module of the caller's own that imports the raw door may start with no `host`
-    /// and no `tools`: its calls are then told there is no host. Off, such a module is refused
-    /// before it starts. A catalogue program's entry decides this for it.
-    pub allow_host_door: bool,
+    pub on_host_call: Option<OnHostCall>,
+    /// Whether a module of the caller's own that imports the host call may start with no
+    /// `on_host_call` and no `tools`: its calls are then told there is no host. Off, such a module
+    /// is refused before it starts. A catalog program's entry decides this for it.
+    pub allow_host_call: bool,
     /// The tools the program may call through the tool protocol; none turns the protocol off.
     pub tools: Vec<Tool>,
     /// Allows or refuses each tool call before its tool runs; `None` allows every call.
     pub gate: Option<Gate>,
     /// Tool frames the run allows; `None` for no limit.
-    pub max_tool_calls: Option<u64>,
+    pub max_tool_requests: Option<u64>,
     /// Bytes of tool requests the run allows; `None` for no limit.
     pub max_tool_request_bytes: Option<usize>,
     /// Receives output as it is written; the run still returns all of it. One that panics gets
@@ -349,8 +349,8 @@ pub struct RunOptions {
     pub on_output: Option<OnOutput>,
     /// Stops the run from another thread.
     pub cancel: Option<CancelHandle>,
-    pub determinism: DeterminismConfig,
-    /// A snapshot to start from. The program's catalogue entry must have snapshots, and the
+    pub determinism: Determinism,
+    /// A snapshot to start from. The program's catalog entry must have snapshots, and the
     /// engine refuses one another program made.
     pub snapshot: Option<Snapshot>,
 }
@@ -369,24 +369,24 @@ impl Default for RunOptions {
             import_path: Vec::new(),
             local_imports: false,
             results: crate::results::Results::Off,
-            memory_bytes: d.memory_bytes,
-            deadline: d.deadline_s.map(Duration::from_secs_f64),
-            fuel_limit: d.fuel_limit,
-            output_bytes: d.output_bytes,
+            max_memory_bytes: d.max_memory_bytes,
+            timeout: d.timeout_s.map(Duration::from_secs_f64),
+            max_fuel: d.max_fuel,
+            max_output_bytes: d.max_output_bytes,
             output_keep: OutputKeep::Head,
             max_file_calls: d.max_file_calls,
             max_open_files: d.max_open_files,
-            max_host_request_bytes: d.max_host_request_bytes,
+            max_host_call_bytes: d.max_host_call_bytes,
             max_staged_bytes: None,
-            host: None,
-            allow_host_door: false,
+            on_host_call: None,
+            allow_host_call: false,
             tools: Vec::new(),
             gate: None,
-            max_tool_calls: Some(DEFAULT_TOOL_CALLS),
+            max_tool_requests: Some(DEFAULT_TOOL_CALLS),
             max_tool_request_bytes: Some(DEFAULT_TOOL_REQUEST_BYTES),
             on_output: None,
             cancel: None,
-            determinism: DeterminismConfig::default(),
+            determinism: Determinism::default(),
             snapshot: None,
         }
     }
@@ -410,48 +410,48 @@ pub struct SessionOptions {
     pub import_path: Vec<String>,
     /// Whether Python imports the source files beside the code it runs. Python only.
     pub local_imports: bool,
-    /// The results Python sends in each turn, within the turn's `output_bytes` of room.
+    /// The results Python sends in each turn, within the turn's `max_output_bytes` of room.
     /// Python only.
     pub results: crate::results::Results,
     /// Memory limit in bytes; `None` for none.
-    pub memory_bytes: Option<usize>,
+    pub max_memory_bytes: Option<usize>,
     /// Each turn's wall-clock limit, and the limit on making a snapshot. `None` names none and
-    /// takes the front door's own: a minute for a turn and ten minutes for a snapshot.
+    /// takes wasiverse's own: a minute for a turn and ten minutes for a snapshot.
     /// `Some(None)` lifts it.
-    pub deadline: Option<Option<Duration>>,
-    /// Each turn's instruction budget; `None` for none.
-    pub fuel_limit: Option<u64>,
+    pub timeout: Option<Option<Duration>>,
+    /// Each turn's fuel limit; `None` for none.
+    pub max_fuel: Option<u64>,
     /// Bytes kept of each output stream of a turn; `None` for no limit.
-    pub output_bytes: Option<usize>,
+    pub max_output_bytes: Option<usize>,
     /// File calls allowed in a turn; `None` for no limit.
     pub max_file_calls: Option<u64>,
     /// Files open at once; `None` for no limit.
     pub max_open_files: Option<usize>,
     /// The largest raw request the program may send, in bytes; `None` for the engine's own.
-    pub max_host_request_bytes: Option<usize>,
-    /// The most bytes the writable mounts may hold together, counted in one budget, files open
+    pub max_host_call_bytes: Option<usize>,
+    /// The most bytes the writable mounts may hold together, counted in one limit, files open
     /// on a mount the caller serves included. `None` for the default: the smaller of
-    /// `memory_bytes` and 64 MiB, so what a program stages stays within what it may use. Staged
+    /// `max_memory_bytes` and 64 MiB, so what a program stages stays within what it may use. Staged
     /// bytes are the host's memory, not the program's: a value named here is not bounded by
-    /// `memory_bytes`. Unlike other limits, `None` is never "no bound".
+    /// `max_memory_bytes`. Unlike other limits, `None` is never "no bound".
     pub max_staged_bytes: Option<usize>,
     /// Answers the program's raw requests; `None` refuses them. Not with `tools`.
-    pub host: Option<RawHost>,
+    pub on_host_call: Option<OnHostCall>,
     /// The tools the program may call in every turn; none turns the protocol off.
     pub tools: Vec<Tool>,
     /// Allows or refuses each tool call before its tool runs; `None` allows every call.
     pub gate: Option<Gate>,
     /// Tool frames each turn allows; `None` for no limit.
-    pub max_tool_calls: Option<u64>,
+    pub max_tool_requests: Option<u64>,
     /// Bytes of tool requests each turn allows; `None` for no limit.
     pub max_tool_request_bytes: Option<usize>,
-    pub determinism: DeterminismConfig,
+    pub determinism: Determinism,
     /// How long the session may go with no turn before it ends; `None` for no bound.
-    pub idle: Option<Duration>,
+    pub idle_timeout: Option<Duration>,
     /// How long the session may live from its opening; `None` for no bound.
     pub lifetime: Option<Duration>,
     /// How long the program's own shutdown may take at a close.
-    pub shutdown: Duration,
+    pub shutdown_timeout: Duration,
     /// A snapshot to start from: the session is a fork of the session that made it.
     pub snapshot: Option<Snapshot>,
 }
@@ -461,39 +461,39 @@ const STAGED_CEILING: usize = 64 << 20;
 
 /// The bytes the writable mounts may hold together: `max_staged_bytes`, or the smaller of the
 /// memory limit and 64 MiB.
-fn staged_bytes_limit(max_staged_bytes: Option<usize>, memory_bytes: Option<usize>) -> usize {
+fn staged_bytes_limit(max_staged_bytes: Option<usize>, max_memory_bytes: Option<usize>) -> usize {
     max_staged_bytes
-        .unwrap_or_else(|| memory_bytes.map_or(STAGED_CEILING, |m| m.min(STAGED_CEILING)))
+        .unwrap_or_else(|| max_memory_bytes.map_or(STAGED_CEILING, |m| m.min(STAGED_CEILING)))
 }
 
 impl RunOptions {
     /// The bytes the run's writable mounts may hold together, the default resolved.
     pub fn staged_bytes_limit(&self) -> usize {
-        staged_bytes_limit(self.max_staged_bytes, self.memory_bytes)
+        staged_bytes_limit(self.max_staged_bytes, self.max_memory_bytes)
     }
 }
 
-/// How long making a snapshot may take when its options name no deadline. Importing many
+/// How long making a snapshot may take when its options name no timeout. Importing many
 /// packages takes longer than a turn.
 const SNAPSHOT_DEADLINE: Duration = Duration::from_secs(600);
 
 impl SessionOptions {
     /// The bytes the session's writable mounts may hold together, the default resolved.
     pub fn staged_bytes_limit(&self) -> usize {
-        staged_bytes_limit(self.max_staged_bytes, self.memory_bytes)
+        staged_bytes_limit(self.max_staged_bytes, self.max_memory_bytes)
     }
 
-    /// Each turn's time limit: the one these options name, or the front door's own, a minute.
+    /// Each turn's time limit: the one these options name, or wasiverse's own, a minute.
     /// `None` for none.
-    pub fn turn_deadline(&self) -> Option<Duration> {
-        self.deadline
-            .unwrap_or_else(|| Defaults::default().deadline_s.map(Duration::from_secs_f64))
+    pub fn turn_timeout(&self) -> Option<Duration> {
+        self.timeout
+            .unwrap_or_else(|| Defaults::default().timeout_s.map(Duration::from_secs_f64))
     }
 
     /// The time limit on making a snapshot from these options: the one they name, or ten
     /// minutes. `None` for none.
-    pub fn snapshot_deadline(&self) -> Option<Duration> {
-        self.deadline.unwrap_or(Some(SNAPSHOT_DEADLINE))
+    pub fn snapshot_timeout(&self) -> Option<Duration> {
+        self.timeout.unwrap_or(Some(SNAPSHOT_DEADLINE))
     }
 }
 
@@ -509,23 +509,23 @@ impl Default for SessionOptions {
             import_path: Vec::new(),
             local_imports: false,
             results: crate::results::Results::Off,
-            memory_bytes: d.memory_bytes,
-            deadline: None,
-            fuel_limit: d.fuel_limit,
-            output_bytes: d.output_bytes,
+            max_memory_bytes: d.max_memory_bytes,
+            timeout: None,
+            max_fuel: d.max_fuel,
+            max_output_bytes: d.max_output_bytes,
             max_file_calls: d.max_file_calls,
             max_open_files: d.max_open_files,
-            max_host_request_bytes: d.max_host_request_bytes,
+            max_host_call_bytes: d.max_host_call_bytes,
             max_staged_bytes: None,
-            host: None,
+            on_host_call: None,
             tools: Vec::new(),
             gate: None,
-            max_tool_calls: Some(DEFAULT_TOOL_CALLS),
+            max_tool_requests: Some(DEFAULT_TOOL_CALLS),
             max_tool_request_bytes: Some(DEFAULT_TOOL_REQUEST_BYTES),
-            determinism: DeterminismConfig::default(),
-            idle: d.session_idle_s.map(Duration::from_secs_f64),
+            determinism: Determinism::default(),
+            idle_timeout: d.session_idle_s.map(Duration::from_secs_f64),
             lifetime: d.session_lifetime_s.map(Duration::from_secs_f64),
-            shutdown: Duration::from_secs_f64(d.session_shutdown_s),
+            shutdown_timeout: Duration::from_secs_f64(d.session_shutdown_s),
             snapshot: None,
         }
     }
@@ -537,9 +537,9 @@ impl Default for SessionOptions {
 pub struct TurnOptions {
     /// The bytes the turn reads on standard input.
     pub stdin: Vec<u8>,
-    pub deadline: Option<Option<Duration>>,
-    pub fuel_limit: Option<Option<u64>>,
-    pub output_bytes: Option<Option<usize>>,
+    pub timeout: Option<Option<Duration>>,
+    pub max_fuel: Option<Option<u64>>,
+    pub max_output_bytes: Option<Option<usize>>,
     /// Which bytes of a stream past its limit are kept: the first or the last.
     pub output_keep: OutputKeep,
     /// Receives the turn's output as it is written.
@@ -550,38 +550,38 @@ pub struct TurnOptions {
 
 impl TurnOptions {
     /// This turn's time limit, in place of the session's.
-    pub fn deadline(mut self, limit: Duration) -> Self {
-        self.deadline = Some(Some(limit));
+    pub fn timeout(mut self, limit: Duration) -> Self {
+        self.timeout = Some(Some(limit));
         self
     }
 
     /// No time limit for this turn, whatever the session's is.
-    pub fn no_deadline(mut self) -> Self {
-        self.deadline = Some(None);
+    pub fn no_timeout(mut self) -> Self {
+        self.timeout = Some(None);
         self
     }
 
-    /// This turn's instruction budget, in place of the session's.
-    pub fn fuel_limit(mut self, limit: u64) -> Self {
-        self.fuel_limit = Some(Some(limit));
+    /// This turn's fuel limit, in place of the session's.
+    pub fn max_fuel(mut self, limit: u64) -> Self {
+        self.max_fuel = Some(Some(limit));
         self
     }
 
-    /// No instruction budget for this turn, whatever the session's is.
-    pub fn no_fuel_limit(mut self) -> Self {
-        self.fuel_limit = Some(None);
+    /// No fuel limit for this turn, whatever the session's is.
+    pub fn no_max_fuel(mut self) -> Self {
+        self.max_fuel = Some(None);
         self
     }
 
     /// The bytes kept of each output stream of this turn, in place of the session's.
-    pub fn output_bytes(mut self, limit: usize) -> Self {
-        self.output_bytes = Some(Some(limit));
+    pub fn max_output_bytes(mut self, limit: usize) -> Self {
+        self.max_output_bytes = Some(Some(limit));
         self
     }
 
     /// No limit on the bytes kept of this turn's output, whatever the session's is.
-    pub fn no_output_bytes(mut self) -> Self {
-        self.output_bytes = Some(None);
+    pub fn no_max_output_bytes(mut self) -> Self {
+        self.max_output_bytes = Some(None);
         self
     }
 }
@@ -596,7 +596,7 @@ pub(crate) const DEFAULT_TOOL_REQUEST_BYTES: usize = 16 << 20;
 pub(crate) fn check_tools(
     tools: &[Tool],
     gate: Option<&Gate>,
-    host: Option<&RawHost>,
+    host: Option<&OnHostCall>,
 ) -> Result<(), Error> {
     if tools.is_empty() {
         if gate.is_some() {
@@ -605,7 +605,7 @@ pub(crate) fn check_tools(
         return Ok(());
     }
     if host.is_some() {
-        return Err(invalid("tools and host cannot be passed together"));
+        return Err(invalid("tools and on_host_call cannot be passed together"));
     }
     for (i, t) in tools.iter().enumerate() {
         if tools[..i].iter().any(|o| o.name() == t.name()) {
@@ -626,29 +626,29 @@ const MAX_MEMORY_BYTES: u64 = 4 << 30;
 /// lifted limit (`None`) holds.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Limits {
-    pub(crate) memory_bytes: Option<usize>,
+    pub(crate) max_memory_bytes: Option<usize>,
     pub(crate) max_open_files: Option<usize>,
-    pub(crate) deadline: Option<Duration>,
-    pub(crate) idle: Option<Duration>,
+    pub(crate) timeout: Option<Duration>,
+    pub(crate) idle_timeout: Option<Duration>,
     pub(crate) lifetime: Option<Duration>,
 }
 
 impl Limits {
     pub(crate) fn of_run(opts: &RunOptions) -> Self {
         Self {
-            memory_bytes: opts.memory_bytes,
+            max_memory_bytes: opts.max_memory_bytes,
             max_open_files: opts.max_open_files,
-            deadline: opts.deadline,
+            timeout: opts.timeout,
             ..Self::default()
         }
     }
 
     pub(crate) fn of_session(opts: &SessionOptions) -> Self {
         Self {
-            memory_bytes: opts.memory_bytes,
+            max_memory_bytes: opts.max_memory_bytes,
             max_open_files: opts.max_open_files,
-            deadline: opts.deadline.flatten(),
-            idle: opts.idle,
+            timeout: opts.timeout.flatten(),
+            idle_timeout: opts.idle_timeout,
             lifetime: opts.lifetime,
         }
     }
@@ -657,25 +657,25 @@ impl Limits {
     pub(crate) fn check(&self) -> Result<(), Error> {
         let positive =
             |name: &str| invalid(format!("{name} must be positive, or None for no bound"));
-        if self.memory_bytes == Some(0) {
-            return Err(positive("memory_bytes"));
+        if self.max_memory_bytes == Some(0) {
+            return Err(positive("max_memory_bytes"));
         }
         if self
-            .memory_bytes
+            .max_memory_bytes
             .is_some_and(|m| u64::try_from(m).map_or(true, |m| m > MAX_MEMORY_BYTES))
         {
             return Err(invalid(format!(
-                "memory_bytes cannot exceed 4 GiB ({MAX_MEMORY_BYTES})"
+                "max_memory_bytes cannot exceed 4 GiB ({MAX_MEMORY_BYTES})"
             )));
         }
         if self.max_open_files == Some(0) {
             return Err(positive("max_open_files"));
         }
-        if self.deadline.is_some_and(|d| d.is_zero()) {
-            return Err(positive("deadline"));
+        if self.timeout.is_some_and(|d| d.is_zero()) {
+            return Err(positive("timeout"));
         }
-        if self.idle.is_some_and(|d| d.is_zero()) {
-            return Err(positive("idle"));
+        if self.idle_timeout.is_some_and(|d| d.is_zero()) {
+            return Err(positive("idle_timeout"));
         }
         if self.lifetime.is_some_and(|d| d.is_zero()) {
             return Err(positive("lifetime"));
@@ -698,13 +698,13 @@ mod staged_bytes {
     #[test]
     fn the_staged_bytes_default_is_the_smaller_of_the_memory_limit_and_64_mib() {
         let small = RunOptions {
-            memory_bytes: Some(64 * 1024),
+            max_memory_bytes: Some(64 * 1024),
             ..RunOptions::default()
         };
         assert_eq!(small.staged_bytes_limit(), 64 * 1024);
         assert_eq!(RunOptions::default().staged_bytes_limit(), 64 << 20);
         let unlimited = RunOptions {
-            memory_bytes: None,
+            max_memory_bytes: None,
             ..RunOptions::default()
         };
         assert_eq!(unlimited.staged_bytes_limit(), 64 << 20);
@@ -725,14 +725,14 @@ mod defaults {
     #[test]
     fn a_run_that_names_no_limit_gets_these() {
         let d = RunOptions::default();
-        assert_eq!(d.memory_bytes, Some(1 << 30));
-        assert_eq!(d.deadline, Some(Duration::from_secs(60)));
-        assert_eq!(d.fuel_limit, None);
-        assert_eq!(d.output_bytes, Some(16 << 20));
+        assert_eq!(d.max_memory_bytes, Some(1 << 30));
+        assert_eq!(d.timeout, Some(Duration::from_secs(60)));
+        assert_eq!(d.max_fuel, None);
+        assert_eq!(d.max_output_bytes, Some(16 << 20));
         assert_eq!(d.max_file_calls, Some(10_000));
         assert_eq!(d.max_open_files, Some(1_024));
-        assert_eq!(d.max_host_request_bytes, Some(1 << 20));
-        assert_eq!(d.max_tool_calls, Some(1_000));
+        assert_eq!(d.max_host_call_bytes, Some(1 << 20));
+        assert_eq!(d.max_tool_requests, Some(1_000));
         assert_eq!(d.max_tool_request_bytes, Some(16 << 20));
         assert_eq!(d.max_staged_bytes, None);
     }
@@ -740,19 +740,19 @@ mod defaults {
     #[test]
     fn a_session_that_names_no_limit_gets_a_runs_and_its_own_bounds() {
         let (d, run) = (SessionOptions::default(), RunOptions::default());
-        assert_eq!(d.memory_bytes, run.memory_bytes);
-        assert_eq!(d.deadline, None);
-        assert_eq!(d.turn_deadline(), run.deadline);
-        assert_eq!(d.snapshot_deadline(), Some(Duration::from_secs(600)));
-        assert_eq!(d.fuel_limit, run.fuel_limit);
-        assert_eq!(d.output_bytes, run.output_bytes);
+        assert_eq!(d.max_memory_bytes, run.max_memory_bytes);
+        assert_eq!(d.timeout, None);
+        assert_eq!(d.turn_timeout(), run.timeout);
+        assert_eq!(d.snapshot_timeout(), Some(Duration::from_secs(600)));
+        assert_eq!(d.max_fuel, run.max_fuel);
+        assert_eq!(d.max_output_bytes, run.max_output_bytes);
         assert_eq!(d.max_file_calls, run.max_file_calls);
         assert_eq!(d.max_open_files, run.max_open_files);
-        assert_eq!(d.max_host_request_bytes, run.max_host_request_bytes);
-        assert_eq!(d.max_tool_calls, run.max_tool_calls);
+        assert_eq!(d.max_host_call_bytes, run.max_host_call_bytes);
+        assert_eq!(d.max_tool_requests, run.max_tool_requests);
         assert_eq!(d.max_tool_request_bytes, run.max_tool_request_bytes);
-        assert_eq!(d.idle, Some(Duration::from_secs(900)));
+        assert_eq!(d.idle_timeout, Some(Duration::from_secs(900)));
         assert_eq!(d.lifetime, None);
-        assert_eq!(d.shutdown, Duration::from_secs(5));
+        assert_eq!(d.shutdown_timeout, Duration::from_secs(5));
     }
 }

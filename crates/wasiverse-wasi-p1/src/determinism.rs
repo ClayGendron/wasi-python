@@ -37,14 +37,14 @@ pub enum ClockMode {
 
 /// Complete WASI-boundary determinism configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeterminismConfig {
+pub struct Determinism {
     pub random: RandomMode,
     pub clocks: ClockMode,
     pub sort_readdir: bool,
     pub normalize_filestat: bool,
 }
 
-impl DeterminismConfig {
+impl Determinism {
     /// Preset for fully deterministic replay runs with a 32-byte seed and fixed virtual clock.
     pub fn deterministic(seed: [u8; 32]) -> Self {
         Self {
@@ -113,9 +113,9 @@ impl RekeyingChaCha20 {
     }
 }
 
-/// Runtime state implementing `DeterminismConfig` for a single guest store.
+/// Runtime state implementing `Determinism` for a single guest store.
 pub struct DeterminismState {
-    config: DeterminismConfig,
+    config: Determinism,
     rng: Option<RekeyingChaCha20>,
     monotonic_origin: Instant,
     virtual_realtime_ns: u64,
@@ -125,7 +125,7 @@ pub struct DeterminismState {
 }
 
 impl DeterminismState {
-    pub fn new(config: DeterminismConfig) -> Self {
+    pub fn new(config: Determinism) -> Self {
         let rng = match config.random {
             RandomMode::Seeded(seed) => Some(RekeyingChaCha20::new(seed)),
             _ => None,
@@ -156,7 +156,7 @@ impl DeterminismState {
         }
     }
 
-    pub fn config(&self) -> &DeterminismConfig {
+    pub fn config(&self) -> &Determinism {
         &self.config
     }
 
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn host_random_uses_os_entropy() {
-        let mut st = DeterminismState::new(DeterminismConfig::default());
+        let mut st = DeterminismState::new(Determinism::default());
         let mut a = [0u8; 32];
         let mut b = [0u8; 32];
         assert!(st.try_fill_random(&mut a));

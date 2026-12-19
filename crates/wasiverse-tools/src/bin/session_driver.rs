@@ -3,8 +3,8 @@
 //! front door, `open_session`, and prints one JSON row per case with the result of each step.
 //! The other hosts' drivers print the same rows, and the runner compares them byte for byte.
 //!
-//! `session_driver --suite <file> [--manifest <file>] [--case <id>]...`. The store and the cache
-//! are the default ones (`WASIVERSE_ARTIFACTS`, `WASIVERSE_CACHE`); `--manifest` puts a catalogue
+//! `session_driver --suite <file> [--catalog <file>] [--case <id>]...`. The store and the cache
+//! are the default ones (`WASIVERSE_STORE`, `WASIVERSE_CACHE`); `--catalog` puts a catalog
 //! of the caller's in place of the built-in one, over that same store and cache.
 
 #[path = "../conformance_tools.rs"]
@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use wasiverse::results::{Display, DisplayData, Results};
 use wasiverse::{
-    Catalogue, Error, Grant, Session, SessionOptions, Snapshot, TurnOptions, Wasiverse,
+    Catalog, Error, Grant, Session, SessionOptions, Snapshot, TurnOptions, Wasiverse,
     WasiverseOptions,
 };
 
@@ -44,7 +44,7 @@ struct Case {
     /// Python's results on: each turn's row carries its value and displays.
     #[serde(default)]
     results: bool,
-    output_bytes: Option<usize>,
+    max_output_bytes: Option<usize>,
     steps: Vec<Step>,
 }
 
@@ -79,7 +79,7 @@ fn main_session() -> String {
 fn error_row(err: &Error) -> Value {
     let kind = match err {
         Error::UnknownProgram { .. } => "UnknownProgram",
-        Error::NotInstalled { .. } => "NotInstalled",
+        Error::NotDownloaded { .. } => "NotDownloaded",
         Error::NotSupported { .. } => "NotSupported",
         Error::SessionEnded { .. } => "SessionEnded",
         Error::SnapshotMismatch { .. } => "SnapshotMismatch",
@@ -124,7 +124,9 @@ fn options(case: &Case, root: &Path, from: Option<Snapshot>) -> SessionOptions {
         } else {
             Results::Off
         },
-        output_bytes: case.output_bytes.or(SessionOptions::default().output_bytes),
+        max_output_bytes: case
+            .max_output_bytes
+            .or(SessionOptions::default().max_output_bytes),
         ..SessionOptions::default()
     }
 }
@@ -138,7 +140,7 @@ fn plain(display: &Display) -> Value {
 }
 
 fn with_ended(mut row: Map<String, Value>, session: &Session) -> Value {
-    if let Some(reason) = session.ended() {
+    if let Some(reason) = session.ended_reason() {
         row.insert("ended".into(), Value::from(reason));
     }
     Value::Object(row)
@@ -195,8 +197,8 @@ impl Run<'_> {
                     row.insert("status".into(), json!(done.exit_code));
                     row.insert("stdout".into(), text(&done.stdout));
                     row.insert("stderr".into(), text(&done.stderr));
-                    if let Some(trap) = &done.trapped {
-                        row.insert("trapped".into(), Value::from(trap.as_str()));
+                    if let Some(trap) = &done.stopped {
+                        row.insert("stopped".into(), Value::from(trap.as_str()));
                     }
                     if self.case.results {
                         row.insert(
@@ -223,7 +225,7 @@ impl Run<'_> {
         }
         if step.close {
             session.close();
-            return json!({ "ended": session.ended() });
+            return json!({ "ended": session.ended_reason() });
         }
         json!({ "error": "Driver", "message": "a step names no action" })
     }
@@ -234,9 +236,9 @@ fn front_door(manifest: Option<&str>) -> Result<Wasiverse, String> {
         return Wasiverse::new().map_err(|e| e.to_string());
     };
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    let catalogue = Catalogue::from_toml_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    let catalog = Catalog::from_toml_str(&text).map_err(|e| format!("{path}: {e}"))?;
     Wasiverse::with_options(WasiverseOptions {
-        catalogue: Some(catalogue),
+        catalog: Some(catalog),
         ..WasiverseOptions::default()
     })
     .map_err(|e| e.to_string())
@@ -248,16 +250,16 @@ fn main() {
     while let Some(word) = words.next() {
         match (word.as_str(), words.next()) {
             ("--suite", Some(v)) => suite = Some(PathBuf::from(v)),
-            ("--manifest", Some(v)) => manifest = Some(v),
+            ("--catalog", Some(v)) => manifest = Some(v),
             ("--case", Some(v)) => only.push(v),
             _ => {
-                eprintln!("usage: session_driver --suite FILE [--manifest FILE] [--case ID]...");
+                eprintln!("usage: session_driver --suite FILE [--catalog FILE] [--case ID]...");
                 std::process::exit(2);
             }
         }
     }
     let Some(suite_path) = suite else {
-        eprintln!("usage: session_driver --suite FILE [--manifest FILE] [--case ID]...");
+        eprintln!("usage: session_driver --suite FILE [--catalog FILE] [--case ID]...");
         std::process::exit(2);
     };
     let text = std::fs::read_to_string(&suite_path).expect("the suite file");

@@ -29,24 +29,24 @@ pub fn load_manifest(path: Option<&Path>) -> Result<(CatalogManifest, bool), Str
     match path {
         None => CatalogManifest::embedded()
             .map(|m| (m, false))
-            .map_err(|e| format!("failed to parse embedded manifest: {e}")),
+            .map_err(|e| format!("failed to parse the built-in catalog: {e}")),
         Some(p) => {
             let text = std::fs::read_to_string(p)
-                .map_err(|e| format!("cannot read manifest '{}': {e}", p.display()))?;
+                .map_err(|e| format!("cannot read the catalog '{}': {e}", p.display()))?;
             CatalogManifest::from_toml_str(&text)
                 .map(|m| (m, true))
-                .map_err(|e| format!("invalid manifest '{}': {e}", p.display()))
+                .map_err(|e| format!("invalid catalog '{}': {e}", p.display()))
         }
     }
 }
 
-/// Resolve the artifact store directory from `--dir`, `$WASIVERSE_ARTIFACTS`, or OS default.
+/// Resolve the artifact store directory from `--store`, `$WASIVERSE_STORE`, or OS default.
 pub fn resolve_store_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
         return Ok(p.to_path_buf());
     }
     Wasiverse::default_store_folder().map_err(|_| {
-        "cannot find the store folder; pass --dir or set $WASIVERSE_ARTIFACTS".to_string()
+        "cannot find the store folder; pass --store or set $WASIVERSE_STORE".to_string()
     })
 }
 
@@ -70,7 +70,7 @@ pub fn resolve_cache_config(
 
 /// Verify whether an unembedded manifest is permitted to ingest `.cwasm` into `cache_dir`.
 ///
-/// Custom `--manifest` files cannot populate any computable default user cache or the default
+/// Custom `--catalog` files cannot populate any computable default user cache or the default
 /// system guarded `.cwasm` cache unless explicitly authorized for an isolated non-overlapping
 /// test `--cache-dir` verified by OS file identity.
 pub fn custom_manifest_allows_cwasm(

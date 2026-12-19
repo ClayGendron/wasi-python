@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 //! The `wasiverse` crate: the `wasiverse` command (built with the default `cli` feature) and a
-//! library that downloads catalogue programs and runs them by name in a sandbox.
+//! library that downloads catalog programs and runs them by name in a sandbox.
 //!
-//! [`Wasiverse`] is the front door: [`Wasiverse::download`] fetches a program once and checks it
+//! [`Wasiverse`] is where every call starts: [`Wasiverse::download`] fetches a program once and checks it
 //! against its pin, [`Wasiverse::run`] runs it and never downloads, and
 //! [`Wasiverse::open_session`] keeps one alive across turns, to snapshot and start again from.
 //!
@@ -15,7 +15,7 @@
 //! wasiverse = { version = "0.1", default-features = false, features = ["cranelift", "download"] }
 //! ```
 
-mod catalogue;
+mod catalog;
 mod drive;
 mod error;
 mod front_door;
@@ -31,7 +31,7 @@ mod snapshot;
 mod store;
 pub mod tools;
 
-pub use catalogue::Catalogue;
+pub use catalog::Catalog;
 pub use drive::{Answer, Event, Next, Run};
 pub use error::{
     EngineError, EngineErrorKind, Error, Feature, SnapshotOutput, SnapshotUse, StoreError,
@@ -44,16 +44,16 @@ pub use front_door::{
 };
 pub use listing::Package;
 pub use options::{
-    CancelHandle, DeterminismConfig, Entrypoint, Grant, Mount, MountProvider, MountSource,
-    OnOutput, OutputChunk, OutputKeep, OutputStream, RawHost, Root, RunOptions, SessionOptions,
+    CancelHandle, Determinism, Entrypoint, Grant, HandleFileProvider, Mount, MountSource,
+    OnHostCall, OnOutput, OutputChunk, OutputKeep, OutputStream, Root, RunOptions, SessionOptions,
     TurnOptions,
 };
 pub use program::Program;
 pub use session::Session;
-pub use snapshot::{Snapshot, SnapshotOrigin, VerifiedFile};
+pub use snapshot::{DownloadedFile, Snapshot, SnapshotOrigin};
 pub use tools::{Gate, Tool, ToolCall, ToolOutcome, ToolRecord};
 pub use wasiverse_wasi_p1::{Errno, FileRecord, FsError, FsReply, FsRequest};
-// The parts of a file request and of its reply, which a `MountProvider` reads and writes.
+// The parts of a file request and of its reply, which a `HandleFileProvider` reads and writes.
 pub use wasiverse_wasi_p1::{
     AccessMode, DirEntry, DirPage, FdFlags, FileStat, FileType, OpenFlags, OpenedHandle, TimeSpec,
     WriteTarget,

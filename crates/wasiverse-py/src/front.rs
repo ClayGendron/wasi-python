@@ -20,9 +20,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wasiverse::results::{DisplayData, Results};
 use wasiverse::{
-    Answer, Cache, CancelHandle, Catalogue, Completed, DeterminismConfig, EngineErrorKind, Errno,
-    Error, Event, FsError, FsReply, FsRequest, Grant, Mount, MountProvider, MountSource, Next,
-    OnOutput, OutputKeep, OutputStream, RawHost, Root, Run, RunOptions, SnapshotFrom, Wasiverse,
+    Answer, Cache, CancelHandle, Catalog, Completed, Determinism, EngineErrorKind, Errno, Error,
+    Event, FsError, FsReply, FsRequest, Grant, HandleFileProvider, Mount, MountSource, Next,
+    OnHostCall, OnOutput, OutputKeep, OutputStream, Root, Run, RunOptions, SnapshotFrom, Wasiverse,
     WasiverseOptions,
 };
 
@@ -30,7 +30,7 @@ use wasiverse::{
 /// this provider is never asked.
 struct ServedByPython;
 
-impl MountProvider for ServedByPython {
+impl HandleFileProvider for ServedByPython {
     fn serve(&self, _: FsRequest) -> Result<FsReply, FsError> {
         Err(FsError::errno(Errno::NoSys))
     }
@@ -42,15 +42,20 @@ pub fn error_to_py(err: Error) -> PyErr {
     // One map, on the front door's stable code; the details are the variant's fields.
     match (err.code(), err) {
         ("SESSION_ENDED", Error::SessionEnded { reason }) => NativeSessionEnded::new_err(reason),
-        ("SNAPSHOT_FAILED", Error::SnapshotFailed { reason, output, .. }) => {
-            let Some(out) = output else {
+        (
+            "SNAPSHOT_FAILED",
+            Error::SnapshotFailed {
+                reason, completed, ..
+            },
+        ) => {
+            let Some(out) = completed else {
                 return NativeSnapshotFailed::new_err((message, reason));
             };
             Python::with_gil(|py| {
                 let d = PyDict::new(py);
                 let filled = (|| -> PyResult<()> {
                     d.set_item("exit_code", out.exit_code)?;
-                    d.set_item("trapped", out.trapped.as_deref())?;
+                    d.set_item("stopped", out.stopped.as_deref())?;
                     d.set_item("fuel_used", py.None())?;
                     d.set_item("stdout", PyBytes::new(py, &out.stdout))?;
                     d.set_item("stderr", PyBytes::new(py, &out.stderr))
@@ -76,7 +81,7 @@ pub fn error_to_py(err: Error) -> PyErr {
             EngineErrorKind::PoolExhausted => NativePoolExhausted::new_err(message),
             _ => PyRuntimeError::new_err(message),
         },
-        ("NOT_INSTALLED", _) => NativeArtifactsMissing::new_err(message),
+        ("NOT_DOWNLOADED", _) => NativeArtifactsMissing::new_err(message),
         ("UNKNOWN_PROGRAM", _) => NativeUnknownProgram::new_err(message),
         ("NOT_SUPPORTED", _) => NativeNotSupported::new_err(message),
         ("SNAPSHOT_MISMATCH", _) => NativeSnapshotMismatch::new_err(message),
@@ -85,10 +90,10 @@ pub fn error_to_py(err: Error) -> PyErr {
     }
 }
 
-/// A catalogue given as JSON, in the shape of the built-in one, checked as the built-in one is.
-pub(crate) fn parse_catalogue(json: &str) -> PyResult<Catalogue> {
-    wasiverse::internal::catalogue_from_json(json)
-        .map_err(|e| PyValueError::new_err(format!("the catalogue given: {e}")))
+/// A catalog given as JSON, in the shape of the built-in one, checked as the built-in one is.
+pub(crate) fn parse_catalog(json: &str) -> PyResult<Catalog> {
+    wasiverse::internal::catalog_from_json(json)
+        .map_err(|e| PyValueError::new_err(format!("the catalog given: {e}")))
 }
 
 /// A store and an engine that runs its programs.
@@ -99,28 +104,28 @@ pub struct NativeWasiverse {
 
 #[pymethods]
 impl NativeWasiverse {
-    /// The store at `store`, else `$WASIVERSE_ARTIFACTS` or the platform's folder, and the
+    /// The store at `store`, else `$WASIVERSE_STORE` or the platform's folder, and the
     /// compile cache at `cache_dir`, else the default one, or none with `disable_cache`. A pooled
     /// front door keeps instances of at most 1 GiB ready; one that is not pooled makes each on
-    /// demand. `catalogue`, as JSON, stands in for the built-in catalogue.
+    /// demand. `catalog`, as JSON, stands in for the built-in catalog.
     #[new]
-    #[pyo3(signature = (store=None, cache_dir=None, disable_cache=false, pooling=false, catalogue=None))]
+    #[pyo3(signature = (store=None, cache_dir=None, disable_cache=false, pooling=false, catalog=None))]
     fn new(
         store: Option<String>,
         cache_dir: Option<String>,
         disable_cache: bool,
         pooling: bool,
-        catalogue: Option<String>,
+        catalog: Option<String>,
     ) -> PyResult<Self> {
         let cache = match (disable_cache, cache_dir) {
             (true, _) => Cache::Off,
             (false, Some(dir)) => Cache::Folder(PathBuf::from(dir)),
             (false, None) => Cache::Default,
         };
-        let catalogue = catalogue.map(|json| parse_catalogue(&json)).transpose()?;
+        let catalog = catalog.map(|json| parse_catalog(&json)).transpose()?;
         let door = Wasiverse::with_options(WasiverseOptions {
             store: store.map(PathBuf::from),
-            catalogue,
+            catalog,
             cache,
             pooling,
             protected: Vec::new(),
@@ -147,7 +152,7 @@ impl NativeWasiverse {
             .collect())
     }
 
-    /// Every catalogue program, by tier and then name, and whether the store holds the files a run
+    /// Every catalog program, by tier and then name, and whether the store holds the files a run
     /// of it reads.
     fn catalog(&self, py: Python<'_>) -> PyResult<Vec<PyObject>> {
         let mut out = Vec::new();
@@ -156,9 +161,9 @@ impl NativeWasiverse {
             d.set_item("name", p.name)?;
             d.set_item("aliases", p.aliases)?;
             d.set_item("version", p.version)?;
-            d.set_item("licence", p.licence)?;
+            d.set_item("license", p.license)?;
             d.set_item("description", p.description)?;
-            d.set_item("installed", p.installed)?;
+            d.set_item("downloaded", p.downloaded)?;
             d.set_item("sessions", p.sessions)?;
             d.set_item("snapshots", p.snapshots)?;
             d.set_item("tools", p.tools)?;
@@ -168,7 +173,7 @@ impl NativeWasiverse {
         Ok(out)
     }
 
-    /// The manual of any name the catalogue answers to, whether or not it is installed. A name it
+    /// The manual of any name the catalog answers to, whether or not it is installed. A name it
     /// does not answer to is refused with every name and alias it does.
     fn manual(&self, name: &str) -> PyResult<&'static str> {
         self.inner.manual(name).ok_or_else(|| {
@@ -183,7 +188,7 @@ impl NativeWasiverse {
         })
     }
 
-    /// Open a session of the catalogue program `program`. `serve` answers the file operations
+    /// Open a session of the catalog program `program`. `serve` answers the file operations
     /// under the caller's mounts that come while the session opens or closes.
     #[pyo3(signature = (program, options, serve=None))]
     fn open_session(
@@ -195,7 +200,7 @@ impl NativeWasiverse {
     ) -> PyResult<NativeDoorSession> {
         let opts = front_session::session_options(options, serve)?;
         let bounds = (
-            opts.idle.map(|d| d.as_secs_f64()),
+            opts.idle_timeout.map(|d| d.as_secs_f64()),
             opts.lifetime.map(|d| d.as_secs_f64()),
         );
         let wv = Arc::clone(&self.inner);
@@ -207,8 +212,8 @@ impl NativeWasiverse {
 
     /// Run code, or the imports of `packages` (every listed package with `all_packages`), in a
     /// new session of `program`, and keep its memory as a snapshot. `serve` answers the file
-    /// operations under the caller's mounts, and `host` the program's raw requests.
-    #[pyo3(signature = (program, code, packages, all_packages, options, serve=None, host=None))]
+    /// operations under the caller's mounts, and `on_host_call` the program's raw requests.
+    #[pyo3(signature = (program, code, packages, all_packages, options, serve=None, on_host_call=None))]
     #[allow(clippy::too_many_arguments)]
     fn make_snapshot(
         &self,
@@ -219,7 +224,7 @@ impl NativeWasiverse {
         all_packages: bool,
         options: &Bound<'_, PyDict>,
         serve: Option<Py<PyAny>>,
-        host: Option<Py<PyAny>>,
+        on_host_call: Option<Py<PyAny>>,
     ) -> PyResult<NativeSnapshot> {
         let from = match (code, packages) {
             (Some(code), _) => SnapshotFrom::Code(code),
@@ -228,8 +233,8 @@ impl NativeWasiverse {
             (None, None) => SnapshotFrom::Code(String::new()),
         };
         let mut opts = front_session::session_options(options, serve)?;
-        if let Some(host) = host {
-            opts.host = Some(RawHost::new(move |frame| {
+        if let Some(host) = on_host_call {
+            opts.on_host_call = Some(OnHostCall::new(move |frame| {
                 Python::with_gil(|py| {
                     let reply = host.call1(py, (PyBytes::new(py, frame),)).ok()?;
                     reply.extract::<Option<Vec<u8>>>(py).ok().flatten()
@@ -252,7 +257,7 @@ impl NativeWasiverse {
             .map_err(error_to_py)
     }
 
-    /// Start the catalogue program `program` with `args` after its name, to step by hand.
+    /// Start the catalog program `program` with `args` after its name, to step by hand.
     fn start(
         &self,
         py: Python<'_>,
@@ -354,7 +359,7 @@ impl NativeRun {
     /// Answer a raw request with the bytes the program reads back, or `None` for a failure.
     #[pyo3(signature = (response=None))]
     fn answer_raw(&self, response: Option<Vec<u8>>) -> PyResult<()> {
-        self.answer(Answer::Raw(response))
+        self.answer(Answer::HostCall(response))
     }
 
     /// Answer a file operation with the reply Python's mount gave.
@@ -428,7 +433,7 @@ impl NativeRun {
         self.answer(front_tools::ended_answer(kind, message, fault, abandoned))
     }
 
-    /// Stop the run from any thread; it ends with `trapped` set to `"cancelled"`.
+    /// Stop the run from any thread; it ends with `stopped` set to `"cancelled"`.
     fn cancel(&self) {
         self.cancel.cancel();
     }
@@ -456,7 +461,7 @@ pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
             d.set_item("kind", "done")?;
             d.set_item("output", completed_to_py(py, done)?)?;
         }
-        Next::Event(Event::Raw { request }) => {
+        Next::Event(Event::HostCall { request }) => {
             d.set_item("kind", "raw")?;
             d.set_item("request", PyBytes::new(py, &request))?;
         }
@@ -469,7 +474,7 @@ pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
             d.set_item("kind", "output")?;
             d.set_item("stream", stream_name(chunk.stream))?;
             d.set_item("data", PyBytes::new(py, &chunk.data))?;
-            d.set_item("cut", chunk.cut)?;
+            d.set_item("truncated", chunk.truncated)?;
         }
         Next::Event(Event::Gate { call }) => {
             d.set_item("kind", "gate")?;
@@ -491,13 +496,13 @@ pub(crate) fn next_to_py(py: Python<'_>, next: Next) -> PyResult<PyObject> {
 pub fn completed_to_py(py: Python<'_>, done: Completed) -> PyResult<PyObject> {
     let d = PyDict::new(py);
     d.set_item("exit_code", done.exit_code)?;
-    d.set_item("trapped", done.trapped)?;
+    d.set_item("stopped", done.stopped)?;
     d.set_item("stdout", PyBytes::new(py, &done.stdout))?;
     d.set_item("stderr", PyBytes::new(py, &done.stderr))?;
     d.set_item("fuel_used", done.fuel_used)?;
     let truncated: Vec<&str> = done.truncated.iter().map(|s| stream_name(*s)).collect();
     d.set_item("truncated", truncated)?;
-    d.set_item("image_sha256", done.image_sha256)?;
+    d.set_item("snapshot_memory_sha256", done.snapshot_memory_sha256)?;
     d.set_item("file_record", file_record_to_py(py, done.files)?)?;
     d.set_item("tools", front_tools::record_to_py(py, done.tools)?)?;
     d.set_item(
@@ -593,16 +598,19 @@ pub(crate) struct Shared {
     pub import_path: Vec<String>,
     pub local_imports: bool,
     pub results: Results,
-    pub host: Option<RawHost>,
+    pub host: Option<OnHostCall>,
     pub tools: Vec<wasiverse::tools::Tool>,
     pub gate: Option<wasiverse::tools::Gate>,
-    pub determinism: DeterminismConfig,
+    pub determinism: Determinism,
     pub snapshot: Option<wasiverse::Snapshot>,
 }
 
 /// The folders, callbacks and start of a run or a session from the dict Python's layer builds
 /// of its checked arguments, each of the caller's mounts served by `provider`.
-pub(crate) fn shared(d: &Bound<'_, PyDict>, provider: Arc<dyn MountProvider>) -> PyResult<Shared> {
+pub(crate) fn shared(
+    d: &Bound<'_, PyDict>,
+    provider: Arc<dyn HandleFileProvider>,
+) -> PyResult<Shared> {
     let grants: Vec<(String, String, bool)> = get(d, "grants")?.unwrap_or_default();
     let mounts: Vec<(String, bool)> = get(d, "mounts")?.unwrap_or_default();
     let root = match (get::<bool>(d, "root_private")?, get::<String>(d, "root")?) {
@@ -616,7 +624,7 @@ pub(crate) fn shared(d: &Bound<'_, PyDict>, provider: Arc<dyn MountProvider>) ->
     };
     let determinism = match d.get_item("determinism")? {
         Some(v) if !v.is_none() => determinism(v.downcast::<PyDict>()?)?,
-        _ => DeterminismConfig::default(),
+        _ => Determinism::default(),
     };
     let results = match get::<String>(d, "results")?.as_deref() {
         Some("figures") => Results::Figures,
@@ -646,9 +654,9 @@ pub(crate) fn shared(d: &Bound<'_, PyDict>, provider: Arc<dyn MountProvider>) ->
         import_path: get(d, "import_path")?.unwrap_or_default(),
         local_imports: get(d, "local_imports")?.unwrap_or(false),
         results,
-        host: get::<bool>(d, "host")?
+        host: get::<bool>(d, "on_host_call")?
             .unwrap_or(false)
-            .then(|| RawHost::new(|_| None)),
+            .then(|| OnHostCall::new(|_| None)),
         tools: front_tools::tools_from_py(get(d, "tools")?)?,
         // A gate Python runs: the front door hands each call to it as an event and never calls
         // the function here.
@@ -676,7 +684,7 @@ pub(crate) fn output_keep(d: &Bound<'_, PyDict>) -> PyResult<OutputKeep> {
 /// the front door's own, with what the caller named in their place.
 pub(crate) fn run_options(
     d: &Bound<'_, PyDict>,
-    provider: Arc<dyn MountProvider>,
+    provider: Arc<dyn HandleFileProvider>,
 ) -> PyResult<RunOptions> {
     let entrypoint = match get::<String>(d, "entrypoint")?.as_deref() {
         None | Some("command") => wasiverse::Entrypoint::Command,
@@ -688,7 +696,7 @@ pub(crate) fn run_options(
     Ok(RunOptions {
         entrypoint,
         results: shared.results,
-        allow_host_door: get(d, "allow_host_door")?.unwrap_or(false),
+        allow_host_call: get(d, "allow_host_call")?.unwrap_or(false),
         env: shared.env,
         stdin: get(d, "stdin")?.unwrap_or_default(),
         grants: shared.grants,
@@ -697,18 +705,18 @@ pub(crate) fn run_options(
         cwd: shared.cwd,
         import_path: shared.import_path,
         local_imports: shared.local_imports,
-        memory_bytes: named(d, "memory_bytes", own.memory_bytes)?,
-        deadline: named_seconds(d, "deadline_s", own.deadline)?,
-        fuel_limit: named(d, "fuel", own.fuel_limit)?,
-        output_bytes: named(d, "output_bytes", own.output_bytes)?,
+        max_memory_bytes: named(d, "max_memory_bytes", own.max_memory_bytes)?,
+        timeout: named_seconds(d, "timeout_s", own.timeout)?,
+        max_fuel: named(d, "max_fuel", own.max_fuel)?,
+        max_output_bytes: named(d, "max_output_bytes", own.max_output_bytes)?,
         output_keep: output_keep(d)?,
         max_file_calls: named(d, "max_file_calls", own.max_file_calls)?,
         max_open_files: named(d, "max_open_files", own.max_open_files)?,
-        max_host_request_bytes: named(d, "max_host_request_bytes", own.max_host_request_bytes)?,
-        host: shared.host,
+        max_host_call_bytes: named(d, "max_host_call_bytes", own.max_host_call_bytes)?,
+        on_host_call: shared.host,
         tools: shared.tools,
         gate: shared.gate,
-        max_tool_calls: named(d, "max_tool_calls", own.max_tool_calls)?,
+        max_tool_requests: named(d, "max_tool_requests", own.max_tool_requests)?,
         max_tool_request_bytes: named(d, "max_tool_request_bytes", own.max_tool_request_bytes)?,
         on_output: get::<bool>(d, "stream")?
             .unwrap_or(false)
@@ -719,7 +727,7 @@ pub(crate) fn run_options(
     })
 }
 
-fn determinism(d: &Bound<'_, PyDict>) -> PyResult<DeterminismConfig> {
+fn determinism(d: &Bound<'_, PyDict>) -> PyResult<Determinism> {
     let seed = match get::<Vec<u8>>(d, "seed")? {
         Some(bytes) => Some(
             <[u8; 32]>::try_from(bytes)
@@ -727,8 +735,8 @@ fn determinism(d: &Bound<'_, PyDict>) -> PyResult<DeterminismConfig> {
         ),
         None => None,
     };
-    let d0 = DeterminismConfig::default();
-    Ok(DeterminismConfig {
+    let d0 = Determinism::default();
+    Ok(Determinism {
         seed,
         realtime_start_ns: get(d, "realtime_start_ns")?,
         monotonic_start_ns: get(d, "monotonic_start_ns")?,
@@ -740,13 +748,13 @@ fn determinism(d: &Bound<'_, PyDict>) -> PyResult<DeterminismConfig> {
     })
 }
 
-/// The library's deterministic preset for a 32-byte seed, as the fields `DeterminismConfig`
+/// The library's deterministic preset for a 32-byte seed, as the fields `Determinism`
 /// takes.
 #[pyfunction]
 pub fn deterministic_preset(py: Python<'_>, seed: Vec<u8>) -> PyResult<PyObject> {
     let seed = <[u8; 32]>::try_from(seed)
         .map_err(|_| PyValueError::new_err("determinism seed must be 32 bytes"))?;
-    let p = DeterminismConfig::deterministic(seed);
+    let p = Determinism::deterministic(seed);
     let d = PyDict::new(py);
     d.set_item("seed", PyBytes::new(py, &seed))?;
     d.set_item("realtime_start_ns", p.realtime_start_ns)?;

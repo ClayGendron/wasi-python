@@ -33,20 +33,20 @@ impl NativeSnapshot {
         let o = self.inner.origin();
         json!({
             "program": o.program,
-            "kind": o.kind,
-            "prelude": o.prelude,
-            "preludeSha256": o.prelude_sha256,
-            "preludeFuel": o.prelude_fuel,
-            "snapshotBytes": o.snapshot_bytes,
-            "imageSha256": o.image_sha256,
+            "madeFrom": o.made_from,
+            "code": o.code,
+            "codeSha256": o.code_sha256,
+            "codeFuelUsed": o.code_fuel_used,
+            "memoryBytes": o.memory_bytes,
+            "memorySha256": o.memory_sha256,
             "home": o.home,
             "sandboxPaths": o.sandbox_paths,
             "envNames": o.env_names,
-            "snapshotSha256": o.snapshot_sha256,
-            "stdlibZipSha256": o.stdlib_zip_sha256,
-            "engineVersion": o.engine_version,
+            "wasmSha256": o.wasm_sha256,
+            "librarySha256": o.library_sha256,
+            "wasiverseVersion": o.wasiverse_version,
             "madeAt": o.made_at,
-            "parentSha256": o.parent_sha256,
+            "parentMemorySha256": o.parent_memory_sha256,
         })
     }
 

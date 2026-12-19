@@ -1,6 +1,6 @@
-"""The public entries that run a catalogue program: `run`, `run_async` and `stats`.
+"""The public entries that run a catalog program: `run`, `run_async` and `stats`.
 
-Each checks its arguments on the calling thread, then the front door runs the program; see
+Each checks its arguments on the calling thread, then wasiverse runs the program; see
 `_run` for the call and `_drive` for the loop that answers it.
 """
 
@@ -17,7 +17,7 @@ from wasiverse._process import process
 from wasiverse._types import (
     _UNSET,
     Completed,
-    DeterminismConfig,
+    Determinism,
     Grant,
     Mount,
     OutputChunk,
@@ -58,25 +58,25 @@ def run(
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
-    host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
+    on_host_call: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
     snapshot: Snapshot | None = None,
-    fuel: int | None = None,
-    deadline_s: float | None = _UNSET,
-    memory_bytes: int | None = _UNSET,
-    output_bytes: int | None = _UNSET,
+    max_fuel: int | None = None,
+    timeout_s: float | None = _UNSET,
+    max_memory_bytes: int | None = _UNSET,
+    max_output_bytes: int | None = _UNSET,
     cancel: threading.Event | None = None,
     max_file_calls: int | None = _UNSET,
     tools: Iterable[Tool | Callable[..., Any]] | None = None,
     gate: Callable[[ToolCall], Any] | None = None,
-    max_tool_calls: int | None = _UNSET,
-    max_host_request_bytes: int | None = _UNSET,
+    max_tool_requests: int | None = _UNSET,
+    max_host_call_bytes: int | None = _UNSET,
     max_tool_request_bytes: int | None = _UNSET,
     max_open_files: int | None = _UNSET,
     on_output: Callable[[OutputChunk], object] | None = None,
     output_keep: Literal["head", "tail"] = "head",
     results: bool = False,
     figures: bool = False,
-    determinism: DeterminismConfig | None = None,
+    determinism: Determinism | None = None,
 ) -> Completed:
     """Run the program named `program` with `args` in a sandbox, synchronously, and return its
     `Completed` result."""
@@ -95,25 +95,25 @@ async def run_async(
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
-    host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
+    on_host_call: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
     snapshot: Snapshot | None = None,
-    fuel: int | None = None,
-    deadline_s: float | None = _UNSET,
-    memory_bytes: int | None = _UNSET,
-    output_bytes: int | None = _UNSET,
+    max_fuel: int | None = None,
+    timeout_s: float | None = _UNSET,
+    max_memory_bytes: int | None = _UNSET,
+    max_output_bytes: int | None = _UNSET,
     executor: concurrent.futures.Executor | None = None,
     max_file_calls: int | None = _UNSET,
     tools: Iterable[Tool | Callable[..., Any]] | None = None,
     gate: Callable[[ToolCall], Any] | None = None,
-    max_tool_calls: int | None = _UNSET,
-    max_host_request_bytes: int | None = _UNSET,
+    max_tool_requests: int | None = _UNSET,
+    max_host_call_bytes: int | None = _UNSET,
     max_tool_request_bytes: int | None = _UNSET,
     max_open_files: int | None = _UNSET,
     on_output: Callable[[OutputChunk], object] | None = None,
     output_keep: Literal["head", "tail"] = "head",
     results: bool = False,
     figures: bool = False,
-    determinism: DeterminismConfig | None = None,
+    determinism: Determinism | None = None,
 ) -> Completed:
     """Run the program named `program` with `args` in a sandbox, asynchronously, without holding
     worker threads across awaits."""

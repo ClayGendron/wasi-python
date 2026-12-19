@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse import Mount, NotInstalled
+from wasiverse import Mount, NotDownloaded
 
 from tests_wasiverse._fixtures import (
     REPO_ROOT,
@@ -151,15 +151,18 @@ def test_local_imports_on_a_set_that_does_not_name_it_is_refused_before_any_work
     loads: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(set_without_local_imports))
+    monkeypatch.setenv("WASIVERSE_STORE", str(set_without_local_imports))
     provider = SyncProvider(FILES)
     before = wasiverse.stats()
-    with pytest.raises(NotInstalled, match=r"MANIFEST does not name local-imports"):
+    with pytest.raises(NotDownloaded, match=r"MANIFEST does not name local-imports"):
         _entries(provider)[entry](local_imports=True)
     after = wasiverse.stats()
     assert loads == []
     assert provider.calls == []
-    assert (after["compiled"], after["loaded"]) == (before["compiled"], before["loaded"])
+    assert (after["compiled"], after["loaded_from_cache"]) == (
+        before["compiled"],
+        before["loaded_from_cache"],
+    )
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
@@ -169,7 +172,7 @@ def test_the_same_set_runs_with_the_switch_off(
     loads: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(set_without_local_imports))
+    monkeypatch.setenv("WASIVERSE_STORE", str(set_without_local_imports))
     provider = SyncProvider(FILES)
     done = _entries(provider)[entry]()
     assert (done.exit_code, done.stdout) == (0, b"abc\n"), done.stderr

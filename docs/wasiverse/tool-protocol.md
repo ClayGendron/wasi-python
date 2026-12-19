@@ -4,7 +4,7 @@ This page describes the bytes a program and wasiverse exchange when the program 
 
 ## One Import, Two Layers
 
-A program may import one function for reaching your application, `wasiverse_host::call`. Through it, the program hands over a request as bytes and gets an answer as bytes. The import gives those bytes no meaning of its own. A raw callback, a function of yours that receives the bytes as they are, uses the import the same way.
+A program may import one function for reaching your application, `wasiverse_host::call`. Through it, the program hands over a request as bytes and gets an answer as bytes. The import gives those bytes no meaning of its own. A host call, answered by a function of yours that receives the bytes as they are, uses the import the same way.
 
 The tool protocol is one meaning for those bytes. In the Python program, code writes `from host import tools` and then calls a tool such as `tools.lookup_region("EMEA")`. The calling side is the pure-Python package `host`, in the Python program's standard library. The answering side is wasiverse.
 
@@ -12,7 +12,7 @@ The protocol is used only when a run offers tools or asks for results. If nothin
 
 ## Version
 
-The protocol's version is `1`. In Python it is `wasiverse.tools.PROTOCOL`. The rules on this page belong to the protocol, not to any library or its settings. An answer is the same from every library, and the rules change only with the version.
+The protocol's version is `1`. In Python it is `wasiverse.tools.PROTOCOL_VERSION`. The rules on this page belong to the protocol, not to any library or its settings. An answer is the same from every library, and the rules change only with the version.
 
 - A field a peer may ignore can be added within a version.
 - A field a peer must act on changes `v`.
@@ -61,7 +61,7 @@ answer     {"v": 1, "id": 9, "ok": true, "kept": true}
 - `value` is `true` for the last expression of the code and `false` for `display()`. Of several value frames, the last is kept.
 - `data` holds `text/plain`, and any of `text/html`, `text/markdown`, `image/svg+xml`, and `application/json`, each a string, and `image/png` as `$bytes`. `truncated` may name only those six types.
 - Every display frame is judged, whoever sent it. Any other type, a value of the wrong form, or a `value` that is not `true` or `false` is answered `protocol` and kept nowhere.
-- A run's displays share `output_bytes` decoded bytes and 1,000 records. A display larger than the room left is answered `too_large` with `room`, the bytes left. The program then sends its text alone, cut to fit. A frame longer than six times the room, plus a kibibyte for its keys, is refused the same way before it is read. Once the records or the room are spent, a display is answered `"kept": false`, and the program sends nothing more in that run.
+- A run's displays share `max_output_bytes` decoded bytes and 1,000 records. A display larger than the room left is answered `too_large` with `room`, the bytes left. The program then sends its text alone, cut to fit. A frame longer than six times the room, plus a kibibyte for its keys, is refused the same way before it is read. Once the records or the room are spent, a display is answered `"kept": false`, and the program sends nothing more in that run.
 - A display frame that holds more than 64 values outside its strings is refused before it is decoded, with a `protocol` answer.
 - A display spends no tool frame and no tool request byte. Without tools, `list` and `call` are answered `protocol`, and `from host import tools` still raises `ImportError`.
 
@@ -76,7 +76,7 @@ Each failure has a kind. In the program, each kind is raised as a subclass of `h
 | `protocol` | `ToolProtocolError` | The frame breaks a rule below, or the answer does not match |
 | `unknown_tool` | `ToolArgumentError` (also `TypeError`) | No tool has that name |
 | `invalid_arguments` | `ToolArgumentError` | The arguments do not fit the input schema |
-| `denied` | `ToolDenied` (also `PermissionError`) | The gate or the tool refused |
+| `denied` | `ToolDenied` (also `PermissionError`) | The gate or the tool denied the call |
 | `tool_error` | `ToolError` | The tool failed. Only a message it chose crosses |
 | `timeout` | `ToolTimeout` (also `TimeoutError`) | The call ran out of time |
 | `cancelled` | `ToolCancelled` | The run was cancelled during the call |
@@ -101,7 +101,7 @@ Then four more checks run, in order.
 3. The tool's name is looked up, and a missing one is `unknown_tool`.
 4. The arguments are checked against the tool's input schema, and a mismatch is `invalid_arguments`.
 
-Every frame counts toward the run's budget, including the `list` frame that `from host import tools` sends. Past the budget, the program gets `ToolBudgetExceeded` and runs on.
+Every frame counts toward the run's limit, including the `list` frame that `from host import tools` sends. Past the limit, the program gets `ToolBudgetExceeded` and runs on.
 
 Answers are encoded as ASCII JSON. An echoed lone surrogate still encodes. A message is at most 4,096 characters, and each piece of the program's text it repeats is cut to 64 characters first.
 
@@ -125,7 +125,7 @@ Three more rules hold.
 
 - **No coercion.** `integer` is an integer, never `true` and never `5.0`. `number` is never a boolean.
 - **Bytes** are accepted only where the schema says `{"type": "string", "contentEncoding": "base64"}`.
-- **A budget of 100,000 steps per frame.** Past it, the call is `invalid_arguments`, "the arguments are too complex to check". A chain of `$ref`, `anyOf`, and `oneOf` on one value passes at most 8 schema nodes.
+- **A limit of 100,000 steps per frame.** Past it, the call is `invalid_arguments`, "the arguments are too complex to check". A chain of `$ref`, `anyOf`, and `oneOf` on one value passes at most 8 schema nodes.
 
 ## Names
 

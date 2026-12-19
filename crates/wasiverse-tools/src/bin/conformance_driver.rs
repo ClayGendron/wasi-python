@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use wasiverse::tools::ToolRecord;
 use wasiverse::{
-    Cache, CancelHandle, DeterminismConfig, Error, Grant, Mount, MountProvider, MountSource,
-    OnOutput, OutputKeep, RawHost, RunOptions, Wasiverse, WasiverseOptions,
+    Cache, CancelHandle, Determinism, Error, Grant, HandleFileProvider, Mount, MountSource,
+    OnHostCall, OnOutput, OutputKeep, RunOptions, Wasiverse, WasiverseOptions,
 };
 #[path = "../conformance_tools.rs"]
 mod conformance_tools;
@@ -34,13 +34,13 @@ struct Case {
     #[serde(default)]
     env: BTreeMap<String, String>,
     stdin_b64: Option<String>,
-    fuel_limit: Option<u64>,
-    memory_bytes: Option<usize>,
-    output_bytes: Option<usize>,
+    max_fuel: Option<u64>,
+    max_memory_bytes: Option<usize>,
+    max_output_bytes: Option<usize>,
     output_keep: Option<String>,
     max_file_calls: Option<u64>,
     cwd: Option<String>,
-    max_host_request_bytes: Option<usize>,
+    max_host_call_bytes: Option<usize>,
     #[serde(default)]
     stream_output: bool,
     #[serde(default)]
@@ -54,7 +54,7 @@ struct Case {
     #[serde(default)]
     tools: bool,
     gate: Option<GateCase>,
-    max_tool_calls: Option<u64>,
+    max_tool_requests: Option<u64>,
     max_tool_request_bytes: Option<usize>,
 }
 
@@ -77,7 +77,7 @@ fn record_row(record: &ToolRecord) -> Value {
         })
         .collect();
     json!({
-        "frames": record.frames,
+        "requests": record.requests,
         "unlisted": record.unlisted,
         "abandoned": record.abandoned,
         "outcomes": outcomes,
@@ -371,7 +371,7 @@ type SharedStaged = Arc<Mutex<StagedMount>>;
 /// A writable mount the caller serves, shared with the driver so it can read the files after.
 struct SharedMount(SharedStaged);
 
-impl MountProvider for SharedMount {
+impl HandleFileProvider for SharedMount {
     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
         self.0
             .lock()
@@ -380,19 +380,19 @@ impl MountProvider for SharedMount {
     }
 }
 
-fn determinism(det: &DetSpec) -> DeterminismConfig {
+fn determinism(det: &DetSpec) -> Determinism {
     if let Some(seed) = &det.preset {
-        return DeterminismConfig::deterministic(parse_seed(seed));
+        return Determinism::deterministic(parse_seed(seed));
     }
     let virtual_clock = det.virtual_clock;
-    DeterminismConfig {
+    Determinism {
         seed: det.seed_hex.as_deref().map(parse_seed),
         realtime_start_ns: virtual_clock
             .then(|| det.realtime_start_ns.unwrap_or(1_767_225_600_000_000_000)),
         monotonic_start_ns: virtual_clock.then(|| det.monotonic_start_ns.unwrap_or(0)),
         tick_per_call_ns: det.tick_per_call_ns.unwrap_or(1_000),
         advance_on_poll_sleep: true,
-        ..DeterminismConfig::default()
+        ..Determinism::default()
     }
 }
 
@@ -406,17 +406,15 @@ fn run_options(case: &Case) -> (RunOptions, Option<SharedStaged>, Arc<Mutex<Vec<
             .as_deref()
             .map(b64_decode)
             .unwrap_or_default(),
-        fuel_limit: case.fuel_limit,
-        memory_bytes: case.memory_bytes.or(defaults.memory_bytes),
-        output_bytes: case.output_bytes.or(defaults.output_bytes),
+        max_fuel: case.max_fuel,
+        max_memory_bytes: case.max_memory_bytes.or(defaults.max_memory_bytes),
+        max_output_bytes: case.max_output_bytes.or(defaults.max_output_bytes),
         output_keep: match case.output_keep.as_deref() {
             Some("tail") => OutputKeep::Tail,
             _ => OutputKeep::Head,
         },
         max_file_calls: case.max_file_calls,
-        max_host_request_bytes: case
-            .max_host_request_bytes
-            .or(defaults.max_host_request_bytes),
+        max_host_call_bytes: case.max_host_call_bytes.or(defaults.max_host_call_bytes),
         cwd: case.cwd.clone(),
         determinism: case
             .determinism
@@ -427,14 +425,14 @@ fn run_options(case: &Case) -> (RunOptions, Option<SharedStaged>, Arc<Mutex<Vec<
     };
     if let Some(door) = case.host_door.as_ref().filter(|d| d.enabled) {
         let pong = door.mode == "prefix_pong";
-        opts.host = Some(RawHost::new(move |frame| {
+        opts.on_host_call = Some(OnHostCall::new(move |frame| {
             pong.then(|| [b"pong:".as_slice(), frame].concat())
         }));
     }
     if case.tools {
         opts.tools = named_tools();
         opts.gate = case.gate.as_ref().map(named_gate);
-        opts.max_tool_calls = case.max_tool_calls.or(defaults_tool_calls());
+        opts.max_tool_requests = case.max_tool_requests.or(defaults_tool_calls());
         opts.max_tool_request_bytes = case
             .max_tool_request_bytes
             .or(RunOptions::default().max_tool_request_bytes);
@@ -495,7 +493,7 @@ fn refused_row(id: &str) -> Value {
     json!({
         "id": id,
         "exit_code": null,
-        "trapped": null,
+        "stopped": null,
         "stdout_b64": "",
         "stderr_b64": "",
         "fuel_used": null,
@@ -553,7 +551,7 @@ fn run_case(wv: &Wasiverse, wasm_dir: &Path, case: &Case) -> Value {
     let mut row = json!({
         "id": case.id,
         "exit_code": out.exit_code,
-        "trapped": out.trapped,
+        "stopped": out.stopped,
         "stdout_b64": b64_encode(&out.stdout),
         "stderr_b64": b64_encode(&out.stderr),
         "fuel_used": out.fuel_used,
@@ -571,7 +569,7 @@ fn run_case(wv: &Wasiverse, wasm_dir: &Path, case: &Case) -> Value {
 }
 
 fn defaults_tool_calls() -> Option<u64> {
-    RunOptions::default().max_tool_calls
+    RunOptions::default().max_tool_requests
 }
 
 fn main() {

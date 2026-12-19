@@ -5,7 +5,9 @@
 use crate::drive::{Callbacks, HostSetup};
 use crate::error::Error;
 use crate::error::SnapshotUse;
-use crate::options::{Grant, Limits, Mount, MountProvider, MountSource, RawHost, Root, invalid};
+use crate::options::{
+    Grant, HandleFileProvider, Limits, Mount, MountSource, OnHostCall, Root, invalid,
+};
 use crate::options::{RunOptions, SessionOptions};
 use crate::results::ResultHost;
 use crate::snapshot::Snapshot;
@@ -21,7 +23,7 @@ use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_manifest::{CatalogManifest, ProgramEntry};
 use wasiverse_wasi_p1::{MemFs, MountBackend, MountSpec, StagedByteBudget, ZipFs};
 
-/// The guest's argument that turns on Python's local imports.
+/// The program's argument that turns on Python's local imports.
 const LOCAL_IMPORTS_FLAG: &str = "-Xhost-local-imports";
 
 /// The path Python's interpreter expects to live at, as its first argument.
@@ -31,7 +33,7 @@ pub(crate) const PYTHON_ARGV0: &str = "/usr/local/bin/python.wasm";
 /// where each is mounted, and the provider that serves it.
 #[derive(Default, Clone)]
 pub(crate) struct ProviderTable {
-    pub(crate) by_id: BTreeMap<u32, (String, Arc<dyn MountProvider>)>,
+    pub(crate) by_id: BTreeMap<u32, (String, Arc<dyn HandleFileProvider>)>,
 }
 
 impl ProviderTable {
@@ -39,7 +41,7 @@ impl ProviderTable {
         self.by_id.get(&id).map(|(path, _)| path.as_str())
     }
 
-    pub(crate) fn provider_at(&self, path: &str) -> Option<&Arc<dyn MountProvider>> {
+    pub(crate) fn provider_at(&self, path: &str) -> Option<&Arc<dyn HandleFileProvider>> {
         self.by_id
             .values()
             .find(|(p, _)| p == path)
@@ -446,7 +448,7 @@ fn check_import_server(
     Ok(())
 }
 
-/// What a call of a catalogue program starts, for the refusals its options alone decide.
+/// What a call of a catalog program starts, for the refusals its options alone decide.
 #[derive(Clone, Copy)]
 pub(crate) enum Target<'a> {
     /// A run of the program by this name.
@@ -470,7 +472,7 @@ pub(crate) struct Call<'a> {
     pub(crate) python: PythonOptions<'a>,
     pub(crate) tools: &'a [Tool],
     pub(crate) gate: Option<&'a Gate>,
-    pub(crate) host: Option<&'a RawHost>,
+    pub(crate) host: Option<&'a OnHostCall>,
     pub(crate) limits: Limits,
     /// Whether the call starts from a snapshot.
     pub(crate) from_snapshot: bool,
@@ -492,7 +494,7 @@ impl<'a> Call<'a> {
             },
             tools: &opts.tools,
             gate: opts.gate.as_ref(),
-            host: opts.host.as_ref(),
+            host: opts.on_host_call.as_ref(),
             limits: Limits::of_run(opts),
             from_snapshot: opts.snapshot.is_some(),
         }
@@ -513,7 +515,7 @@ impl<'a> Call<'a> {
             },
             tools: &opts.tools,
             gate: opts.gate.as_ref(),
-            host: opts.host.as_ref(),
+            host: opts.on_host_call.as_ref(),
             limits: Limits::of_session(opts),
             from_snapshot: opts.snapshot.is_some(),
         }
@@ -523,11 +525,11 @@ impl<'a> Call<'a> {
 /// The most bytes of code, as UTF-8, a snapshot may be made from.
 const MAX_SNAPSHOT_CODE_BYTES: usize = 16 << 20;
 
-/// Refuse a call of a catalogue program that is wrong in its arguments, before the front door
+/// Refuse a call of a catalog program that is wrong in its arguments, before wasiverse
 /// reads a file of the store, makes a folder, builds an engine, loads or compiles a module, or
 /// walks a host path. A run, a session and a snapshot keep one order:
 ///
-/// 1. a name the catalogue does not hold;
+/// 1. a name the catalog does not hold;
 /// 2. what the program lacks: sessions, for a session; snapshots, for a snapshot of it or a start
 ///    from one;
 /// 3. the options only Python takes, and Python's own flags among the arguments;
@@ -616,9 +618,9 @@ fn refuse_options(call: &Call<'_>, code: Option<&str>) -> Result<(), Error> {
     crate::internal::check_cwd(call.cwd, call.env, served)
 }
 
-/// Refuse an env entry the guest cannot hold: a key that is empty, holds `=` or a NUL, or begins
+/// Refuse an env entry the program cannot hold: a key that is empty, holds `=` or a NUL, or begins
 /// `_PYTHON_`, which names steer CPython's start and a module of the caller's own may be a
-/// CPython; and a value with a NUL, where the guest's string would end.
+/// CPython; and a value with a NUL, where the program's string would end.
 fn check_env(env: &BTreeMap<String, String>) -> Result<(), Error> {
     for (key, value) in env {
         if key.contains('\0') {
@@ -767,12 +769,12 @@ impl Started {
         let results = opts
             .results
             .is_on()
-            .then(|| ResultHost::new(opts.output_bytes, !opts.tools.is_empty()));
+            .then(|| ResultHost::new(opts.max_output_bytes, !opts.tools.is_empty()));
         let tools = (!opts.tools.is_empty()).then(|| {
             ToolHost::new(
                 opts.tools.clone(),
                 opts.gate.is_some(),
-                opts.max_tool_calls,
+                opts.max_tool_requests,
                 opts.max_tool_request_bytes,
             )
         });
@@ -787,43 +789,43 @@ impl Started {
             env: opts.env,
             stdin: opts.stdin,
             mounts,
-            memory_bytes: opts.memory_bytes,
-            deadline: opts.deadline,
-            fuel_limit: opts.fuel_limit,
+            max_memory_bytes: opts.max_memory_bytes,
+            deadline: opts.timeout,
+            max_fuel: opts.max_fuel,
             output: OutputConfig {
-                limit_bytes: opts.output_bytes,
+                limit_bytes: opts.max_output_bytes,
                 keep: opts.output_keep,
                 stream_to_host: opts.on_output.is_some(),
             },
             max_file_calls: opts.max_file_calls,
             max_open_files: opts.max_open_files,
-            host_door_enabled: opts.host.is_some() || tools.is_some() || results.is_some(),
-            max_host_request_bytes: pre_copy_cap(
+            host_door_enabled: opts.on_host_call.is_some() || tools.is_some() || results.is_some(),
+            max_host_call_bytes: pre_copy_cap(
                 results.as_ref(),
                 tools.as_ref(),
-                opts.max_host_request_bytes,
+                opts.max_host_call_bytes,
             ),
             yield_oversize_door: tools.is_some() || results.is_some(),
             determinism: opts.determinism.lower(),
             cwd: opts.cwd,
             ..RunConfig::default()
         };
-        let image_sha256 = opts
+        let snapshot_memory_sha256 = opts
             .snapshot
             .as_ref()
-            .map(|s| s.origin().image_sha256.clone());
+            .map(|s| s.origin().memory_sha256.clone());
         let setup = HostSetup {
             deadline_at: None,
             providers: providers.clone(),
-            stream_cap: opts.on_output.is_some().then_some(opts.output_bytes),
-            image_sha256,
+            stream_cap: opts.on_output.is_some().then_some(opts.max_output_bytes),
+            snapshot_memory_sha256,
             cancel: opts.cancel,
             tools,
             results,
             ..HostSetup::default()
         };
         let callbacks = Callbacks {
-            host: opts.host,
+            host: opts.on_host_call,
             on_output: opts.on_output,
             providers,
             gate: opts.gate,

@@ -21,7 +21,7 @@ import pytest
 from tests_wasiverse._fixtures import REPO_ROOT
 from tests_wasiverse._install import (
     EXE,
-    DemoCatalogue,
+    DemoCatalog,
     built_command,
     check_the_commands,
     check_the_help,
@@ -206,9 +206,9 @@ def test_the_wheels_command_passes_from_every_door(tmp_path: Path) -> None:
     env = clean_env(WASIVERSE_NO_DOWNLOAD="1")
     # Help needs no guest and runs everywhere; the commands below need Linux.
     check_the_help([str(scripts / f"python{EXE}"), "-m", "wasiverse"], [str(installed)], env)
-    demo = DemoCatalogue(tmp_path / "demo")
+    demo = DemoCatalog(tmp_path / "demo")
     store = demo.stock(installed, tmp_path / "store")
-    env = clean_env(WASIVERSE_ARTIFACTS=str(store), WASIVERSE_NO_DOWNLOAD="1")
+    env = clean_env(WASIVERSE_STORE=str(store), WASIVERSE_NO_DOWNLOAD="1")
     check_the_commands([str(installed)], env, expected, demo)
     check_the_commands([str(scripts / f"python{EXE}"), "-m", "wasiverse"], env, expected, demo)
     # The binary built from this tree, which the wheel's is a release build of.
@@ -218,7 +218,7 @@ def test_the_wheels_command_passes_from_every_door(tmp_path: Path) -> None:
 def test_the_linux_only_checks_skip_elsewhere(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    demo = DemoCatalogue(tmp_path / "demo")
+    demo = DemoCatalog(tmp_path / "demo")
     monkeypatch.setattr(sys, "platform", "darwin")
     with pytest.raises(pytest.skip.Exception, match="needs Linux"):
         check_the_commands(["wasiverse"], {}, b"", demo)

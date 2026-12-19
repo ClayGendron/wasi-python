@@ -211,7 +211,7 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
 
         monkeypatch.setenv("WASIVERSE_BASE_URL", base_url)
         downloaded = wasiverse.Wasiverse(store=store_dir, cache_dir=cache_dir).download("python")
-        roles = {row["role"] for row in downloaded}
+        roles = {row.role for row in downloaded}
         assert {"snapshot", "plain", "stdlib", "manifest", "checksums"}.issubset(roles)
         assert handler_cls.hits == 5
 
@@ -232,13 +232,13 @@ def test_python_download_delivers_python_set_and_precompiled_zero_compile_load(
                         shutil.copy2(entry, cache_dir / entry.name)
 
         # Running from a clean environment pointing ONLY at the downloaded store works end-to-end.
-        monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store_dir))
+        monkeypatch.setenv("WASIVERSE_STORE", str(store_dir))
         monkeypatch.delenv("WASI_PYTHON_ARTIFACTS", raising=False)
         monkeypatch.setenv("WASIVERSE_CACHE", str(cache_dir))
 
-        assert {p.name: p.installed for p in wasiverse.catalog()}["python"]
+        assert {p.name: p.downloaded for p in wasiverse.catalog()}["python"]
         done = wasiverse.run("python", ["-c", "print(6 * 7)"])
-        assert done.exit_code == 0 and done.trapped is None and done.stdout == b"42\n"
+        assert done.exit_code == 0 and done.stopped is None and done.stdout == b"42\n"
 
         # CLI `wasiverse-py download --programs python --json` also hits the 0-HTTP fast-path.
         rc = cli.main(
@@ -335,11 +335,11 @@ def test_python_download_precompiled_cwasm_runs_with_zero_compile(tmp_path: Path
                 "aliases = []",
                 "tier = 1",
                 'version = "0.1.0"',
-                'licence = "Apache-2.0"',
+                'license = "Apache-2.0"',
                 'exec_model = "command"',
-                "has_host_door = false",
-                "supports_sessions = false",
-                "supports_snapshots = false",
+                "tools = false",
+                "sessions = false",
+                "snapshots = false",
                 'release_tag = "demo-v0"',
                 'description = "demo"',
                 "",
@@ -382,19 +382,20 @@ def test_python_download_precompiled_cwasm_runs_with_zero_compile(tmp_path: Path
             allow_unattested_test_manifest=True,
         )
         # A fresh process runs the downloaded program at the front door, over this store, this
-        # cache folder and this catalogue: its compiled module is loaded, and nothing compiled.
+        # cache folder and this catalog: its compiled module is loaded, and nothing compiled.
         probe = (
             "import json, sys, tomllib, wasiverse; "
             "from wasiverse import _native; "
             f"cat = json.dumps(tomllib.loads(open({str(manifest_path)!r}).read())); "
             f"door = _native.NativeWasiverse(store={str(store_dir)!r}, "
-            f"cache_dir={str(cache_dir)!r}, disable_cache=False, pooling=False, catalogue=cat); "
+            f"cache_dir={str(cache_dir)!r}, disable_cache=False, pooling=False, catalog=cat); "
             "before = wasiverse.stats(); "
             "run = door.start('demo', [], {}); "
             "after = wasiverse.stats(); "
             "run.close(); "
             "assert after['compiled'] == before['compiled'] == 0, (before, after); "
-            "assert after['loaded'] == before['loaded'] + 1 == 1, (before, after); "
+            "assert after['loaded_from_cache'] == before['loaded_from_cache'] + 1 == 1, "
+            "(before, after); "
             "print('W3_ZERO_COMPILE_OK')"
         )
         sub = subprocess.run(
@@ -610,7 +611,7 @@ def test_upstream_shard_list_and_fail_closed_junit_gate(tmp_path: Path) -> None:
 
 
 def test_an_unknown_name_is_the_same_error_in_download_and_run(tmp_path: Path) -> None:
-    """`download` and `run` refuse a name the catalogue does not hold with one class and the
+    """`download` and `run` refuse a name the catalog does not hold with one class and the
     same words, before any request."""
     wv = wasiverse.Wasiverse(store=str(tmp_path / "store"))
     with pytest.raises(wasiverse.UnknownProgram) as fetched:
@@ -618,15 +619,15 @@ def test_an_unknown_name_is_the_same_error_in_download_and_run(tmp_path: Path) -
     with pytest.raises(wasiverse.UnknownProgram) as ran:
         wv.run("pythn", [])
     assert str(fetched.value) == str(ran.value)
-    assert str(ran.value).startswith("unknown program 'pythn'; the catalogue holds ")
+    assert str(ran.value).startswith("unknown program 'pythn'; the catalog holds ")
 
 
-def test_download_reads_the_catalogue_that_stands_in(
+def test_download_reads_the_catalog_that_stands_in(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """With a catalogue standing in for the built-in one, `download` checks each file against
-    that catalogue's pins and no other: a file the stand-in pins is fetched from a folder,
-    though the built-in catalogue pins other bytes for it."""
+    """With a catalog standing in for the built-in one, `download` checks each file against
+    that catalog's pins and no other: a file the stand-in pins is fetched from a folder,
+    though the built-in catalog pins other bytes for it."""
     from wasiverse import _artifacts
 
     data = b"jq built by this check"
@@ -656,6 +657,6 @@ def test_download_reads_the_catalogue_that_stands_in(
     rows = wasiverse.Wasiverse(store=str(store), cache_dir=False).download(
         "jq", from_dir=str(folder)
     )
-    assert [r["sha256"] for r in rows] == [hashlib.sha256(data).hexdigest()]
-    assert Path(rows[0]["path"]).read_bytes() == data
-    assert Path(rows[0]["path"]).is_relative_to(store)
+    assert [r.sha256 for r in rows] == [hashlib.sha256(data).hexdigest()]
+    assert Path(rows[0].path).read_bytes() == data
+    assert Path(rows[0].path).is_relative_to(store)

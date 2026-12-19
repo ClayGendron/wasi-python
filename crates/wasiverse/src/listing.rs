@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! The packages a program carries, read without starting a guest. Only Python has a listing: its
+//! The packages a program carries, read without starting a program. Only Python has a listing: its
 //! packages are read from the `.dist-info` folders of its standard-library zip.
 
 use crate::error::Error;
@@ -37,7 +37,7 @@ impl std::fmt::Display for Package {
 
 /// The packages `program` (a name or an alias) carries, by name, read from the store without
 /// writing. An unknown name and a program with no listing are refused before any file is read;
-/// a Python set not in the store is [`Error::NotInstalled`], and one whose standard-library zip
+/// a Python set not in the store is [`Error::NotDownloaded`], and one whose standard-library zip
 /// does not match its pin is [`Error::Prepare`] at [`crate::PrepareStep::Verify`], as a run says.
 pub fn packages(store: &ArtifactStore, program: &str) -> Result<Vec<Package>, Error> {
     check_listed(store.manifest(), program)?;
@@ -48,7 +48,7 @@ pub fn packages(store: &ArtifactStore, program: &str) -> Result<Vec<Package>, Er
     };
     // The set is found as a run finds it: its guest and its standard-library zip must be in the
     // store, and the zip the listing reads must match its pin.
-    let not_installed = || Error::NotInstalled {
+    let not_installed = || Error::NotDownloaded {
         program: LISTED.to_string(),
     };
     let entry = store
@@ -161,7 +161,7 @@ fn is_identifier(name: &str) -> bool {
         && !crate::tools::is_keyword(name)
 }
 
-/// Refuse a name the catalogue does not hold, and a program that keeps no package listing.
+/// Refuse a name the catalog does not hold, and a program that keeps no package listing.
 pub fn check_listed(manifest: &CatalogManifest, program: &str) -> Result<(), Error> {
     let names = manifest.alias_map();
     match names.get(program) {

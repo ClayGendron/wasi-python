@@ -1,4 +1,4 @@
-"""The public catalogue, `installed` as a default run sees it, and every name's manual."""
+"""The public catalog, `installed` as a default run sees it, and every name's manual."""
 
 from __future__ import annotations
 
@@ -84,13 +84,13 @@ def stub_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     process().load_native()
     env_root = tmp_path / "env"
     env_root.mkdir()
-    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(env_root))
+    monkeypatch.setenv("WASIVERSE_STORE", str(env_root))
     monkeypatch.delenv("WASI_PYTHON_ARTIFACTS", raising=False)
     return env_root
 
 
 def _place(root: Path, names: tuple[str, ...]) -> None:
-    """Write each named file where the store keeps it: under the release, at its catalogue path."""
+    """Write each named file where the store keeps it: under the release, at its catalog path."""
     manifest = _manifest()
     where = {
         Path(str(f["local_path"])).name: str(f["local_path"])
@@ -109,15 +109,15 @@ def _clear(root: Path) -> None:
 
 
 def _installed() -> dict[str, bool]:
-    return {p.name: p.installed for p in wasiverse.catalog()}
+    return {p.name: p.downloaded for p in wasiverse.catalog()}
 
 
 def _run_gets_past_lookup(name: str) -> bool:
-    """True unless `run` raises `NotInstalled` saying the program is not downloaded."""
+    """True unless `run` raises `NotDownloaded` saying the program is not downloaded."""
     argv = ["-c", "pass"] if name == "python" else []
     try:
         wasiverse.run(name, argv)
-    except wasiverse.NotInstalled as exc:
+    except wasiverse.NotDownloaded as exc:
         return "is not downloaded" not in str(exc)
     return True
 
@@ -133,19 +133,19 @@ def test_catalog_returns_the_manifest_programs_in_the_command_line_order(
     assert [p.name for p in progs] == [p["name"] for p in json.loads(out.stdout)["programs"]]
     by_name = {p["name"]: p for p in _manifest()["programs"]}
     flags = {
-        "sessions": "supports_sessions",
-        "snapshots": "supports_snapshots",
-        "tools": "has_host_door",
+        "sessions": "sessions",
+        "snapshots": "snapshots",
+        "tools": "tools",
     }
     for p in progs:
         want = by_name[p.name]
         assert p.aliases == tuple(want["aliases"])
-        for field in ("version", "licence", "description"):
+        for field in ("version", "license", "description"):
             assert getattr(p, field) == want[field], (p.name, field)
         for field, key in flags.items():
             assert getattr(p, field) is bool(want.get(key, False)), (p.name, field)
         assert p.packages is (p.name == "python")
-        assert p.installed is False
+        assert p.downloaded is False
     assert hash(progs[0]) == hash(progs[0])
 
 
@@ -173,7 +173,7 @@ def test_installed_reads_presence_only(
         assert got == want, label
     assert (_AUDIT["open"], _AUDIT["connect"]) == (0, 0)
     stats = wasiverse.stats()
-    assert stats["compiled"] == 0 and stats["loaded"] == 0
+    assert stats["compiled"] == 0 and stats["loaded_from_cache"] == 0
 
 
 def test_installed_is_true_exactly_when_a_default_run_finds_its_files(
@@ -197,7 +197,7 @@ def test_installed_is_true_exactly_when_a_default_run_finds_its_files(
             assert installed[name] is _run_gets_past_lookup(name), (label, name)
             if label == "every needed file, wrong bytes":
                 assert installed[name] is True
-                with pytest.raises(wasiverse.NotInstalled):
+                with pytest.raises(wasiverse.NotDownloaded):
                     wasiverse.run(name, ["-c", "pass"] if name == "python" else [])
 
 
@@ -220,7 +220,7 @@ class _NativeSpy:
         return recorded
 
 
-def test_the_catalogue_is_parsed_once_across_runs_catalog_and_manual_calls(
+def test_the_catalog_is_parsed_once_across_runs_catalog_and_manual_calls(
     monkeypatch: pytest.MonkeyPatch, stub_roots: Path, fresh_catalog: None
 ) -> None:
     parses = {"n": 0}
@@ -235,13 +235,13 @@ def test_the_catalogue_is_parsed_once_across_runs_catalog_and_manual_calls(
     names = sorted(n for m in manual_examples.manual_map().values() for n in m)
     for i in range(100):
         wasiverse.manual(names[i % len(names)])
-        with pytest.raises(wasiverse.NotInstalled):
+        with pytest.raises(wasiverse.NotDownloaded):
             wasiverse.run("python" if i % 2 else "rev", ["-c", "pass"] if i % 2 else [])
         wasiverse.catalog()
     assert parses["n"] == 1
 
     # A parse inside the native module is invisible to the Python spy. The front door parses its
-    # catalogue once, when it is made, and the process keeps it, so a manual lookup must reach
+    # catalog once, when it is made, and the process keeps it, so a manual lookup must reach
     # the native side through that front door alone: no native function of the module is called,
     # and no front door is made, however many manuals are read.
     file_of = {n: f for f, ns in manual_examples.names_by_file().items() for n in ns}
@@ -292,7 +292,7 @@ def test_manual_answers_every_name_and_refuses_an_unknown_one(stub_roots: Path) 
 
 
 def test_manual_is_the_front_doors_answer(stub_roots: Path) -> None:
-    """The manual of a name, and the refusal of a name the catalogue lacks, are the front door's,
+    """The manual of a name, and the refusal of a name the catalog lacks, are the front door's,
     whichever way a caller asks."""
     from wasiverse import _run
 
@@ -347,27 +347,27 @@ def test_command_line_manual_prints_the_same_bytes_and_refuses_unknown_names() -
     assert listed == names
 
 
-@pytest.mark.parametrize("catalogue", ["built in", "standing in"])
+@pytest.mark.parametrize("catalog", ["built in", "standing in"])
 def test_a_store_of_the_callers_own_is_the_only_place_a_run_looks(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, catalogue: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, catalog: str
 ) -> None:
     """A `Wasiverse` given a store reads that store and nothing else. In a checkout whose
     build folder and staged store hold jq, an empty store of the caller's has no jq: a run of
-    it raises NotInstalled and the catalogue says it is not installed, whether the catalogue is
-    the built-in one or one that stands in for it, as the checks' pinned catalogue does."""
+    it raises NotDownloaded and the catalog says it is not installed, whether the catalog is
+    the built-in one or one that stands in for it, as the checks' pinned catalog does."""
     from tests_wasiverse._fixtures import GUESTS_DIR, TEST_ARTIFACTS_DIR
 
     if not (GUESTS_DIR / "jq.wasm").is_file():
         pytest.skip("the jq guest is not built under build/guests/")
     assert any(TEST_ARTIFACTS_DIR.glob("*/jq/jq.wasm"))
-    if catalogue == "standing in":
+    if catalog == "standing in":
         cat = _artifacts._catalog()
         stand_in = cat._replace(programs=[dict(p) for p in cat.programs])
         monkeypatch.setattr(_artifacts, "_catalog", lambda: stand_in)
-        assert _artifacts.catalogue_override() is not None
+        assert _artifacts.catalog_override() is not None
     empty = tmp_path / "empty-store"
     empty.mkdir()
     wv = wasiverse.Wasiverse(store=str(empty))
-    with pytest.raises(wasiverse.NotInstalled):
+    with pytest.raises(wasiverse.NotDownloaded):
         wv.run("jq", ["-n", "1"])
-    assert {p.name: p.installed for p in wv.catalog()}["jq"] is False
+    assert {p.name: p.downloaded for p in wv.catalog()}["jq"] is False

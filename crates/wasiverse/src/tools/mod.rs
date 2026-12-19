@@ -2,7 +2,7 @@
 //! Tools: functions of the caller's own that a program calls through the tool protocol, one
 //! compact JSON frame each way through the program's host import.
 //!
-//! The protocol is written here once: the frames a run admits and its budgets, the strict parse
+//! The protocol is written here once: the frames a run admits and its limits, the strict parse
 //! of a request, the schema subset its arguments are checked against, the `list` and `call`
 //! operations, the encoding of each answer, the record of every frame, and what a call that runs
 //! out of time or is cancelled answers. A blocking run calls the gate and the tools itself; a
@@ -45,7 +45,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// The version of the protocol this library speaks.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 1;
 
 /// The function a [`Tool`] calls with the checked arguments.
 pub type ToolFn = dyn Fn(Value) -> Result<Value, Error> + Send + Sync;
@@ -309,7 +309,7 @@ pub struct ToolOutcome {
 #[non_exhaustive]
 pub struct ToolRecord {
     /// Every frame the program sent.
-    pub frames: u64,
+    pub requests: u64,
     /// The first 1,000 frames.
     pub outcomes: Vec<ToolOutcome>,
     /// How many frames are counted and not listed.

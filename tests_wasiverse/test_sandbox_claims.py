@@ -106,8 +106,8 @@ def test_a_fuel_limit_stops_a_run_with_exactly_that_fuel_used(tmp_path: Path) ->
     script = r"""
 for code in ["while True: pass", "import random\nd = {}\nwhile True: d[random.random()] = 1"]:
     for _ in range(2):
-        done = wasiverse.run("python", ["-c", code], fuel=300_000_000)
-        print(done.trapped, done.fuel_used, done.exit_code)
+        done = wasiverse.run("python", ["-c", code], max_fuel=300_000_000)
+        print(done.stopped, done.fuel_used, done.exit_code)
 """
     assert run(tmp_path, ("python",), script) == ["out of fuel 300000000 None"] * 4
 
@@ -120,13 +120,13 @@ for program, args in [
     ("js", ["-e", "setTimeout(() => console.log('late'), 3600000)"]),
     ("perl", ["-e", "sleep 3600"]),
 ]:
-    done = wasiverse.run(program, args, deadline_s=1)
-    print(program, done.trapped, done.exit_code, done.stdout)
+    done = wasiverse.run(program, args, timeout_s=1)
+    print(program, done.stopped, done.exit_code, done.stdout)
 """
     assert run(tmp_path, ("python", "js", "perl"), script) == [
-        "python deadline None b''",
-        "js deadline None b''",
-        "perl deadline None b''",
+        "python timeout None b''",
+        "js timeout None b''",
+        "perl timeout None b''",
     ]
 
 
@@ -138,8 +138,8 @@ for program, args, said in [
     ("js", ["-e", "new ArrayBuffer(512 * 1024 * 1024)"], "InternalError: out of memory"),
     ("perl", ["-e", "my $x = 'x' x (512 << 20); print length $x"], "Out of memory"),
 ]:
-    done = wasiverse.run(program, args, memory_bytes=limit)
-    print(program, done.trapped, done.exit_code != 0, said in done.stderr.decode())
+    done = wasiverse.run(program, args, max_memory_bytes=limit)
+    print(program, done.stopped, done.exit_code != 0, said in done.stderr.decode())
 """
     assert run(tmp_path, ("python", "js", "perl"), script) == [
         "python None True True",
@@ -153,7 +153,7 @@ def test_output_past_the_limit_is_cut_and_the_stream_named(tmp_path: Path) -> No
 code = "print('x' * 10_000_000)"
 for keep in ["head", "tail"]:
     done = wasiverse.run(
-        "python", ["-c", code], output_bytes=1_000_000, output_keep=keep
+        "python", ["-c", code], max_output_bytes=1_000_000, output_keep=keep
     )
     print(keep, done.exit_code, len(done.stdout), done.stdout[-2:], done.truncated)
 """
@@ -175,10 +175,10 @@ FOREIGN = (
 def test_a_trap_is_a_reason_in_the_result_and_the_next_run_goes_on(tmp_path: Path) -> None:
     script = rf"""
 done = wasiverse.run_wasm(bytes.fromhex({TRAP!r}), ["trap"])
-print(done.exit_code, done.trapped)
+print(done.exit_code, done.stopped)
 deep = "import sys\nsys.setrecursionlimit(10**9)\ndef f(): f()\nf()"
 done = wasiverse.run("python", ["-c", deep])
-print(done.exit_code, done.trapped)
+print(done.exit_code, done.stopped)
 print(wasiverse.run("python", ["-c", "print('after')"]).stdout)
 """
     assert run(tmp_path, ("python",), script) == [
@@ -197,8 +197,8 @@ except Exception as error:
     print(type(error).__name__, error)
 """
     assert run(tmp_path, ("python",), script) == [
-        "RuntimeError disallowed guest import `env::f`: only wasi_snapshot_preview1 and the "
-        "host door may be imported"
+        "RuntimeError disallowed import `env::f`: only wasi_snapshot_preview1 and the "
+        "host call may be imported"
     ]
 
 
@@ -211,10 +211,10 @@ cases = {
     "same sandbox path": [Grant("g", "/g"), Grant("other", "/g")],
     "read-only inside writable": [Grant("g", "/a", writable=True), Grant("g/sub", "/b")],
     "read-only same as writable": [Grant("g", "/a", writable=True), Grant("g", "/b")],
-    "writable store": [Grant(os.environ["WASIVERSE_ARTIFACTS"], "/s", writable=True)],
+    "writable store": [Grant(os.environ["WASIVERSE_STORE"], "/s", writable=True)],
     "nested sandbox paths": [Grant("g", "/g"), Grant("other", "/g/sub")],
     "nested read-only folders": [Grant("g", "/a"), Grant("g/sub", "/b")],
-    "read-only store": [Grant(os.environ["WASIVERSE_ARTIFACTS"], "/s")],
+    "read-only store": [Grant(os.environ["WASIVERSE_STORE"], "/s")],
 }
 for label, grants in cases.items():
     try:

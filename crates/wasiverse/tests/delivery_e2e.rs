@@ -175,7 +175,7 @@ name = "demo"
 aliases = ["demo-alias"]
 tier = 1
 version = "0.1.0"
-licence = "Apache-2.0"
+license = "Apache-2.0"
 exec_model = "command"
 description = "Demo test guest"
 
@@ -267,7 +267,7 @@ fn bare_download_exits_2_catalog_succeeds_and_run_with_downloads_off_exits_3() {
             "--no-download",
             "--program",
             "awk",
-            "--dir",
+            "--store",
             empty_dir.path().to_str().unwrap(),
         ])
         .output()
@@ -303,9 +303,9 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
             "download",
             "--programs",
             "demo",
-            "--manifest",
+            "--catalog",
             fx.manifest_path.to_str().unwrap(),
-            "--dir",
+            "--store",
             store_tmp.path().to_str().unwrap(),
             "--cache-dir",
             no_cwasm_cache.to_str().unwrap(),
@@ -327,10 +327,10 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
             "download",
             "--programs",
             "demo",
-            "--manifest",
+            "--catalog",
             fx.manifest_path.to_str().unwrap(),
             "--allow-unattested-test-manifest",
-            "--dir",
+            "--store",
             store_tmp.path().to_str().unwrap(),
             "--cache-dir",
             cache_dir.to_str().unwrap(),
@@ -352,9 +352,9 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
             "run",
             "--program",
             "demo",
-            "--manifest",
+            "--catalog",
             fx.manifest_path.to_str().unwrap(),
-            "--dir",
+            "--store",
             store_tmp.path().to_str().unwrap(),
             "--cache-dir",
             cache_dir.to_str().unwrap(),
@@ -371,7 +371,10 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
     assert_eq!(v["exit_code"], 0);
     assert_eq!(v["stdout"], "hello-precompiled\n");
     assert_eq!(v["stats"]["compiled"], 0, "expected 0 compiles: {v}");
-    assert_eq!(v["stats"]["loaded"], 1, "expected 1 cached load: {v}");
+    assert_eq!(
+        v["stats"]["loaded_from_cache"], 1,
+        "expected 1 cached load: {v}"
+    );
 
     // Second download against an already-staged store must perform ZERO HTTP requests
     // (and on Unix, succeed with the store directories marked 0555 read-only).
@@ -389,10 +392,10 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
             "download",
             "--programs",
             "demo",
-            "--manifest",
+            "--catalog",
             fx.manifest_path.to_str().unwrap(),
             "--allow-unattested-test-manifest",
-            "--dir",
+            "--store",
             store_tmp.path().to_str().unwrap(),
             "--cache-dir",
             cache_dir.to_str().unwrap(),
@@ -424,9 +427,9 @@ fn precompiled_download_runs_fresh_subprocess_zero_compile_and_readonly_fastpath
             "verify",
             "--programs",
             "demo",
-            "--manifest",
+            "--catalog",
             fx.manifest_path.to_str().unwrap(),
-            "--dir",
+            "--store",
             store_tmp.path().to_str().unwrap(),
             "--cache-dir",
             cache_dir.to_str().unwrap(),
@@ -487,9 +490,9 @@ fn tampered_compressed_and_unpacked_assets_fail_leaving_zero_temp_files() {
             "download",
             "--programs",
             "demo",
-            "--manifest",
+            "--catalog",
             fx.manifest_path.to_str().unwrap(),
-            "--dir",
+            "--store",
             d1.path().to_str().unwrap(),
             "--base-url",
             &s1.base_url,
@@ -515,7 +518,7 @@ base_url = "https://example.invalid/releases/download"
 name = "demo"
 tier = 1
 version = "0.1.0"
-licence = "Apache-2.0"
+license = "Apache-2.0"
 exec_model = "command"
 description = "Tampered unpacked test"
 
@@ -544,9 +547,9 @@ compressed_size_bytes = {}
             "download",
             "--programs",
             "demo",
-            "--manifest",
+            "--catalog",
             m2_path.to_str().unwrap(),
-            "--dir",
+            "--store",
             store2.to_str().unwrap(),
             "--base-url",
             &s2.base_url,
@@ -593,7 +596,7 @@ fn arbitrary_wasm_stays_out_of_disk_cache_and_enforces_imports_and_grants() {
         .unwrap();
     assert_eq!(bad.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("disallowed guest import"),
+        String::from_utf8_lossy(&bad.stderr).contains("disallowed import"),
         "{}",
         String::from_utf8_lossy(&bad.stderr)
     );
@@ -607,7 +610,7 @@ fn arbitrary_wasm_stays_out_of_disk_cache_and_enforces_imports_and_grants() {
             good_path.to_str().unwrap(),
             "--cache-dir",
             cache_dir.to_str().unwrap(),
-            "--grant-rw",
+            "--grant-writable",
             &format!("{}:/escape", cache_dir.display()),
         ])
         .output()
@@ -705,11 +708,11 @@ fn unattested_manifest_rejects_default_cache_aliases_and_missing_sidecar_fails_v
             "download",
             "--programs",
             "demo",
-            "--manifest",
+            "--catalog",
             fixture.manifest_path.to_str().unwrap(),
             "--base-url",
             &server.base_url,
-            "--dir",
+            "--store",
             store_dir.to_str().unwrap(),
             "--cache-dir",
             cache_arg,
@@ -842,11 +845,11 @@ name = "doorprog"
 aliases = ["dp"]
 tier = 1
 version = "0.1.0"
-licence = "Apache-2.0"
+license = "Apache-2.0"
 exec_model = "command"
-has_host_door = true
-supports_sessions = false
-supports_snapshots = false
+tools = true
+sessions = false
+snapshots = false
 release_tag = "wasiverse-v0.1.0-test"
 description = "door-capable catalog test guest"
 
@@ -867,9 +870,9 @@ size_bytes = {len}
             "run",
             "--program",
             "dp",
-            "--manifest",
+            "--catalog",
             manifest_path.to_str().unwrap(),
-            "--dir",
+            "--store",
             store_dir.to_str().unwrap(),
             "--cache-dir",
             cache_dir.to_str().unwrap(),
@@ -878,7 +881,7 @@ size_bytes = {len}
         .unwrap();
     assert!(
         out.status.success(),
-        "has_host_door catalog program must run cleanly via CLI: stderr={}",
+        "tools catalog program must run cleanly via CLI: stderr={}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(out.stdout, b"nohost\n");
@@ -979,9 +982,9 @@ base_url = "https://example.invalid"
 name = "python"
 tier = 1
 version = "3.15.2"
-licence = "PSF-2.0"
+license = "PSF-2.0"
 exec_model = "command"
-has_host_door = false
+tools = false
 description = "python stdlib mount safety test"
 
 [[programs.files]]
@@ -1002,9 +1005,9 @@ size_bytes = 22
 name = "perl"
 tier = 2
 version = "5.42.3"
-licence = "Apache-2.0"
+license = "Apache-2.0"
 exec_model = "command"
-has_host_door = false
+tools = false
 description = "perl stdlib mount override test"
 
 [[programs.files]]
@@ -1034,9 +1037,9 @@ size_bytes = 22
             "run",
             "--program",
             "python",
-            "--manifest",
+            "--catalog",
             manifest_path.to_str().unwrap(),
-            "--dir",
+            "--store",
             store_dir.to_str().unwrap(),
             "--cache-dir",
             cache_dir.to_str().unwrap(),
@@ -1058,20 +1061,20 @@ size_bytes = 22
         "zero-grant python run must not mount /tmp:\n{out_ro}"
     );
 
-    // 2) python with --grant-rw <host>:/tmp must succeed without Exist collision and allow writing /tmp.
+    // 2) python with --grant-writable <host>:/tmp must succeed without Exist collision and allow writing /tmp.
     let tmp_grant = format!("{}:/tmp", grant_host.display());
     let r_tmp = Command::new(cli_bin())
         .args([
             "run",
             "--program",
             "python",
-            "--manifest",
+            "--catalog",
             manifest_path.to_str().unwrap(),
-            "--dir",
+            "--store",
             store_dir.to_str().unwrap(),
             "--cache-dir",
             cache_dir.to_str().unwrap(),
-            "--grant-rw",
+            "--grant-writable",
             &tmp_grant,
         ])
         .output()
@@ -1092,9 +1095,9 @@ size_bytes = 22
             "run",
             "--program",
             "python",
-            "--manifest",
+            "--catalog",
             manifest_path.to_str().unwrap(),
-            "--dir",
+            "--store",
             store_dir.to_str().unwrap(),
             "--cache-dir",
             cache_dir.to_str().unwrap(),
@@ -1118,9 +1121,9 @@ size_bytes = 22
             "run",
             "--program",
             "perl",
-            "--manifest",
+            "--catalog",
             manifest_path.to_str().unwrap(),
-            "--dir",
+            "--store",
             store_dir.to_str().unwrap(),
             "--cache-dir",
             cache_dir.to_str().unwrap(),
@@ -1138,7 +1141,7 @@ size_bytes = 22
     );
 }
 
-/// `--cwd` names the working directory: the guest is given `PWD`, a catalogue guest enters it
+/// `--cwd` names the working directory: the guest is given `PWD`, a catalog guest enters it
 /// and reads a relative name there, and a relative spelling is refused before anything runs.
 #[test]
 fn cwd_flag_sets_pwd_and_a_built_guest_reads_a_relative_name_there() {

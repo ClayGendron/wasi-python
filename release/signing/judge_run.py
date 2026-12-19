@@ -4,10 +4,11 @@
 
 The run must have exited 0 and printed `1` and a newline, and its counters must say how the
 module came to run: `stats.compiled`, the modules compiled from WebAssembly in this process, and
-`stats.loaded`, the precompiled modules loaded from the module cache. A run from an empty cache
-compiles once and loads nothing; a run whose cache holds jq's precompiled module compiles nothing
-and loads it once. The JSON is read as JSON, so its layout and its escapes do not matter. Prints
-the judged values; anything else exits 1, naming what it found. Standard library only, and
+`stats.loaded_from_cache`, the precompiled programs loaded from the compile cache. A run from an
+empty cache compiles once and loads nothing; a run whose cache holds jq's precompiled module
+compiles nothing and loads it once. The JSON is read as JSON, so its layout and its escapes do
+not matter. Prints the judged values; anything else exits 1, naming what it found. Standard
+library only, and
 Python 3.9 or later, as a runner's own Python runs it.
 """
 
@@ -37,7 +38,7 @@ def judge(text: str, compiled: int, loaded: int) -> str:
         "exit_code": row.get("exit_code"),
         "stdout": row.get("stdout"),
         "compiled": stats.get("compiled"),
-        "loaded": stats.get("loaded"),
+        "loaded": stats.get("loaded_from_cache"),
     }
     want = {"exit_code": 0, "stdout": "1\n", "compiled": compiled, "loaded": loaded}
     if found != want:

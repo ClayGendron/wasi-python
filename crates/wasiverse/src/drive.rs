@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-//! The front door's loop. The engine stops a program at each request it cannot answer alone; the
-//! front door answers what it can (sleeps within the deadline, collected output, memory and zip
+//! Wasiverse's loop. The engine stops a program at each request it cannot answer alone; the
+//! `Wasiverse` answers what it can (sleeps within the timeout, collected output, memory and zip
 //! mounts, the clocks and random bytes its determinism settings fix) and hands the caller only
 //! what needs the caller's code, as an [`Event`].
 //!
@@ -12,7 +12,7 @@
 use crate::error::Error;
 use crate::front_door::Completed;
 use crate::lower::{ProviderTable, Scratch};
-use crate::options::{CancelHandle, OnOutput, OutputChunk, OutputStream, RawHost, invalid};
+use crate::options::{CancelHandle, OnHostCall, OnOutput, OutputChunk, OutputStream, invalid};
 use crate::results::{Kept, ResultHost, Routed};
 use crate::tools::{
     Bound, Gate, Ran, RunningCalls, Step as ToolStep, ToolCall, ToolHost, ToolRecord, Value,
@@ -32,8 +32,8 @@ use wasiverse_wasi_p1::{Errno, FsError, FsReply, FsRequest};
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Event {
-    /// The program sent a raw request. Answer with [`Answer::Raw`].
-    Raw { request: Vec<u8> },
+    /// The program sent a raw request. Answer with [`Answer::HostCall`].
+    HostCall { request: Vec<u8> },
     /// A tool call that passed its checks waits for the gate. Answer with [`Answer::Gate`].
     Gate { call: ToolCall },
     /// A tool call the gate allowed, or that has no gate, waits for its tool. Answer with
@@ -52,7 +52,7 @@ pub enum Event {
 #[non_exhaustive]
 pub enum Answer {
     /// The bytes the program reads back, or `None` to tell it the host failed.
-    Raw(Option<Vec<u8>>),
+    HostCall(Option<Vec<u8>>),
     /// The result of a file operation.
     File(Result<FsReply, FsError>),
     /// The gate's verdict: `Ok(true)` allows the call, `Ok(false)` refuses it, and
@@ -61,7 +61,7 @@ pub enum Answer {
     /// The tool's result. [`Error::ToolError`] fails with its message, [`Error::ToolDenied`]
     /// refuses with it, and any other error answers "(internal error)".
     Tool(Result<Value, Error>),
-    /// The call ran out of time: answered `timeout`, at the run's deadline when that has passed,
+    /// The call ran out of time: answered `timeout`, at the run's timeout when that has passed,
     /// else after the tool's own limit.
     Timeout,
     /// The call was cancelled: answered `cancelled`.
@@ -103,7 +103,7 @@ pub enum Next {
 /// The callbacks a blocking run answers events with.
 #[derive(Clone, Default)]
 pub(crate) struct Callbacks {
-    pub(crate) host: Option<RawHost>,
+    pub(crate) host: Option<OnHostCall>,
     pub(crate) on_output: Option<OnOutput>,
     pub(crate) providers: ProviderTable,
     pub(crate) gate: Option<Gate>,
@@ -119,7 +119,9 @@ impl Callbacks {
                 self.deliver(&chunk);
                 return Ok(());
             }
-            Event::Raw { request } => Answer::Raw(self.host.as_ref().and_then(|h| (h.0)(&request))),
+            Event::HostCall { request } => {
+                Answer::HostCall(self.host.as_ref().and_then(|h| (h.0)(&request)))
+            }
             Event::File { mount, request } => {
                 Answer::File(match self.providers.provider_at(&mount) {
                     Some(p) => p.serve(request),
@@ -177,7 +179,7 @@ impl Relay {
             return (!data.is_empty()).then_some(OutputChunk {
                 stream,
                 data,
-                cut: false,
+                truncated: false,
             });
         };
         let room = cap.saturating_sub(before);
@@ -188,11 +190,15 @@ impl Relay {
         self.cut[i] |= cut;
         let mut data = data;
         data.truncate(room);
-        Some(OutputChunk { stream, data, cut })
+        Some(OutputChunk {
+            stream,
+            data,
+            truncated: cut,
+        })
     }
 }
 
-/// The part of the loop a run and a session's turn share: answering what the front door can,
+/// The part of the loop a run and a session's turn share: answering what wasiverse can,
 /// and keeping the one event that waits for the caller.
 pub(crate) struct HostSide {
     deadline_at: Option<Instant>,
@@ -201,14 +207,14 @@ pub(crate) struct HostSide {
     relay: Option<Relay>,
     waiting: Option<(u64, Waiting)>,
     reply: Option<HostReply>,
-    image_sha256: Option<String>,
+    snapshot_memory_sha256: Option<String>,
     cancel: Option<(CancelHandle, u64)>,
     tools: Option<ToolHost>,
     /// Python's display frames, when results are on.
     results: Option<ResultHost>,
     /// An event to hand out before the program runs on: a tool the gate allowed.
     next_event: Option<Event>,
-    /// The door's new pre-copy cap, for the engine, once the tool budget moved it.
+    /// The door's new pre-copy cap, for the engine, once the tool limit moved it.
     door_cap: Option<usize>,
     running: RunningCalls,
     /// When the call that waits was handed out. Its gate and its tool share the tool's time
@@ -222,7 +228,7 @@ pub(crate) struct HostSetup {
     pub(crate) deadline_at: Option<Instant>,
     pub(crate) providers: ProviderTable,
     pub(crate) stream_cap: Option<Option<usize>>,
-    pub(crate) image_sha256: Option<String>,
+    pub(crate) snapshot_memory_sha256: Option<String>,
     pub(crate) cancel: Option<CancelHandle>,
     pub(crate) tools: Option<ToolHost>,
     pub(crate) results: Option<ResultHost>,
@@ -251,7 +257,7 @@ impl HostSide {
             }),
             waiting: None,
             reply: None,
-            image_sha256: setup.image_sha256,
+            snapshot_memory_sha256: setup.snapshot_memory_sha256,
             cancel,
             tools: setup.tools,
             results: setup.results,
@@ -293,7 +299,7 @@ impl HostSide {
         self.next_event.take()
     }
 
-    /// The door's new pre-copy cap, once the tool budget moved it.
+    /// The door's new pre-copy cap, once the tool limit moved it.
     pub(crate) fn take_door_cap(&mut self) -> Option<usize> {
         self.door_cap.take()
     }
@@ -324,7 +330,7 @@ impl HostSide {
     }
 
     /// What is left of the waiting call's tool limit, counted from the call's start, so that its
-    /// gate and its tool share one budget; `None` when the tool has no limit.
+    /// gate and its tool share one limit; `None` when the tool has no limit.
     fn tool_time_left(&self) -> Option<Duration> {
         let limit = self.tools.as_ref().and_then(ToolHost::waiting_limit)?;
         let spent = self.call_started.map_or(Duration::ZERO, |s| s.elapsed());
@@ -347,7 +353,7 @@ impl HostSide {
         }
     }
 
-    /// Ask `gate` about the call that waits, within the run's deadline and cancel and the
+    /// Ask `gate` about the call that waits, within the run's timeout and cancel and the
     /// tool's own time limit, which the gate and the tool share.
     pub(crate) fn run_gate(&mut self, call: &ToolCall, gate: &Gate) -> Result<(), Error> {
         let (gate, work) = (gate.clone(), call.clone());
@@ -429,8 +435,8 @@ impl HostSide {
         self.engine_cancel.as_ref()
     }
 
-    pub(crate) fn image_sha256(&self) -> Option<String> {
-        self.image_sha256.clone()
+    pub(crate) fn snapshot_memory_sha256(&self) -> Option<String> {
+        self.snapshot_memory_sha256.clone()
     }
 
     /// The reply the engine resumes with. A step while an event waits for its answer is refused.
@@ -441,7 +447,7 @@ impl HostSide {
         Ok(self.reply.take())
     }
 
-    /// Answer `request` here when the front door can; otherwise the event the caller answers.
+    /// Answer `request` here when wasiverse can; otherwise the event the caller answers.
     pub(crate) fn on_request(&mut self, seq: u64, request: HostRequest) -> Option<Event> {
         let (reply, event) = match request {
             HostRequest::Sleep { duration_ns } => {
@@ -486,7 +492,7 @@ impl HostSide {
             }
             HostRequest::ToolCallOversize { len } if self.results.is_some() => {
                 // Past the larger of the two caps: with tools, a request too large for the
-                // protocol or past its budget, or a display too large for any room; the tool
+                // protocol or past its limit, or a display too large for any room; the tool
                 // host counts it and answers with the protocol's own kind.
                 let response = match self.tools.as_mut() {
                     Some(tools) => {
@@ -508,7 +514,7 @@ impl HostSide {
                 }
                 None => {
                     self.waiting = Some((seq, Waiting::Raw));
-                    (None, Some(Event::Raw { request: frame }))
+                    (None, Some(Event::HostCall { request: frame }))
                 }
             },
             HostRequest::ToolCallOversize { len } if self.tools.is_some() => {
@@ -558,7 +564,7 @@ impl HostSide {
         event
     }
 
-    /// The reply to `request` with no caller in between: what the front door answers, and what
+    /// The reply to `request` with no caller in between: what wasiverse answers, and what
     /// `callbacks` answer of the rest. A maker of snapshots, which the engine drives, uses it.
     pub(crate) fn reply_now(
         &mut self,
@@ -594,7 +600,7 @@ impl HostSide {
             response: Some(response),
         };
         let reply = match (self.waiting, answer, self.tools.as_mut()) {
-            (Some((seq, Waiting::Raw)), Answer::Raw(response), _) => {
+            (Some((seq, Waiting::Raw)), Answer::HostCall(response), _) => {
                 HostReply::ToolCall { seq, response }
             }
             (Some((seq, Waiting::File)), Answer::File(result), _) => HostReply::Fs { seq, result },
@@ -738,7 +744,7 @@ impl Run {
                     self.done = true;
                     return Ok(Next::Done(completed(
                         out,
-                        self.host.image_sha256(),
+                        self.host.snapshot_memory_sha256(),
                         self.host.tool_record(),
                         self.host.kept(),
                     )));
@@ -760,7 +766,7 @@ impl Run {
 
     /// How long the caller may wait on the gate or the tool the last step handed out before
     /// answering [`Answer::Timeout`]: what is left of the tool's own limit, which its gate and
-    /// the tool share from the call's start, or the run's deadline, whichever comes first.
+    /// the tool share from the call's start, or the run's timeout, whichever comes first.
     /// `None` when nothing bounds it.
     pub fn wait_limit(&self) -> Option<Duration> {
         self.host.wait_limit()
@@ -788,7 +794,7 @@ impl Run {
 
 pub(crate) fn completed(
     out: RunOutput,
-    image_sha256: Option<String>,
+    snapshot_memory_sha256: Option<String>,
     tools: Option<ToolRecord>,
     kept: Option<Kept>,
 ) -> Completed {
@@ -802,12 +808,12 @@ pub(crate) fn completed(
     }
     Completed {
         exit_code: out.termination.exit_code(),
-        trapped: out.termination.trapped_string(),
+        stopped: out.termination.trapped_string(),
         stdout: out.stdout,
         stderr: out.stderr,
         fuel_used: out.fuel_used,
         truncated,
-        image_sha256,
+        snapshot_memory_sha256,
         tools,
         value: kept.value,
         displays: kept.displays,

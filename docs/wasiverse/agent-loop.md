@@ -125,7 +125,7 @@ def ask_model(messages: list[dict]) -> str:
 
 A session keeps one interpreter alive across turns. The model loads the data in one turn and uses it in the next, as a person would at a Python prompt. Open one session per conversation. Two conversations never share one, because one could then read or change the other's variables.
 
-The session takes the same grants, tools, gate, and limits as a run. The deadline, the fuel, and the output limit apply to each turn on its own. The memory limit caps the interpreter for as long as the session lives.
+The session takes the same grants, tools, gate, and limits as a run. The time limit, the fuel, and the output limit apply to each turn on its own. The memory limit holds the interpreter for as long as the session lives.
 
 ```python
 def new_session() -> wasiverse.Session:
@@ -134,10 +134,10 @@ def new_session() -> wasiverse.Session:
         grants=[Grant("data", "/data")],
         tools=[send_reminder],
         gate=gate,
-        deadline_s=30,
-        fuel=8_000_000_000,
-        memory_bytes=512 * 1024 * 1024,
-        output_bytes=20_000,
+        timeout_s=30,
+        max_fuel=8_000_000_000,
+        max_memory_bytes=512 * 1024 * 1024,
+        max_output_bytes=20_000,
     )
 
 
@@ -148,26 +148,26 @@ Each option has one reason.
 
 - **The grant** gives the program the invoices, read-only, at `/data`.
 - **The tools and the gate** let the program send reminders, and only the ones your gate allows.
-- **The deadline** stops a turn after 30 seconds on the clock. It catches a turn that waits, which fuel does not count.
+- **The time limit** stops a turn after 30 seconds on the clock. It catches a turn that waits, which fuel does not count.
 - **The fuel** stops a turn after eight billion instructions. Loading pandas takes a little over half of that. Fuel counts work, not time. A turn stops at the same point on a fast machine or a slow one.
-- **The memory limit** caps the interpreter at 512 MiB.
+- **The memory limit** holds the interpreter to 512 MiB.
 - **The output limit** keeps at most 20,000 bytes of each stream. That is about as much as you would want to send back to the model in one message.
 
 ## What Goes Back to the Model
 
 Every turn returns a result, the same `Completed` a run returns. The model needs four things from it.
 
-- **How it ended.** `exit_code` is 0 for success and 1 when the code raised. When a limit stopped the turn, `exit_code` is `None` and `trapped` names the limit.
+- **How it ended.** `exit_code` is 0 for success and 1 when the code raised. When a limit stopped the turn, `exit_code` is `None` and `stopped` names the limit.
 - **What it printed.** `stdout` is what the code printed, and `stderr` holds a traceback.
 - **What was cut.** `truncated` names each stream that passed the output limit. The model should know it saw only part.
-- **What the gate refused.** `tools` records every tool call the turn made. A program can catch a refusal and say nothing, and the record still shows it.
+- **What the gate denied.** `tools` records every tool call the turn made. A program can catch a denial and say nothing, and the record still shows it.
 
 `reply` turns a result into the model's next message. `take_turn` runs one round of the loop.
 
 ```python
 def reply(done: wasiverse.Completed) -> str:
-    if done.trapped is not None:
-        lines = [f"stopped by a limit: {done.trapped}"]
+    if done.stopped is not None:
+        lines = [f"stopped by a limit: {done.stopped}"]
     else:
         lines = [f"exit status {done.exit_code}"]
     for name in ("stdout", "stderr"):
@@ -178,7 +178,7 @@ def reply(done: wasiverse.Completed) -> str:
             lines.append(f"{name} was cut at 20,000 bytes")
     for call in done.tools.outcomes:
         if call.outcome == "denied":
-            lines.append(f"{call.tool} was refused: {call.message}")
+            lines.append(f"{call.tool} was denied: {call.message}")
     return "\n".join(lines)
 
 
@@ -248,7 +248,7 @@ Now the model writes a loop whose condition never changes. It means to count day
 done = take_turn()
 print(messages[-1]["content"])
 print("exit code:", done.exit_code)
-print("session ended:", session.ended)
+print("session ended:", session.ended_reason)
 ```
 
 ```text
@@ -257,9 +257,9 @@ exit code: None
 session ended: out of fuel
 ```
 
-The turn used its eight billion instructions and was stopped where it stood. A stopped turn has no exit code, and `trapped` names the limit. The other limits read the same way, as `"deadline"` and `"out of file calls"`.
+The turn used its eight billion instructions and was stopped where it stood. A stopped turn has no exit code, and `stopped` names the limit. The other limits read the same way, as `"timeout"` and `"out of file calls"`.
 
-A turn stopped at a limit ends the session. The interpreter was cut off in the middle of its work, with its memory half changed, and it cannot safely go on. `session.ended` holds the reason, and it was `None` until now. Any further turn on this session raises `SessionEnded`.
+A turn stopped at a limit ends the session. The interpreter was cut off in the middle of its work, with its memory half changed, and it cannot safely go on. `session.ended_reason` holds the reason, and it was `None` until now. Any further turn on this session raises `SessionEnded`.
 
 ```python
 try:
@@ -281,7 +281,7 @@ messages[-1]["content"] += "\nThe session was restarted. Nothing is loaded."
 
 A memory limit is different. A program that asks for more memory than the limit gets Python's `MemoryError`, which it can catch. The turn exits with status 1, and the session goes on.
 
-## When the Gate Refuses a Call
+## When the Gate Denies a Call
 
 The model loads the file again and sends a reminder to each late customer. It catches a refusal and moves on without a word.
 
@@ -294,10 +294,10 @@ print(messages[-1]["content"])
 exit status 0
 stdout:
 reminder sent to Cedar
-send_reminder was refused: reminders over 1,000 need a person to approve them
+send_reminder was denied: reminders over 1,000 need a person to approve them
 ```
 
-Acme owes 1,200, and the gate refused its reminder before `send_reminder` ran. In the program, the refusal arrived as a `ToolDenied` exception with your gate's message. The program caught it and printed nothing. Without the record, the model would think every late customer was reminded.
+Acme owes 1,200, and the gate denied its reminder before `send_reminder` ran. In the program, the denial arrived as a `ToolDenied` exception with your gate's message. The program caught it and printed nothing. Without the record, the model would think every late customer was reminded.
 
 The record lists every request the turn made.
 
@@ -314,18 +314,18 @@ for call in done.tools.outcomes:
 
 The first request is the program asking which tools exist, which `from host import tools` does once per session. Each later line is one call. Numbers start again at 1 on each turn.
 
-Tell the model what was refused and why, as `reply` does. Then decide what happens next. Here, your application would ask a person to approve Acme's reminder. The gate's message is meant for the model to read. Make it say what the model can do instead.
+Tell the model what was denied and why, as `reply` does. Then decide what happens next. Here, your application would ask a person to approve Acme's reminder. The gate's message is meant for the model to read. Make it say what the model can do instead.
 
 ## When to Open a Fresh Session
 
 Keep one session for as long as the conversation lasts. Open a new one in four cases.
 
 - **A new conversation starts.** It must not see the last one's variables.
-- **The session has ended.** A turn stopped at a limit ended it, or it sat idle too long. Check `session.ended` before a turn. Tell the model it starts empty.
+- **The session has ended.** A turn stopped at a limit ended it, or it sat idle too long. Check `session.ended_reason` before a turn. Tell the model it starts empty.
 - **The model asks to start over.** A fresh interpreter is the simplest clean slate.
 - **The session holds memory you need back.** A session keeps its interpreter's memory until it ends.
 
-A session with no turn for 15 minutes ends on its own. Set `idle_s` when you open the session to change that. When every conversation loads the same data first, load it once and start each session from a snapshot, as [Sessions and Snapshots](sessions.md) shows.
+A session with no turn for 15 minutes ends on its own. Set `idle_timeout_s` when you open the session to change that. When every conversation loads the same data first, load it once and start each session from a snapshot, as [Sessions and Snapshots](sessions.md) shows.
 
 ## Closing
 
@@ -333,7 +333,7 @@ Close the session when the conversation ends. Its memory is freed at once, inste
 
 ```python
 session.close()
-print(session.ended)
+print(session.ended_reason)
 ```
 
 ```text
@@ -346,4 +346,4 @@ A `with` block closes the session for you. A loop that serves many conversations
 
 ## In One Line
 
-Tell the model its tools and packages, run each piece of its code as a turn in one session per conversation, and send back the exit status, the output, the limit that stopped it, and every call the gate refused.
+Tell the model its tools and packages, run each piece of its code as a turn in one session per conversation, and send back the exit status, the output, the limit that stopped it, and every call the gate denied.

@@ -7,8 +7,8 @@ Each block is listed here with a digest of its text, the programs it runs, and w
 a compiled-module cache of its own because its output counts what the run compiled. A changed
 block fails the check that reads the page until it is listed again.
 
-Where the switch that pins the catalogue to the built programs is on, the command on the path
-passes that catalogue with `--manifest` to each subcommand that takes one.
+Where the switch that pins the catalog to the built programs is on, the command on the path
+passes that catalog with `--catalog` to each subcommand that takes one.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conformance.programs import catalogue_for_built
+from conformance.programs import catalog_for_built
 
 from tests_wasiverse._fixtures import REPO_ROOT, TEST_CACHE_DIR
 from tests_wasiverse._install import built_command, clean_env, serving
@@ -34,7 +34,7 @@ EVERY = ("python", "js", "perl", "jq", "awk", "utils", "sqlite3", "rg", "sed")
 # its own.
 BLOCKS: list[tuple[str, tuple[str, ...], bool]] = [
     ("cc0a073bc28d", ("jq",), False),
-    ("009da907a87b", ("python", "sed"), False),
+    ("9a60f189fc34", ("python", "sed"), False),
     ("b28df55c42f0", ("jq",), True),
     ("9567d94038dc", EVERY, False),
     ("db60e99a6931", ("python", "jq"), False),
@@ -43,12 +43,12 @@ BLOCKS: list[tuple[str, tuple[str, ...], bool]] = [
 # The files the blocks read, under the folder they run in.
 GIVEN = {"data/sales.csv": "region,amount\neast,165\n", "work/notes.txt": "a draft\n"}
 
-# The subcommands that take a catalogue of the caller's.
-TAKE_A_CATALOGUE = ("run", "download", "catalog", "packages", "verify", "compile")
+# The subcommands that take a catalog of the caller's.
+TAKE_A_CATALOG = ("run", "download", "catalog", "packages", "verify", "compile")
 
 WRAPPER = """#!/bin/sh
 case "$1" in
-{cases}) sub="$1"; shift; exec {command} "$sub" --manifest {catalogue} "$@" ;;
+{cases}) sub="$1"; shift; exec {command} "" --catalog {catalog} "$@" ;;
 *) exec {command} "$@" ;;
 esac
 """
@@ -67,16 +67,16 @@ def test_a_changed_block_is_caught() -> None:
     assert fingerprint(code.replace("41", "40")) != BLOCKS[0][0]
 
 
-def command_folder(tmp_path: Path, catalogue: Path | None) -> Path:
-    """A folder whose `wasiverse` is this tree's command, given `catalogue` when there is one."""
+def command_folder(tmp_path: Path, catalog: Path | None) -> Path:
+    """A folder whose `wasiverse` is this tree's command, given `catalog` when there is one."""
     command = built_command()
-    if catalogue is None:
+    if catalog is None:
         return command.parent
     folder = tmp_path / "bin"
     folder.mkdir()
     wrapper = folder / "wasiverse"
     wrapper.write_text(
-        WRAPPER.format(cases="|".join(TAKE_A_CATALOGUE), command=command, catalogue=catalogue),
+        WRAPPER.format(cases="|".join(TAKE_A_CATALOG), command=command, catalog=catalog),
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
@@ -93,8 +93,8 @@ def test_each_block_prints_what_the_page_says(index: int, tmp_path: Path) -> Non
     if missing:
         pytest.skip(f"not built or staged: {', '.join(missing)}")
     code, output = shell_blocks()[index]
-    catalogue = catalogue_for_built(tmp_path)
-    store = store_of(tmp_path, programs, catalogue)
+    catalog = catalog_for_built(tmp_path)
+    store = store_of(tmp_path, programs, catalog)
     work = tmp_path / "work"
     for path, body in GIVEN.items():
         (work / path).parent.mkdir(parents=True, exist_ok=True)
@@ -103,10 +103,10 @@ def test_each_block_prints_what_the_page_says(index: int, tmp_path: Path) -> Non
     with serving() as server:
         env = clean_env(
             WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_ARTIFACTS=str(store),
+            WASIVERSE_STORE=str(store),
             WASIVERSE_CACHE=str(cache),
         )
-        env["PATH"] = f"{command_folder(tmp_path, catalogue)}{os.pathsep}{env.get('PATH', '')}"
+        env["PATH"] = f"{command_folder(tmp_path, catalog)}{os.pathsep}{env.get('PATH', '')}"
         done = subprocess.run(
             [bash, "-e", "-c", code],
             env=env,
@@ -118,5 +118,5 @@ def test_each_block_prints_what_the_page_says(index: int, tmp_path: Path) -> Non
         assert server.hits == 0, server.paths
     if output is not None:
         assert masked(done.stdout.decode()) == masked(output)
-    if "--grant-rw ./work:/work" in code:
+    if "--grant-writable ./work:/work" in code:
         assert (work / "work" / "notes.txt").read_text(encoding="utf-8") == "a final\n"

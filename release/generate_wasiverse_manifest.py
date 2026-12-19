@@ -257,11 +257,11 @@ def render_manifest_toml(doc: dict[str, Any]) -> str:
                 f"aliases = [{aliases}]",
                 f"tier = {int(prog['tier'])}",
                 f"version = {_toml_str(str(prog['version']))}",
-                f"licence = {_toml_str(str(prog['licence']))}",
+                f"license = {_toml_str(str(prog['license']))}",
                 f"exec_model = {_toml_str(str(prog['exec_model']))}",
-                f"has_host_door = {_toml_bool(bool(prog.get('has_host_door', False)))}",
-                f"supports_sessions = {_toml_bool(bool(prog.get('supports_sessions', False)))}",
-                f"supports_snapshots = {_toml_bool(bool(prog.get('supports_snapshots', False)))}",
+                f"tools = {_toml_bool(bool(prog.get('tools', False)))}",
+                f"sessions = {_toml_bool(bool(prog.get('sessions', False)))}",
+                f"snapshots = {_toml_bool(bool(prog.get('snapshots', False)))}",
             ]
         )
         if prog.get("release_tag"):

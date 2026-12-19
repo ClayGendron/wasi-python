@@ -274,7 +274,7 @@ def test_the_python_readmes_first_example_prints_what_it_says(tmp_path: Path) ->
     code, output = _first_example(REPO_ROOT / "python" / "README.md", "python")
     store = _store_with_python(tmp_path)
     with serving() as server:
-        env = clean_env(WASIVERSE_BASE_URL=server.url, WASIVERSE_ARTIFACTS=str(store))
+        env = clean_env(WASIVERSE_BASE_URL=server.url, WASIVERSE_STORE=str(store))
         done = subprocess.run(
             [sys.executable, "-c", code], env=env, capture_output=True, cwd=tmp_path
         )
@@ -290,7 +290,7 @@ def test_the_crate_readmes_first_example_prints_what_it_says(tmp_path: Path) -> 
     assert lines[0] == "cargo install wasiverse"
     cmd = built_command()
     with serving() as server:
-        env = clean_env(WASIVERSE_BASE_URL=server.url, WASIVERSE_ARTIFACTS=str(tmp_path))
+        env = clean_env(WASIVERSE_BASE_URL=server.url, WASIVERSE_STORE=str(tmp_path))
         env["PATH"] = f"{cmd.parent}:{env.get('PATH', '')}"
         done = subprocess.run(
             ["sh", "-c", "\n".join(lines[1:])], env=env, capture_output=True, cwd=tmp_path
@@ -310,7 +310,7 @@ def test_the_crate_readmes_rust_example_prints_what_it_says(tmp_path: Path) -> N
     with serving() as server:
         env = clean_env(
             WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_ARTIFACTS=str(store),
+            WASIVERSE_STORE=str(store),
             WASIVERSE_CACHE=str(TEST_CACHE_DIR),
         )
         done = subprocess.run(
@@ -347,7 +347,7 @@ def test_the_node_readmes_first_example_prints_what_it_says(runtime: str, tmp_pa
     with serving() as server:
         env = clean_env(
             WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_ARTIFACTS=str(store),
+            WASIVERSE_STORE=str(store),
             WASIVERSE_CACHE=str(TEST_CACHE_DIR),
         )
         done = subprocess.run(

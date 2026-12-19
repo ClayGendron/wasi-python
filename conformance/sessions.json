@@ -915,7 +915,7 @@
       "id": "python-results-a-value-and-a-display-cut-to-the-room",
       "program": "python",
       "results": true,
-      "output_bytes": 64,
+      "max_output_bytes": 64,
       "steps": [
         {
           "open": "",

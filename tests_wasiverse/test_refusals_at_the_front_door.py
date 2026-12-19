@@ -45,7 +45,10 @@ def _refused(call: Callable[[], Any], exc: type[BaseException]) -> BaseException
         call()
     after = wasiverse.stats()
     assert type(info.value) is exc, repr(info.value)
-    assert (after["compiled"], after["loaded"]) == (before["compiled"], before["loaded"])
+    assert (after["compiled"], after["loaded_from_cache"]) == (
+        before["compiled"],
+        before["loaded_from_cache"],
+    )
     return info.value
 
 
@@ -65,12 +68,12 @@ def _rows(tmp: Path) -> list[tuple[str, Callable[[], Any], str]]:
         ("gate without tools", _run(gate=lambda call: True), "gate requires tools"),
         (
             "tools beside a raw host",
-            _run(tools=[echo], host=lambda frame: b""),
-            "tools and host cannot be passed together",
+            _run(tools=[echo], on_host_call=lambda frame: b""),
+            "tools and on_host_call cannot be passed together",
         ),
         (
             "results beside a raw host",
-            _run(results=True, host=lambda frame: b""),
+            _run(results=True, on_host_call=lambda frame: b""),
             "results and host cannot be used together: the displays come through the import "
             "that host hands to your function; pass one",
         ),
@@ -182,19 +185,27 @@ def _rows(tmp: Path) -> list[tuple[str, Callable[[], Any], str]]:
             _run(root=True, cwd="/a\0"),
             "cwd must not contain a NUL character",
         ),
-        ("no memory", _run(memory_bytes=0), "memory_bytes must be positive, or None for no bound"),
+        (
+            "no memory",
+            _run(max_memory_bytes=0),
+            "max_memory_bytes must be positive, or None for no bound",
+        ),
         (
             "memory past 4 GiB",
-            _run(memory_bytes=(4 << 30) + 1),
-            "memory_bytes cannot exceed 4 GiB (4294967296)",
+            _run(max_memory_bytes=(4 << 30) + 1),
+            "max_memory_bytes cannot exceed 4 GiB (4294967296)",
         ),
         (
             "no open files",
             _run(max_open_files=0),
             "max_open_files must be positive, or None for no bound",
         ),
-        ("no time", _run(deadline_s=0), "deadline must be positive, or None for no bound"),
-        ("no idle time", _session(idle_s=0), "idle must be positive, or None for no bound"),
+        ("no time", _run(timeout_s=0), "timeout must be positive, or None for no bound"),
+        (
+            "no idle time",
+            _session(idle_timeout_s=0),
+            "idle_timeout must be positive, or None for no bound",
+        ),
         ("no lifetime", _session(lifetime_s=0), "lifetime must be positive, or None for no bound"),
     ]
 
@@ -220,10 +231,10 @@ def test_the_options_python_once_refused_for_every_program_reach_another_program
     wv = wasiverse.Wasiverse(store=str(empty), cache_dir=False)
     snap = _refused(
         lambda: wv.make_snapshot("js", "1", grants=[Grant(str(tmp_path), f"{LIBRARY}/x")]),
-        wasiverse.NotInstalled,
+        wasiverse.NotDownloaded,
     )
     assert str(snap) == "js is not downloaded; run 'wasiverse download js' first"
-    ran = _refused(lambda: wv.run("jq", ["-Xhost-results", "."]), wasiverse.NotInstalled)
+    ran = _refused(lambda: wv.run("jq", ["-Xhost-results", "."]), wasiverse.NotDownloaded)
     assert str(ran) == "jq is not downloaded; run 'wasiverse download jq' first"
 
 
@@ -231,50 +242,53 @@ def test_the_options_python_once_refused_for_every_program_reach_another_program
 def test_a_download_of_no_names_is_the_front_doors_refusal(names: Any, tmp_path: Path) -> None:
     wv = wasiverse.Wasiverse(store=str(tmp_path / "store"), cache_dir=False)
     refused = _refused(lambda: wv.download(names), wasiverse.UnknownProgram)
-    assert str(refused) == f"name a program; the catalogue holds {_programs()}"
+    assert str(refused) == f"name a program; the catalog holds {_programs()}"
 
 
 @pytest.mark.parametrize(
     "call",
     [
-        lambda: wasiverse.run("nope", PY_ARGS, fuel="lots"),
-        lambda: wasiverse.open_session("nope", fuel="lots"),
+        lambda: wasiverse.run("nope", PY_ARGS, max_fuel="lots"),
+        lambda: wasiverse.open_session("nope", max_fuel="lots"),
     ],
     ids=["run", "session"],
 )
 def test_a_wrong_type_is_refused_before_the_program(call: Callable[[], Any]) -> None:
-    assert str(_refused(call, TypeError)) == "fuel must be an int, not str"
+    assert str(_refused(call, TypeError)) == "max_fuel must be an int, not str"
 
 
 @pytest.mark.parametrize(
     "call",
     [
         lambda: wasiverse.run("nope", PY_ARGS, env={"_PYTHON_X": "1"}),
-        lambda: wasiverse.run("nope", PY_ARGS, memory_bytes=0),
-        lambda: wasiverse.open_session("nope", idle_s=0),
+        lambda: wasiverse.run("nope", PY_ARGS, max_memory_bytes=0),
+        lambda: wasiverse.open_session("nope", idle_timeout_s=0),
         lambda: wasiverse.open_session("nope", grants=[Grant("", "a")]),
     ],
     ids=["run env", "run limit", "session idle", "session grant"],
 )
 def test_the_program_is_refused_before_a_bad_value(call: Callable[[], Any]) -> None:
     refused = _refused(call, wasiverse.UnknownProgram)
-    assert str(refused) == f"unknown program 'nope'; the catalogue holds {_programs()}"
+    assert str(refused) == f"unknown program 'nope'; the catalog holds {_programs()}"
 
 
 @pytest.mark.parametrize(
     ("call", "words"),
     [
-        (_run(memory_bytes=-1), "memory_bytes must be >= 0; got -1"),
+        (_run(max_memory_bytes=-1), "max_memory_bytes must be >= 0; got -1"),
         (_run(max_open_files=-1), "max_open_files must be >= 0; got -1"),
-        (_run(memory_bytes=2**64), f"memory_bytes must be at most {2**64 - 1}; got {2**64}"),
-        (_run(fuel=2**70), f"fuel must be at most {2**64 - 1}; got {2**70}"),
+        (
+            _run(max_memory_bytes=2**64),
+            f"max_memory_bytes must be at most {2**64 - 1}; got {2**64}",
+        ),
+        (_run(max_fuel=2**70), f"max_fuel must be at most {2**64 - 1}; got {2**70}"),
         (
             _session(max_open_files=2**64),
             f"max_open_files must be at most {2**64 - 1}; got {2**64}",
         ),
-        (_run(deadline_s=-1), "deadline_s must be >= 0; got -1"),
-        (_run(deadline_s=float("inf")), "deadline_s must be finite; got inf"),
-        (_session(idle_s=-0.5), "idle_s must be >= 0; got -0.5"),
+        (_run(timeout_s=-1), "timeout_s must be >= 0; got -1"),
+        (_run(timeout_s=float("inf")), "timeout_s must be finite; got inf"),
+        (_session(idle_timeout_s=-0.5), "idle_timeout_s must be >= 0; got -0.5"),
         (_session(lifetime_s=float("nan")), "lifetime_s must be finite; got nan"),
         (_run(output_keep="middle"), "output_keep must be 'head' or 'tail'; got 'middle'"),
     ],
@@ -297,7 +311,7 @@ def test_python_keeps_what_the_front_doors_types_cannot_hold(
     assert str(_refused(call, ValueError)) == words
 
 
-# The names that made Python's own refusals from the catalogue, and the comparison of a program's
+# The names that made Python's own refusals from the catalog, and the comparison of a program's
 # name to Python's that decided its own reservations.
 GONE = (
     "canonical_program_name",
@@ -314,7 +328,7 @@ IS_PYTHON = re.compile(
 )
 
 
-def test_no_python_file_decides_from_the_catalogue_or_asks_whether_a_program_is_python() -> None:
+def test_no_python_file_decides_from_the_catalog_or_asks_whether_a_program_is_python() -> None:
     files = sorted([*PACKAGE.glob("*.py"), PACKAGE / "_native.pyi"])
     assert len(files) > 10
     found = []

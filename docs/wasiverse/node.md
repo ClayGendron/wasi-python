@@ -1,6 +1,6 @@
 # Node and Bun
 
-The `wasiverse` package runs the catalogue's programs from Node and Bun. The catalogue is the list of programs built into the package. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the JavaScript for them.
+The `wasiverse` package runs the catalog's programs from Node and Bun. The catalog is the list of programs built into the package. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the JavaScript for them.
 
 ## Install
 
@@ -30,7 +30,7 @@ process.stdout.write(done.stdout);
 
 `runAsync` takes the program's name, its arguments, and an options object. It runs the program off the JavaScript thread and resolves to a `Completed`, the result of a finished run. `run` is the same call, and it blocks.
 
-A program that is not downloaded throws an error whose code is `ERR_WASIVERSE_NOT_INSTALLED`. Its message names the command that fetches it.
+A program that is not downloaded throws an error whose code is `ERR_WASIVERSE_NOT_DOWNLOADED`. Its message names the command that fetches it.
 
 A program reads standard input from `stdin`, a string or a `Buffer`, and its environment from `env`.
 
@@ -48,7 +48,7 @@ EAST
 WEST
 ```
 
-`onOutput` receives each piece of output while the program runs, as `{ stream, data, cut }`. `stream` is `"stdout"` or `"stderr"`, `data` is a `Buffer`, and `cut` is `true` where the stream reached its limit. `signal` takes an `AbortSignal`. A run it stops reports `trapped` as `"cancelled"`.
+`onOutput` receives each piece of output while the program runs, as `{ stream, data, truncated }`. `stream` is `"stdout"` or `"stderr"`, `data` is a `Buffer`, and `truncated` is `true` where the stream reached its limit. `signal` takes an `AbortSignal`. A run it stops reports `stopped` as `"cancelled"`.
 
 ## Grants and Limits
 
@@ -68,7 +68,7 @@ const grants = [
   { hostPath: "data", sandboxPath: "/data" },
   { hostPath: "out", sandboxPath: "/out", writable: true },
 ];
-const limits = { deadlineMs: 10_000, fuelLimit: 5_000_000_000, memoryBytes: 512 << 20 };
+const limits = { timeoutMs: 10_000, maxFuel: 5_000_000_000, maxMemoryBytes: 512 << 20 };
 const done = await runAsync("python", ["-c", code], { grants, ...limits });
 process.stdout.write(done.stdout);
 ```
@@ -77,7 +77,7 @@ process.stdout.write(done.stdout);
 245
 ```
 
-`deadlineMs` is a time limit in milliseconds, `fuelLimit` a compute limit in instructions, and `memoryBytes` a memory limit. `cwd` names the folder the program starts in. [The Sandbox](sandbox.md) shows what a program sees at each limit.
+`timeoutMs` is a time limit in milliseconds, `maxFuel` a compute limit in instructions, and `maxMemoryBytes` a memory limit. `cwd` names the folder the program starts in. [The Sandbox](sandbox.md) shows what a program sees at each limit.
 
 ## Mounts
 
@@ -129,7 +129,7 @@ Two other sources need no functions of this shape. `{ files, dirs }` serves file
 
 ## Tools
 
-A tool is a function of your application that code in the program can call by name. `tool` makes one from its name, a description, the JSON Schema of its arguments, and the function. Pass tools in `tools`. A `gate` function sees each call first, and returning `false` refuses it.
+A tool is a function of your application that code in the program can call by name. `tool` makes one from its name, a description, the JSON Schema of its arguments, and the function. Pass tools in `tools`. A `gate` function sees each call first, and returning `false` denies it.
 
 ```js
 import { runAsync, tool } from "wasiverse";
@@ -159,7 +159,7 @@ overdue = [row for row in tools.list_invoices("EMEA") if row["overdue"]]
 print(len(overdue), "overdue,", sum(row["amount"] for row in overdue), "owed")
 `;
 
-// the gate sees each call first and may refuse it
+// the gate sees each call first and may deny it
 const gate = (call) => call.tool.name === "list_invoices";
 const done = await runAsync("python", ["-c", code], { tools: [listInvoices], gate });
 process.stdout.write(done.stdout);
@@ -176,7 +176,7 @@ wasiverse checks every call's arguments against the schema before your function 
 
 An argument arrives as JSON does, with two additions. An integer too large for a JavaScript number arrives as a `BigInt`, and bytes arrive as a `Buffer`. Return a `BigInt` or a `Buffer` to send them back. A whole-number float such as `2.0` arrives as the number `2`. JavaScript has one number type, and it keeps no mark of a float.
 
-Throw `ToolError` to give the program a message as the tool's error, and `ToolDenied` to refuse the call. `timeoutMs` in a tool's spec bounds one call in an async run. A call past it is answered as timed out. While four calls are left running past their limits, the run refuses further calls until one ends. [Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools.
+Throw `ToolError` to give the program a message as the tool's error, and `ToolDenied` to deny the call. `timeoutMs` in a tool's spec limits one call in an async run. A call past it is answered as timed out. While four calls are left running past their limits, the run refuses further calls until one ends. [Tools](tools.md) covers the gate, the record, and the pattern of one program that calls several tools.
 
 Code in each of the three programs with tools calls them in its own language.
 
@@ -204,7 +204,7 @@ console.log(done.displays.map((d) => d.data["text/plain"]));
 [ "'east'" ]
 ```
 
-The displays share the room `outputBytes` gives, apart from the output streams. A display that does not fit is cut to the room left, and `displaysTruncated` is then `true`. Only the `python` program takes these options.
+The displays share the room `maxOutputBytes` gives, apart from the output streams. A display that does not fit is cut to the room left, and `displaysTruncated` is then `true`. Only the `python` program takes these options.
 
 ## Sessions and Snapshots
 
@@ -256,7 +256,7 @@ HELLO
 
 `snapshot.save(path)` writes a snapshot to a file, and `Snapshot.load(path)` reads it back.
 
-A session ends when you close it, after `idleMs` with no turn (15 minutes by default), or after `lifetimeMs` (no limit by default). `null` turns off either limit. A session idle past its limit ends the next time it is used or closed, and its memory goes back then. A turn on an ended session throws an error whose code is `ERR_WASIVERSE_SESSION_ENDED`, and `session.endedReason` says why it ended. A session whose working directory cannot be entered runs no code. Its first turn ends it, with the program's message as the reason.
+A session ends when you close it, after `idleTimeoutMs` with no turn (15 minutes by default), or after `lifetimeMs` (no limit by default). `null` turns off either limit. A session idle past its limit ends the next time it is used or closed, and its memory goes back then. A turn on an ended session throws an error whose code is `ERR_WASIVERSE_SESSION_ENDED`, and `session.endedReason` says why it ended. A session whose working directory cannot be entered runs no code. Its first turn ends it, with the program's message as the reason.
 
 ```js
 import { openSession } from "wasiverse";
@@ -278,14 +278,14 @@ wasiverse: cannot enter working directory /work/nowhere: No such file or directo
 
 [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
 
-## A Module of Your Own
+## A WebAssembly File of Your Own
 
-`runWasm` and `runWasmAsync` run a WebAssembly module of your own, from its bytes or its path. A module starts at `_start` unless `entrypoint` names another place. `"reactor"` calls its `run` export, and any other name calls the export of that name.
+`runWasm` and `runWasmAsync` run a WebAssembly file of your own, from its bytes or its path. It starts at `_start` unless `entrypoint` names another place. `"reactor"` calls its `run` export, and any other name calls the export of that name.
 
 ```js
 import { runWasm } from "wasiverse";
 
-// start the module at its export named greet
+// start the program at its export named greet
 const done = runWasm("greet.wasm", [], { entrypoint: "greet" });
 process.stdout.write(done.stdout);
 console.log(done.exitCode);
@@ -296,11 +296,11 @@ hello from greet
 0
 ```
 
-An empty `entrypoint` is refused before the module is read. A catalogue program starts where its catalogue says, and refuses `entrypoint`.
+An empty `entrypoint` is refused before the file is read. A catalog program starts where its catalog says, and refuses `entrypoint`.
 
 ## A Store of Your Own
 
-The functions above use the default store, `$WASIVERSE_ARTIFACTS` or your platform's folder for it, and the default cache of compiled code. `Wasiverse` holds a store and a cache of your choosing, and offers every function above as a method.
+The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it, and the default cache of compiled code. `Wasiverse` holds a store and a cache of your choosing, and offers every function above as a method.
 
 ```js
 import { Wasiverse } from "wasiverse";
@@ -316,7 +316,7 @@ process.stdout.write(done.stdout);
 7
 ```
 
-`new Wasiverse()` takes `store`, `cacheDir`, `disableCache`, and `pooling`. A pooled front door keeps instances ready for many runs at once. A cache folder that others can open is not used, and the first such refusal emits one `WasiverseWarning` with the code `WASIVERSE_CACHE_NOT_USED`.
+`new Wasiverse()` takes `store`, `cacheDir`, `disableCache`, and `pooling`. A pooled `Wasiverse` keeps instances ready for many runs at once. A cache folder that others can open is not used, and the first such refusal emits one `WasiverseWarning` with the code `WASIVERSE_CACHE_NOT_USED`.
 
 ## Errors
 
@@ -340,15 +340,15 @@ true
 
 | Code | When |
 |---|---|
-| `ERR_WASIVERSE_UNKNOWN_PROGRAM` | No program in the catalogue has the name |
-| `ERR_WASIVERSE_NOT_INSTALLED` | The program is in the catalogue and not in the store, or its files do not match their pins |
+| `ERR_WASIVERSE_UNKNOWN_PROGRAM` | No program in the catalog has the name |
+| `ERR_WASIVERSE_NOT_DOWNLOADED` | The program is in the catalog and not in the store, or its files do not match their pins |
 | `ERR_WASIVERSE_NOT_SUPPORTED` | The program has no sessions, snapshots, tools, or package listing |
 | `ERR_WASIVERSE_SESSION_ENDED` | A turn on a session that has ended |
 | `ERR_WASIVERSE_SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |
 | `ERR_WASIVERSE_SNAPSHOT_FAILED` | A snapshot the program could not take |
 | `ERR_WASIVERSE_INVALID` | A wrong argument or option |
 | `ERR_WASIVERSE_INVALID_GRANT` | A grant, a mount, or a working directory that is refused |
-| `ERR_WASIVERSE_DISALLOWED_IMPORT` | A module that imports what the sandbox does not offer |
+| `ERR_WASIVERSE_DISALLOWED_IMPORT` | A WebAssembly file that imports what the sandbox does not offer |
 | `ERR_WASIVERSE_POOL_EXHAUSTED` | A pooled `Wasiverse` with every slot in use |
 | `ERR_WASIVERSE_PROTOCOL` | A program that broke the protocol with its host |
 | `ERR_WASIVERSE_RUNTIME` | Any other failure |
@@ -357,7 +357,7 @@ true
 
 `ToolError` and `ToolDenied` carry the codes `ERR_WASIVERSE_TOOL_ERROR` and `ERR_WASIVERSE_TOOL_DENIED`. Your tool or gate throws them. The program receives them, and the call does not fail.
 
-An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of the code that ran for the snapshot, or `null` when no code ran. A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-trapped) lists every value of `trapped`.
+An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of the code that ran for the snapshot, or `null` when no code ran. A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-stopped) lists every value of `stopped`.
 
 ## Reference
 
@@ -368,7 +368,7 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `download(names, { fromDir })` | Downloads programs and checks each file, and resolves to the files. With `fromDir`, it reads a release's files from that folder |
 | `run(program, args, options)` | Runs a program and returns a `Completed` |
 | `runAsync(program, args, options)` | The same, off the JavaScript thread, as a promise |
-| `runWasm(wasm, args, options)` | Runs a module of your own, from its bytes or its path |
+| `runWasm(wasm, args, options)` | Runs a WebAssembly file of your own, from its bytes or its path |
 | `runWasmAsync(wasm, args, options)` | The same, as a promise |
 | `openSession(program, options)` | Opens a session |
 | `makeSnapshot(program, from, options)` | Makes a `Snapshot` from `{ code }` or `{ packages }` |
@@ -388,20 +388,20 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 | `mounts` | Folders served from memory or by your code, each a `Mount` | none |
 | `cwd` | The folder the program starts in | `/` |
 | `root` | A writable folder the program sees as `/`, `true` for a private one, as [The Sandbox](sandbox.md#a-folder-as) explains | `false` |
-| `deadlineMs` | Time limit, in milliseconds, or `null` for none | 60,000 |
-| `fuelLimit` | Compute limit, in instructions | none |
-| `memoryBytes` | Memory limit | 1 GiB |
-| `outputBytes` | Bytes kept of each output stream | 16 MiB |
+| `timeoutMs` | Time limit, in milliseconds, or `null` for none | 60,000 |
+| `maxFuel` | Compute limit, in instructions | none |
+| `maxMemoryBytes` | Memory limit | 1 GiB |
+| `maxOutputBytes` | Bytes kept of each output stream | 16 MiB |
 | `outputKeep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
 | `maxFileCalls` | File-call limit | 10,000 |
 | `maxOpenFiles` | Limit on files open at once | 1,024 |
-| `maxStagedBytes` | Bytes the writable mounts hold together, in your process's memory | 64 MiB, or `memoryBytes` if smaller |
+| `maxStagedBytes` | Bytes the writable mounts hold together, in your process's memory | 64 MiB, or `maxMemoryBytes` if smaller |
 | `tools` | Tools the program may call | none |
 | `gate` | Your function that sees each tool call first | none |
-| `maxToolCalls` | Tool-call limit | 1,000 |
+| `maxToolRequests` | Tool-call limit | 1,000 |
 | `maxToolRequestBytes` | Limit on the bytes of all tool requests in a run | 16 MiB |
-| `host` | A raw callback, your function that takes each request the program sends through its import as a `Buffer` and returns the answer, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes | none |
-| `maxHostRequestBytes` | Size limit of one request to `host` | 1 MiB |
+| `onHostCall` | Your function that answers each host call. It takes the request the program sends through its import as a `Buffer` and returns the answer, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes | none |
+| `maxHostCallBytes` | Size limit of one request to `onHostCall` | 1 MiB |
 | `onOutput` | Receives each piece of output as it is written | none |
 | `signal` | An `AbortSignal` that stops the run | none |
 | `snapshot` | A `Snapshot` to start from | none |
@@ -413,9 +413,9 @@ An error of `SNAPSHOT_FAILED` also has `reason` and `completed`, the output of t
 
 An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALID`.
 
-`null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A `maxStagedBytes` you name is not bounded by `memoryBytes`, since the staged files are held in your process's memory.
+`null` means no limit for the limits above, except `maxStagedBytes`, where it gives the default. A `maxStagedBytes` you name is not bounded by `maxMemoryBytes`, since the staged files are held in your process's memory.
 
-`runWasm` also takes `entrypoint`, and `allowHostDoor`, which lets a module that imports the raw callback start with no `host` and no `tools`. `openSession` takes the same options, apart from `stdin`, `outputKeep`, `onOutput`, and `signal`, and three of its own, `idleMs`, `lifetimeMs`, and `shutdownMs`. The last is the time the program's own shutdown may take at a close, 5,000 by default. A turn, `session.run(code, options)`, takes `stdin`, `deadlineMs`, `fuelLimit`, `outputBytes`, `outputKeep`, `onOutput`, and `signal`. A turn's limit you leave out is the session's.
+`runWasm` also takes `entrypoint`, and `allowHostCall`, which lets a WebAssembly file that imports the host call start with no `onHostCall` and no `tools`. `openSession` takes the same options, apart from `stdin`, `outputKeep`, `onOutput`, and `signal`, and three of its own, `idleTimeoutMs`, `lifetimeMs`, and `shutdownTimeoutMs`. The last is the time the program's own shutdown may take at a close, 5,000 by default. A turn, `session.run(code, options)`, takes `stdin`, `timeoutMs`, `maxFuel`, `maxOutputBytes`, `outputKeep`, `onOutput`, and `signal`. A turn's limit you leave out is the session's.
 
 `determinism` takes `seed`, `realtimeStartNs`, `monotonicStartNs`, `tickPerCallNs`, `advanceOnPollSleep`, `sortReaddir`, `normalizeFilestat`, and `canonicalizeNans`, the fields Python and Rust name. A field left out changes nothing. `deterministic(seed)` returns them all fixed, the same preset the other libraries give.
 
@@ -433,13 +433,13 @@ An option the call does not take is refused, by name, with `ERR_WASIVERSE_INVALI
 
 | Type | What it holds |
 |---|---|
-| `Completed` | `exitCode`, `stdout`, `stderr`, `trapped`, `fuelUsed`, `truncated`, `imageSha256`, `files`, `tools`, `value`, `displays`, and `displaysTruncated` |
+| `Completed` | `exitCode`, `stdout`, `stderr`, `stopped`, `fuelUsed`, `truncated`, `snapshotMemorySha256`, `files`, `tools`, `value`, `displays`, and `displaysTruncated` |
 | `Display` | `data`, the content by MIME type, `truncated`, the types cut to fit, and `stdoutAt` and `stderrAt`, the bytes of each stream written before it |
 | `Session` | `run`, `runAsync`, `snapshot`, `close`, `program`, `endedReason`, and `shutdownOutcome` |
 | `Snapshot` | `check()`, `save(path)`, `Snapshot.load(path)`, `memory`, and `origin`, which names the program that made it |
 | `Tool` | What `tool` made, with its name, description, schemas, and `timeoutMs` |
-| `ToolError`, `ToolDenied` | The errors a tool throws to fail a call or to refuse it |
-| `Program` | `name`, `aliases`, `version`, `licence`, `description`, `installed`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
+| `ToolError`, `ToolDenied` | The errors a tool throws to fail a call or to deny it |
+| `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, `imports`, and `toString()`, the package as one line |
 | `Wasiverse` | A store and a cache, with every function above as a method |
 

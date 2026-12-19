@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! The protocol's subset of JSON Schema: a tool's input schema vetted when the tool is made, and
-//! each call's arguments checked against it within a budget of steps, so that an answer is the
+//! each call's arguments checked against it within a limit of steps, so that an answer is the
 //! same on every host. No coercion: an integer is never a boolean or a float, and bytes are
 //! accepted only where the schema says `{"type": "string", "contentEncoding": "base64"}`.
 

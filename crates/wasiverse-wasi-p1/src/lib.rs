@@ -14,7 +14,7 @@ pub mod syscalls;
 pub mod types;
 pub mod zip_fs;
 
-pub use determinism::{ClockMode, DeterminismConfig, DeterminismState, RandomMode};
+pub use determinism::{ClockMode, Determinism, DeterminismState, RandomMode};
 pub use fs::{
     AccessMode, FdFlags, FsError, FsHandle, FsReply, FsRequest, HandleFs, MountId, OpenFlags,
     OpenedHandle, OutputStream, PathFsAdapter, SimplePathFs, StagedByteBudget, TimeSpec,

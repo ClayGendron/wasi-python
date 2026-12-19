@@ -16,7 +16,7 @@ use wasiverse_core::session::TurnConfig;
 use wasiverse_core::snapshot::Snapshot;
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::{HostReply, HostRequest};
-use wasiverse_core::wasi_p1::{DeterminismConfig, MemFs, MountBackend, MountSpec, ZipFs};
+use wasiverse_core::wasi_p1::{Determinism, MemFs, MountBackend, MountSpec, ZipFs};
 use wasiverse_manifest::sha256_reader;
 
 fn artifact_paths() -> Option<(PathBuf, PathBuf)> {
@@ -126,8 +126,8 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 ],
                 env: base_python_env(),
                 mounts: python_mounts(&stdlib_zip),
-                memory_bytes: Some(512 * 1024 * 1024),
-                determinism: DeterminismConfig::deterministic([7u8; 32]),
+                max_memory_bytes: Some(512 * 1024 * 1024),
+                determinism: Determinism::deterministic([7u8; 32]),
                 ..RunConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
@@ -156,7 +156,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 ],
                 env: base_python_env(),
                 mounts: python_mounts(&stdlib_zip),
-                memory_bytes: Some(512 * 1024 * 1024),
+                max_memory_bytes: Some(512 * 1024 * 1024),
                 host_door_enabled: true,
                 ..RunConfig::default()
             },
@@ -192,7 +192,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 args: vec!["/usr/local/bin/python.wasm".to_string()],
                 env: base_python_env(),
                 mounts: python_mounts(&stdlib_zip),
-                memory_bytes: Some(512 * 1024 * 1024),
+                max_memory_bytes: Some(512 * 1024 * 1024),
                 ..SessionConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
@@ -204,7 +204,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
             TurnConfig {
                 code: b"x = 21 * 2\nprint(x)\n".to_vec(),
                 stdin: Vec::new(),
-                fuel_limit: None,
+                max_fuel: None,
                 fuel_slice: 10_000_000,
                 deadline: None,
                 output: OutputConfig::default(),
@@ -222,7 +222,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
             TurnConfig {
                 code: b"print(x + 8)\n".to_vec(),
                 stdin: Vec::new(),
-                fuel_limit: None,
+                max_fuel: None,
                 fuel_slice: 10_000_000,
                 deadline: None,
                 output: OutputConfig::default(),
@@ -252,7 +252,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 "PYTHONTZPATH".to_string(),
                 "TMPDIR".to_string(),
             ],
-            parent_sha256: None,
+            parent_memory_sha256: None,
             made_at: "2026-12-13T00:00:00Z".to_string(),
         })
         .expect("checkpoint session");
@@ -278,7 +278,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
             TurnConfig {
                 code: b"_f = open('/usr/local/lib/python315.zip', 'rb')\n".to_vec(),
                 stdin: Vec::new(),
-                fuel_limit: None,
+                max_fuel: None,
                 fuel_slice: 10_000_000,
                 deadline: None,
                 output: OutputConfig::default(),
@@ -295,7 +295,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
         home: "/tmp/.home-wasiverse".to_string(),
         sandbox_paths: vec![],
         env_names: vec![],
-        parent_sha256: None,
+        parent_memory_sha256: None,
         made_at: "2026-12-13T00:00:00Z".to_string(),
     });
     assert!(matches!(
@@ -314,7 +314,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 args: vec!["/usr/local/bin/python.wasm".to_string()],
                 env: base_python_env(),
                 mounts: python_mounts(&stdlib_zip),
-                memory_bytes: Some(512 * 1024 * 1024),
+                max_memory_bytes: Some(512 * 1024 * 1024),
                 snapshot_image: Some(reloaded.image().to_vec()),
                 ..SessionConfig::default()
             },
@@ -326,7 +326,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
             TurnConfig {
                 code: b"print('restored', x)\n".to_vec(),
                 stdin: Vec::new(),
-                fuel_limit: None,
+                max_fuel: None,
                 fuel_slice: 10_000_000,
                 deadline: None,
                 output: OutputConfig::default(),
@@ -346,7 +346,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
         .start_turn_step(TurnConfig {
             code: b"print('bye'); quit(3)\n".to_vec(),
             stdin: Vec::new(),
-            fuel_limit: None,
+            max_fuel: None,
             fuel_slice: 10_000_000,
             deadline: None,
             output: OutputConfig::default(),
@@ -381,7 +381,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 args: vec!["/usr/local/bin/python.wasm".to_string()],
                 env: base_python_env(),
                 mounts: python_mounts(&stdlib_zip),
-                memory_bytes: Some(512 * 1024 * 1024),
+                max_memory_bytes: Some(512 * 1024 * 1024),
                 ..SessionConfig::default()
             },
             "PRELUDE_VAL = 99\n",
@@ -423,7 +423,7 @@ fn python_snapshot_runs_session_snapshot_and_door_end_to_end() {
                 ],
                 env: base_python_env(),
                 mounts: python_mounts(&stdlib_zip),
-                memory_bytes: Some(512 * 1024 * 1024),
+                max_memory_bytes: Some(512 * 1024 * 1024),
                 snapshot_image: Some(loaded_prelude.image().to_vec()),
                 ..RunConfig::default()
             },
@@ -494,7 +494,7 @@ fn fuel_slice_sweep_measurement() {
                         ],
                         env: base_python_env(),
                         mounts: python_mounts(&stdlib_zip),
-                        memory_bytes: Some(512 * 1024 * 1024),
+                        max_memory_bytes: Some(512 * 1024 * 1024),
                         fuel_slice: slice,
                         ..RunConfig::default()
                     },

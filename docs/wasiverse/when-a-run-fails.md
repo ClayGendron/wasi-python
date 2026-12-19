@@ -10,7 +10,7 @@ The examples are in Python. The [Node and Bun](node.md) and [Rust](rust.md) libr
 
 A run returns a `Completed`, the result of a finished run. Four of its fields tell you how the run ended.
 
-- `trapped` is the reason wasiverse stopped the program, or `None` when the program ended on its own. A trap is a point where WebAssembly refuses to go on, such as running out of fuel. Fuel is the count of WebAssembly instructions a program runs.
+- `stopped` is the reason the program was stopped, or `None` when the program ended on its own. A limit, such as running out of fuel, stops a program. So does a cancel, and so does a trap, a fault where WebAssembly refuses to go on. Fuel is the count of WebAssembly instructions a program runs.
 - `exit_code` is the status the program exited with. It is `None` when the program was stopped, because a stopped program never exits.
 - `truncated` names each output stream that was cut at the output limit. It is empty when you have all of the output.
 - `stderr` is what the program wrote on standard error. When a program fails, it usually says why here.
@@ -23,32 +23,32 @@ import wasiverse
 
 def summary(done: wasiverse.Completed) -> str:
     last = done.stderr.decode().strip().splitlines()[-1:]
-    ending = f"exit={done.exit_code} trapped={done.trapped}"
+    ending = f"exit={done.exit_code} stopped={done.stopped}"
     return f"{ending} truncated={done.truncated} {last}"
 
 
 print(summary(wasiverse.run("python", ["-c", "print(6 * 7)"])))
 print(summary(wasiverse.run("python", ["-c", "1 / 0"])))
-print(summary(wasiverse.run("python", ["-c", "while True: pass"], fuel=50_000_000)))
-print(summary(wasiverse.run("python", ["-c", "print('x' * 100)"], output_bytes=10)))
+print(summary(wasiverse.run("python", ["-c", "while True: pass"], max_fuel=50_000_000)))
+print(summary(wasiverse.run("python", ["-c", "print('x' * 100)"], max_output_bytes=10)))
 ```
 
 ```text
-exit=0 trapped=None truncated=() []
-exit=1 trapped=None truncated=() ['ZeroDivisionError: division by zero']
-exit=None trapped=out of fuel truncated=() []
-exit=0 trapped=None truncated=('stdout',) []
+exit=0 stopped=None truncated=() []
+exit=1 stopped=None truncated=() ['ZeroDivisionError: division by zero']
+exit=None stopped=out of fuel truncated=() []
+exit=0 stopped=None truncated=('stdout',) []
 ```
 
 Read the fields in that order. The first run worked. The second program raised an error and exited with status 1, and its standard error holds the traceback. The third program never finished. wasiverse stopped it at the fuel limit, and it has no exit code. The fourth program finished, but you hold only the first 10 bytes of what it printed.
 
-A result is a success only when `trapped` is `None`, `exit_code` is `0`, and `truncated` is empty. Check all three.
+A result is a success only when `stopped` is `None`, `exit_code` is `0`, and `truncated` is empty. Check all three.
 
 ## The Program Exited With an Error
 
 A program that exits with a status other than 0 failed by its own account. Each language has its own status for an error it did not catch. Python exits with 1, JavaScript with 1, and Perl's `die` with 255. A program can also choose any status itself, as `sys.exit(3)` does.
 
-One status is wasiverse's own. Every program in the catalogue enters its working directory before it runs any of your code. When it cannot, it exits with status 125 and writes one line on standard error that names the folder.
+One status is wasiverse's own. Every program in the catalog enters its working directory before it runs any of your code. When it cannot, it exits with status 125 and writes one line on standard error that names the folder.
 
 ```python
 from pathlib import Path
@@ -84,7 +84,7 @@ A `FileNotFoundError` can be yours too. A program sees only the folders you gran
 
 ## The Program Was Stopped
 
-When wasiverse stops a program, `trapped` says why. The program had no chance to react. Its output up to that point is in the result, and nothing after it.
+When wasiverse stops a program, `stopped` says why. The program had no chance to react. Its output up to that point is in the result, and nothing after it.
 
 This example stops seven programs in seven ways.
 
@@ -106,44 +106,44 @@ threading.Timer(0.5, cancel.set).start()
 
 notes = [Grant("notes", "/notes")]
 runs = {
-    "time": ("python", spin, {"deadline_s": 0.5}),
-    "compute": ("python", spin, {"fuel": 50_000_000}),
+    "time": ("python", spin, {"timeout_s": 0.5}),
+    "compute": ("python", spin, {"max_fuel": 50_000_000}),
     "file calls": ("python", stat, {"grants": notes, "max_file_calls": 200}),
     "cancel": ("python", spin, {"cancel": cancel}),
     "recursion": ("python", deep, {}),
     "abort": ("python", ["-c", "import os; os.abort()"], {}),
-    "tiny memory": ("python", ["-c", "print(1)"], {"memory_bytes": 1 << 20}),
+    "tiny memory": ("python", ["-c", "print(1)"], {"max_memory_bytes": 1 << 20}),
 }
 for label, (program, argv, options) in runs.items():
     done = wasiverse.run(program, argv, **options)
-    print(f"{label:<12} exit={done.exit_code} trapped={done.trapped!r}")
+    print(f"{label:<12} exit={done.exit_code} stopped={done.stopped!r}")
 ```
 
 ```text
-time         exit=None trapped='deadline'
-compute      exit=None trapped='out of fuel'
-file calls   exit=None trapped='out of file calls'
-cancel       exit=None trapped='cancelled'
-recursion    exit=None trapped='stack overflow'
-abort        exit=None trapped='wasm `unreachable` instruction executed'
-tiny memory  exit=None trapped='memory limit exceeded'
+time         exit=None stopped='timeout'
+compute      exit=None stopped='out of fuel'
+file calls   exit=None stopped='out of file calls'
+cancel       exit=None stopped='cancelled'
+recursion    exit=None stopped='stack overflow'
+abort        exit=None stopped='wasm `unreachable` instruction executed'
+tiny memory  exit=None stopped='memory limit exceeded'
 ```
 
-Every value `trapped` can hold is in this table.
+Every value `stopped` can hold is in this table.
 
-| `trapped` | What stopped the program | What to do |
+| `stopped` | What stopped the program | What to do |
 |---|---|---|
-| `"deadline"` | The run passed `deadline_s` seconds on the clock | Tell the model its code took too long. Raise the deadline only for work you expect to be slow |
-| `"out of fuel"` | The run used the `fuel` you allowed | Tell the model its code did too much work, or raise `fuel` after you measure the task |
+| `"timeout"` | The run passed `timeout_s` seconds on the clock | Tell the model its code took too long. Raise the time limit only for work you expect to be slow |
+| `"out of fuel"` | The run used the `max_fuel` you allowed | Tell the model its code did too much work, or raise `max_fuel` after you measure the task |
 | `"out of file calls"` | The run made `max_file_calls` calls that touch a file or folder | Look for a loop over the file system. Raise the limit for a task that reads many files |
 | `"cancelled"` | You set the run's `cancel` event | Nothing. You asked for it |
-| `"memory limit exceeded"` | The program needs more memory to start than `memory_bytes` allows, or it stopped after a request for more memory was refused | Raise `memory_bytes` to at least what the program needs to start |
+| `"memory limit exceeded"` | The program needs more memory to start than `max_memory_bytes` allows, or it stopped after a request for more memory was refused | Raise `max_memory_bytes` to at least what the program needs to start |
 | `"stack overflow"` | The program's call stack ran out, as in deep recursion | Tell the model to recurse less deeply |
 | ``"wasm `unreachable` instruction executed"`` | The program gave up on itself, as `os.abort()` or a failed C assertion does | Read `stderr`. The program may have said why before it stopped |
-| `"uncaught exception"` | A module of your own, run with `run_wasm`, threw a WebAssembly exception that nothing caught | Fix the module |
+| `"uncaught exception"` | A WebAssembly file of your own, run with `run_wasm`, threw a WebAssembly exception that nothing caught | Fix the file |
 | Any other text | Another trap, named by Wasmtime's message | Read the message. The program reached a state WebAssembly refuses |
 
-[The Sandbox](sandbox.md#every-value-of-trapped) lists the other traps by name, such as `"out of bounds memory access"` and `"integer divide by zero"`.
+[The Sandbox](sandbox.md#every-value-of-stopped) lists the other traps by name, such as `"out of bounds memory access"` and `"integer divide by zero"`.
 
 A run you cancel with `run_async` ends differently. Cancel its task, and the `await` raises `asyncio.CancelledError` instead of returning a result.
 
@@ -151,12 +151,12 @@ A run you cancel with `run_async` ends differently. Cancel its task, and the `aw
 
 Some limits never stop a program. They make one request fail, and the program sees an ordinary error in its own language. It can catch the error and go on, or it can fail and exit.
 
-Memory is the common one. Memory grows only when the program asks for more. When a request would pass `memory_bytes`, wasiverse refuses it, and each language reports that in its own way.
+Memory is the common one. Memory grows only when the program asks for more. When a request would pass `max_memory_bytes`, wasiverse refuses it, and each language reports that in its own way.
 
 ```python
 import wasiverse
 
-limit = {"memory_bytes": 64 << 20}
+limit = {"max_memory_bytes": 64 << 20}
 python = wasiverse.run("python", ["-c", "data = bytearray(512 << 20)"], **limit)
 grow_js = "const a = []; while (true) a.push(new Array(1e6).fill(1));"
 js = wasiverse.run("js", ["-e", grow_js], **limit)
@@ -173,7 +173,7 @@ js     1 InternalError: out of memory
 perl   1 Out of memory in perl:util:safesysmalloc
 ```
 
-Each program exited with status 1, and none of them trapped. In Python, the program can catch `MemoryError` itself and carry on.
+Each program exited with status 1, and none of them was stopped. In Python, the program can catch `MemoryError` itself and carry on.
 
 Files and the network are refused the same way. A path no grant serves does not exist for the program. A write to a read-only grant is refused, and so is a symbolic link that leads out of a grant. A socket is never supported.
 
@@ -219,14 +219,14 @@ These failures reach you only through the program. If it catches them, the run e
 
 | What happened | What the program sees | What to do |
 |---|---|---|
-| A request for memory passed `memory_bytes` | Python raises `MemoryError`. JavaScript fails with `InternalError: out of memory`. Perl prints `Out of memory` and exits 1 | Tell the model to work in smaller pieces, or raise `memory_bytes` |
-| Output passed `output_bytes` | Nothing. Its writes succeed | Check `truncated`. Pass `output_keep="tail"` to keep the end instead of the start |
+| A request for memory passed `max_memory_bytes` | Python raises `MemoryError`. JavaScript fails with `InternalError: out of memory`. Perl prints `Out of memory` and exits 1 | Tell the model to work in smaller pieces, or raise `max_memory_bytes` |
+| Output passed `max_output_bytes` | Nothing. Its writes succeed | Check `truncated`. Pass `output_keep="tail"` to keep the end instead of the start |
 | A path that no grant serves | `FileNotFoundError` | Grant the folder, or tell the model which folders it has |
 | A write to a read-only grant | `PermissionError` | Grant the folder with `writable=True` if the program should write there |
 | A symbolic link that leads out of a grant | `PermissionError` | Grant the folder the link points into, or remove the link |
 | More files open at once than `max_open_files` | `OSError` with error number 33 | Tell the model to close files it has finished with |
 | A socket | `OSError` with error number 58, and `URLError` from `urllib` | Offer a [tool](tools.md) that fetches what the program needs |
-| A tool call failed, or passed `max_tool_calls` | A kind of `ToolError`, such as `ToolDenied` or `ToolBudgetExceeded` | Read `done.tools` for each call's outcome. [Tools](tools.md) lists each kind |
+| A tool call failed, or passed `max_tool_requests` | A kind of `ToolError`, such as `ToolDenied` or `ToolBudgetExceeded` | Read `done.tools` for each call's outcome. [Tools](tools.md) lists each kind |
 
 ## The Call Raised an Error
 
@@ -251,7 +251,7 @@ attempt("cwd not served", lambda: wasiverse.run("python", ["-c", "1"], cwd="/now
 
 # a turn stopped at a limit ends its session
 session = wasiverse.open_session("python")
-session.run("while True: pass", deadline_s=0.5)
+session.run("while True: pass", timeout_s=0.5)
 attempt("next turn", lambda: session.run("print(1)"))
 
 with wasiverse.open_session("perl") as perl:
@@ -263,30 +263,30 @@ with wasiverse.open_session("perl") as perl:
 unknown name -> UnknownProgram
 no sessions -> NotSupported
 cwd not served -> ValueError
-next turn -> SessionEnded (deadline)
+next turn -> SessionEnded (timeout)
 snapshot -> SnapshotFailed (open file)
 ```
 
 | Error | When | What to do |
 |---|---|---|
-| `UnknownProgram` | No program in the catalogue has the name | Use a name from `wasiverse.catalog()` |
-| `NotInstalled` | The program is in the catalogue and not in the store, or its files do not match their pins | Run `wasiverse.download(name)` first. Its message names the command |
+| `UnknownProgram` | No program in the catalog has the name | Use a name from `wasiverse.catalog()` |
+| `NotDownloaded` | The program is in the catalog and not in the store, or its files do not match their pins | Run `wasiverse.download(name)` first. Its message names the command |
 | `NotSupported` | The program has no sessions, snapshots, tools, or package listing | Use `run` for that program. Only `python`, `js`, and `perl` have sessions |
 | `SessionEnded` | A turn on a session that has ended. Its `reason` says why | Open a new session, from a snapshot if you have one. The reasons are listed below |
-| `SnapshotFailed` | A snapshot could not be made. Its `reason` says why, such as `open file`, `exit`, `deadline`, or `out of fuel` | For `open file`, close the files the session opened. For the others, fix the code the snapshot runs |
+| `SnapshotFailed` | A snapshot could not be made. Its `reason` says why, such as `open file`, `exit`, `timeout`, or `out of fuel` | For `open file`, close the files the session opened. For the others, fix the code the snapshot runs |
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files have changed | Make the snapshot again with the program you run |
-| `ValueError` | A grant whose folder does not exist, a sandbox path that is not absolute, a `cwd` that no grant serves, or a limit out of range, such as `memory_bytes` over 4 GiB | Fix the call |
+| `ValueError` | A grant whose folder does not exist, a sandbox path that is not absolute, a `cwd` that no grant serves, or a limit out of range, such as `max_memory_bytes` over 4 GiB | Fix the call |
 | `TypeError` | An argument of the wrong type, such as a string where the arguments should be a list | Fix the call |
 | `RuntimeError` | A snapshot taken before any turn of the session has returned | Run one turn before the snapshot |
 
-`SessionEnded` carries the reason the session ended, and `session.ended` holds the same reason, or `None` while the session is open.
+`SessionEnded` carries the reason the session ended, and `session.ended_reason` holds the same reason, or `None` while the session is open.
 
 | `reason` | Why the session ended |
 |---|---|
 | `closed` | You called `close()`, or left the `with` block |
-| `idle` | No turn ran for `idle_s` seconds |
+| `idle` | No turn ran for `idle_timeout_s` seconds |
 | `lifetime` | The session was open for `lifetime_s` seconds |
-| A `trapped` value, such as `deadline`, `out of fuel`, or `cancelled` | A turn was stopped, and the session ended with it |
+| A `stopped` value, such as `timeout`, `out of fuel`, or `cancelled` | A turn was stopped, and the session ended with it |
 | `quit` | The program ended its own session, as `process.exit()` in JavaScript or `exit` in Perl does |
 | `exit` | The program exited at once, as `os._exit()` in Python does |
 | `wasiverse: cannot enter working directory …` | The first turn could not enter the session's `cwd` |
@@ -299,21 +299,21 @@ Every limit has a default. A call that leaves a limit out gets this value.
 
 | Limit | Option | Default |
 |---|---|---|
-| Time | `deadline_s` | 60 seconds |
-| Compute | `fuel` | none |
-| Memory | `memory_bytes` | 1 GiB, and at most 4 GiB |
-| Output | `output_bytes` | 16 MiB of each stream |
+| Time | `timeout_s` | 60 seconds |
+| Compute | `max_fuel` | none |
+| Memory | `max_memory_bytes` | 1 GiB, and at most 4 GiB |
+| Output | `max_output_bytes` | 16 MiB of each stream |
 | File calls | `max_file_calls` | 10,000 |
 | Open files | `max_open_files` | 1,024 |
-| Tool requests | `max_tool_calls` | 1,000 |
+| Tool requests | `max_tool_requests` | 1,000 |
 | Bytes of all tool requests | `max_tool_request_bytes` | 16 MiB |
-| A session's idle time | `idle_s` | 900 seconds |
+| A session's idle time | `idle_timeout_s` | 900 seconds |
 | A session's lifetime | `lifetime_s` | none |
-| `make_snapshot`'s time | `deadline_s` | 600 seconds |
+| `make_snapshot`'s time | `timeout_s` | 600 seconds |
 
-`deadline_s=None` turns the deadline off, and `idle_s=None` turns off a session's idle limit. `memory_bytes=None` sets no memory limit, and `output_bytes=None` keeps all of the output. Each is held in your process.
+`timeout_s=None` turns the time limit off, and `idle_timeout_s=None` turns off a session's idle limit. `max_memory_bytes=None` sets no memory limit, and `max_output_bytes=None` keeps all of the output. Each is held in your process.
 
-Fuel has no default, and the numbers show why. No one limit fits every program. Measured the same way as below, `print(6 * 7)` in Python uses about 36 million instructions. A small pandas job uses about 4,800 million, most of it to import pandas. A jq run can use under 5 million. A fuel limit that suits one of these is far too low or far too high for another. The deadline is the limit every run gets, and fuel is the one you set once you know your work.
+Fuel has no default, and the numbers show why. No one limit fits every program. Measured the same way as below, `print(6 * 7)` in Python uses about 36 million instructions. A small pandas job uses about 4,800 million, most of it to import pandas. A jq run can use under 5 million. A fuel limit that suits one of these is far too low or far too high for another. The time limit is the limit every run gets, and fuel is the one you set once you know your work.
 
 To set fuel, measure it. Run a task like the ones your application will see, with no fuel limit, and read `fuel_used`. Fuel counts instructions, not time. The same work uses nearly the same fuel on any machine. Python varies only slightly from one run to the next, when a package it loads draws random bytes. A `determinism` seed removes even that.
 
@@ -330,10 +330,10 @@ print(sales.groupby("region").amount.sum().to_dict())
 # measure with no fuel limit, then allow twice what the task used
 measured = wasiverse.run("python", ["-c", job])
 limit = 2 * measured.fuel_used
-done = wasiverse.run("python", ["-c", job], fuel=limit)
+done = wasiverse.run("python", ["-c", job], max_fuel=limit)
 print(f"measured {measured.fuel_used / 1e6:,.1f} million instructions")
 print(f"limit    {limit / 1e6:,.1f} million instructions")
-print(done.trapped, done.stdout.decode(), end="")
+print(done.stopped, done.stdout.decode(), end="")
 ```
 
 ```text
@@ -351,10 +351,10 @@ Memory is measured with the command. `wasiverse run --json` reports `peak_memory
 wasiverse run --json python -c "data = bytearray(100 << 20)"
 ```
 
-Set `memory_bytes` above the peak of your largest task. To check a value from Python, run your largest task under it and confirm that the program exits 0 with no `MemoryError` on standard error.
+Set `max_memory_bytes` above the peak of your largest task. To check a value from Python, run your largest task under it and confirm that the program exits 0 with no `MemoryError` on standard error.
 
-A session's turns take their limits from the session unless a turn names its own. Choose them with one more fact in mind. A turn stopped at its deadline, its fuel, or its file calls ends the whole session, and the session's memory with it. A limit that is too tight on a session costs more than one turn.
+A session's turns take their limits from the session unless a turn names its own. Choose them with one more fact in mind. A turn stopped at its time limit, its fuel, or its file calls ends the whole session, and the session's memory with it. A limit that is too tight on a session costs more than one turn.
 
 ## In One Line
 
-When a call returns, read `trapped`, then `exit_code`, then `truncated`, and when it raises, the program never ran and the error says what to fix.
+When a call returns, read `stopped`, then `exit_code`, then `truncated`, and when it raises, the program never ran and the error says what to fix.

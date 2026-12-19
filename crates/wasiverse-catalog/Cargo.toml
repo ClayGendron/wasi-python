@@ -9,7 +9,7 @@ homepage.workspace = true
 rust-version.workspace = true
 documentation = "https://docs.rs/wasiverse-catalog"
 readme = "README.md"
-keywords = ["webassembly", "wasi", "sandbox", "catalogue"]
+keywords = ["webassembly", "wasi", "sandbox", "catalog"]
 categories = ["wasm"]
 description = "The store of wasiverse's programs: finding, downloading and verifying their pinned files."
 

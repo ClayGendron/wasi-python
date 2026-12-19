@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! `wasiverse download`: fetch catalogue programs from the release, a mirror or a folder, check
+//! `wasiverse download`: fetch catalog programs from the release, a mirror or a folder, check
 //! each file against its pinned SHA-256, and put it in the store. A program already in place is
 //! checked and left alone, with no request made.
 
@@ -13,9 +13,9 @@ use serde_json::json;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use wasiverse::internal::{self, ArtifactStore, PoolConfig};
-use wasiverse::{DownloadFrom, VerifiedFile, Wasiverse};
+use wasiverse::{DownloadFrom, DownloadedFile, Wasiverse};
 
-const USAGE: &str = "Usage: wasiverse download <program>... [--all] [--from <folder>] [--base-url <url>] [--dir <path>] [--cache-dir <path>] [--system-cache] [--compile] [--cpu-profile portable|native] [--manifest <path>] [--allow-unattested-test-manifest] [--json]
+const USAGE: &str = "Usage: wasiverse download <program>... [--all] [--from <folder>] [--base-url <url>] [--store <path>] [--cache-dir <path>] [--system-cache] [--compile] [--cpu-profile portable|native] [--catalog <path>] [--allow-unattested-test-manifest] [--json]
 
 Downloads each program from the release ($WASIVERSE_BASE_URL or --base-url names a mirror), or
 reads the release's files from a folder with --from, and checks every file against its pin.";
@@ -70,7 +70,7 @@ fn parse_download_args(args: &[String]) -> Result<DownloadOpts, String> {
                         .map(str::to_string),
                 );
             }
-            "--dir" => opts.dir = Some(PathBuf::from(next_val(args, &mut idx, "--dir")?)),
+            "--store" => opts.dir = Some(PathBuf::from(next_val(args, &mut idx, "--store")?)),
             "--cache-dir" => {
                 opts.cache_dir = Some(PathBuf::from(next_val(args, &mut idx, "--cache-dir")?))
             }
@@ -80,8 +80,8 @@ fn parse_download_args(args: &[String]) -> Result<DownloadOpts, String> {
             }
             "--base-url" => opts.base_url = Some(next_val(args, &mut idx, "--base-url")?),
             "--from" => opts.from = Some(PathBuf::from(next_val(args, &mut idx, "--from")?)),
-            "--manifest" => {
-                opts.manifest = Some(PathBuf::from(next_val(args, &mut idx, "--manifest")?))
+            "--catalog" => {
+                opts.manifest = Some(PathBuf::from(next_val(args, &mut idx, "--catalog")?))
             }
             other if other.starts_with('-') => {
                 return Err(format!("unknown option '{other}' for download"));
@@ -115,7 +115,7 @@ pub fn cmd_download(args: &[String]) -> u8 {
         }
     };
     if opts.programs.is_empty() && !opts.all {
-        errln!("Name the programs to download, or --all; the catalogue holds:\n");
+        errln!("Name the programs to download, or --all; the catalog holds:\n");
         let _ = print_catalog_table(&manifest, true);
         return 2;
     }
@@ -175,7 +175,7 @@ fn run_download(
             return 1;
         }
     };
-    // The front door decides whether a download installs compiled modules; a catalogue of the
+    // Wasiverse decides whether a download installs compiled modules; a catalog of the
     // caller's own is let in only for a cache folder of its own, as the options checked above.
     if is_custom_manifest
         && allow_cwasm
@@ -224,12 +224,12 @@ impl Meter {
     }
 }
 
-/// Download one program through the front door from `from`, showing a meter on a terminal.
+/// Download one program through wasiverse from `from`, showing a meter on a terminal.
 pub fn fetch_program(
     wv: &Wasiverse,
     name: &str,
     from: DownloadFrom<'_>,
-) -> Result<Vec<VerifiedFile>, String> {
+) -> Result<Vec<DownloadedFile>, String> {
     let mut meter = Meter::new(name);
     let result = wv.download_with(&[name], from, &mut |_, done, total| {
         meter.update(done, total)

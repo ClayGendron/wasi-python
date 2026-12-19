@@ -98,7 +98,7 @@ impl OutputBuffer {
     }
 
     /// Finalize captured bytes (without mutating internal state).
-    pub fn snapshot_bytes(&self) -> Vec<u8> {
+    pub fn captured(&self) -> Vec<u8> {
         match self.keep {
             OutputKeep::Head => self.head.clone(),
             OutputKeep::Tail => {
@@ -140,7 +140,7 @@ mod tests {
         let mut head = OutputBuffer::new(Some(5), OutputKeep::Head, false);
         head.push(b"abc");
         head.push(b"defgh");
-        assert_eq!(head.snapshot_bytes(), b"abcde");
+        assert_eq!(head.captured(), b"abcde");
         assert!(head.truncated());
         assert_eq!(head.dropped_bytes(), 3);
 
@@ -148,7 +148,7 @@ mod tests {
         let mut tail_short = OutputBuffer::new(Some(5), OutputKeep::Tail, false);
         tail_short.push(b"abc");
         tail_short.push(b"defgh");
-        assert_eq!(tail_short.snapshot_bytes(), b"defgh");
+        assert_eq!(tail_short.captured(), b"defgh");
         assert!(tail_short.truncated());
         assert_eq!(tail_short.dropped_bytes(), 3);
 
@@ -156,7 +156,7 @@ mod tests {
         let mut tail = OutputBuffer::new(Some(32), OutputKeep::Tail, false);
         let payload: Vec<u8> = (0u8..100).map(|i| b'a' + (i % 26)).collect();
         tail.push(&payload);
-        let snap = tail.snapshot_bytes();
+        let snap = tail.captured();
         assert_eq!(snap.len(), 32);
         let expected_marker = b"[68 bytes cut]\n";
         assert_eq!(&snap[..expected_marker.len()], expected_marker);

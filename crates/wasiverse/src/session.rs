@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Sessions of catalogue programs at the front door: one live instance a program keeps across
+//! Sessions of catalog programs at wasiverse: one live instance a program keeps across
 //! turns, its snapshots, and the sessions that start from them.
 
 use crate::drive::{Answer, Callbacks, HostSetup, HostSide, Next, completed};
@@ -18,7 +18,7 @@ use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::HostRequest;
 use wasiverse_manifest::{CatalogManifest, ProgramEntry};
 
-/// A catalogue program kept alive across turns, opened by [`crate::Wasiverse::open_session`].
+/// A catalog program kept alive across turns, opened by [`crate::Wasiverse::open_session`].
 ///
 /// ```no_run
 /// use wasiverse::{SessionOptions, TurnOptions, Wasiverse};
@@ -41,7 +41,7 @@ pub struct Session {
     program: String,
     manifest: CatalogManifest,
     provenance: SnapshotProvenance,
-    image_sha256: Option<String>,
+    snapshot_memory_sha256: Option<String>,
     callbacks: Callbacks,
     /// Each turn's limits when the turn sets none of its own.
     turn_defaults: TurnDefaults,
@@ -53,12 +53,12 @@ pub struct Session {
 #[derive(Clone)]
 struct TurnDefaults {
     deadline: Option<std::time::Duration>,
-    output_bytes: Option<usize>,
+    max_output_bytes: Option<usize>,
     tools: Vec<crate::tools::Tool>,
-    max_tool_calls: Option<u64>,
+    max_tool_requests: Option<u64>,
     max_tool_request_bytes: Option<usize>,
     /// The session's own bound on a request the engine copies, before results or tools.
-    max_host_request_bytes: Option<usize>,
+    max_host_call_bytes: Option<usize>,
     /// The results Python sends in each turn.
     results: crate::results::Results,
     /// Tool calls left running, counted across the session's turns.
@@ -72,17 +72,17 @@ impl TurnDefaults {
             crate::tools::ToolHost::new(
                 self.tools.clone(),
                 gated,
-                self.max_tool_calls,
+                self.max_tool_requests,
                 self.max_tool_request_bytes,
             )
         })
     }
 
     /// A turn's display frames, when results are on, with the turn's output limit as their room.
-    fn result_host(&self, output_bytes: Option<usize>) -> Option<crate::results::ResultHost> {
+    fn result_host(&self, max_output_bytes: Option<usize>) -> Option<crate::results::ResultHost> {
         self.results
             .is_on()
-            .then(|| crate::results::ResultHost::new(output_bytes, !self.tools.is_empty()))
+            .then(|| crate::results::ResultHost::new(max_output_bytes, !self.tools.is_empty()))
     }
 }
 
@@ -100,7 +100,7 @@ struct Opened {
 
 /// Refuse a session's opening, or a snapshot's making, that is wrong in its arguments, before
 /// anything is read or made; then what the store must hold for the call's options. Returns the
-/// program's catalogue entry.
+/// program's catalog entry.
 fn refuse(
     wv: &crate::Wasiverse,
     target: lower::Target<'_>,
@@ -122,17 +122,17 @@ fn lower_session(wv: &crate::Wasiverse, opts: SessionOptions) -> Result<Opened, 
     let judge = wv.judge(python.judge(&opts.grants));
     let staged_bytes = opts.staged_bytes_limit();
     let turn_defaults = TurnDefaults {
-        deadline: opts.turn_deadline(),
-        output_bytes: opts.output_bytes,
+        deadline: opts.turn_timeout(),
+        max_output_bytes: opts.max_output_bytes,
         tools: opts.tools,
-        max_tool_calls: opts.max_tool_calls,
+        max_tool_requests: opts.max_tool_requests,
         max_tool_request_bytes: opts.max_tool_request_bytes,
-        max_host_request_bytes: opts.max_host_request_bytes,
+        max_host_call_bytes: opts.max_host_call_bytes,
         results: opts.results,
         running: Default::default(),
     };
     let serves_tools = !turn_defaults.tools.is_empty();
-    let first_results = turn_defaults.result_host(opts.output_bytes);
+    let first_results = turn_defaults.result_host(opts.max_output_bytes);
     let (mounts, providers) = lower::mounts(&opts.mounts, staged_bytes)?;
     let writable_home = lower::root_serves_tmp(opts.root.as_ref(), &opts.grants, &opts.mounts);
     let (root_grant, scratch) = lower::root(opts.root.as_ref())?;
@@ -142,31 +142,31 @@ fn lower_session(wv: &crate::Wasiverse, opts: SessionOptions) -> Result<Opened, 
         args: python.session_args(),
         env: opts.env,
         mounts,
-        memory_bytes: opts.memory_bytes,
-        default_fuel_limit: opts.fuel_limit,
+        max_memory_bytes: opts.max_memory_bytes,
+        default_fuel_limit: opts.max_fuel,
         default_deadline: turn_defaults.deadline,
         default_output: OutputConfig {
-            limit_bytes: opts.output_bytes,
+            limit_bytes: opts.max_output_bytes,
             ..OutputConfig::default()
         },
         max_file_calls: opts.max_file_calls,
         max_open_files: opts.max_open_files,
-        host_door_enabled: opts.host.is_some() || serves_tools || first_results.is_some(),
-        max_host_request_bytes: crate::lower::pre_copy_cap(
+        host_door_enabled: opts.on_host_call.is_some() || serves_tools || first_results.is_some(),
+        max_host_call_bytes: crate::lower::pre_copy_cap(
             first_results.as_ref(),
             turn_defaults.tool_host(false).as_ref(),
-            opts.max_host_request_bytes,
+            opts.max_host_call_bytes,
         ),
         yield_oversize_door: serves_tools || first_results.is_some(),
         determinism: opts.determinism.lower(),
-        idle_timeout: opts.idle,
+        idle_timeout: opts.idle_timeout,
         lifetime: opts.lifetime,
-        shutdown_timeout: opts.shutdown,
+        shutdown_timeout: opts.shutdown_timeout,
         cwd: opts.cwd,
         ..SessionConfig::default()
     };
     let callbacks = Callbacks {
-        host: opts.host,
+        host: opts.on_host_call,
         providers,
         gate: opts.gate,
         ..Callbacks::default()
@@ -184,7 +184,7 @@ fn lower_session(wv: &crate::Wasiverse, opts: SessionOptions) -> Result<Opened, 
 }
 
 /// A handler for the engine's own calls into the host, at a session's opening and its close and
-/// while a snapshot is made: what the front door answers, and the callbacks for the rest.
+/// while a snapshot is made: what wasiverse answers, and the callbacks for the rest.
 fn direct(
     callbacks: &Callbacks,
 ) -> impl FnMut(u64, HostRequest) -> wasiverse_core::step::HostReply + '_ {
@@ -223,7 +223,7 @@ impl Session {
             program: program_name.to_string(),
             manifest: wv.store().manifest().clone(),
             provenance: prepared.provenance,
-            image_sha256: opened.start.map(|s| s.origin().image_sha256.clone()),
+            snapshot_memory_sha256: opened.start.map(|s| s.origin().memory_sha256.clone()),
             callbacks: opened.callbacks,
             turn_defaults: opened.turn_defaults,
             turn: None,
@@ -239,7 +239,7 @@ impl Session {
     /// Why the session ended (`closed`, `idle`, `lifetime`, `quit`, `exit`, a trap), or `None`
     /// while it is open. A session past its idle or lifetime bound reads as open here until
     /// [`Session::check`], its next turn, or its close.
-    pub fn ended(&self) -> Option<&str> {
+    pub fn ended_reason(&self) -> Option<&str> {
         self.machine.ended()
     }
 
@@ -291,7 +291,7 @@ impl Session {
     /// Begin a turn that runs `code`, to step by hand with [`Session::step`].
     pub fn start(&mut self, code: &str, opts: TurnOptions) -> Result<(), Error> {
         let limits = crate::options::Limits {
-            deadline: opts.deadline.flatten(),
+            timeout: opts.timeout.flatten(),
             ..crate::options::Limits::default()
         };
         limits.check()?;
@@ -302,7 +302,7 @@ impl Session {
         // A turn cannot outlast its session. The engine stops the program at the session's
         // lifetime; this stops a wait on a gate or a tool there too, which the engine cannot.
         let turn_ends = opts
-            .deadline
+            .timeout
             .unwrap_or(defaults.deadline)
             .and_then(|d| Instant::now().checked_add(d));
         let deadline_at = match (turn_ends, self.machine.lifetime_ends_at()) {
@@ -312,24 +312,25 @@ impl Session {
         let stream_cap = opts
             .on_output
             .is_some()
-            .then_some(opts.output_bytes.unwrap_or(defaults.output_bytes));
+            .then_some(opts.max_output_bytes.unwrap_or(defaults.max_output_bytes));
         let turn = TurnConfig {
             code: code.as_bytes().to_vec(),
             stdin: opts.stdin,
-            fuel_limit: opts.fuel_limit.flatten(),
-            deadline: opts.deadline.flatten(),
+            max_fuel: opts.max_fuel.flatten(),
+            deadline: opts.timeout.flatten(),
             output: OutputConfig {
-                limit_bytes: opts.output_bytes.flatten(),
+                limit_bytes: opts.max_output_bytes.flatten(),
                 keep: opts.output_keep,
                 stream_to_host: opts.on_output.is_some(),
             },
-            override_fuel: opts.fuel_limit.is_some(),
-            override_deadline: opts.deadline.is_some(),
-            override_output: opts.output_bytes.is_some(),
+            override_fuel: opts.max_fuel.is_some(),
+            override_deadline: opts.timeout.is_some(),
+            override_output: opts.max_output_bytes.is_some(),
             ..TurnConfig::default()
         };
         let tools = defaults.tool_host(self.callbacks.gate.is_some());
-        let results = defaults.result_host(opts.output_bytes.unwrap_or(defaults.output_bytes));
+        let results =
+            defaults.result_host(opts.max_output_bytes.unwrap_or(defaults.max_output_bytes));
         let running = defaults.running.clone();
         let machine = self.machine.start_turn_step(turn)?;
         // Every turn sets its own cap, so none is left from the turn before; a turn without
@@ -337,13 +338,13 @@ impl Session {
         machine.set_max_host_request_bytes(crate::lower::pre_copy_cap(
             results.as_ref(),
             tools.as_ref(),
-            defaults.max_host_request_bytes,
+            defaults.max_host_call_bytes,
         ));
         let setup = HostSetup {
             deadline_at,
             providers: self.callbacks.providers.clone(),
             stream_cap,
-            image_sha256: self.image_sha256.clone(),
+            snapshot_memory_sha256: self.snapshot_memory_sha256.clone(),
             cancel: opts.cancel,
             tools,
             results,
@@ -383,7 +384,7 @@ impl Session {
                 }
                 Ok(TurnStep::Yielded) => {}
                 Ok(TurnStep::Done(finished)) => {
-                    let image = host.image_sha256();
+                    let image = host.snapshot_memory_sha256();
                     let tools = host.tool_record();
                     let kept = host.kept();
                     self.turn = None;
@@ -424,7 +425,7 @@ impl Session {
     pub fn answer(&mut self, answer: Answer) -> Result<(), Error> {
         match self.turn.as_mut() {
             Some((_, host)) => host.answer(answer),
-            None => match self.ended() {
+            None => match self.ended_reason() {
                 Some(reason) => Err(Error::SessionEnded {
                     reason: reason.to_string(),
                 }),
@@ -447,7 +448,7 @@ impl Session {
     }
 
     /// Save the live session's memory between two turns as a snapshot, for a session or a run of
-    /// the same program to start from. A program whose catalogue entry has no snapshots is
+    /// the same program to start from. A program whose catalog entry has no snapshots is
     /// refused by name, and so is a session with a file left open.
     pub fn snapshot(&mut self) -> Result<Snapshot, Error> {
         if self.turn.is_some() {
@@ -536,15 +537,15 @@ fn snapshot_after_a_turn(
     let failed = |reason: &str, message: String| Error::SnapshotFailed {
         reason: reason.to_string(),
         message,
-        output: Some(Box::new(crate::error::SnapshotOutput {
+        completed: Some(Box::new(crate::error::SnapshotOutput {
             stdout: done.stdout.clone(),
             stderr: done.stderr.clone(),
             exit_code: done.exit_code,
-            trapped: done.trapped.clone(),
+            stopped: done.stopped.clone(),
         })),
     };
-    if let Some(trap) = &done.trapped {
-        return Err(failed("trapped", format!("the code was stopped: {trap}")));
+    if let Some(trap) = &done.stopped {
+        return Err(failed("stopped", format!("the code was stopped: {trap}")));
     }
     if let Some(rc) = done.exit_code.filter(|rc| *rc != 0) {
         let detail = String::from_utf8_lossy(&done.stderr);

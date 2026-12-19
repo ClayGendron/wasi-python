@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! The library's front door on a store made for each check: the catalogue's eleven fields, the
+//! The library's front door on a store made for each check: the catalog's eleven fields, the
 //! manuals, an unknown name, a program not downloaded, and two runs that need what a build
 //! staged, so they are ignored by default: jq installed from the guests under `build/guests`, and
 //! Python from the set under `build/artifacts`. `cargo test -- --ignored` runs them, and fails
@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
-use wasiverse::{Cache, Catalogue, Error, RunOptions, Wasiverse, WasiverseOptions};
+use wasiverse::{Cache, Catalog, Error, RunOptions, Wasiverse, WasiverseOptions};
 use wasiverse_catalog::download::DownloadSource;
 use wasiverse_manifest::CatalogManifest;
 
@@ -27,7 +27,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn the_catalogue_lists_every_program_by_tier_with_its_fields() {
+fn the_catalog_lists_every_program_by_tier_with_its_fields() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let programs = wv.catalog();
@@ -53,17 +53,17 @@ fn the_catalogue_lists_every_program_by_tier_with_its_fields() {
         let from_entry = (
             &entry.aliases,
             &entry.version,
-            &entry.licence,
+            &entry.license,
             &entry.description,
-            entry.supports_sessions,
-            entry.supports_snapshots,
-            entry.has_host_door,
+            entry.sessions,
+            entry.snapshots,
+            entry.tools,
             entry.name == "python",
         );
         let listed = (
             &p.aliases,
             &p.version,
-            &p.licence,
+            &p.license,
             &p.description,
             p.sessions,
             p.snapshots,
@@ -71,12 +71,12 @@ fn the_catalogue_lists_every_program_by_tier_with_its_fields() {
             p.packages,
         );
         assert_eq!(listed, from_entry, "{}", p.name);
-        assert!(!p.installed, "{}", p.name);
+        assert!(!p.downloaded, "{}", p.name);
     }
     let jq = programs.iter().find(|p| p.name == "jq").unwrap();
     assert_eq!(jq.aliases, vec!["jaq".to_string()]);
     assert!(!jq.sessions && !jq.tools && !jq.packages);
-    assert!(!jq.installed);
+    assert!(!jq.downloaded);
     let python = programs.iter().find(|p| p.name == "python").unwrap();
     assert!(python.tools && python.sessions && python.snapshots && python.packages);
 }
@@ -92,7 +92,7 @@ fn a_manual_is_found_by_any_name_the_program_answers_to() {
 }
 
 #[test]
-fn an_unknown_name_and_an_empty_download_are_refused_naming_the_catalogue() {
+fn an_unknown_name_and_an_empty_download_are_refused_naming_the_catalog() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let err = wv.run("nosuch", &[], RunOptions::default()).unwrap_err();
@@ -120,8 +120,8 @@ fn an_unknown_name_and_an_empty_download_are_refused_naming_the_catalogue() {
     assert_eq!(ended.code(), "SESSION_ENDED");
 }
 
-/// A download installs a compiled module only where it may keep one: the built-in catalogue's
-/// with a cache folder, never with the cache off, and another catalogue's only when the caller
+/// A download installs a compiled module only where it may keep one: the built-in catalog's
+/// with a cache folder, never with the cache off, and another catalog's only when the caller
 /// allowed it.
 #[test]
 #[cfg(feature = "download")]
@@ -145,13 +145,13 @@ fn a_program_not_downloaded_is_not_run_and_says_how_to_get_it() {
     let err = wv
         .run("jaq", &["-n", "1"], RunOptions::default())
         .unwrap_err();
-    assert!(matches!(err, Error::NotInstalled { ref program } if program == "jq"));
+    assert!(matches!(err, Error::NotDownloaded { ref program } if program == "jq"));
     assert!(err.to_string().contains("wasiverse download jq"), "{err}");
     assert_eq!(std::fs::read_dir(store.path()).unwrap().count(), 0);
     // What `fn main() -> Result<(), wasiverse::Error>` prints when it returns this error.
     assert_eq!(
         format!("Error: {err:?}"),
-        "Error: jq is not downloaded; run 'wasiverse download jq' first [NotInstalled]"
+        "Error: jq is not downloaded; run 'wasiverse download jq' first [NotDownloaded]"
     );
 }
 
@@ -192,7 +192,7 @@ fn jq_installed_from_a_folder_runs_by_name_and_by_alias() {
         (done.exit_code, done.stdout.as_slice()),
         (Some(0), &b"1\n"[..])
     );
-    assert!(wv.catalog().iter().any(|p| p.name == "jq" && p.installed));
+    assert!(wv.catalog().iter().any(|p| p.name == "jq" && p.downloaded));
 }
 
 /// The name under `build/artifacts` of a Python release file.
@@ -240,7 +240,7 @@ fn python_from_the_staged_set_runs_by_name() {
     assert!(
         wv.catalog()
             .iter()
-            .any(|p| p.name == "python" && p.installed)
+            .any(|p| p.name == "python" && p.downloaded)
     );
 }
 
@@ -257,7 +257,7 @@ fn a_module_that_imports_the_door_starts_with_no_host_only_when_allowed() {
         "{refused}"
     );
     let allowed = RunOptions {
-        allow_host_door: true,
+        allow_host_call: true,
         ..RunOptions::default()
     };
     let done = wv.run_wasm(&wasm, &["door"], allowed).unwrap();
@@ -267,18 +267,18 @@ fn a_module_that_imports_the_door_starts_with_no_host_only_when_allowed() {
             "jq",
             &["."],
             RunOptions {
-                allow_host_door: true,
+                allow_host_call: true,
                 ..RunOptions::default()
             },
         )
         .unwrap_err();
-    assert!(refused.to_string().contains("allow_host_door"), "{refused}");
+    assert!(refused.to_string().contains("allow_host_call"), "{refused}");
 }
 
-/// A catalogue of one plain program, `quiet`, whose module exits 7, and a folder holding its
+/// A catalog of one plain program, `quiet`, whose module exits 7, and a folder holding its
 /// release file by its asset name.
 #[cfg(feature = "download")]
-fn quiet_release(dir: &Path) -> Catalogue {
+fn quiet_release(dir: &Path) -> Catalog {
     let wasm = wat::parse_str(
         r#"(module
              (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
@@ -300,7 +300,7 @@ version = "1.0"
 tier = 3
 exec_model = "command"
 description = "a program written for these checks"
-licence = "MIT"
+license = "MIT"
 upstream = "quiet 1.0"
 
 [[programs.files]]
@@ -313,7 +313,7 @@ sha256 = "{}"
         wasm.len(),
         wasiverse_manifest::sha256_hex(&wasm)
     );
-    Catalogue::from_toml_str(&toml).unwrap()
+    Catalog::from_toml_str(&toml).unwrap()
 }
 
 /// A download from a folder of the release's files checks each against its pin, as a download
@@ -325,7 +325,7 @@ fn a_program_downloads_from_a_folder_of_the_releases_files() {
     let store = TempDir::new().unwrap();
     let wv = Wasiverse::with_options(WasiverseOptions {
         store: Some(store.path().to_path_buf()),
-        catalogue: Some(quiet_release(release.path())),
+        catalog: Some(quiet_release(release.path())),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -338,7 +338,7 @@ fn a_program_downloads_from_a_folder_of_the_releases_files() {
     let other = TempDir::new().unwrap();
     let wv = Wasiverse::with_options(WasiverseOptions {
         store: Some(other.path().to_path_buf()),
-        catalogue: Some(quiet_release_pins_only(release.path())),
+        catalog: Some(quiet_release_pins_only(release.path())),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -349,11 +349,11 @@ fn a_program_downloads_from_a_folder_of_the_releases_files() {
 
 /// The pins of `quiet_release` without writing its file again.
 #[cfg(feature = "download")]
-fn quiet_release_pins_only(dir: &Path) -> Catalogue {
+fn quiet_release_pins_only(dir: &Path) -> Catalog {
     let kept = std::fs::read(dir.join("quiet.wasm")).unwrap();
-    let catalogue = quiet_release(dir);
+    let catalog = quiet_release(dir);
     std::fs::write(dir.join("quiet.wasm"), kept).unwrap();
-    catalogue
+    catalog
 }
 
 /// The counters every library reports, the tool threads among them.
@@ -364,26 +364,26 @@ fn the_counters_include_the_tool_threads_running() {
     assert!(stats.tool_threads_running < u64::MAX);
 }
 
-/// A catalogue of the caller's own is read from TOML text or a file, and a catalogue that cannot
+/// A catalog of the caller's own is read from TOML text or a file, and a catalog that cannot
 /// be read is a store error that says why, with the reason behind it as its source.
 #[test]
-fn a_catalogue_is_read_from_text_or_a_file_and_says_why_it_cannot_be() {
+fn a_catalog_is_read_from_text_or_a_file_and_says_why_it_cannot_be() {
     use std::error::Error as _;
     let folder = TempDir::new().unwrap();
     let toml = include_str!("../../wasiverse-manifest/artifacts.toml");
-    let path = folder.path().join("catalogue.toml");
+    let path = folder.path().join("catalog.toml");
     std::fs::write(&path, toml).unwrap();
     assert_eq!(
-        Catalogue::from_file(&path).unwrap(),
-        Catalogue::from_toml_str(toml).unwrap()
+        Catalog::from_file(&path).unwrap(),
+        Catalog::from_toml_str(toml).unwrap()
     );
-    let Err(Error::Store(e)) = Catalogue::from_toml_str("schema_version = \"one\"") else {
-        panic!("text that is not a catalogue must be refused as a store error");
+    let Err(Error::Store(e)) = Catalog::from_toml_str("schema_version = \"one\"") else {
+        panic!("text that is not a catalog must be refused as a store error");
     };
     assert!(e.to_string().contains("schema_version"), "{e}");
     assert!(e.source().is_some(), "{e}");
     assert!(matches!(
-        Catalogue::from_file(folder.path().join("absent.toml")),
+        Catalog::from_file(folder.path().join("absent.toml")),
         Err(Error::Io(_))
     ));
 }
@@ -397,7 +397,7 @@ fn a_download_from_any_source_reports_its_progress_by_program() {
     let store = TempDir::new().unwrap();
     let wv = Wasiverse::with_options(WasiverseOptions {
         store: Some(store.path().to_path_buf()),
-        catalogue: Some(quiet_release(release.path())),
+        catalog: Some(quiet_release(release.path())),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -437,10 +437,10 @@ fn a_download_from_any_source_reports_its_progress_by_program() {
 }
 
 /// The default folders a front door uses are its own to say, for the command and the bindings:
-/// the store's follows `$WASIVERSE_ARTIFACTS`, as every front door's does.
+/// the store's follows `$WASIVERSE_STORE`, as every front door's does.
 #[test]
 fn the_default_store_folder_is_the_front_doors_to_say() {
-    let named = std::env::var_os("WASIVERSE_ARTIFACTS");
+    let named = std::env::var_os("WASIVERSE_STORE");
     let folder = Wasiverse::default_store_folder();
     match named.filter(|v| !v.is_empty()) {
         Some(v) => assert_eq!(folder.unwrap(), std::path::PathBuf::from(v)),

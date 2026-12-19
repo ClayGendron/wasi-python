@@ -5,22 +5,22 @@ use std::fmt;
 use std::path::PathBuf;
 use wasiverse_core::error::CoreError;
 
-/// Why the library could not run or fetch a catalogue program.
+/// Why the library could not run or fetch a catalog program.
 ///
 /// Its `Debug` form is its message followed by the variant's name in brackets, so a `main` that
 /// returns this error prints a sentence.
 #[non_exhaustive]
 pub enum Error {
-    /// No program or alias of the catalogue has this name, or no name was given (`name` is
+    /// No program or alias of the catalog has this name, or no name was given (`name` is
     /// empty); `known` lists the names `listed` says.
     UnknownProgram {
         name: String,
         known: Vec<String>,
         listed: KnownNames,
     },
-    /// The program is in the catalogue and not in the store. A library call never downloads:
+    /// The program is in the catalog and not in the store. A library call never downloads:
     /// `wasiverse download <program>`, or [`crate::Wasiverse::download`], fetches it.
-    NotInstalled { program: String },
+    NotDownloaded { program: String },
     /// The program has no sessions, no snapshots, or no package listing.
     NotSupported { program: String, feature: Feature },
     /// The session has ended, for the reason given (`closed`, `idle`, `lifetime`, `quit`, ...).
@@ -29,12 +29,12 @@ pub enum Error {
     /// files changed since.
     SnapshotMismatch { reason: String },
     /// A snapshot could not be made: a file was left open, or the code that was to make it
-    /// failed. `reason` names which; `output` is what the code wrote, and `None` when the
+    /// failed. `reason` names which; `completed` is what the code wrote, and `None` when the
     /// snapshot was refused with no code run for it.
     SnapshotFailed {
         reason: String,
         message: String,
-        output: Option<Box<SnapshotOutput>>,
+        completed: Option<Box<SnapshotOutput>>,
     },
     /// A tool failed, with the message the program reads.
     ToolError { message: String },
@@ -61,7 +61,7 @@ pub enum Error {
 }
 
 impl Error {
-    /// The error's stable code, the same in every library: `UNKNOWN_PROGRAM`, `NOT_INSTALLED`,
+    /// The error's stable code, the same in every library: `UNKNOWN_PROGRAM`, `NOT_DOWNLOADED`,
     /// `NOT_SUPPORTED`, `SESSION_ENDED`, `SNAPSHOT_MISMATCH`, `SNAPSHOT_FAILED`, `TOOL_ERROR`,
     /// `TOOL_DENIED`, `INVALID`, `INVALID_GRANT`, `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`,
     /// `PROTOCOL`, or `RUNTIME` for the rest. The variant's fields carry its details.
@@ -70,13 +70,13 @@ impl Error {
             Error::UnknownProgram { .. } => "UNKNOWN_PROGRAM",
             // A file missing from the store, or there and not matching its pin, has the remedy
             // of a program never downloaded; a verified file the engine cannot load does not.
-            Error::NotInstalled { .. }
+            Error::NotDownloaded { .. }
             | Error::Prepare {
                 step: PrepareStep::Verify | PrepareStep::Guest,
                 ..
-            } => "NOT_INSTALLED",
+            } => "NOT_DOWNLOADED",
             Error::Store(StoreError(wasiverse_catalog::CatalogError::Artifact(_))) => {
-                "NOT_INSTALLED"
+                "NOT_DOWNLOADED"
             }
             Error::NotSupported { .. } => "NOT_SUPPORTED",
             Error::SessionEnded { .. } => "SESSION_ENDED",
@@ -169,9 +169,9 @@ impl std::error::Error for EngineError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KnownNames {
-    /// The catalogue's programs, by name.
+    /// The catalog's programs, by name.
     Programs,
-    /// Every name and alias the catalogue answers to.
+    /// Every name and alias the catalog answers to.
     NamesAndAliases,
 }
 
@@ -208,7 +208,7 @@ pub enum SnapshotUse {
 pub enum PrepareStep {
     /// The program's files are in the store, and one does not match its pin.
     Verify,
-    /// The catalogue names no file for the program to run.
+    /// The catalog names no file for the program to run.
     Guest,
     /// The program's file at this path could not be loaded or compiled.
     Load(PathBuf),
@@ -225,11 +225,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownProgram { name, known, .. } if name.is_empty() => {
-                write!(
-                    f,
-                    "name a program; the catalogue holds {}",
-                    known.join(", ")
-                )
+                write!(f, "name a program; the catalog holds {}", known.join(", "))
             }
             Self::UnknownProgram {
                 name,
@@ -237,7 +233,7 @@ impl fmt::Display for Error {
                 listed: KnownNames::Programs,
             } => write!(
                 f,
-                "unknown program '{name}'; the catalogue holds {}",
+                "unknown program '{name}'; the catalog holds {}",
                 known.join(", ")
             ),
             Self::UnknownProgram { name, known, .. } => {
@@ -247,7 +243,7 @@ impl fmt::Display for Error {
                     known.join(", ")
                 )
             }
-            Self::NotInstalled { program } => write!(
+            Self::NotDownloaded { program } => write!(
                 f,
                 "{program} is not downloaded; run 'wasiverse download {program}' first"
             ),
@@ -311,9 +307,9 @@ fn prepare_failed(
             "{program} is in the store but does not match its pins ({reason}); \
              run 'wasiverse download {program}' to fetch it again"
         ),
-        PrepareStep::Guest => write!(f, "the catalogue names no file to run for '{program}'"),
+        PrepareStep::Guest => write!(f, "the catalog names no file to run for '{program}'"),
         PrepareStep::Load(path) => write!(f, "loading '{}' failed: {reason}", path.display()),
-        PrepareStep::Module => write!(f, "preparing module failed: {reason}"),
+        PrepareStep::Module => write!(f, "preparing the program failed: {reason}"),
         PrepareStep::Library | PrepareStep::Reserved => {
             write!(f, "mounting the library of '{program}' failed: {reason}")
         }
@@ -324,7 +320,7 @@ impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let variant = match self {
             Self::UnknownProgram { .. } => "UnknownProgram",
-            Self::NotInstalled { .. } => "NotInstalled",
+            Self::NotDownloaded { .. } => "NotDownloaded",
             Self::NotSupported { .. } => "NotSupported",
             Self::SessionEnded { .. } => "SessionEnded",
             Self::SnapshotMismatch { .. } => "SnapshotMismatch",
@@ -361,8 +357,8 @@ pub struct SnapshotOutput {
     pub stderr: Vec<u8>,
     /// The code's exit status, when it exited.
     pub exit_code: Option<u8>,
-    /// How the code was stopped, when it was: "out of fuel", "deadline", or a trap's message.
-    pub trapped: Option<String>,
+    /// How the code was stopped, when it was: "out of fuel", "timeout", or a trap's message.
+    pub stopped: Option<String>,
 }
 
 impl From<CoreError> for Error {
@@ -377,10 +373,10 @@ impl From<CoreError> for Error {
             } => Self::SnapshotFailed {
                 reason,
                 message,
-                output: output.map(|o| {
+                completed: output.map(|o| {
                     Box::new(SnapshotOutput {
                         exit_code: o.termination.exit_code(),
-                        trapped: o.termination.trapped_string(),
+                        stopped: o.termination.trapped_string(),
                         stdout: o.stdout,
                         stderr: o.stderr,
                     })
@@ -408,7 +404,7 @@ impl From<wasiverse_catalog::CatalogError> for Error {
 }
 
 /// What went wrong in the store: a program's file missing, changed, or not fetched, a compiled
-/// module refused, a catalogue that could not be read, or the store's folder.
+/// module refused, a catalog that could not be read, or the store's folder.
 #[derive(Debug)]
 pub struct StoreError(pub(crate) wasiverse_catalog::CatalogError);
 
@@ -436,9 +432,11 @@ mod snapshot_failed_tests {
             output: None,
         });
         match refused {
-            Error::SnapshotFailed { reason, output, .. } => {
+            Error::SnapshotFailed {
+                reason, completed, ..
+            } => {
                 assert_eq!(reason, "open file");
-                assert_eq!(output, None);
+                assert_eq!(completed, None);
             }
             other => panic!("not SnapshotFailed: {other:?}"),
         }
@@ -503,8 +501,8 @@ mod code_tests {
 
     #[test]
     fn a_program_file_missing_or_off_its_pin_is_not_installed_and_one_that_will_not_load_is_not() {
-        assert_eq!(prepare(PrepareStep::Verify).code(), "NOT_INSTALLED");
-        assert_eq!(prepare(PrepareStep::Guest).code(), "NOT_INSTALLED");
+        assert_eq!(prepare(PrepareStep::Verify).code(), "NOT_DOWNLOADED");
+        assert_eq!(prepare(PrepareStep::Guest).code(), "NOT_DOWNLOADED");
         assert_eq!(
             prepare(PrepareStep::Load("jq.wasm".into())).code(),
             "RUNTIME"
@@ -515,6 +513,6 @@ mod code_tests {
     #[test]
     fn a_store_whose_files_are_missing_or_wrong_is_not_installed() {
         let artifact = wasiverse_catalog::CatalogError::Artifact("SHA-256 mismatch".to_string());
-        assert_eq!(Error::Store(StoreError(artifact)).code(), "NOT_INSTALLED");
+        assert_eq!(Error::Store(StoreError(artifact)).code(), "NOT_DOWNLOADED");
     }
 }

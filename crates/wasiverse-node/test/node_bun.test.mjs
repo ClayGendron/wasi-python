@@ -21,7 +21,7 @@ import apiDefault, {
   tool,
   deterministic,
   Errno,
-  PROTOCOL,
+  PROTOCOL_VERSION,
   runWasm,
   runWasmAsync,
   packages,
@@ -34,7 +34,7 @@ const CONFORMANCE_FIXTURES_DIR = path.join(REPO_ROOT, "conformance", "fixtures")
 const NODE_FIXTURES_DIR = path.join(__dirname, "fixtures");
 const DTS_PATH = path.resolve(__dirname, "../index.d.ts");
 const CJS_PATH = path.resolve(__dirname, "../index.cjs");
-// The key a check gives a catalogue file under, in place of the built-in catalogue.
+// The key a check gives a catalog file under, in place of the built-in catalog.
 const TEST_CATALOG = Symbol.for("wasiverse.testCatalog");
 
 const tmpWasmDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-test-"));
@@ -87,7 +87,7 @@ testCase("cjs_esm_and_dts_export_parity", async () => {
     "ERROR_CODES",
     "Errno",
     "Mount",
-    "PROTOCOL",
+    "PROTOCOL_VERSION",
     "Session",
     "Snapshot",
     "Tool",
@@ -158,7 +158,7 @@ testCase("twelve_concurrent_suspended_calls_complete_without_libuv_deadlock", as
   for (let i = 0; i < total; i += 1) {
     promises.push(
       wv.runWasmAsync(doorWasm, ["door"], {
-        host: async (frame) => {
+        onHostCall: async (frame) => {
           arrived += 1;
           if (arrived === total) releaseBarrier();
           await barrier;
@@ -173,7 +173,7 @@ testCase("twelve_concurrent_suspended_calls_complete_without_libuv_deadlock", as
   for (let i = 0; i < total; i += 1) {
     assert.ok(results[i] instanceof Completed);
     assert.equal(results[i].exitCode, 0);
-    assert.equal(results[i].trapped, null);
+    assert.equal(results[i].stopped, null);
     assert.equal(results[i].stdout.toString("utf8"), `ok-${i}:ping`);
     assert.ok(typeof results[i].fuelUsed === "number" && results[i].fuelUsed > 0);
   }
@@ -206,35 +206,35 @@ testCase("a_front_door_recovers_after_trap_fuel_exhaustion_and_abort_cancel", as
 
   const rTrap = await wv.runWasmAsync(trapWasm, ["trap"]);
   assert.equal(rTrap.exitCode, null);
-  assert.ok(rTrap.trapped && rTrap.trapped.length > 0);
+  assert.ok(rTrap.stopped && rTrap.stopped.length > 0);
 
-  const rFuel = await wv.runWasmAsync(fuelWasm, ["fuel"], { fuelLimit: 200n });
+  const rFuel = await wv.runWasmAsync(fuelWasm, ["fuel"], { maxFuel: 200n });
   assert.equal(rFuel.exitCode, null);
-  assert.equal(rFuel.trapped, "out of fuel");
+  assert.equal(rFuel.stopped, "out of fuel");
 
   const ac = new AbortController();
   ac.abort();
   const rPreAborted = await wv.runWasmAsync(spinWasm, ["spin"], { signal: ac.signal });
   assert.equal(rPreAborted.exitCode, null);
-  assert.equal(rPreAborted.trapped, "cancelled");
+  assert.equal(rPreAborted.stopped, "cancelled");
   assert.equal(rPreAborted.fuelUsed, null, "cancelled run must report null fuelUsed");
 
   const ac2 = new AbortController();
   const doorWasm = loadWasm("host_door");
   const rMidAbort = await wv.runWasmAsync(doorWasm, ["door"], {
     signal: ac2.signal,
-    host: async (frame) => {
+    onHostCall: async (frame) => {
       ac2.abort();
       return frame;
     },
   });
   assert.equal(rMidAbort.exitCode, null);
-  assert.equal(rMidAbort.trapped, "cancelled");
+  assert.equal(rMidAbort.stopped, "cancelled");
   assert.equal(rMidAbort.fuelUsed, null);
 
   const rHealthy = await wv.runWasmAsync(fuelWasm, ["fuel"]);
   assert.equal(rHealthy.exitCode, 0);
-  assert.equal(rHealthy.trapped, null);
+  assert.equal(rHealthy.stopped, null);
   assert.equal(rHealthy.stdout.readUInt32LE(0), 19900);
 });
 
@@ -409,13 +409,13 @@ testCase("host_door_sync_async_thrown_error_and_explicit_null_limit_override", a
   const bigDoorWasm = loadWasm("big_door");
 
   const syncRes = runWasm(doorWasm, ["door"], {
-    host: (frame) => Buffer.concat([Buffer.from("sync:"), frame]),
+    onHostCall: (frame) => Buffer.concat([Buffer.from("sync:"), frame]),
   });
   assert.equal(syncRes.exitCode, 0);
   assert.equal(syncRes.stdout.toString("utf8"), "sync:ping");
 
   const throwRes = await runWasmAsync(doorWasm, ["door"], {
-    host: async () => {
+    onHostCall: async () => {
       throw new Error("host boom");
     },
   });
@@ -423,20 +423,20 @@ testCase("host_door_sync_async_thrown_error_and_explicit_null_limit_override", a
   assert.equal(throwRes.stdout.toString("utf8"), "HOST_FAULT");
 
   // A sync run cannot await a host that returns a promise: the program reads a fault.
-  const promised = runWasm(doorWasm, ["door"], { host: async (frame) => frame });
+  const promised = runWasm(doorWasm, ["door"], { onHostCall: async (frame) => frame });
   assert.equal(promised.exitCode, 0);
   assert.equal(promised.stdout.toString("utf8"), "HOST_FAULT");
 
   // Default 1 MiB cap refuses a 1.5 MiB Host Door frame with -2 (DOOR_HOST_FAULT).
-  const capped = await runWasmAsync(bigDoorWasm, ["big"], { host: () => Buffer.from("ok") });
+  const capped = await runWasmAsync(bigDoorWasm, ["big"], { onHostCall: () => Buffer.from("ok") });
   assert.equal(capped.exitCode, 0);
   assert.equal(capped.stdout.readInt32LE(0), -2);
 
-  // Explicit `maxHostRequestBytes: null` lifts the cap so the 1.5 MiB frame succeeds (rc === 0).
+  // Explicit `maxHostCallBytes: null` lifts the cap so the 1.5 MiB frame succeeds (rc === 0).
   let seenBytes = 0;
   const uncapped = await runWasmAsync(bigDoorWasm, ["big"], {
-    maxHostRequestBytes: null,
-    host: (frame) => {
+    maxHostCallBytes: null,
+    onHostCall: (frame) => {
       seenBytes = frame.length;
       return Buffer.from("ok");
     },
@@ -541,9 +541,9 @@ testCase("a_wrong_grant_or_limit_is_refused_by_name_before_the_module_is_compile
       "grants[1]: '/data' is already granted by grants[0]",
     ],
     [
-      { memoryBytes: 4 * 1024 ** 3 + 1 },
+      { maxMemoryBytes: 4 * 1024 ** 3 + 1 },
       ERROR_CODES.INVALID,
-      "memory_bytes cannot exceed 4 GiB (4294967296)",
+      "max_memory_bytes cannot exceed 4 GiB (4294967296)",
     ],
   ]) {
     assert.throws(
@@ -574,18 +574,18 @@ testCase("typed_error_codes_and_a_protected_cache", async () => {
     );
   }
   const s = wv.stats();
-  for (const key of ["compiled", "loaded", "written", "snapshotsMade", "snapshotsRestored", "sessionsOpen"]) {
+  for (const key of ["compiled", "loadedFromCache", "writtenToCache", "snapshotsMade", "snapshotStarts", "sessionsOpen"]) {
     assert.equal(typeof s[key], "number", key);
   }
   assert.deepEqual(Object.keys(s).sort(), [
     "compiled",
-    "loaded",
+    "loadedFromCache",
     "sessionsOpen",
+    "snapshotStarts",
     "snapshotsMade",
-    "snapshotsRestored",
     "toolCallsLeftRunning",
     "toolThreadsRunning",
-    "written",
+    "writtenToCache",
   ]);
   fs.rmSync(cacheDir, { recursive: true, force: true });
   fs.rmSync(storeDir, { recursive: true, force: true });
@@ -593,31 +593,31 @@ testCase("typed_error_codes_and_a_protected_cache", async () => {
 
 testCase("sleep_deadline_stuck_host_abort_bigint_addon_guard_and_stat_error_propagation", async () => {
   const sleepWasm = loadWasm("sleep_10s");
-  const syncSleep = runWasm(sleepWasm, ["sleep"], { deadlineMs: 80 });
+  const syncSleep = runWasm(sleepWasm, ["sleep"], { timeoutMs: 80 });
   assert.equal(syncSleep.exitCode, null);
-  assert.equal(syncSleep.trapped, "deadline");
+  assert.equal(syncSleep.stopped, "timeout");
 
-  const asyncSleep = await runWasmAsync(sleepWasm, ["sleep"], { deadlineMs: 80 });
+  const asyncSleep = await runWasmAsync(sleepWasm, ["sleep"], { timeoutMs: 80 });
   assert.equal(asyncSleep.exitCode, null);
-  assert.equal(asyncSleep.trapped, "deadline");
+  assert.equal(asyncSleep.stopped, "timeout");
 
   // Stuck async host callback MUST not hang once AbortSignal fires.
   const doorWasm = loadWasm("host_door");
   const ac = new AbortController();
   const stuckPromise = runWasmAsync(doorWasm, ["door"], {
     signal: ac.signal,
-    host: async () => new Promise(() => {}),
+    onHostCall: async () => new Promise(() => {}),
   });
   setTimeout(() => ac.abort(), 30);
   const stuckRes = await stuckPromise;
   assert.equal(stuckRes.exitCode, null);
-  assert.equal(stuckRes.trapped, "cancelled");
+  assert.equal(stuckRes.stopped, "cancelled");
 
-  // 64-bit BigInt fuelLimit above u32::MAX must work without truncation or error.
+  // 64-bit BigInt maxFuel above u32::MAX must work without truncation or error.
   const fuelWasm = loadWasm("fuel_loop");
-  const bigFuelRes = runWasm(fuelWasm, ["fuel"], { fuelLimit: 10_000_000_000_000n });
+  const bigFuelRes = runWasm(fuelWasm, ["fuel"], { maxFuel: 10_000_000_000_000n });
   assert.equal(bigFuelRes.exitCode, 0);
-  assert.equal(bigFuelRes.trapped, null);
+  assert.equal(bigFuelRes.stopped, null);
 
   // Writable grant covering the Node addon directory MUST be refused.
   assert.throws(
@@ -655,7 +655,7 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
 
   // 1. Every option a BigInt cannot be is refused with a catchable TypeError, never an abort.
   const badCalls = [
-    () => runWasm(fuelWasm, ["fuel"], { deadlineMs: 10n }),
+    () => runWasm(fuelWasm, ["fuel"], { timeoutMs: 10n }),
     () => runWasm(fuelWasm, [1n]),
     () => runWasm(fuelWasm, ["fuel"], { env: { A: 1n } }),
     () => runWasm(fuelWasm, ["fuel"], { grants: [{ hostPath: 1n, sandboxPath: "/g" }] }),
@@ -677,7 +677,7 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
   setTimeout(() => acOut.abort(), 30);
   const hungOutRes = await hungOutPromise;
   assert.equal(hungOutRes.exitCode, null);
-  assert.equal(hungOutRes.trapped, "cancelled");
+  assert.equal(hungOutRes.stopped, "cancelled");
 
   // 3. Run-wide JS Mount staging cap: opening multiple handles under a small maxStagedBytes
   //    shares one budget and refuses aggregate growth past the cap with WASI EFBIG (22).
@@ -703,11 +703,11 @@ testCase("bigint_options_hung_onStdout_and_staging_cap", async () => {
   // The default bound is the library's: the smaller of the memory limit and 64 MiB, and `null`
   // means that default, never no bound.
   const capRes = await runWasmAsync(stageWasm, ["stage"], {
-    memoryBytes: 64 * 1024,
+    maxMemoryBytes: 64 * 1024,
     mounts: [cappedMount],
   });
   const nullRes = await runWasmAsync(stageWasm, ["stage"], {
-    memoryBytes: 64 * 1024,
+    maxMemoryBytes: 64 * 1024,
     maxStagedBytes: null,
     mounts: [cappedMount],
   });
@@ -732,7 +732,7 @@ testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async 
   const sleepWasm = loadWasm("sleep_10s");
 
   // Hold an active run on the main thread concurrently while workers terminate mid-run.
-  const mainRun = runWasmAsync(sleepWasm, ["sleep"], { deadlineMs: 220 });
+  const mainRun = runWasmAsync(sleepWasm, ["sleep"], { timeoutMs: 220 });
 
   // 1. Worker running runWasmAsync terminated mid-flight via worker.terminate().
   const w1 = new Worker(
@@ -764,7 +764,7 @@ testCase("worker_threads_terminate_and_exit_mid_run_never_abort_process", async 
   // Concurrent main-thread run must finish cleanly despite worker teardowns.
   const mainRes = await mainRun;
   assert.equal(mainRes.exitCode, null);
-  assert.equal(mainRes.trapped, "deadline");
+  assert.equal(mainRes.stopped, "timeout");
 
   // Parent process must remain completely healthy and able to execute further runs.
   const fuelWasm = loadWasm("fuel_loop");
@@ -876,7 +876,7 @@ function checkCalls(done) {
     { v: 1, id: 5, ok: false, error: { kind: "denied", message: "not for this run" } },
   ]);
   assert.ok(done.tools, "the run served tools, so it has a record");
-  assert.equal(done.tools.frames, 5);
+  assert.equal(done.tools.requests, 5);
   assert.equal(done.tools.unlisted, 0);
   assert.equal(done.tools.abandoned, 0);
   assert.deepEqual(
@@ -923,7 +923,7 @@ testCase("tools_answer_from_sync_and_async_functions_with_errors_and_refusals", 
   assert.equal(awaited.tools.outcomes[0].fault, "the tool returned a promise; a promise is awaited only by an async call");
 
   // A run with a raw host door and no tools has no record.
-  const plain = runWasm(wasm, ["calls"], { stdin: "", host: () => null });
+  const plain = runWasm(wasm, ["calls"], { stdin: "", onHostCall: () => null });
   assert.equal(plain.exitCode, 0);
   assert.equal(plain.tools, null);
 });
@@ -1060,7 +1060,7 @@ testCase("a_promise_a_sync_run_cannot_await_is_answered_and_its_rejection_never_
       gate: rejects,
     });
     assert.equal(answers(gated)[0].error.kind, "denied");
-    const host = runWasm(loadWasm("host_door"), ["door"], { host: rejects });
+    const host = runWasm(loadWasm("host_door"), ["door"], { onHostCall: rejects });
     assert.equal(typeof host.exitCode, "number");
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(unhandled, 0, "every promise dropped had its rejection caught");
@@ -1148,11 +1148,11 @@ testCase("a_gate_out_of_time_is_answered_timeout_as_a_tool_is", async () => {
     stdin: frames({ v: 1, id: 1, op: "call", tool: "echo", args: { text: "a" } }),
     tools: toolSet(),
     gate: () => new Promise(() => {}),
-    deadlineMs: 300,
+    timeoutMs: 300,
   });
   assert.deepEqual(answers(done)[0].error, {
     kind: "timeout",
-    message: "echo timed out at the run's deadline",
+    message: "echo timed out at the run's timeout",
   });
 });
 
@@ -1171,7 +1171,7 @@ testCase("a_run_with_no_deadline_named_waits_the_libraries_sixty_seconds", async
   const stdin = frames({ v: 1, id: 1, op: "call", tool: "echo", args: { text: "a" } });
   for (const [options, low, high] of [
     [{}, 59_000, 60_000],
-    [{ deadlineMs: 5_000 }, 4_000, 5_000],
+    [{ timeoutMs: 5_000 }, 4_000, 5_000],
   ]) {
     const { stepper } = wv._startWasm(loadWasm("tool_frames"), ["d"], { stdin, tools: toolSet(), ...options });
     let ev = stepper.stepSync();
@@ -1187,10 +1187,10 @@ testCase("a_snapshots_deadline_is_the_one_its_caller_named", () => {
   // caller named otherwise, a session's own minute included.
   const native = createRequire(import.meta.url)("../wasiverse.node");
   assert.equal(native.snapshotDeadlineMs({}), 600_000);
-  assert.equal(native.snapshotDeadlineMs({ deadlineMs: undefined }), 600_000);
-  assert.equal(native.snapshotDeadlineMs({ deadlineMs: 60_000 }), 60_000);
-  assert.equal(native.snapshotDeadlineMs({ deadlineMs: 5_000 }), 5_000);
-  assert.equal(native.snapshotDeadlineMs({ deadlineMs: null }), null);
+  assert.equal(native.snapshotDeadlineMs({ timeoutMs: undefined }), 600_000);
+  assert.equal(native.snapshotDeadlineMs({ timeoutMs: 60_000 }), 60_000);
+  assert.equal(native.snapshotDeadlineMs({ timeoutMs: 5_000 }), 5_000);
+  assert.equal(native.snapshotDeadlineMs({ timeoutMs: null }), null);
 });
 
 testCase("a_tag_is_decided_after_the_keys_json_drops", async () => {
@@ -1206,7 +1206,7 @@ testCase("a_tag_is_decided_after_the_keys_json_drops", async () => {
 // ---------------------------------------------------------------------------------------------
 // Sessions by name
 
-function catalogueEntry(dir, name, aliases, sessions, snapshots, role, bytes, door = false) {
+function catalogEntry(dir, name, aliases, sessions, snapshots, role, bytes, door = false) {
   fs.mkdirSync(path.join(dir, "v0.1.0", name), { recursive: true });
   fs.writeFileSync(path.join(dir, "v0.1.0", name, `${name}.wasm`), bytes);
   const sha = crypto.createHash("sha256").update(bytes).digest("hex");
@@ -1218,11 +1218,11 @@ version = "1.0"
 tier = 3
 exec_model = "command"
 description = "a program written for these checks"
-licence = "MIT"
+license = "MIT"
 upstream = "${name} 1.0"
-supports_sessions = ${sessions}
-supports_snapshots = ${snapshots}
-has_host_door = ${door}
+sessions = ${sessions}
+snapshots = ${snapshots}
+tools = ${door}
 
 [[programs.files]]
 role = "${role}"
@@ -1233,7 +1233,7 @@ sha256 = "${sha}"
 `;
 }
 
-const CATALOGUE_HEAD =
+const CATALOG_HEAD =
   'schema_version = 1\nrelease_tag = "v0.1.0"\nwasmtime_version = "51.0"\n' +
   'base_url = "https://example.invalid"\n';
 
@@ -1244,11 +1244,11 @@ function sessionStore() {
   const reactor = loadWasm("session_program");
   const plain = loadWasm("exit_code");
   const manifest =
-    CATALOGUE_HEAD +
-    catalogueEntry(dir, "toy", '"toy-alias"', true, true, "reactor", reactor) +
-    catalogueEntry(dir, "twin", "", true, true, "reactor", reactor) +
-    catalogueEntry(dir, "quiet", "", true, false, "reactor", reactor) +
-    catalogueEntry(dir, "plain", "", false, false, "plain", plain);
+    CATALOG_HEAD +
+    catalogEntry(dir, "toy", '"toy-alias"', true, true, "reactor", reactor) +
+    catalogEntry(dir, "twin", "", true, true, "reactor", reactor) +
+    catalogEntry(dir, "quiet", "", true, false, "reactor", reactor) +
+    catalogEntry(dir, "plain", "", false, false, "plain", plain);
   const manifestPath = path.join(dir, "catalog.toml");
   fs.writeFileSync(manifestPath, manifest);
   return { dir, manifestPath };
@@ -1259,9 +1259,9 @@ function sessionStore() {
 function doorStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-door-"));
   const manifest =
-    CATALOGUE_HEAD +
-    catalogueEntry(dir, "door", "", true, false, "reactor", loadWasm("session_reactor"), true) +
-    catalogueEntry(dir, "broken", "", true, false, "reactor", loadWasm("broken_reactor"), true);
+    CATALOG_HEAD +
+    catalogEntry(dir, "door", "", true, false, "reactor", loadWasm("session_reactor"), true) +
+    catalogEntry(dir, "broken", "", true, false, "reactor", loadWasm("broken_reactor"), true);
   const manifestPath = path.join(dir, "catalog.toml");
   fs.writeFileSync(manifestPath, manifest);
   return { dir, manifestPath };
@@ -1281,11 +1281,12 @@ function throwsWith(fn, code, message) {
 
 testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switch", async () => {
   const native = createRequire(import.meta.url)("../wasiverse.node");
-  assert.equal(PROTOCOL, native.PROTOCOL);
+  assert.equal(PROTOCOL_VERSION, native.PROTOCOL_VERSION);
   assert.equal(Object.keys(Errno).length, 23);
   assert.equal(Errno.EXDEV, "EXDEV");
   for (const [call, message] of [
     [() => runWasm(loadWasm("exit_code"), ["0"], { fuel: 10 }), "unknown option 'fuel'"],
+    [() => runWasm(loadWasm("exit_code"), ["0"], { host: () => null }), "unknown option 'host'"],
     [() => storeFront(sessionStore()).openSession("toy", { stdin: "x" }), "unknown option 'stdin'"],
   ]) {
     assert.throws(call, (err) => err.code === ERROR_CODES.INVALID && err.message === message);
@@ -1304,10 +1305,10 @@ testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switc
   const release = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-release-"));
   fs.renameSync(path.join(staged.dir, "v0.1.0", "plain", "plain.wasm"), path.join(release, "plain.wasm"));
   const fresh = new Wasiverse({ store: staged.dir, [TEST_CATALOG]: staged.manifestPath });
-  assert.throws(() => fresh.run("plain"), (err) => err.code === ERROR_CODES.NOT_INSTALLED);
+  assert.throws(() => fresh.run("plain"), (err) => err.code === ERROR_CODES.NOT_DOWNLOADED);
   const got = await fresh.download(["plain"], { fromDir: release });
   assert.equal(got.length, 1);
-  assert.equal(fresh.run("plain").trapped, null);
+  assert.equal(fresh.run("plain").stopped, null);
   assert.throws(() => new Wasiverse({ storeDir: "x" }), (err) => err.message === "unknown option 'storeDir'");
   for (const [determinism, message] of [
     [{ sortReadDir: true }, "unknown option 'determinism.sortReadDir'"],
@@ -1324,16 +1325,16 @@ testCase("the_library_s_protocol_counters_folder_download_and_raw_callback_switc
   );
   const door = loadWasm("host_door");
   assert.throws(() => runWasm(door, ["x"]), (err) => typeof err.code === "string");
-  const told = runWasm(door, ["x"], { allowHostDoor: true });
+  const told = runWasm(door, ["x"], { allowHostCall: true });
   assert.equal(typeof told.exitCode, "number");
-  assert.throws(() => runWasm(door, ["x"], { allowHostDoor: 1 }), (err) => err.code === ERROR_CODES.INVALID);
+  assert.throws(() => runWasm(door, ["x"], { allowHostCall: 1 }), (err) => err.code === ERROR_CODES.INVALID);
 });
 
 testCase("on_output_says_the_stream_and_where_it_was_cut", () => {
   const chunks = [];
   const done = runWasm(loadWasm("stderr_burst"), [], {
-    outputBytes: 8,
-    onOutput: (chunk) => chunks.push([chunk.stream, chunk.data.toString("utf8"), chunk.cut]),
+    maxOutputBytes: 8,
+    onOutput: (chunk) => chunks.push([chunk.stream, chunk.data.toString("utf8"), chunk.truncated]),
   });
   assert.equal(done.stderr.toString("utf8"), "01234567");
   assert.deepEqual(chunks, [["stderr", "01234567", true]]);
@@ -1362,7 +1363,7 @@ testCase("results_are_python_s_and_figures_come_with_them", () => {
 testCase("an_idle_session_ends_at_its_next_touch_and_frees_its_memory", () => {
   const wv = storeFront(sessionStore());
   const before = stats().sessionsOpen;
-  const sess = wv.openSession("toy", { idleMs: 1 });
+  const sess = wv.openSession("toy", { idleTimeoutMs: 1 });
   assert.equal(stats().sessionsOpen, before + 1);
   // a short wait past the one-millisecond bound
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
@@ -1376,8 +1377,8 @@ testCase("a_refused_second_turn_keeps_the_first_turns_cancel", async () => {
   let entered;
   const inDoor = new Promise((resolve) => (entered = resolve));
   const sess = wv.openSession("door", {
-    deadlineMs: 30_000,
-    host: () => {
+    timeoutMs: 30_000,
+    onHostCall: () => {
       entered();
       return new Promise(() => {});
     },
@@ -1388,14 +1389,14 @@ testCase("a_refused_second_turn_keeps_the_first_turns_cancel", async () => {
   throwsWith(() => sess.run("i"), ERROR_CODES.INVALID, "a turn is already running in this session");
   abort.abort();
   const done = await first;
-  assert.equal(done.trapped, "cancelled");
+  assert.equal(done.stopped, "cancelled");
   sess.close();
 });
 
 testCase("a_close_during_a_step_closes_after_it_and_nothing_waits_on_the_step", async () => {
   const wv = storeFront(sessionStore());
   const sess = wv.openSession("toy");
-  const pending = sess.runAsync("s;", { stdin: Buffer.alloc(8 * 1024 * 1024, 120), outputBytes: 16 });
+  const pending = sess.runAsync("s;", { stdin: Buffer.alloc(8 * 1024 * 1024, 120), maxOutputBytes: 16 });
   // The getters are read first, and the refused snapshot then says whether the step was still
   // under way. A step that was answers both getters with null at once. How long a step takes is
   // not the test's to fix, so either case may come, and each is checked exactly.
@@ -1428,7 +1429,7 @@ testCase("session_stateful_turns_streaming_door_and_error_end", async () => {
     // While `held` is set, the door waits for it, so a turn stays under way.
     let held = null;
     const sess = wv.openSession("door", {
-      host: async (frame) => {
+      onHostCall: async (frame) => {
         if (held) await held.promise;
         return Buffer.concat([Buffer.from("reply:"), frame]);
       },
@@ -1441,7 +1442,7 @@ testCase("session_stateful_turns_streaming_door_and_error_end", async () => {
     const t1 = sess.run("i", {
       onOutput: (chunk) => {
         assert.equal(chunk.stream, "stdout");
-        assert.equal(chunk.cut, false);
+        assert.equal(chunk.truncated, false);
         streamed.push(chunk.data.toString("utf8"));
       },
     });
@@ -1491,7 +1492,7 @@ testCase("session_stateful_turns_streaming_door_and_error_end", async () => {
 
     // A turn that fails ends the session and releases it from the count of open sessions.
     const openBefore = wv.stats().sessionsOpen;
-    const brokenSess = wv.openSession("broken", { host: () => Buffer.from("reply") });
+    const brokenSess = wv.openSession("broken", { onHostCall: () => Buffer.from("reply") });
     assert.equal(wv.stats().sessionsOpen, openBefore + 1);
     let turnErr = null;
     try {
@@ -1523,9 +1524,9 @@ testCase("a_session_opens_by_name_and_forks_from_its_snapshot", async () => {
     const image = base.snapshot();
     assert.ok(image instanceof Snapshot);
     assert.equal(image.origin.program, "toy");
-    assert.equal(image.origin.kind, "checkpoint");
-    assert.equal(image.origin.imageSha256, crypto.createHash("sha256").update(image.memory).digest("hex"));
-    assert.equal(image.origin.snapshotBytes, image.memory.length);
+    assert.equal(image.origin.madeFrom, "session");
+    assert.equal(image.origin.memorySha256, crypto.createHash("sha256").update(image.memory).digest("hex"));
+    assert.equal(image.origin.memoryBytes, image.memory.length);
     assert.ok(image.origin.sandboxPaths.every((p) => p.startsWith("/")));
     for (const old of ["imageBytes", "guestPaths"]) assert.equal(old in image.origin, false, old);
     assert.equal(image.image, undefined);
@@ -1538,7 +1539,7 @@ testCase("a_session_opens_by_name_and_forks_from_its_snapshot", async () => {
     assert.equal(b.run("four;").stdout.toString(), "one;two;four;");
     assert.equal(b.run("a").stdout.toString(), "toy-alias\0");
     const fromImage = a.run("x");
-    assert.equal(fromImage.imageSha256, image.origin.imageSha256);
+    assert.equal(fromImage.snapshotMemorySha256, image.origin.memorySha256);
 
     const file = path.join(dir, "saved", "toy.wpsnap");
     fs.mkdirSync(path.dirname(file), { mode: 0o700 });
@@ -1570,7 +1571,7 @@ testCase("a_session_opens_by_name_and_forks_from_its_snapshot", async () => {
     assert.ok(made instanceof Snapshot);
     assert.equal(made.origin.program, "toy");
     // A snapshot checks against the store of the front door that made it, and a loaded one
-    // against the default front door's, whose catalogue has no `toy`.
+    // against the default front door's, whose catalog has no `toy`.
     made.check();
     const madeFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-check-")), "m.snap");
     made.save(madeFile);
@@ -1589,7 +1590,7 @@ testCase("a_session_opens_by_name_and_forks_from_its_snapshot", async () => {
         assert.equal(err.reason, "exit");
         assert.ok(err.completed !== null && Buffer.isBuffer(err.completed.stdout));
         assert.equal(err.completed.exitCode, 3);
-        assert.equal(err.completed.trapped, null);
+        assert.equal(err.completed.stopped, null);
         return true;
       }
     );
@@ -1649,7 +1650,7 @@ testCase("a_program_without_sessions_or_snapshots_is_refused_by_name", () => {
       () => wv.openSession("toy", { snapshot: image.memory }),
       (err) => err instanceof TypeError && err.code === ERROR_CODES.INVALID
     );
-    // A catalogue program starts where its catalogue says; a module of the caller's own may name it.
+    // A catalog program starts where its catalog says; a module of the caller's own may name it.
     assert.throws(
       () => wv.run("toy", [], { entrypoint: "reactor" }),
       (err) => err.code === ERROR_CODES.INVALID
@@ -1664,13 +1665,13 @@ testCase("a_sessions_bounds_are_checked_and_default_to_idle_alone", () => {
   const wv = storeFront(store);
   try {
     for (const [opts, message] of [
-      [{ idleMs: 0 }, "idleMs must be finite and positive, or null for no bound"],
+      [{ idleTimeoutMs: 0 }, "idleTimeoutMs must be finite and positive, or null for no bound"],
       [{ lifetimeMs: -1 }, "lifetimeMs must be finite and positive, or null for no bound"],
-      [{ shutdownMs: null }, "shutdownMs must be finite and not negative"],
+      [{ shutdownTimeoutMs: null }, "shutdownTimeoutMs must be finite and not negative"],
     ]) {
       throwsWith(() => wv.openSession("toy", opts), ERROR_CODES.INVALID, message);
     }
-    const s = wv.openSession("toy", { idleMs: null, lifetimeMs: null, shutdownMs: 0 });
+    const s = wv.openSession("toy", { idleTimeoutMs: null, lifetimeMs: null, shutdownTimeoutMs: 0 });
     assert.equal(s.run("one;").stdout.toString(), "one;");
     s.close();
     assert.equal(s.endedReason, "closed");
@@ -1683,16 +1684,16 @@ testCase("a_module_of_the_callers_own_starts_at_the_entry_point_it_names", () =>
   const sessWasm = loadWasm("broken_reactor");
   // This reactor has no `_start`: a command entry is refused by the engine, a missing
   // export names itself, and an empty name is refused before the module is read.
-  throwsWith(() => runWasm(sessWasm, ["r"]), ERROR_CODES.RUNTIME, "missing required guest export `_start`");
+  throwsWith(() => runWasm(sessWasm, ["r"]), ERROR_CODES.RUNTIME, "the program lacks the export `_start`");
   throwsWith(
     () => runWasm(sessWasm, ["r"], { entrypoint: "no_such_export" }),
     ERROR_CODES.RUNTIME,
-    "missing required guest export `no_such_export`"
+    "the program lacks the export `no_such_export`"
   );
   throwsWith(
     () => runWasm(sessWasm, ["r"], { entrypoint: "reactor" }),
     ERROR_CODES.RUNTIME,
-    "missing required guest export `run`"
+    "the program lacks the export `run`"
   );
   throwsWith(() => runWasm(Buffer.from("not a module"), ["r"], { entrypoint: "" }), ERROR_CODES.INVALID, "entrypoint must not be empty");
   const exitCode = loadWasm("exit_code");
@@ -1700,16 +1701,16 @@ testCase("a_module_of_the_callers_own_starts_at_the_entry_point_it_names", () =>
   assert.equal(runWasm(exitCode, ["x"], { entrypoint: "_start" }).exitCode, 42);
 });
 
-// The host's platform as a catalogue names it, for a precompiled module's pin.
+// The host's platform as a catalog names it, for a precompiled module's pin.
 function hostPlatform() {
   const os = { darwin: "macos", linux: "linux", win32: "windows" }[process.platform];
   const arch = { x64: "x86_64", arm64: "aarch64" }[process.arch];
   return `${os}-${arch}`;
 }
 
-// A catalogue given through the test hook is a catalogue of the caller's own: its download
+// A catalog given through the test hook is a catalog of the caller's own: its download
 // fetches the module and never installs a compiled module into the cache, however it is pinned.
-testCase("a_test_catalogue_never_installs_a_compiled_module", async () => {
+testCase("a_test_catalog_never_installs_a_compiled_module", async () => {
   const http = await import("node:http");
   const wasm = loadWasm("exit_code");
   const cwasm = Buffer.from("compiled bytes no engine made");
@@ -1726,7 +1727,7 @@ testCase("a_test_catalogue_never_installs_a_compiled_module", async () => {
   const cache = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-pins-cache-"));
   try {
     const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
-    const head = CATALOGUE_HEAD.replace(
+    const head = CATALOG_HEAD.replace(
       "https://example.invalid",
       `http://127.0.0.1:${server.address().port}`
     );
@@ -1738,7 +1739,7 @@ version = "1.0"
 tier = 3
 exec_model = "command"
 description = "a program written for these checks"
-licence = "MIT"
+license = "MIT"
 upstream = "plain 1.0"
 
 [[programs.files]]
@@ -1786,7 +1787,7 @@ testCase("the_package_listing_is_pythons_and_refuses_another_name", () => {
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-empty-"));
   const wv = new Wasiverse({ store: empty });
   try {
-    assert.throws(() => wv.packages("python3"), (err) => err.code === ERROR_CODES.NOT_INSTALLED);
+    assert.throws(() => wv.packages("python3"), (err) => err.code === ERROR_CODES.NOT_DOWNLOADED);
   } finally {
     fs.rmSync(empty, { recursive: true, force: true });
   }
@@ -1807,7 +1808,7 @@ testCase("a_cache_folder_others_can_open_is_named_once_in_a_warning", async () =
   process.on("warning", listen);
   try {
     const wv = new Wasiverse({ store: store.dir, cacheDir, [TEST_CATALOG]: store.manifestPath });
-    for (let i = 0; i < 2; i += 1) assert.equal(wv.run("plain").trapped, null);
+    for (let i = 0; i < 2; i += 1) assert.equal(wv.run("plain").stopped, null);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(seen.length, 1, seen.map((w) => w.message).join("\n"));
     assert.equal(seen[0].name, "WasiverseWarning");

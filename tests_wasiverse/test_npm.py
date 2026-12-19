@@ -16,7 +16,7 @@ import pytest
 from tests_wasiverse._fixtures import REPO_ROOT
 from tests_wasiverse._install import (
     EXE,
-    DemoCatalogue,
+    DemoCatalog,
     built_command,
     check_the_commands,
     check_the_help,
@@ -160,7 +160,7 @@ def _installed_project(tmp_path: Path) -> tuple[Path, dict[str, str]]:
 
 
 def _run_env(env: dict[str, str], store: Path, path: str | None = None) -> dict[str, str]:
-    out = {**env, "WASIVERSE_ARTIFACTS": str(store), "WASIVERSE_NO_DOWNLOAD": "1"}
+    out = {**env, "WASIVERSE_STORE": str(store), "WASIVERSE_NO_DOWNLOAD": "1"}
     if path is not None:
         out["PATH"] = path
     return out
@@ -169,7 +169,7 @@ def _run_env(env: dict[str, str], store: Path, path: str | None = None) -> dict[
 def test_npx_runs_the_command_offline(tmp_path: Path) -> None:
     project, env = _installed_project(tmp_path)
     cmd = built_command()
-    demo = DemoCatalogue(tmp_path / "demo")
+    demo = DemoCatalog(tmp_path / "demo")
     store = demo.stock(cmd, tmp_path / "store")
     expected = version_line(cmd)
     run_env = _run_env(env, store)
@@ -184,7 +184,7 @@ def test_bun_runs_the_shim_itself(tmp_path: Path) -> None:
     bun = _bun()
     project, env = _installed_project(tmp_path)
     cmd = built_command()
-    demo = DemoCatalogue(tmp_path / "demo")
+    demo = DemoCatalog(tmp_path / "demo")
     store = demo.stock(cmd, tmp_path / "store")
     expected = version_line(cmd)
     # A preload that records which runtime ran the shim.
@@ -209,7 +209,7 @@ def test_bun_runs_the_command_with_no_node_on_path(tmp_path: Path) -> None:
     bun = Path(_bun()).resolve()
     project, env = _installed_project(tmp_path)
     cmd = built_command()
-    demo = DemoCatalogue(tmp_path / "demo")
+    demo = DemoCatalog(tmp_path / "demo")
     store = demo.stock(cmd, tmp_path / "store")
     only_bun = tmp_path / "only-bun"
     only_bun.mkdir()

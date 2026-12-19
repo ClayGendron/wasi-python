@@ -16,7 +16,7 @@ fn main() -> Result<(), wasiverse::Error> {
     let fork = SessionOptions { snapshot: Some(snapshot), ..SessionOptions::default() };
     let mut session = wv.open_session("python", fork)?;
     // this turn's own time limit
-    let turn = TurnOptions::default().deadline(Duration::from_secs(5));
+    let turn = TurnOptions::default().timeout(Duration::from_secs(5));
     let done = session.run("sales.sum()", turn)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())

@@ -8,7 +8,7 @@ use super::json::{
     shown, units,
 };
 use super::schema::Validator;
-use super::{PROTOCOL, Tool, ToolCall, ToolOutcome, ToolRecord};
+use super::{PROTOCOL_VERSION, Tool, ToolCall, ToolOutcome, ToolRecord};
 use crate::error::Error;
 
 /// A request frame's cap.
@@ -17,7 +17,7 @@ pub(crate) const REQUEST_BYTES: usize = 1 << 20;
 const RESPONSE_BYTES: usize = 16 << 20;
 /// The longest message the program is told, in characters.
 const MESSAGE_CHARS: usize = 4096;
-/// The frames a record lists, whatever the budget.
+/// The frames a record lists, whatever the limit.
 const RECORD_OUTCOMES: usize = 1000;
 /// The largest frame id echoed back.
 const MAX_ID: i64 = (1 << 53) - 1;
@@ -70,7 +70,7 @@ fn fault_of(e: &Error) -> String {
 fn head(frame_id: Option<i64>, ok: bool) -> Vec<u8> {
     let id = frame_id.map_or_else(|| "null".to_string(), |i| i.to_string());
     let ok = if ok { "true" } else { "false" };
-    format!("{{\"v\":{PROTOCOL},\"id\":{id},\"ok\":{ok},").into_bytes()
+    format!("{{\"v\":{PROTOCOL_VERSION},\"id\":{id},\"ok\":{ok},").into_bytes()
 }
 
 /// An error answer: `{"v":1,"id":..,"ok":false,"error":{"kind":..,"message":..}}`.
@@ -144,7 +144,7 @@ impl ToolHost {
 
     pub(crate) fn record(&self) -> ToolRecord {
         ToolRecord {
-            frames: self.frames,
+            requests: self.frames,
             outcomes: self.outcomes.clone(),
             unlisted: self.frames - self.outcomes.len() as u64,
             abandoned: self.abandoned,
@@ -185,8 +185,8 @@ impl ToolHost {
         });
     }
 
-    /// Count a frame from its length alone: an answer for one past the frame budget, over the
-    /// cap, or past the request-byte budget, else `None`, and the length is kept for the frame.
+    /// Count a frame from its length alone: an answer for one past the frame limit, over the
+    /// cap, or past the request-byte limit, else `None`, and the length is kept for the frame.
     pub(crate) fn admit(&mut self, length: usize) -> Option<Vec<u8>> {
         self.frames += 1;
         let seq = self.frames;
@@ -220,8 +220,8 @@ impl ToolHost {
         Some(answer)
     }
 
-    /// Count and answer a frame the engine did not copy: past the frame budget, over the cap, or
-    /// past the byte budget. A length the budgets would let in is still refused, as too large
+    /// Count and answer a frame the engine did not copy: past the frame limit, over the cap, or
+    /// past the byte limit. A length the limits would let in is still refused, as too large
     /// for the cap the engine was given, since no body follows it.
     pub(crate) fn admit_uncopied(&mut self, length: usize) -> Vec<u8> {
         if let Some(answer) = self.admit(length) {
@@ -311,8 +311,9 @@ impl ToolHost {
         };
         if request.get("v") != Some(&Value::Int(1)) {
             let asked = request.get("v").map_or_else(|| "none".to_string(), shown);
-            let message =
-                format!("this host serves protocol version {PROTOCOL}; the frame asks for {asked}");
+            let message = format!(
+                "this host serves protocol version {PROTOCOL_VERSION}; the frame asks for {asked}"
+            );
             return self.refused(
                 seq,
                 size,
@@ -586,13 +587,13 @@ impl ToolHost {
         answer
     }
 
-    /// The message of a call that ran out of time: at the run's deadline when that came first,
+    /// The message of a call that ran out of time: at the run's timeout when that came first,
     /// else after the tool's own limit.
     pub(crate) fn timeout_message(&self, at_deadline: bool) -> String {
         let name = self.waiting_name();
         let limit = self.call.as_ref().and_then(|f| f.call.tool.timeout());
         match (at_deadline, limit) {
-            (true, _) => format!("{name} timed out at the run's deadline"),
+            (true, _) => format!("{name} timed out at the run's timeout"),
             (false, Some(t)) => format!("{name} timed out after {} s", general(t.as_secs_f64())),
             (false, None) => format!("{name} timed out"),
         }
@@ -628,9 +629,9 @@ mod admission_tests {
                 .contains("budget_exceeded")
         );
         assert_eq!(outcome_of(&host), ("budget_exceeded".to_string(), 400_071));
-        // The refused frame used none of the budget: a small one after it fits.
+        // The refused frame used none of the limit: a small one after it fits.
         assert!(host.admit(2).is_none());
-        assert_eq!(host.record().frames, 4);
+        assert_eq!(host.record().requests, 4);
     }
 
     #[test]

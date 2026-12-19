@@ -858,7 +858,7 @@ def test_no_expression_reaches_a_shell_but_through_env(wf: dict[str, Any]) -> No
 
 def test_the_confirmation_reads_the_json_and_unpacks_with_python(wf: dict[str, Any]) -> None:
     confirm = scripts(job(wf, "post-publish-confirm"))
-    assert 'row["stats"]["compiled"] == 0 and row["stats"]["loaded"] == 1' in confirm
+    assert 'row["stats"]["compiled"] == 0 and row["stats"]["loaded_from_cache"] == 1' in confirm
     assert "unzip" not in confirm
     assert 'py -m zipfile -e "$live/$archive" "$live/unpacked"' in confirm
 

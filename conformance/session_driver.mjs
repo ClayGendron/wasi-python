@@ -11,7 +11,7 @@ const USAGE = "usage: session_driver.mjs --suite FILE [--manifest FILE] [--case 
 // Each error's kind by the name every library gives it, from the code the package gives it.
 const KINDS = {
   ERR_WASIVERSE_UNKNOWN_PROGRAM: "UnknownProgram",
-  ERR_WASIVERSE_NOT_INSTALLED: "NotInstalled",
+  ERR_WASIVERSE_NOT_DOWNLOADED: "NotDownloaded",
   ERR_WASIVERSE_NOT_SUPPORTED: "NotSupported",
   ERR_WASIVERSE_SESSION_ENDED: "SessionEnded",
   ERR_WASIVERSE_SNAPSHOT_MISMATCH: "SnapshotMismatch",
@@ -59,7 +59,7 @@ function sessionOptions(c, root, snapshot) {
   if (snapshot) opts.snapshot = snapshot;
   if (c.results) {
     opts.results = true;
-    opts.outputBytes = c.output_bytes;
+    opts.maxOutputBytes = c.max_output_bytes;
   }
   return opts;
 }
@@ -70,7 +70,7 @@ function turnRow(done, session, c) {
     stdout: done.stdout.toString("utf8"),
     stderr: done.stderr.toString("utf8"),
   };
-  if (done.trapped) row.trapped = done.trapped;
+  if (done.stopped) row.stopped = done.stopped;
   if (c.results) {
     row.value = done.value === null ? null : done.value.data["text/plain"];
     row.displays = done.displays.map((d) => d.data["text/plain"]);

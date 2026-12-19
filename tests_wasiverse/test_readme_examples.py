@@ -25,7 +25,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conformance.programs import catalogue_for_built
+from conformance.programs import catalog_for_built
 
 from tests_wasiverse._fixtures import REPO_ROOT, TEST_CACHE_DIR
 from tests_wasiverse._install import built_example, clean_env, serving
@@ -181,8 +181,8 @@ def test_node_and_bun(name: str, surface: str, tmp_path: Path) -> None:
         pytest.skip(f"{surface} or the addon (wasiverse.node) is absent")
     _skip_unbuilt()
     want = _want(name, tmp_path)
-    catalogue = catalogue_for_built(tmp_path)
-    store = store_of(tmp_path, ("python",), catalogue)
+    catalog = catalog_for_built(tmp_path)
+    store = store_of(tmp_path, ("python",), catalog)
     work = tmp_path / "work"
     (work / "node_modules").mkdir(parents=True)
     (work / "node_modules" / "wasiverse").symlink_to(PACKAGE, target_is_directory=True)
@@ -191,12 +191,12 @@ def test_node_and_bun(name: str, surface: str, tmp_path: Path) -> None:
         source += f"console.log({PROMPTS[name]});\n"
     (work / "example.mjs").write_text(source, encoding="utf-8")
     argv = [exe, str(NODE_RUNNER), str(work / "example.mjs")]
-    if catalogue is not None:
-        argv.append(str(catalogue))
+    if catalog is not None:
+        argv.append(str(catalog))
     with serving() as server:
         env = clean_env(
             WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_ARTIFACTS=str(store),
+            WASIVERSE_STORE=str(store),
             WASIVERSE_CACHE=str(TEST_CACHE_DIR),
         )
         done = subprocess.run(
@@ -212,19 +212,19 @@ def test_rust(name: str, tmp_path: Path) -> None:
     if name in RUST_WAITING:
         pytest.xfail(RUST_WAITING[name])
     _skip_unbuilt()
-    catalogue = catalogue_for_built(tmp_path)
-    store = store_of(tmp_path, ("python",), catalogue)
+    catalog = catalog_for_built(tmp_path)
+    store = store_of(tmp_path, ("python",), catalog)
     work = tmp_path / "work"
     work.mkdir()
     exe = built_example("readme_examples")
     with serving() as server:
         env = clean_env(
             WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_ARTIFACTS=str(store),
+            WASIVERSE_STORE=str(store),
             WASIVERSE_CACHE=str(TEST_CACHE_DIR),
         )
-        if catalogue is not None:
-            env["WASIVERSE_PAGE_CATALOGUE"] = str(catalogue)
+        if catalog is not None:
+            env["WASIVERSE_PAGE_CATALOG"] = str(catalog)
         done = subprocess.run(
             [str(exe), name], env=env, capture_output=True, cwd=work, stdin=subprocess.DEVNULL
         )

@@ -1,8 +1,8 @@
-"""Single owner of Python-side process state, locks, front doors, executors, sessions, and fork
-hooks.
+"""Single owner of Python-side process state, locks, wasiverse instances, executors,
+sessions, and fork hooks.
 
 Documented lock acquisition order (never acquire out of order):
-1. `_process.lock` (front door map, executor, live session weakset)
+1. `_process.lock` (wasiverse map, executor, live session weakset)
 2. Core locks inside `wasiverse._native` (`live_dirs -> cache -> ticker`)
 
 Warning callbacks from `wasiverse-core` are dispatched after core releases all internal locks and
@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from wasiverse._types import (
     Completed,
-    NotInstalled,
+    NotDownloaded,
     NotSupported,
     PoolExhausted,
     SessionEnded,
@@ -69,14 +69,14 @@ class _Process:
         return native
 
     def catalog(self, parse: Callable[[], Any]) -> Any:
-        """Return the parsed catalogue, parsing it with `parse` on the first call in a process."""
+        """Return the parsed catalog, parsing it with `parse` on the first call in a process."""
         with self.lock:
             if self._catalog is None:
                 self._catalog = parse()
             return self._catalog
 
     def reset_catalog(self) -> None:
-        """Forget the parsed catalogue, so a check that supplies another manifest is read afresh."""
+        """Forget the parsed catalog, so a check that supplies another manifest is read afresh."""
         with self.lock:
             self._catalog = None
 
@@ -98,15 +98,15 @@ class _Process:
         cache_dir: str | None,
         disable_cache: bool,
         pooling: bool = False,
-        catalogue: str | None = None,
+        catalog: str | None = None,
     ) -> Any:
-        """Return the front door over the store at `store`, else the one `$WASIVERSE_ARTIFACTS`
+        """Return wasiverse over the store at `store`, else the one `$WASIVERSE_STORE`
         names, else the default one, kept for the process. It keeps instances ready in a pool
-        only when `pooling` asks. `catalogue`, as JSON, stands in for the built-in catalogue."""
+        only when `pooling` asks. `catalog`, as JSON, stands in for the built-in catalog."""
         native = self.load_native()
-        store = store or os.environ.get("WASIVERSE_ARTIFACTS") or None
+        store = store or os.environ.get("WASIVERSE_STORE") or None
         pooled = pooling
-        key = (store, cache_dir, disable_cache, pooled, catalogue)
+        key = (store, cache_dir, disable_cache, pooled, catalog)
         with self.lock:
             door = self._front_doors.get(key)
             if door is None:
@@ -116,7 +116,7 @@ class _Process:
                         cache_dir=cache_dir,
                         disable_cache=disable_cache,
                         pooling=pooled,
-                        catalogue=catalogue,
+                        catalog=catalog,
                     )
                 except BaseException as exc:
                     raise translate_native_error(exc) from None
@@ -152,7 +152,7 @@ class _Process:
                     return
 
     def reap_sessions(self) -> int:
-        """Close any open sessions past their idle or lifetime bound using `self.clock()`."""
+        """Close any open sessions past their idle or lifetime limit using `self.clock()`."""
         now = self.clock()
         with self.lock:
             live = list(self._sessions)
@@ -210,11 +210,11 @@ def _translate_snapshot_failed(exc: BaseException, msg: str) -> SnapshotFailed:
                 exit_code=d["exit_code"],
                 stdout=bytes(d["stdout"]),
                 stderr=bytes(d["stderr"]),
-                trapped=d["trapped"],
+                stopped=d["stopped"],
                 fuel_used=d["fuel_used"],
             )
-            if completed.trapped is not None and reason not in ("open file", "exit"):
-                reason = "trapped"
+            if completed.stopped is not None and reason not in ("open file", "exit"):
+                reason = "stopped"
         return SnapshotFailed(detail, reason=reason, completed=completed)
     reason = "error"
     detail = msg
@@ -235,7 +235,7 @@ def translate_native_error(exc: BaseException) -> BaseException:
 
     msg = str(exc)
     if isinstance(exc, native.NativeArtifactsMissing):
-        return NotInstalled(msg)
+        return NotDownloaded(msg)
     if isinstance(exc, native.NativeSnapshotMismatch):
         return SnapshotMismatch(msg)
     if isinstance(exc, native.NativeUnknownProgram):

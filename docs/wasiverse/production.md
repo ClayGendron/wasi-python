@@ -6,13 +6,13 @@ The service answers questions about a sales table. A model writes pandas code fo
 
 ## Install the Programs When You Build
 
-A program's files are not part of any package. They are downloaded once and kept in the store, the folder where wasiverse keeps programs. A run never downloads. A service whose store is empty fails its first request with `NotInstalled`.
+A program's files are not part of any package. They are downloaded once and kept in the store, the folder where wasiverse keeps programs. A run never downloads. A service whose store is empty fails its first request with `NotDownloaded`.
 
 Fill the store when you build the service, not when it starts. Then a deploy never waits on a download, and a service with no network still runs.
 
 ```sh
 # at build time, as the user the service will run as
-export WASIVERSE_ARTIFACTS=/srv/agent/programs
+export WASIVERSE_STORE=/srv/agent/programs
 export WASIVERSE_CACHE=/srv/agent/cache
 wasiverse download python
 ```
@@ -39,7 +39,7 @@ Each has a default, and an environment variable that names another.
 
 | | Variable | Linux | macOS | Windows |
 |---|---|---|---|---|
-| Store | `WASIVERSE_ARTIFACTS` | `~/.local/share/wasiverse/artifacts` | `~/Library/Application Support/wasiverse/artifacts` | `%LOCALAPPDATA%\wasiverse\artifacts` |
+| Store | `WASIVERSE_STORE` | `~/.local/share/wasiverse/store` | `~/Library/Application Support/wasiverse/store` | `%LOCALAPPDATA%\wasiverse\store` |
 | Cache | `WASIVERSE_CACHE` | `~/.cache/wasiverse` | `~/Library/Caches/wasiverse` | `%LOCALAPPDATA%\wasiverse\cache` |
 
 On Linux, `XDG_DATA_HOME` and `XDG_CACHE_HOME` move the defaults as they move other programs' folders. `Wasiverse(store=..., cache_dir=...)` names both folders in code instead.
@@ -87,7 +87,7 @@ import wasiverse
 NEEDED = {"python"}
 
 # refuse to start without the programs the service runs
-missing = NEEDED - {p.name for p in wasiverse.catalog() if p.installed}
+missing = NEEDED - {p.name for p in wasiverse.catalog() if p.downloaded}
 print("missing:", sorted(missing))
 ```
 
@@ -158,14 +158,14 @@ A model's code is untrusted code. It may loop forever, print a gigabyte, or ask 
 
 | Limit | Start with | Why |
 |---|---|---|
-| `deadline_s` | 10 | A person is waiting. The default is 60 seconds |
-| `fuel` | 10 billion | Fuel has no default. A deadline alone stops a loop at a different point on a busy machine. A fuel limit stops it at the same point every time. A request from the snapshot uses a few million, and a fresh pandas import about 5 billion |
-| `memory_bytes` | 256 MiB | It keeps the run in a ready slot, and caps the memory budget below. The default is 1 GiB |
-| `output_bytes` | 64 KiB | Output goes back to a model and into your logs. The default is 16 MiB |
-| `max_tool_calls` | What one answer needs | Each tool call does work in your application. The default is 1,000 |
-| `idle_s` | Your conversation's timeout | An idle session holds its memory. The default is 900 seconds |
+| `timeout_s` | 10 | A person is waiting. The default is 60 seconds |
+| `max_fuel` | 10 billion | Fuel has no default. A time limit alone stops a loop at a different point on a busy machine. A fuel limit stops it at the same point every time. A request from the snapshot uses a few million, and a fresh pandas import about 5 billion |
+| `max_memory_bytes` | 256 MiB | It keeps the run in a ready slot, and sets the memory plan below. The default is 1 GiB |
+| `max_output_bytes` | 64 KiB | Output goes back to a model and into your logs. The default is 16 MiB |
+| `max_tool_requests` | What one answer needs | Each tool call does work in your application. The default is 1,000 |
+| `idle_timeout_s` | Your conversation's timeout | An idle session holds its memory. The default is 900 seconds |
 
-Do not pass `None` for memory or output. `memory_bytes=None` sets no memory limit, and `output_bytes=None` keeps all of a program's output in your process.
+Do not pass `None` for memory or output. `max_memory_bytes=None` sets no memory limit, and `max_output_bytes=None` keeps all of a program's output in your process.
 
 Keep the limits in one dictionary and pass it to every call.
 
@@ -174,16 +174,16 @@ MIB = 1 << 20
 
 # a starting set for code a model wrote
 LIMITS = {
-    "deadline_s": 10,
-    "fuel": 10_000_000_000,
-    "memory_bytes": 256 * MIB,
-    "output_bytes": 64 * 1024,
+    "timeout_s": 10,
+    "max_fuel": 10_000_000_000,
+    "max_memory_bytes": 256 * MIB,
+    "max_output_bytes": 64 * 1024,
 }
 
 done = wasiverse.run("python", ["-c", code], snapshot=loaded, **LIMITS)
 print(done.exit_code, done.stdout.decode().strip())
 runaway = wasiverse.run("python", ["-c", "while True: pass"], **LIMITS)
-print(runaway.exit_code, runaway.trapped)
+print(runaway.exit_code, runaway.stopped)
 ```
 
 ```text
@@ -197,17 +197,17 @@ The second program never ends on its own. It stops at the ten billionth instruct
 
 Log one line for every run. A result already holds what you need to see why a request went wrong, and a log line is how you see it later.
 
-- `exit_code` and `trapped`. Together they say whether the program finished, failed, or was stopped, and by which limit.
+- `exit_code` and `stopped`. Together they say whether the program finished, failed, or was stopped, and by which limit.
 - `fuel_used`. It shows how close a workload runs to its fuel limit, and its growth over time.
-- `truncated`. It names any output stream that was cut at `output_bytes`.
+- `truncated`. It names any output stream that was cut at `max_output_bytes`.
 - The sizes of `stdout` and `stderr`. Log the text where your policy allows it.
-- `done.tools`, when the run had tools. Each call's tool and outcome show what the program asked your application to do, and what your gate refused.
+- `done.tools`, when the run had tools. Each call's tool and outcome show what the program asked your application to do, and what your gate denied.
 
 Log the code the model wrote, or its digest, beside the result. It is the one thing a result does not hold.
 
 ```python
 def log_line(done: wasiverse.Completed) -> str:
-    ended = done.trapped or f"exit {done.exit_code}"
+    ended = done.stopped or f"exit {done.exit_code}"
     calls = done.tools.outcomes if done.tools else ()
     failed = sum(1 for call in calls if call.outcome != "ok")
     return (
@@ -234,7 +234,7 @@ One process can run many programs at the same time, on threads. How many depends
 - **A session.** A session makes its memory when it opens, and takes no slot. There is no fixed number of sessions. Each one holds its memory until it ends, and an idle session ends after 15 minutes by default.
 - **An async call.** `run_async` and a session's `run_async` run on a pool of worker threads, one for each processor `os.cpu_count()` reports, and at most 8. A call waits for a free worker. Pass `executor=` with a pool of your own to change the number.
 
-Put a bound of your own in front of the runs, and a request waits for room instead of failing. With pooling, keep the bound at 16 or fewer.
+Put a limit of your own in front of the runs, and a request waits for room instead of failing. With pooling, keep the limit at 16 or fewer.
 
 ```python
 import asyncio
@@ -248,7 +248,7 @@ running = asyncio.Semaphore(8)
 async def answer(n: int) -> str:
     async with running:
         code = f"print({n} * {n})"
-        done = await wasiverse.run_async("python", ["-c", code], memory_bytes=256 << 20)
+        done = await wasiverse.run_async("python", ["-c", code], max_memory_bytes=256 << 20)
     return done.stdout.decode().strip()
 
 
@@ -264,9 +264,9 @@ asyncio.run(main())
 20 answers, the last 361
 ```
 
-### A Memory Budget
+### Planning Memory
 
-The memory limit is a ceiling, not a cost. A program's memory grows only as it asks for more. Plan for the worst case anyway, because a model's code can ask for all of it. Eight runs at once with the default limit of 1 GiB can hold 8 GiB. With a limit of 256 MiB, they hold at most 2 GiB. Add each open session's memory, and the process's own, which holds each program's machine code once.
+The memory limit is a limit, not a cost. A program's memory grows only as it asks for more. Plan for the worst case anyway, because a model's code can ask for all of it. Eight runs at once with the default limit of 1 GiB can hold 8 GiB. With a limit of 256 MiB, they hold at most 2 GiB. Add each open session's memory, and the process's own, which holds each program's machine code once.
 
 Measure what a request really uses before you set the limit. The command's `--json` prints `peak_memory_bytes`, the most memory the program held.
 
@@ -277,7 +277,7 @@ wasiverse run --json --no-download python -c "import pandas; print(pandas.__vers
 
 ## Shut Down
 
-A session holds its program's memory until it ends. Close each conversation's session when the conversation ends. When the process exits, wasiverse closes every session still open. A close gives the program up to `shutdown_s` seconds, 5 by default, to finish its own shutdown. `stats()` counts the sessions still open.
+A session holds its program's memory until it ends. Close each conversation's session when the conversation ends. When the process exits, wasiverse closes every session still open. A close gives the program up to `shutdown_timeout_s` seconds, 5 by default, to finish its own shutdown. `stats()` counts the sessions still open.
 
 ```python
 # one session per conversation, closed when each ends
@@ -293,7 +293,7 @@ open: 3
 open: 0
 ```
 
-Closing sessions does not stop a run. To stop a run in progress, cancel it. For `run`, set the `threading.Event` you passed as `cancel=`. For `run_async`, cancel its task. A cancelled run ends with `trapped` set to `"cancelled"`.
+Closing sessions does not stop a run. To stop a run in progress, cancel it. For `run`, set the `threading.Event` you passed as `cancel=`. For `run_async`, cancel its task. A cancelled run ends with `stopped` set to `"cancelled"`.
 
 ## What Remains Yours
 
@@ -308,8 +308,8 @@ wasiverse holds a program to the grants and limits you give it. Choosing them is
 - **Read what a tool returns before it reaches a model.** A tool's answer can carry text from outside, and a model may follow instructions in it.
 - **Keep the store, the cache, and saved snapshots where only the service's user can write.**
 - **Download a new release and make a new snapshot in the same build.**
-- **Bound how many programs run at once, and close sessions you are done with.**
+- **Limit how many programs run at once, and close sessions you are done with.**
 
 ## In One Line
 
-Install programs and make the snapshot when you build, start each request from the snapshot under limits you measured, bound how many run at once, log every result, and keep the grants, the tools, and the folders around the sandbox as tight as the sandbox itself.
+Download programs and make the snapshot when you build, start each request from the snapshot under limits you measured, limit how many run at once, log every result, and keep the grants, the tools, and the folders around the sandbox as tight as the sandbox itself.

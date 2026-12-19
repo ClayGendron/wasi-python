@@ -1,6 +1,6 @@
 """What a reader meets is wasiverse's: the README, the security policy, the site and the package
 pages name no other product; the README's examples are the package READMEs' own, its programs
-are the catalogue's and its install line is the crate's version; the wordmark is three outline
+are the catalog's and its install line is the crate's version; the wordmark is three outline
 drawings with nothing to load; and every wasiverse file names the repository and the site by
 their new addresses, with every site link naming a page the site has.
 
@@ -217,8 +217,8 @@ def size_label(count: int) -> str:
     return f"{count} B"
 
 
-def catalogue(root: Path) -> list[tuple[str, str, str]]:
-    """(name, version, download size) of every catalogue program, in the manifest's order. The
+def catalog(root: Path) -> list[tuple[str, str, str]]:
+    """(name, version, download size) of every catalog program, in the manifest's order. The
     size is of the program's own files as they travel, compressed where the manifest says so."""
     doc = tomllib.loads((root / "manifests" / "artifacts.toml").read_text(encoding="utf-8"))
     return [
@@ -323,11 +323,11 @@ def test_the_readmes_examples_are_the_package_readmes() -> None:
     assert shared_output_examples(text, FIRST_PROGRAM) == wanted
 
 
-def test_the_readmes_programs_are_the_catalogues() -> None:
+def test_the_readmes_programs_are_the_catalogs() -> None:
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     rows = table_rows(section(text, "The Programs"))
     assert all(len(r) == 4 and r[1] for r in rows), rows
-    assert [(r[0].strip("`"), r[2], r[3]) for r in rows] == catalogue(ROOT)
+    assert [(r[0].strip("`"), r[2], r[3]) for r in rows] == catalog(ROOT)
 
 
 def test_the_readmes_install_line_is_the_crates_version() -> None:
@@ -410,9 +410,9 @@ def test_the_published_fields_name_the_new_addresses() -> None:
         "Issues": f"{REPO}/issues",
     }
 
-    for catalogue_file in ("manifests/artifacts.toml", "crates/wasiverse-manifest/artifacts.toml"):
-        doc = tomllib.loads((ROOT / catalogue_file).read_text(encoding="utf-8"))
-        assert doc["base_url"] == f"{REPO}/releases/download", catalogue_file
+    for catalog_file in ("manifests/artifacts.toml", "crates/wasiverse-manifest/artifacts.toml"):
+        doc = tomllib.loads((ROOT / catalog_file).read_text(encoding="utf-8"))
+        assert doc["base_url"] == f"{REPO}/releases/download", catalog_file
 
     site, install_page = platform_constants(ROOT)
     assert (f"{site}/", install_page) == (SITE, f"{SITE}install/")

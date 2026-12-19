@@ -1,7 +1,7 @@
-"""A module of the caller's own (`run_wasm`, `run_wasm_async`) through the front door.
+"""A WebAssembly file of the caller's own (`run_wasm`, `run_wasm_async`) through wasiverse.
 
 Both entries check every argument on the calling thread first. The synchronous entry then reads
-the module and starts it at the front door on that thread, which checks its imports and compiles
+the module and starts it in wasiverse on that thread, which checks its imports and compiles
 it; the async entry does the same work on the executor, so the event loop serves other callers
 meanwhile, and then drives the run on the loop.
 """
@@ -20,7 +20,7 @@ from wasiverse import _door_tools, _drive, _run
 from wasiverse._types import (
     _UNSET,
     Completed,
-    DeterminismConfig,
+    Determinism,
     Grant,
     Mount,
     OutputChunk,
@@ -55,7 +55,7 @@ class _WasmCall:
     argv: tuple[str, ...]
     entrypoint: str
     wasm: bytes | str
-    allow_host_door: bool
+    allow_host_call: bool
     root: str | bool | None
     grants: tuple[Grant, ...]
     mounts: tuple[Mount, ...]
@@ -66,24 +66,24 @@ class _WasmCall:
     on_output: Callable[[OutputChunk], object] | None
     output_keep: Literal["head", "tail"]
     limits: Mapping[str, Any]
-    determinism: DeterminismConfig | None
+    determinism: Determinism | None
 
 
 def _check_wasm_call(p: Mapping[str, Any], *, asynchronous: bool) -> _WasmCall:
     """Check every argument on the calling thread, before anything is read, compiled or started.
 
     A synchronous call also refuses a provider method it could never await. Last, an `OutputFeed`
-    is claimed, so a reused one is refused here too. The front door refuses each value it does
-    not allow before it compiles the module; a path that does not exist, and an entrypoint the
-    module does not export, are found by the work that follows.
+    is claimed, so a reused one is refused here too. Wasiverse refuses each value it does
+    not allow before it compiles the file; a path that does not exist, and an entrypoint the
+    file does not export, are found by the work that follows.
     """
 
     argv = _check_argv(p["args"])
     entrypoint = _check_entrypoint(p["entrypoint"])
     wasm = _check_wasm_source(p["wasm"])
-    allow_host_door = p["allow_host_door"]
-    if type(allow_host_door) is not bool:
-        raise TypeError(f"allow_host_door must be a bool, not {type(allow_host_door).__name__}")
+    allow_host_call = p["allow_host_call"]
+    if type(allow_host_call) is not bool:
+        raise TypeError(f"allow_host_call must be a bool, not {type(allow_host_call).__name__}")
     root = _check_root(p["root"])
     grants = _check_grants(p["grants"])
     mounts = _check_mounts(p["mounts"])
@@ -95,14 +95,14 @@ def _check_wasm_call(p: Mapping[str, Any], *, asynchronous: bool) -> _WasmCall:
         argv=argv,
         entrypoint=entrypoint,
         wasm=wasm,
-        allow_host_door=allow_host_door,
+        allow_host_call=allow_host_call,
         root=root,
         grants=grants,
         mounts=mounts,
         env=env,
         cwd=cwd,
         stdin=_check_stdin(p["stdin"]),
-        host=_check_sync_host(p["host"]),
+        host=_check_sync_host(p["on_host_call"]),
         on_output=_check_on_output(p["on_output"], asynchronous=asynchronous),
         output_keep=_check_output_keep(p["output_keep"]),
         limits=_check_limits(p),
@@ -119,8 +119,8 @@ def _load_wasm_bytes(wasm: bytes | str) -> bytes:
 
 
 def _start_wasm(door: Any, call: _WasmCall, opts: dict[str, Any]) -> Any:
-    """Read the module and start it at the front door, which checks its imports and compiles
-    it: the work that grows with the module."""
+    """Read the WebAssembly file and start it in wasiverse, which checks its imports and compiles
+    it: the work that grows with the file."""
     return door.start_wasm(_load_wasm_bytes(call.wasm), list(call.argv), opts)
 
 
@@ -132,7 +132,7 @@ def wasm_call(
     gate: Callable[[ToolCall], Any] | None = None,
     asynchronous: bool = False,
 ) -> _run.Call:
-    """The checked call as the front door runs it. Tools are for a harness that serves them to
+    """The checked call as wasiverse runs it. Tools are for a harness that serves them to
     a module of its own; the public entries take none."""
     door = _run.front_door(p)
     opts = _run.options(
@@ -149,7 +149,7 @@ def wasm_call(
         gate=gate is not None,
     )
     opts["entrypoint"] = call.entrypoint
-    opts["allow_host_door"] = call.allow_host_door
+    opts["allow_host_call"] = call.allow_host_call
     served = None
     if tools is not None:
         served = _door_tools.DoorTools(
@@ -175,7 +175,7 @@ def _run_wasm_impl(p: Mapping[str, Any]) -> Completed:
 async def _run_wasm_async_impl(
     p: Mapping[str, Any], executor: concurrent.futures.Executor | None
 ) -> Completed:
-    """Check on the loop, then read, compile and start the module on the executor, so the loop
+    """Check on the loop, then read, compile and start the file on the executor, so the loop
     serves other callers meanwhile. A cancel during that work waits for it, then closes the run
     unstepped: no worker outlives the cancelled call."""
     call = _check_wasm_call(p, asynchronous=True)
@@ -193,21 +193,21 @@ def run_wasm(
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
-    host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-    allow_host_door: bool = False,
-    fuel: int | None = None,
-    deadline_s: float | None = _UNSET,
-    memory_bytes: int | None = _UNSET,
-    output_bytes: int | None = _UNSET,
+    on_host_call: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
+    allow_host_call: bool = False,
+    max_fuel: int | None = None,
+    timeout_s: float | None = _UNSET,
+    max_memory_bytes: int | None = _UNSET,
+    max_output_bytes: int | None = _UNSET,
     cancel: threading.Event | None = None,
     max_file_calls: int | None = _UNSET,
-    max_host_request_bytes: int | None = _UNSET,
+    max_host_call_bytes: int | None = _UNSET,
     max_open_files: int | None = _UNSET,
     on_output: Callable[[OutputChunk], object] | None = None,
     output_keep: Literal["head", "tail"] = "head",
-    determinism: DeterminismConfig | None = None,
+    determinism: Determinism | None = None,
 ) -> Completed:
-    """Compile and run an arbitrary untrusted `.wasm` module through the process-private in-memory
+    """Compile and run an arbitrary untrusted `.wasm` file through the process-private in-memory
     LRU cache (never persisted to disk `.cwasm`), enforcing strict two-channel import validation."""
     return _run_wasm_impl(locals())
 
@@ -223,22 +223,22 @@ async def run_wasm_async(
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
     stdin: bytes | bytearray | memoryview | None = None,
-    host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
-    allow_host_door: bool = False,
-    fuel: int | None = None,
-    deadline_s: float | None = _UNSET,
-    memory_bytes: int | None = _UNSET,
-    output_bytes: int | None = _UNSET,
+    on_host_call: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
+    allow_host_call: bool = False,
+    max_fuel: int | None = None,
+    timeout_s: float | None = _UNSET,
+    max_memory_bytes: int | None = _UNSET,
+    max_output_bytes: int | None = _UNSET,
     executor: concurrent.futures.Executor | None = None,
     max_file_calls: int | None = _UNSET,
-    max_host_request_bytes: int | None = _UNSET,
+    max_host_call_bytes: int | None = _UNSET,
     max_open_files: int | None = _UNSET,
     on_output: Callable[[OutputChunk], object] | None = None,
     output_keep: Literal["head", "tail"] = "head",
-    determinism: DeterminismConfig | None = None,
+    determinism: Determinism | None = None,
 ) -> Completed:
-    """Run `run_wasm`'s module asynchronously: read and compile it on the executor, then drive it
-    on the loop. Mount providers may be sync or async; cancelling the task ends the guest."""
+    """Run `run_wasm`'s file asynchronously: read and compile it on the executor, then drive it
+    on the loop. Mount providers may be sync or async; cancelling the task ends the program."""
     params = dict(locals())
     exec_arg = params.pop("executor")
     return await _run_wasm_async_impl(params, exec_arg)

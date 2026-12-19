@@ -91,7 +91,7 @@ A snapshot is a session's memory, saved. A session opened from a snapshot is a f
 
 ```python
 snapshot = wasiverse.make_snapshot("python", LOAD, grants=grants)
-print(f"load {snapshot.origin.prelude_fuel / 1e6:>9,.1f} million instructions")
+print(f"load {snapshot.origin.code_fuel_used / 1e6:>9,.1f} million instructions")
 
 for step in STEPS:
     with wasiverse.open_session("python", snapshot=snapshot, grants=grants) as fork:
@@ -123,7 +123,7 @@ The numbers are for this task. A step that loads nothing costs little in any of 
 
 A fresh run holds nothing. Its memory is freed when the call returns.
 
-A session holds its program's memory from the moment it opens until it ends. That is the interpreter with pandas, `sales`, and whatever else the turns made. It ends when you close it, or leave its `with` block. It also ends after 15 minutes with no turn, its idle limit. wasiverse checks the idle limit once a second and frees the memory of a session past it. Set the limit with `idle_s` when you open the session, or turn it off with `idle_s=None`. A session has no lifetime limit unless you set `lifetime_s`.
+A session holds its program's memory from the moment it opens until it ends. That is the interpreter with pandas, `sales`, and whatever else the turns made. It ends when you close it, or leave its `with` block. It also ends after 15 minutes with no turn, its idle limit. wasiverse checks the idle limit once a second and frees the memory of a session past it. Set the limit with `idle_timeout_s` when you open the session, or turn it off with `idle_timeout_s=None`. A session has no lifetime limit unless you set `lifetime_s`.
 
 wasiverse sets no limit on how many sessions one process holds. Each one holds its own memory, up to its memory limit, 1 GiB by default. `wasiverse.stats()["sessions_open"]` counts the sessions open now.
 
@@ -133,30 +133,30 @@ A snapshot holds a copy of the session's memory in your process for as long as y
 
 A limit stops a program where it stands. Fuel is the limit here. A step that loops forever runs out of fuel, and each way recovers from that differently.
 
-A turn takes a fuel limit only in a session opened with one. The session's `fuel=` is the limit of each turn, and a turn can set its own. In a session opened without `fuel=`, a turn's `fuel=` raises `ValueError`.
+A turn takes a fuel limit only in a session opened with one. The session's `max_fuel=` is the limit of each turn, and a turn can set its own. In a session opened without `max_fuel=`, a turn's `max_fuel=` raises `ValueError`.
 
 ```python
 SPIN = "while True: pass"
 LIMIT = 50_000_000
 
-done = wasiverse.run("python", ["-c", SPIN], fuel=LIMIT)
-print("run ", done.trapped)
+done = wasiverse.run("python", ["-c", SPIN], max_fuel=LIMIT)
+print("run ", done.stopped)
 done = wasiverse.run("python", ["-c", LOAD + STEPS[2]], grants=grants)
 print("run ", done.stdout.decode().strip())
 
-session = wasiverse.open_session("python", grants=grants, fuel=10_000_000_000)
+session = wasiverse.open_session("python", grants=grants, max_fuel=10_000_000_000)
 session.run(LOAD)
-done = session.run(SPIN, fuel=LIMIT)
-print("turn", done.trapped, "and the session ended:", session.ended)
+done = session.run(SPIN, max_fuel=LIMIT)
+print("turn", done.stopped, "and the session ended:", session.ended_reason)
 try:
     session.run(STEPS[2])
 except wasiverse.SessionEnded as error:
     print("turn", error)
 
 # a stopped fork leaves the snapshot as it was
-opened = {"snapshot": snapshot, "grants": grants, "fuel": 10_000_000_000}
+opened = {"snapshot": snapshot, "grants": grants, "max_fuel": 10_000_000_000}
 with wasiverse.open_session("python", **opened) as fork:
-    print("fork", fork.run(SPIN, fuel=LIMIT).trapped)
+    print("fork", fork.run(SPIN, max_fuel=LIMIT).stopped)
 with wasiverse.open_session("python", **opened) as fork:
     print("fork", fork.run(STEPS[2]).stdout.decode().strip())
 ```
@@ -172,7 +172,7 @@ fork 320
 
 A stopped run costs nothing beyond itself. The next run starts fresh, as it always does.
 
-A stopped turn ends its session. The interpreter stopped in the middle of the loop, and wasiverse runs no further turn in it. Everything the earlier turns built is gone with it. `session.ended` gives the reason, and the next turn raises `SessionEnded`. To go on, open a new session and run the load again. A turn whose code only raises an error is different. The turn exits with status 1, and the session goes on.
+A stopped turn ends its session. The interpreter stopped in the middle of the loop, and wasiverse runs no further turn in it. Everything the earlier turns built is gone with it. `session.ended_reason` gives the reason, and the next turn raises `SessionEnded`. To go on, open a new session and run the load again. A turn whose code only raises an error is different. The turn exits with status 1, and the session goes on.
 
 A stopped fork ends too, but the snapshot is untouched. The next fork starts loaded, at the cost of a few million instructions.
 

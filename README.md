@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="Licence: Apache-2.0" src="https://img.shields.io/badge/licence-Apache--2.0-blue"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <img alt="Python 3.11 or later" src="https://img.shields.io/badge/python-3.11%2B-3776AB">
 </p>
 
@@ -113,14 +113,14 @@ Remaining examples on this page will be written in Python, but are also supporte
 | `perl` | Perl with its core modules and a CSV and JSON bundle | 5.42.3 | 26.7 MiB |
 | `jq` | jaq, for JSON, YAML, TOML, XML, CSV, and more | 3.2.0 | 1.4 MiB |
 | `awk` | POSIX AWK with CSV, from onetrueawk | 20261106 | 165.5 KiB |
-| `utils` | 16 POSIX text and file utilities in one binary | 0.1.0 | 363.5 KiB |
+| `utils` | 16 POSIX text and file utilities in one program | 0.1.0 | 363.5 KiB |
 | `sqlite3` | The SQLite shell | 3.54.1 | 645.9 KiB |
 | `rg` | ripgrep, a fast text search | 16.0.0 | 1.2 MiB |
 | `sed` | FreeBSD's sed | 14.2.0 | 133.6 KiB |
 
 ## Python, With the Scientific Stack
 
-Python is the largest program in wasiverse. It is CPython 3.15 with 90 packages built in. NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the binary. The rest include seaborn, plotly, SymPy, NetworkX, pydantic, and readers and writers for Excel, Word, PowerPoint, and PDF.
+Python is the largest program in wasiverse. It is CPython 3.15 with 90 packages built in. NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the program. The rest include seaborn, plotly, SymPy, NetworkX, pydantic, and readers and writers for Excel, Word, PowerPoint, and PDF.
 
 This program fits a curve with SciPy and finds three clusters with scikit-learn.
 
@@ -170,11 +170,11 @@ A program does not run in a container. It runs in a WebAssembly sandbox inside y
 
 WebAssembly is an instruction format built to run untrusted code in web browsers. Most languages that compile programs can compile them to it. Every program in wasiverse has been compiled to WebAssembly. That includes Python, which has NumPy, pandas, and its other native packages compiled into a single file.
 
-wasiverse runs each program with Wasmtime, which runs inside your application's process. There is no second operating system, no image, and no external service. The program's memory is one block of its own, and it cannot read or write your application's memory. If the program crashes, the call returns an error and your application keeps running.
+wasiverse runs each program with Wasmtime, which runs inside your application's process. There is no second operating system, no container, and no external service. The program's memory is one block of its own, and it cannot read or write your application's memory. If the program crashes, wasiverse returns an error and your application keeps running.
 
 A program on your machine reads a file or opens a connection by making calls to the operating system. WebAssembly has no instructions that can make these calls. The only thing a WebAssembly program can do beyond its own memory is call a function that its host handed it at the start, and the host chooses which functions exist. WASI is a standard list of such functions that stands in for an operating system, and every program here was compiled against it. When Python code opens a file, the interpreter calls WASI's open function, and that call arrives in wasiverse. wasiverse checks the path against the folders you granted before it touches the disk. A path outside them does not exist as far as the program can tell. A network call arrives the same way, and wasiverse refuses it every time.
 
-WebAssembly code is a sequence of simple instructions. The host counts each one as it runs. wasiverse names that count fuel, and it stops a program that passes the fuel limit you set. The memory block has a size cap for the same reason, and a program cannot grow past it.
+WebAssembly code is a sequence of simple instructions. The host counts each one as it runs. wasiverse names that count fuel, and it stops a program that passes the fuel limit you set. The memory block has a size limit for the same reason, and a program cannot grow past it.
 
 ### Files and Network
 
@@ -233,24 +233,24 @@ import wasiverse
 MIB = 1024 * 1024
 
 code_spin = "while True: pass"
-done = wasiverse.run("python", ["-c", code_spin], deadline_s=1)
-print("time    ->", done.trapped)
+done = wasiverse.run("python", ["-c", code_spin], timeout_s=1)
+print("time    ->", done.stopped)
 
 code_heavy = "print(sum(n * n for n in range(10**9)))"
-done = wasiverse.run("python", ["-c", code_heavy], fuel=1_000_000_000)
-print("compute ->", done.trapped)
+done = wasiverse.run("python", ["-c", code_heavy], max_fuel=1_000_000_000)
+print("compute ->", done.stopped)
 
 code_big = "data = bytearray(512 * 1024 * 1024)"
-done = wasiverse.run("python", ["-c", code_big], memory_bytes=128 * MIB)
+done = wasiverse.run("python", ["-c", code_big], max_memory_bytes=128 * MIB)
 print("memory  ->", done.stderr.decode().strip().splitlines()[-1])
 
 code_loud = "print('x' * 10_000_000)"
-done = wasiverse.run("python", ["-c", code_loud], output_bytes=1_000_000)
+done = wasiverse.run("python", ["-c", code_loud], max_output_bytes=1_000_000)
 print("output  ->", len(done.stdout), "bytes kept of 10,000,001")
 ```
 
 ```text
-time    -> deadline
+time    -> timeout
 compute -> out of fuel
 memory  -> MemoryError
 output  -> 1000000 bytes kept of 10,000,001
@@ -260,13 +260,13 @@ Every host has the same grants and limits, with the same defaults.
 
 | | Python | Node and Bun | Rust | The command | Default |
 |---|---|---|---|---|---|
-| Time | `deadline_s` | `deadlineMs` | `deadline` | `--deadline-s` | 60 seconds |
-| Compute | `fuel` | `fuelLimit` | `fuel_limit` | `--fuel` | none |
-| Memory | `memory_bytes` | `memoryBytes` | `memory_bytes` | `--memory-mib` | 1 GiB |
-| Output | `output_bytes` | `outputBytes` | `output_bytes` | `--output-bytes` | 16 MiB |
+| Time | `timeout_s` | `timeoutMs` | `timeout` | `--timeout-s` | 60 seconds |
+| Compute | `max_fuel` | `maxFuel` | `max_fuel` | `--max-fuel` | none |
+| Memory | `max_memory_bytes` | `maxMemoryBytes` | `max_memory_bytes` | `--max-memory-mib` | 1 GiB |
+| Output | `max_output_bytes` | `maxOutputBytes` | `max_output_bytes` | `--max-output-bytes` | 16 MiB |
 | File calls | `max_file_calls` | `maxFileCalls` | `max_file_calls` | `--max-file-calls` | 10,000 |
 | Open files | `max_open_files` | `maxOpenFiles` | `max_open_files` | `--max-open-files` | 1,024 |
-| A folder | `Grant` | `grants` | `HostGrant` | `--grant`, `--grant-rw` | none |
+| A folder | `Grant` | `grants` | `Grant` | `--grant`, `--grant-writable` | none |
 
 ## Your Own Tools
 
@@ -311,7 +311,7 @@ print(done.stdout.decode(), end="")
 2 overdue, 1500 owed
 ```
 
-Each argument is checked against the function's signature before the function runs. A `gate=` function sees every call first and can refuse it, and `done.tools` records each call.
+Each argument is checked against the function's signature before the function runs. A `gate=` function sees every call first and can deny it, and `done.tools` records each call.
 
 ## Sessions
 

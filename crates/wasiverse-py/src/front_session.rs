@@ -13,8 +13,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::sync::{Arc, Mutex};
 use wasiverse::{
-    Answer, CancelHandle, Errno, FsError, FsReply, FsRequest, MountProvider, OnOutput, Session,
-    SessionOptions, TurnOptions,
+    Answer, CancelHandle, Errno, FsError, FsReply, FsRequest, HandleFileProvider, OnOutput,
+    Session, SessionOptions, TurnOptions,
 };
 
 /// A mount Python serves, asked directly while a session opens or closes. A turn hands each of
@@ -23,7 +23,7 @@ struct PythonMount {
     serve: Option<Py<PyAny>>,
 }
 
-impl MountProvider for PythonMount {
+impl HandleFileProvider for PythonMount {
     fn serve(&self, request: FsRequest) -> Result<FsReply, FsError> {
         let Some(serve) = &self.serve else {
             return Err(FsError::errno(Errno::NoSys));
@@ -54,22 +54,23 @@ pub(crate) fn session_options(
         import_path: shared.import_path,
         local_imports: shared.local_imports,
         results: shared.results,
-        memory_bytes: named(d, "memory_bytes", own.memory_bytes)?,
-        deadline: deadline_named(d)?,
-        fuel_limit: named(d, "fuel", own.fuel_limit)?,
-        output_bytes: named(d, "output_bytes", own.output_bytes)?,
+        max_memory_bytes: named(d, "max_memory_bytes", own.max_memory_bytes)?,
+        timeout: timeout_named(d)?,
+        max_fuel: named(d, "max_fuel", own.max_fuel)?,
+        max_output_bytes: named(d, "max_output_bytes", own.max_output_bytes)?,
         max_file_calls: named(d, "max_file_calls", own.max_file_calls)?,
         max_open_files: named(d, "max_open_files", own.max_open_files)?,
-        max_host_request_bytes: named(d, "max_host_request_bytes", own.max_host_request_bytes)?,
-        host: shared.host,
+        max_host_call_bytes: named(d, "max_host_call_bytes", own.max_host_call_bytes)?,
+        on_host_call: shared.host,
         tools: shared.tools,
         gate: shared.gate,
-        max_tool_calls: named(d, "max_tool_calls", own.max_tool_calls)?,
+        max_tool_requests: named(d, "max_tool_requests", own.max_tool_requests)?,
         max_tool_request_bytes: named(d, "max_tool_request_bytes", own.max_tool_request_bytes)?,
         determinism: shared.determinism,
-        idle: named_seconds(d, "idle_s", own.idle)?,
+        idle_timeout: named_seconds(d, "idle_timeout_s", own.idle_timeout)?,
         lifetime: named_seconds(d, "lifetime_s", own.lifetime)?,
-        shutdown: crate::front::get_seconds(d, "shutdown_s")?.unwrap_or(own.shutdown),
+        shutdown_timeout: crate::front::get_seconds(d, "shutdown_timeout_s")?
+            .unwrap_or(own.shutdown_timeout),
         snapshot: shared.snapshot,
         ..own
     })
@@ -79,14 +80,14 @@ pub(crate) fn session_options(
 /// Python sends them by.
 macro_rules! limits_into {
     ($out:ident, $opts:ident, $deadline:expr) => {
-        $out.set_item("memory_bytes", $opts.memory_bytes)?;
-        $out.set_item("deadline_s", $deadline.map(|d| d.as_secs_f64()))?;
-        $out.set_item("fuel", $opts.fuel_limit)?;
-        $out.set_item("output_bytes", $opts.output_bytes)?;
+        $out.set_item("max_memory_bytes", $opts.max_memory_bytes)?;
+        $out.set_item("timeout_s", $deadline.map(|d| d.as_secs_f64()))?;
+        $out.set_item("max_fuel", $opts.max_fuel)?;
+        $out.set_item("max_output_bytes", $opts.max_output_bytes)?;
         $out.set_item("max_file_calls", $opts.max_file_calls)?;
         $out.set_item("max_open_files", $opts.max_open_files)?;
-        $out.set_item("max_host_request_bytes", $opts.max_host_request_bytes)?;
-        $out.set_item("max_tool_calls", $opts.max_tool_calls)?;
+        $out.set_item("max_host_call_bytes", $opts.max_host_call_bytes)?;
+        $out.set_item("max_tool_requests", $opts.max_tool_requests)?;
         $out.set_item("max_tool_request_bytes", $opts.max_tool_request_bytes)?;
     };
 }
@@ -107,26 +108,26 @@ pub(crate) fn native_settled_limits<'py>(
     if session || snapshot {
         let opts = session_options(options, None)?;
         let deadline = if snapshot {
-            opts.snapshot_deadline()
+            opts.snapshot_timeout()
         } else {
-            opts.turn_deadline()
+            opts.turn_timeout()
         };
         limits_into!(out, opts, deadline);
-        out.set_item("idle_s", opts.idle.map(|d| d.as_secs_f64()))?;
+        out.set_item("idle_timeout_s", opts.idle_timeout.map(|d| d.as_secs_f64()))?;
         out.set_item("lifetime_s", opts.lifetime.map(|d| d.as_secs_f64()))?;
-        out.set_item("shutdown_s", opts.shutdown.as_secs_f64())?;
+        out.set_item("shutdown_timeout_s", opts.shutdown_timeout.as_secs_f64())?;
     } else {
         let opts = run_options(options, Arc::new(PythonMount { serve: None }))?;
-        limits_into!(out, opts, opts.deadline);
+        limits_into!(out, opts, opts.timeout);
     }
     Ok(out)
 }
 
-/// A deadline as the caller left it, for a session or a turn: a key the dict lacks names none,
+/// A timeout as the caller left it, for a session or a turn: a key the dict lacks names none,
 /// `None` lifts it, and a value sets it.
-fn deadline_named(d: &Bound<'_, PyDict>) -> PyResult<Option<Option<std::time::Duration>>> {
-    Ok(match turn_limit::<f64>(d, "deadline_s")? {
-        Some(Some(secs)) => Some(Some(crate::front::seconds_of("deadline_s", secs)?)),
+fn timeout_named(d: &Bound<'_, PyDict>) -> PyResult<Option<Option<std::time::Duration>>> {
+    Ok(match turn_limit::<f64>(d, "timeout_s")? {
+        Some(Some(secs)) => Some(Some(crate::front::seconds_of("timeout_s", secs)?)),
         Some(None) => Some(None),
         None => None,
     })
@@ -150,9 +151,9 @@ fn turn_limit<'py, T: FromPyObject<'py>>(
 fn turn_options(d: &Bound<'_, PyDict>, cancel: CancelHandle) -> PyResult<TurnOptions> {
     Ok(TurnOptions {
         stdin: get(d, "stdin")?.unwrap_or_default(),
-        deadline: deadline_named(d)?,
-        fuel_limit: turn_limit(d, "fuel")?,
-        output_bytes: turn_limit(d, "output_bytes")?,
+        timeout: timeout_named(d)?,
+        max_fuel: turn_limit(d, "max_fuel")?,
+        max_output_bytes: turn_limit(d, "max_output_bytes")?,
         output_keep: output_keep(d)?,
         on_output: get::<bool>(d, "stream")?
             .unwrap_or(false)
@@ -169,7 +170,7 @@ struct Status {
     shutdown: Option<&'static str>,
 }
 
-/// A session of a catalogue program. Every wait on the session happens with Python's lock
+/// A session of a catalog program. Every wait on the session happens with Python's lock
 /// released, so a turn on one thread and a question on another cannot hold each other up.
 #[pyclass(name = "NativeDoorSession", module = "wasiverse._native", frozen)]
 pub struct NativeDoorSession {
@@ -212,7 +213,7 @@ impl NativeDoorSession {
                 .ok_or_else(|| PyRuntimeError::new_err("the session is gone"))?;
             let out = f(session);
             if let Ok(mut status) = self.status.lock() {
-                status.ended = session.ended().map(str::to_string);
+                status.ended = session.ended_reason().map(str::to_string);
                 status.shutdown = session.shutdown_outcome();
             }
             out.map_err(error_to_py)
@@ -240,7 +241,7 @@ impl NativeDoorSession {
 
     #[pyo3(signature = (response=None))]
     fn answer_raw(&self, py: Python<'_>, response: Option<Vec<u8>>) -> PyResult<()> {
-        self.with(py, move |s| s.answer(Answer::Raw(response)))
+        self.with(py, move |s| s.answer(Answer::HostCall(response)))
     }
 
     fn answer_file(&self, py: Python<'_>, reply: &Bound<'_, PyDict>) -> PyResult<()> {

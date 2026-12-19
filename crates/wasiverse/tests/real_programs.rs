@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
-//! The catalogue's own programs, as this tree builds them under `build/guests`, run by name
+//! The catalog's own programs, as this tree builds them under `build/guests`, run by name
 //! through the front door: a plain run of each, sessions of JavaScript and Perl, a snapshot of
 //! each and two sessions started from it, and a session whose working folder is missing.
 //!
-//! The front door is given a catalogue pinned to `build/guests`, since this machine's build of a
-//! program may differ from the build the catalogue pins. A check whose programs are not built says so on standard error
+//! The front door is given a catalog pinned to `build/guests`, since this machine's build of a
+//! program may differ from the build the catalog pins. A check whose programs are not built says so on standard error
 //! and passes; where `WASIVERSE_REQUIRE_BUILT_GUESTS` is `1`, the programs were just built, and
 //! the same absence fails it.
 
@@ -28,7 +28,7 @@ fn guests() -> PathBuf {
     repo_root().join("build").join("guests")
 }
 
-/// The catalogue with each program file found under `build/guests` pinned to the bytes there:
+/// The catalog with each program file found under `build/guests` pinned to the bytes there:
 /// the unpacked file by its name in the store, and the release asset by its asset name. A file
 /// not found keeps its pin, and so does a precompiled module. Every file is still checked against
 /// its pin when it is installed and read.
@@ -86,8 +86,8 @@ fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
         return None;
     }
     let tmp = TempDir::new().unwrap();
-    let catalogue = pinned_to_built(manifest);
-    let store = ArtifactStore::new(tmp.path().to_path_buf(), catalogue.clone());
+    let catalog = pinned_to_built(manifest);
+    let store = ArtifactStore::new(tmp.path().to_path_buf(), catalog.clone());
     for name in names {
         store
             .download_program_from(
@@ -101,7 +101,7 @@ fn front_door(names: &[&str]) -> Option<(TempDir, Wasiverse)> {
     }
     let wv = Wasiverse::with_options(WasiverseOptions {
         store: Some(tmp.path().to_path_buf()),
-        catalogue: Some(wasiverse::internal::catalogue(catalogue)),
+        catalog: Some(wasiverse::internal::catalog(catalog)),
         cache: Cache::Folder(repo_root().join("build").join("wasiverse-test-cache")),
         ..WasiverseOptions::default()
     })
@@ -207,7 +207,7 @@ fn a_javascript_session_keeps_its_declarations_echoes_and_refuses_a_static_impor
         )
     );
     assert_eq!(out(&turn(&mut s, "process.exit(2)")), (Some(2), "", ""));
-    assert_eq!(s.ended(), Some("quit"));
+    assert_eq!(s.ended_reason(), Some("quit"));
     let Err(Error::SessionEnded { reason }) = s.run("1", TurnOptions::default()) else {
         panic!("a turn after process.exit must be refused");
     };
@@ -255,7 +255,7 @@ fn a_perl_session_keeps_our_and_loses_my() {
         (Some(255), "", "nope\n")
     );
     assert_eq!(out(&turn(&mut s, "exit 4")), (Some(4), "", ""));
-    assert_eq!(s.ended(), Some("quit"));
+    assert_eq!(s.ended_reason(), Some("quit"));
 }
 
 /// Two sessions from one snapshot: each starts with the state at the snapshot, neither sees the
@@ -335,7 +335,7 @@ fn a_missing_working_folder_ends_the_session(program: &str, stepped: bool) {
         matches!(&refused, Error::SessionEnded { reason } if reason == line),
         "{program}: {refused:?}"
     );
-    assert_eq!(s.ended(), Some(line), "{program}");
+    assert_eq!(s.ended_reason(), Some(line), "{program}");
 }
 
 #[test]
@@ -397,7 +397,7 @@ fn a_javascript_top_level_await_that_never_settles_ends_the_session() {
             "wasiverse: the turn's top-level await never settled\n"
         )
     );
-    assert_eq!(s.ended(), Some("quit"));
+    assert_eq!(s.ended_reason(), Some("quit"));
 }
 
 #[test]
@@ -411,7 +411,7 @@ fn javascript_process_exit_after_an_await_stops_the_turn_at_once() {
         "setTimeout(() => console.log('after'), 0); await null; process.exit(3)",
     );
     assert_eq!(out(&done), (Some(3), "", ""));
-    assert_eq!(s.ended(), Some("quit"));
+    assert_eq!(s.ended_reason(), Some("quit"));
 }
 
 #[test]
@@ -452,7 +452,7 @@ fn javascript_exit_code_is_the_bootstraps_own_and_a_getter_cannot_replace_it() {
     );
     assert_eq!(turn(&mut s, "process.exitCode = 7").exit_code, Some(7));
     assert_eq!(out(&turn(&mut s, "process.exitCode")), (Some(0), "0\n", ""));
-    assert_eq!(s.ended(), None);
+    assert_eq!(s.ended_reason(), None);
 }
 
 #[test]
@@ -625,12 +625,12 @@ fn a_turns_fuel_limit_stops_it_in_a_session_opened_with_none() {
     };
     let mut s = wv.open_session("js", SessionOptions::default()).unwrap();
     let limited = TurnOptions {
-        fuel_limit: Some(Some(1_000_000)),
-        deadline: Some(Some(std::time::Duration::from_secs(20))),
+        max_fuel: Some(Some(1_000_000)),
+        timeout: Some(Some(std::time::Duration::from_secs(20))),
         ..TurnOptions::default()
     };
     let done = s.run("for (;;) {}", limited).unwrap();
-    assert_eq!(done.trapped.as_deref(), Some("out of fuel"), "{done:?}");
+    assert_eq!(done.stopped.as_deref(), Some("out of fuel"), "{done:?}");
 }
 
 #[test]
@@ -648,12 +648,12 @@ fn a_turn_with_no_output_limit_keeps_no_copy_cap_from_the_turn_before() {
         )
         .unwrap();
     let small = TurnOptions {
-        output_bytes: Some(Some(10)),
+        max_output_bytes: Some(Some(10)),
         ..TurnOptions::default()
     };
     s.run("1", small).unwrap();
     let unbounded = TurnOptions {
-        output_bytes: Some(None),
+        max_output_bytes: Some(None),
         ..TurnOptions::default()
     };
     let done = s.run("display('a' * 5000)", unbounded).unwrap();

@@ -20,16 +20,19 @@ pub fn coded_error(code: &str, msg: impl std::fmt::Display) -> napi::Error {
 pub fn lib_err(err: Error) -> napi::Error {
     let code = format!("ERR_WASIVERSE_{}", err.code());
     let code = code.as_str();
-    if let Error::SnapshotFailed { reason, output, .. } = &err {
+    if let Error::SnapshotFailed {
+        reason, completed, ..
+    } = &err
+    {
         // A refused snapshot carries its reason and the output of the code that ran, or none
         // when no code ran, as base64 JSON after the code; the JavaScript layer reads it back.
         let detail = serde_json::json!({
             "reason": reason,
-            "output": output.as_ref().map(|o| serde_json::json!({
+            "completed": completed.as_ref().map(|o| serde_json::json!({
                 "stdoutB64": b64_encode(&o.stdout),
                 "stderrB64": b64_encode(&o.stderr),
                 "exitCode": o.exit_code,
-                "trapped": o.trapped,
+                "stopped": o.stopped,
             })),
         });
         let detail = b64_encode(detail.to_string().as_bytes());

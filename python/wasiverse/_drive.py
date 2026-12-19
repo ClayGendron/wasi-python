@@ -1,9 +1,9 @@
-"""The loop that steps a run of the front door, synchronously or on an event loop.
+"""The loop that steps a run of wasiverse, synchronously or on an event loop.
 
-The front door runs the program with Python's lock released and answers what it can alone. It
-hands this loop only what needs the caller's code: a raw request for the `host=` callback, a file
-operation under a mount the caller serves, a tool call for the caller's gate and tool, and output
-as it is written for `on_output`.
+Wasiverse runs the program with Python's lock released and answers what it can alone. It
+hands this loop only what needs the caller's code: a host call for the `on_host_call=`
+callback, a file operation under a mount the caller serves, a tool call for the caller's gate and
+tool, and output as it is written for `on_output`.
 """
 
 from __future__ import annotations
@@ -68,7 +68,9 @@ class Answers:
         cb = self._on_output
         if cb is None:
             return
-        chunk = OutputChunk(str(event["stream"]), bytes(event["data"]), cut=bool(event["cut"]))
+        chunk = OutputChunk(
+            str(event["stream"]), bytes(event["data"]), truncated=bool(event["truncated"])
+        )
         try:
             cb(chunk)
         except Exception as e:

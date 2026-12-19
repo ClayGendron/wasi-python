@@ -42,12 +42,12 @@ impl NativeSnapshot {
         origin_to_py(py, self.inner.origin())
     }
 
-    pub fn snapshot_bytes(&self) -> usize {
+    pub fn memory_bytes(&self) -> usize {
         self.inner.memory().len()
     }
 
-    pub fn image_sha256(&self) -> String {
-        self.inner.origin().image_sha256.clone()
+    pub fn memory_sha256(&self) -> String {
+        self.inner.origin().memory_sha256.clone()
     }
 
     pub fn save(&self, py: Python<'_>, path: &str) -> PyResult<()> {
@@ -67,16 +67,16 @@ impl NativeSnapshot {
         Ok(Self { inner: snap })
     }
 
-    #[pyo3(signature = (program, snapshot_sha256, stdlib_zip_sha256, memory_limit=None))]
+    #[pyo3(signature = (program, wasm_sha256, library_sha256, memory_limit=None))]
     pub fn check(
         &self,
         program: &str,
-        snapshot_sha256: &str,
-        stdlib_zip_sha256: &str,
+        wasm_sha256: &str,
+        library_sha256: &str,
         memory_limit: Option<usize>,
     ) -> PyResult<()> {
         self.inner
-            .check(program, snapshot_sha256, stdlib_zip_sha256, memory_limit)
+            .check(program, wasm_sha256, library_sha256, memory_limit)
             .map_err(refused)
     }
 }

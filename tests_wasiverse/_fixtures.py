@@ -23,7 +23,7 @@ def _wasiverse_test_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     except OSError:
         pass
     monkeypatch.setenv("WASIVERSE_CACHE", str(TEST_CACHE_DIR))
-    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(TEST_ARTIFACTS_DIR))
+    monkeypatch.setenv("WASIVERSE_STORE", str(TEST_ARTIFACTS_DIR))
     stage_store(TEST_ARTIFACTS_DIR)
 
     from wasiverse._process import process
@@ -47,11 +47,11 @@ def stage_store(store: Path) -> None:
     in place is left alone and a stale one replaced; a program not built here stays absent."""
     import tomllib
 
-    catalogue = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text("utf-8"))
+    catalog = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text("utf-8"))
     if not store.is_dir():
         return
-    for program in catalogue["programs"]:
-        tag = str(program.get("release_tag") or catalogue["release_tag"])
+    for program in catalog["programs"]:
+        tag = str(program.get("release_tag") or catalog["release_tag"])
         for item in program["files"]:
             if item["role"] == "cwasm":
                 continue
@@ -150,7 +150,7 @@ def python_from_this_tree(artifacts_ready: Path) -> Path:
 GUESTS_DIR = REPO_ROOT / "build" / "guests"
 
 # Set to "1" in the release's guest job, which has just built every guest under build/guests: there
-# a guest that is absent is a broken build, and the skip for it is a failure. The catalogue then
+# a guest that is absent is a broken build, and the skip for it is a failure. The catalog then
 # takes the digests of the files that job built, because the release writes its manifest from those
 # same files and the tree's pins may name another machine's build of them.
 REQUIRE_BUILT_GUESTS = "WASIVERSE_REQUIRE_BUILT_GUESTS"
@@ -173,16 +173,16 @@ def require_built_guest(guest: str, names: tuple[str, ...], folder: Path = GUEST
 
 
 def find_built_guests(monkeypatch: pytest.MonkeyPatch, folder: Path = GUESTS_DIR) -> None:
-    """Where the guests were just built, make the catalogue's digests those of the files in
+    """Where the guests were just built, make the catalog's digests those of the files in
     `folder`. The store the checks stage (`stage_store`) holds the same files."""
     from wasiverse import _artifacts
 
     if built_guests_required():
-        pinned = _catalogue_of(folder, _artifacts._catalog())
+        pinned = _catalog_of(folder, _artifacts._catalog())
         monkeypatch.setattr(_artifacts, "_catalog", lambda: pinned)
 
 
-def _catalogue_of(folder: Path, cat: Any) -> Any:
+def _catalog_of(folder: Path, cat: Any) -> Any:
     """`cat` with each guest file found by name in `folder` pinned to that file's SHA-256."""
     import copy
     import hashlib

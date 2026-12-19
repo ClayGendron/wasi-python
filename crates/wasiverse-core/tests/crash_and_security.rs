@@ -112,7 +112,7 @@ fn twelve_single_slot_crash_containment_cases() {
         .run_wasm(
             &w5,
             RunConfig {
-                fuel_limit: Some(50_000),
+                max_fuel: Some(50_000),
                 fuel_slice: 10_000,
                 ..RunConfig::default()
             },
@@ -146,7 +146,7 @@ fn twelve_single_slot_crash_containment_cases() {
             &w6,
             RunConfig {
                 host_door_enabled: true,
-                fuel_limit: Some(25_000),
+                max_fuel: Some(25_000),
                 fuel_slice: 5_000,
                 ..RunConfig::default()
             },
@@ -166,7 +166,7 @@ fn twelve_single_slot_crash_containment_cases() {
         .start_step_machine(
             pre7,
             RunConfig {
-                fuel_limit: None,
+                max_fuel: None,
                 fuel_slice: 10_000,
                 deadline: Some(std::time::Duration::from_millis(20)),
                 ..RunConfig::default()
@@ -208,7 +208,7 @@ fn twelve_single_slot_crash_containment_cases() {
         .run_wasm(
             &w8,
             RunConfig {
-                memory_bytes: Some(2 * 65536),
+                max_memory_bytes: Some(2 * 65536),
                 ..RunConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
@@ -231,7 +231,7 @@ fn twelve_single_slot_crash_containment_cases() {
         .run_wasm(
             &w8_caught,
             RunConfig {
-                memory_bytes: Some(2 * 65536),
+                max_memory_bytes: Some(2 * 65536),
                 ..RunConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
@@ -398,7 +398,7 @@ fn host_door_enforces_precopy_cap_reentrancy_and_oob_bounds() {
             RunConfig {
                 entrypoint: Entrypoint::NamedExport("run".to_string()),
                 host_door_enabled: true,
-                max_host_request_bytes: Some(100),
+                max_host_call_bytes: Some(100),
                 ..RunConfig::default()
             },
             |seq, _| {
@@ -527,12 +527,12 @@ fn step_machine_protocol_violations_and_fuel_zero() {
     let (module, _) = sandbox.load_or_compile_wasm(&wasm, None).unwrap();
     let pre = sandbox.prepare_module(&module, false).unwrap();
 
-    // fuel_limit = Some(0) exits immediately with OutOfFuel and fuel_used = Some(0)
+    // max_fuel = Some(0) exits immediately with OutOfFuel and fuel_used = Some(0)
     let mut mach = sandbox
         .start_step_machine(
             pre.clone(),
             RunConfig {
-                fuel_limit: Some(0),
+                max_fuel: Some(0),
                 ..RunConfig::default()
             },
         )
@@ -627,11 +627,11 @@ fn module_cache_rejects_unverified_cwasm_and_loads_verified_roundtrip() {
             aliases: vec![],
             tier: 1,
             version: "0.1.0".to_string(),
-            licence: "MIT".to_string(),
+            license: "MIT".to_string(),
             exec_model: ExecModel::Command,
-            has_host_door: false,
-            supports_sessions: false,
-            supports_snapshots: false,
+            tools: false,
+            sessions: false,
+            snapshots: false,
             release_tag: None,
             description: "test".to_string(),
             files: vec![
@@ -746,11 +746,11 @@ fn precompile_for_target_supports_portable_host_and_cross_arch() {
             aliases: vec![],
             tier: 1,
             version: "0.1.0".to_string(),
-            licence: "MIT".to_string(),
+            license: "MIT".to_string(),
             exec_model: ExecModel::Command,
-            has_host_door: false,
-            supports_sessions: false,
-            supports_snapshots: false,
+            tools: false,
+            sessions: false,
+            snapshots: false,
             release_tag: None,
             description: "test".to_string(),
             files: vec![
@@ -1117,7 +1117,7 @@ fn session_handles_void_shutdown_null_host_alloc_and_trapped_quit_shutdown() {
             TurnConfig {
                 code: b"print(1)".to_vec(),
                 stdin: Vec::new(),
-                fuel_limit: None,
+                max_fuel: None,
                 fuel_slice: 10_000,
                 deadline: None,
                 output: OutputConfig::default(),
@@ -1159,7 +1159,7 @@ fn limiter_caps_cumulative_multi_memory_and_table_allocations() {
             &wat::parse_str(multi_mem_wat).unwrap(),
             RunConfig {
                 entrypoint: Entrypoint::Command,
-                memory_bytes: Some(16 * 1024 * 1024),
+                max_memory_bytes: Some(16 * 1024 * 1024),
                 ..RunConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
@@ -1178,7 +1178,7 @@ fn limiter_caps_cumulative_multi_memory_and_table_allocations() {
             &wat::parse_str(big_table_wat).unwrap(),
             RunConfig {
                 entrypoint: Entrypoint::Command,
-                memory_bytes: Some(64 * 1024),
+                max_memory_bytes: Some(64 * 1024),
                 ..RunConfig::default()
             },
             |seq, _| HostReply::Slept { seq },
@@ -1200,7 +1200,7 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
     .unwrap();
 
     // 1. Wasm `start` function burning a finite 25,000-iteration loop MUST hit OutOfFuel under
-    // fuel_limit=500 (a finite loop ensures removing the fix exits 0 and fails loudly rather than
+    // max_fuel=500 (a finite loop ensures removing the fix exits 0 and fails loudly rather than
     // hanging on SETUP_FUEL_BUDGET).
     let start_loop_wat = r#"
     (module
@@ -1218,7 +1218,7 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
             &wat::parse_str(start_loop_wat).unwrap(),
             RunConfig {
                 entrypoint: Entrypoint::Command,
-                fuel_limit: Some(500),
+                max_fuel: Some(500),
                 fuel_slice: 100,
                 ..RunConfig::default()
             },
@@ -1250,7 +1250,7 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
             TurnConfig {
                 code: b"x".to_vec(),
                 stdin: Vec::new(),
-                fuel_limit: Some(500),
+                max_fuel: Some(500),
                 fuel_slice: 100,
                 deadline: None,
                 output: OutputConfig::default(),
@@ -1285,7 +1285,7 @@ fn fuel_limit_enforced_in_wasm_start_host_alloc_turn_input_and_prepare() {
             TurnConfig {
                 code: b"x".to_vec(),
                 stdin: b"hi".to_vec(),
-                fuel_limit: Some(10_000),
+                max_fuel: Some(10_000),
                 fuel_slice: 1_000,
                 deadline: None,
                 output: OutputConfig::default(),
@@ -1388,7 +1388,7 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
             TurnConfig {
                 code: b"a".to_vec(),
                 stdin: Vec::new(),
-                fuel_limit: None,
+                max_fuel: None,
                 fuel_slice: 10_000,
                 deadline: Some(Duration::from_millis(50)),
                 output: OutputConfig::default(),
@@ -1411,11 +1411,11 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
             home: "/tmp".to_string(),
             sandbox_paths: Vec::new(),
             env_names: Vec::new(),
-            parent_sha256: None,
+            parent_memory_sha256: None,
             made_at: "2026-12-14T00:00:00Z".to_string(),
         })
         .expect("checkpoint must succeed after idle epoch advance and stale cancel");
-    assert_eq!(snap.origin().kind, "checkpoint");
+    assert_eq!(snap.origin().made_from, "session");
     assert!(sess.is_open());
 
     // Another idle cancel must NOT poison the next turn; advance the manual epoch mid-turn so
@@ -1425,7 +1425,7 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
         .start_turn_step(TurnConfig {
             code: b"b".to_vec(),
             stdin: Vec::new(),
-            fuel_limit: None,
+            max_fuel: None,
             fuel_slice: 100,
             deadline: Some(Duration::from_millis(500)),
             output: OutputConfig::default(),
@@ -1478,7 +1478,7 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
             home: "/tmp".to_string(),
             sandbox_paths: Vec::new(),
             env_names: Vec::new(),
-            parent_sha256: None,
+            parent_memory_sha256: None,
             made_at: "2026-12-14T00:00:00Z".to_string(),
         })
         .unwrap_err();
@@ -1489,7 +1489,7 @@ fn session_checkpoint_rearms_deadline_preserves_session_on_missing_export_and_cl
             TurnConfig {
                 code: b"ok".to_vec(),
                 stdin: Vec::new(),
-                fuel_limit: None,
+                max_fuel: None,
                 fuel_slice: 10_000,
                 deadline: None,
                 output: OutputConfig::default(),
@@ -1583,7 +1583,7 @@ fn grant_judge_refuses_nested_ro_inside_rw_and_snapshot_load_rejects_oversize_be
     let sys_dir = wasiverse_core::platform::default_system_cache_dir();
     assert!(all_caches.contains(&sys_dir));
 
-    // Snapshot::load_with_max_bytes must refuse oversized declared snapshot_bytes before decompressing.
+    // Snapshot::load_with_max_bytes must refuse oversized declared memory_bytes before decompressing.
     let snap_path = tmp.path().join("big.snap");
     let raw_image = vec![0u8; 65536 * 4]; // 256 KiB of zeros (compresses to ~300 bytes)
     let origin = wasiverse_core::snapshot::SnapshotProvenance {
@@ -1824,7 +1824,7 @@ fn cached_start_function_module_cannot_bypass_fuel_via_swapped_disk_path() {
 
     // 2. Swap disk file to a start-free module while passing the cached start-function hash.
     //    Fresh engine MUST load `has_start_section=true` from the verified cache sidecar rather
-    //    than trusting the swapped disk path, so fuel_limit=500 still traps OutOfFuel.
+    //    than trusting the swapped disk path, so max_fuel=500 still traps OutOfFuel.
     std::fs::write(&wasm_path, &benign_wasm).unwrap();
     let eng2 = SandboxEngine::with_ticker(
         PoolConfig::on_demand(),
@@ -1845,7 +1845,7 @@ fn cached_start_function_module_cannot_bypass_fuel_via_swapped_disk_path() {
             pre2,
             RunConfig {
                 entrypoint: Entrypoint::Command,
-                fuel_limit: Some(500),
+                max_fuel: Some(500),
                 fuel_slice: 100,
                 ..RunConfig::default()
             },
@@ -1912,7 +1912,7 @@ fn windows_cache_guard_refuses_world_writable_directory() {
 }
 
 /// The pin of a program's portable precompiled module for this host, as a download reads it from
-/// the catalogue.
+/// the catalog.
 fn pin_of(
     program: &wasiverse_manifest::ProgramEntry,
 ) -> wasiverse_core::cache::PinnedPrecompiled<'_> {
@@ -1924,7 +1924,7 @@ fn pin_of(
         program: &program.name,
         sha256: &cwasm.sha256,
         asset_name: &cwasm.asset_name,
-        guest_sha256: &program.primary_guest_file().expect("a guest").sha256,
+        program_sha256: &program.primary_guest_file().expect("a guest").sha256,
         cpu_profile: "portable",
         engine_compat_hash: cwasm.engine_compat_hash.as_deref(),
     }
@@ -1948,7 +1948,7 @@ fn a_snapshot_file_names_wasiverse_and_another_products_file_is_refused_by_name(
     let saved = std::fs::read(&path).unwrap();
     assert!(saved.starts_with(b"wasiverse snapshot\n"));
     let loaded = wasiverse_core::snapshot::Snapshot::load(&path).unwrap();
-    assert_eq!(loaded.origin().engine_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(loaded.origin().wasiverse_version, env!("CARGO_PKG_VERSION"));
 
     let mut other = b"wasi-python snapshot\n".to_vec();
     other.extend_from_slice(&saved[b"wasiverse snapshot\n".len()..]);
@@ -2004,13 +2004,13 @@ fn a_snapshot_file_of_another_format_is_refused_by_its_version() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("one.snap");
     let (magic, header, rest) = saved_parts(&path);
-    assert_eq!(header["origin"]["snapshot_bytes"], 65536);
+    assert_eq!(header["origin"]["memory_bytes"], 65536);
     assert_eq!(header["origin"]["sandbox_paths"], serde_json::json!([]));
 
     let mut earlier = header.clone();
     earlier["format"] = 1.into();
     let origin = earlier["origin"].as_object_mut().unwrap();
-    let size = origin.remove("snapshot_bytes").unwrap();
+    let size = origin.remove("memory_bytes").unwrap();
     let paths = origin.remove("sandbox_paths").unwrap();
     origin.remove("program");
     origin.insert("image_bytes".to_string(), size);
@@ -2022,13 +2022,13 @@ fn a_snapshot_file_of_another_format_is_refused_by_its_version() {
     );
 
     let mut later = header.clone();
-    later["format"] = 3.into();
+    later["format"] = 4.into();
     later["origin"]["a_field_of_a_later_engine"] = true.into();
     later["origin"].as_object_mut().unwrap().remove("home");
     let later = serde_json::to_vec(&later).unwrap();
     assert_eq!(
         load_written(&path, &magic, &later, &rest),
-        "snapshot mismatch: unsupported snapshot format version 3"
+        "snapshot mismatch: unsupported snapshot format version 4"
     );
 
     let mut unnamed = header.clone();
@@ -2052,6 +2052,6 @@ fn a_snapshot_file_of_another_format_is_refused_by_its_version() {
     );
     assert_eq!(
         load_written(&path, &magic, &whole, &rest[..rest.len() / 2]),
-        "snapshot mismatch: failed decompressing snapshot image: incomplete deflate stream"
+        "snapshot mismatch: failed decompressing snapshot memory: incomplete deflate stream"
     );
 }

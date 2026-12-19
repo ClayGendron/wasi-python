@@ -71,7 +71,7 @@ pub fn all_default_cache_dirs() -> Vec<PathBuf> {
 pub fn default_artifacts_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .filter(|v| !v.is_empty())
-        .map(|base| PathBuf::from(base).join("wasiverse").join("artifacts"))
+        .map(|base| PathBuf::from(base).join("wasiverse").join("store"))
 }
 
 fn wide_null(path: &Path) -> Vec<u16> {

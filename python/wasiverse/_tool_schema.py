@@ -1,8 +1,8 @@
 # Adapted from src/wasi_python/_tool_schema.py for wasiverse.
-"""The tool protocol's schema rules, which know nothing of frames, threads or the guest.
+"""The tool protocol's schema rules, which know nothing of requests, threads or the program.
 
 The subset of JSON Schema the protocol admits, how a Python signature maps into it, and how a
-value is checked against a schema within a budget of steps, so that an answer is the same on
+value is checked against a schema within a limit of steps, so that an answer is the same on
 every host. A tool's schema is derived and vetted here when the tool is made; each call's
 arguments are checked here before its tool runs. The JSON-value helpers live here too, below
 both of their readers: a value's JSON form, and a value as a message shows it.
@@ -70,7 +70,7 @@ def _derived(
         if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
             raise TypeError(f"{where}: *args and **kwargs cannot be described; name each one")
         if p.kind is p.POSITIONAL_ONLY:
-            raise TypeError(f"{where} is positional-only; the guest passes arguments by keyword")
+            raise TypeError(f"{where} is positional-only; the program passes arguments by keyword")
         if p.name not in hints:
             raise TypeError(f"{where} has no type hint")
         s = _schema_of(hints[p.name], where)
@@ -184,7 +184,7 @@ def _vet(name: str, root: _Json, validates_input: bool) -> list[Any]:
         if not prop.isidentifier() or keyword.iskeyword(prop):
             raise ValueError(
                 f"{where}: the property {prop!r} is not a Python identifier, or is a keyword; "
-                "the guest calls the tool with it as a keyword argument (rename it and map it "
+                "the program calls the tool with it as a keyword argument (rename it and map it "
                 "back, as https://claygendron.github.io/wasiverse/tool-protocol/ "
                 "shows under Names)"
             )
@@ -237,8 +237,8 @@ class _Vetting:
                     why = ""
                     if key == "pattern":
                         why = (
-                            " (pattern stays refused: a regular expression run on guest text can "
-                            "backtrack without end)"
+                            " (pattern stays refused: a regular expression run on a program's text "
+                            "can backtrack without end)"
                         )
                     self.fail(
                         path,
@@ -450,7 +450,7 @@ def _keysets(nodes: Iterable[Any]) -> _KeySets:
 
 class _Validator:
     """Checks a decoded value against a vetted schema, with no coercion and type-strict
-    equality, counting its work against a budget.
+    equality, counting its work against a limit.
 
     - One step for each schema node a value is checked against. A node that only delegates
       (`$ref`, `anyOf`, `oneOf`) leaves the value's children to the schema it delegates to, so a
@@ -715,7 +715,7 @@ def _key(value: Any, charge: Callable[[], None] | None = None) -> Any:
 
 
 def _echo(value: Any) -> str:
-    """A piece of guest text for a message: a string cut to 64 characters first; any other
+    """A piece of program text for a message: a string cut to 64 characters first; any other
     value named by its kind and size (`_shown`), never formatted whole."""
     if not isinstance(value, str):
         return _shown(value)
@@ -750,7 +750,7 @@ class _NotJSON(Exception):
 
 
 def _to_json(value: Any, depth: int) -> Any:
-    """A value's JSON form, which mirrors the guest's encoding."""
+    """A value's JSON form, which mirrors the program's encoding."""
     if depth > _VALUE_NESTING:
         raise _NotJSON(f"the value nests deeper than {_VALUE_NESTING} levels")
     if value is None or isinstance(value, bool):

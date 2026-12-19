@@ -1,5 +1,5 @@
 # Adapted from src/wasi_python/tools.py for wasiverse.
-"""Tools: host functions an embedder offers a guest, and the protocol that carries their calls.
+"""Tools: host functions you offer a program, and the protocol that carries their calls.
 
 A tool is a host function with a name, a description and an input schema (JSON Schema)::
 
@@ -13,16 +13,17 @@ A tool is a host function with a name, a description and an input schema (JSON S
             code: The region code, such as "EMEA".
         \"\"\"
         if code not in REGIONS:
-            raise ToolError(f"no region {code!r}")  # the guest reads this message
+            raise ToolError(f"no region {code!r}")  # the program reads this message
         return REGIONS[code]
 
-The guest calls it as `from host import tools; tools.lookup_region("EMEA")`, and
-`run(tools=[lookup_region])` offers it. Between the two run JSON frames through the door.
+The program calls it as `from host import tools; tools.lookup_region("EMEA")`, and
+`run(tools=[lookup_region])` offers it. Requests and answers cross as JSON in host calls.
 `import wasiverse` does not import this module.
 
-`PROTOCOL` is the number of the protocol this host speaks. The rules for its frames, the schema
-subset and the bounds are the protocol's own, not the host Python's, so an answer is the same
-on every host; they change only with `PROTOCOL` (the documentation's *Tool protocol* page,
+`PROTOCOL_VERSION` is the number of the protocol this host speaks. The rules for its requests,
+the schema subset and the bounds are the protocol's own, not the host Python's, so an answer is
+the same on every host; they change only with `PROTOCOL_VERSION` (the documentation's *Tool
+protocol* page,
 https://claygendron.github.io/wasiverse/tool-protocol/).
 """
 
@@ -50,7 +51,7 @@ from typing import Any
 from wasiverse import _tool_schema
 from wasiverse._tool_schema import _Json, _KeySets
 
-PROTOCOL = 1
+PROTOCOL_VERSION = 1
 
 
 _WRAPPER_DEPTH = 64  # partials, methods and __wrapped__ links walked to find bound keywords
@@ -74,12 +75,12 @@ _HINTS = (
 
 
 class ToolError(Exception):
-    """Raised by a tool to fail with a message the guest reads (`tool_error`), or by a gate to
-    refuse with one (`denied`). Any other exception crosses only as "(internal error)"."""
+    """Raised by a tool to fail with a message the program reads (`tool_error`), or by a gate to
+    deny with one (`denied`). Any other exception crosses only as "(internal error)"."""
 
 
 class ToolDenied(ToolError):
-    """Raised by a gate or a capability to refuse a call; its message crosses (`denied`)."""
+    """Raised by a gate or a capability to deny a call; its message crosses (`denied`)."""
 
 
 # -------------------------------------------------------------------------------------------------
@@ -91,18 +92,18 @@ _MAKING = contextvars.ContextVar("wasiverse_tools_making", default=False)
 
 @dataclass(frozen=True, eq=False)
 class Tool:
-    """A host function offered to the guest, made only by `tool()`. Immutable; compared and
+    """A host function offered to the program, made only by `tool()`. Immutable; compared and
     hashed by identity. Calling it calls the function.
 
     Attributes:
-        name: The name the guest calls it by.
-        description: What the guest is told it does.
+        name: The name the program calls it by.
+        description: What the program is told it does.
         fn: The function it calls.
         validates_input: Whether schema keywords outside the protocol's subset are let through,
             unchecked, for a tool that checks its own input.
-        timeout_s: The longest one call may run, in seconds; `None` for no bound beyond the
+        timeout_s: The longest one call may run, in seconds; `None` for no limit beyond the
             run's own.
-        read_only: A label shown to the guest as MCP's readOnlyHint; it grants nothing.
+        read_only: A label shown to the program as MCP's readOnlyHint; it grants nothing.
         destructive: A label shown as MCP's destructiveHint; it grants nothing.
         idempotent: A label shown as MCP's idempotentHint; it grants nothing.
         open_world: A label shown as MCP's openWorldHint; it grants nothing.
@@ -162,10 +163,10 @@ class ToolCall:
     """What a gate sees of one tool call.
 
     Attributes:
-        seq: The frame's number in this call, from 1.
-        tool: The tool the guest called.
+        seq: The request's number in this call, from 1.
+        tool: The tool the program called.
         arguments: A deep copy of the validated and decoded arguments; the tool gets its own.
-        request_bytes: The frame's length in bytes.
+        request_bytes: The request's length in bytes.
     """
 
     seq: int
@@ -176,19 +177,19 @@ class ToolCall:
 
 @dataclass(frozen=True)
 class ToolOutcome:
-    """One frame, as the record lists it. Nothing in it measures time.
+    """One request, as the record lists it. Nothing in it measures time.
 
     Attributes:
-        seq: The frame's number in this call, from 1.
-        op: "list", "call", or `None` when the frame was not read.
-        tool: The tool's name, or the name the guest gave, cut to 64 characters.
+        seq: The request's number in this call, from 1.
+        op: "list", "call", or `None` when the request was not read.
+        tool: The tool's name, or the name the program gave, cut to 64 characters.
         outcome: "ok", or one of the protocol's kinds of failure (the *Tool protocol* page,
             under *Kinds of failure*).
-        message: What the guest was told on a failure.
-        request_bytes: The frame's length in bytes.
+        message: What the program was told on a failure.
+        request_bytes: The request's length in bytes.
         response_bytes: The answer's length in bytes.
-        fault: An exception not meant for the guest: its type and first line.
-        abandoned: Whether the tool still ran when the guest was answered.
+        fault: An exception not meant for the program: its type and first line.
+        abandoned: Whether the tool still ran when the program was answered.
     """
 
     seq: int
@@ -204,19 +205,19 @@ class ToolOutcome:
 
 @dataclass(frozen=True)
 class ToolRecord:
-    """Every frame of one call counted, the first 1,000 listed.
+    """Every request of one call counted, the first 1,000 listed.
 
     Attributes:
-        frames: Every frame the guest sent.
-        outcomes: The first 1,000 frames, each a `ToolOutcome`.
-        unlisted: How many frames are counted but not listed.
-        abandoned: Every call answered while its tool ran on, listed or not, so a guest cannot
-            hide a tool still running with your authority behind 1,000 cheap frames.
+        requests: Every request the program sent.
+        outcomes: The first 1,000 requests, each a `ToolOutcome`.
+        unlisted: How many requests are counted but not listed.
+        abandoned: Every call answered while its tool ran on, listed or not, so a program cannot
+            hide a tool still running with your authority behind 1,000 cheap requests.
     """
 
     # abandoned: the tool calls left running past their answer
 
-    frames: int
+    requests: int
     outcomes: tuple[ToolOutcome, ...]
     unlisted: int
     abandoned: int = 0
@@ -274,7 +275,7 @@ def tool(
 
     The input schema is derived from the type hints and a Google-style `Args:` section, or
     given. Every schema is vetted against the protocol's subset. The four hints are your
-    labels, shown to the guest as MCP's annotations; they grant nothing.
+    labels, shown to the program as MCP's annotations; they grant nothing.
 
     The function may be an `async def`, or return an awaitable: the runner awaits it on the
     call's tool loop (the event loop that awaits `run_async`, or under `run` a loop of the
@@ -284,19 +285,19 @@ def tool(
 
     Args:
         fn: The function. Without it, `tool(...)` returns a decorator.
-        name: The name the guest calls it by; by default the function's own.
-        description: What the guest is told it does; by default the docstring up to its first
+        name: The name the program calls it by; by default the function's own.
+        description: What the program is told it does; by default the docstring up to its first
             section heading.
         input_schema: The input schema instead of the derived one: a dict whose root is an
             object, or anything with `model_json_schema()`.
         validates_input: Let schema keywords outside the protocol's subset through, unchecked,
             for a tool that checks its own input.
-        timeout_s: The longest one call may run, in seconds; `None` for no bound beyond the
+        timeout_s: The longest one call may run, in seconds; `None` for no limit beyond the
             run's own.
-        read_only: Shown to the guest as MCP's readOnlyHint.
-        destructive: Shown to the guest as MCP's destructiveHint.
-        idempotent: Shown to the guest as MCP's idempotentHint.
-        open_world: Shown to the guest as MCP's openWorldHint.
+        read_only: Shown to the program as MCP's readOnlyHint.
+        destructive: Shown to the program as MCP's destructiveHint.
+        idempotent: Shown to the program as MCP's idempotentHint.
+        open_world: Shown to the program as MCP's openWorldHint.
 
     Returns:
         The `Tool`, or, without `fn`, a decorator that makes one.
@@ -395,7 +396,7 @@ def _make(
 
 def _given(name: str, input_schema: object, fixed: frozenset[str]) -> _Json:
     """A given input schema as plain JSON, before it is vetted: a model's `model_json_schema()`
-    or the mapping itself, copied. It may not name a keyword a partial binds, which the guest
+    or the mapping itself, copied. It may not name a keyword a partial binds, which the program
     could never set."""
     maker = getattr(input_schema, "model_json_schema", None)
     given = maker() if callable(maker) else input_schema
@@ -409,18 +410,18 @@ def _given(name: str, input_schema: object, fixed: frozenset[str]) -> _Json:
     if named:
         raise ValueError(
             f"{name}: input_schema names {', '.join(map(repr, named))}, which the partial "
-            "binds; a bound keyword is fixed, so the guest cannot set it: leave it out"
+            "binds; a bound keyword is fixed, so the program cannot set it: leave it out"
         )
     return schema
 
 
 def _top_level_names(schema: _Json) -> set[str]:
-    """The names a frame could send at the arguments' top level: the root's `properties`, and
+    """The names a request could send at the arguments' top level: the root's `properties`, and
     those of each root `anyOf` and `oneOf` branch and of a branch's `$ref` target in the
     schema's own `$defs` or `definitions`, through branches of branches. A property's own
     schema, `items` and `additionalProperties` describe another object, whose key of the same
     name is its own, so none is entered. `allOf`, and what an unchecked schema adds, is left
-    to the frame, which refuses a bound keyword among the top-level keys whatever the schema.
+    to the request, which refuses a bound keyword among the top-level keys whatever the schema.
     Each `$ref` target is entered once, so a cycle, which vetting then refuses, ends."""
     names: set[str] = set()
     entered: set[str] = set()
@@ -461,7 +462,7 @@ def _bound_keywords(name: str, fn: Any) -> frozenset[str]:
     a `__wrapped__` chain, a callable object's `__call__`, a class's construction path (its
     metaclass's `__call__`, its `__new__` and its `__init__`), and the class a generic alias
     constructs, to any depth. Each is fixed: left out of the derived schema and refused in a
-    frame, so the guest neither reads its value nor sets it. A `functools.partialmethod` met
+    request, so the program neither reads its value nor sets it. A `functools.partialmethod` met
     other than through an instance is refused. Code is not run to find one: what a body does,
     what a descriptor's `__get__` on `__init__` or `__new__` returns, and a class dict that a
     metaclass's own `__dict__` hides are not read."""
@@ -689,7 +690,7 @@ def _default(value: Any) -> Any:
 
 
 def _signature(descriptor: _Json) -> inspect.Signature:
-    """The signature the guest's function carries: required parameters first, each by
+    """The signature the program's function carries: required parameters first, each by
     position or keyword; `(**kwargs)` when the property names cannot make one."""
     try:
         s = descriptor.get("inputSchema")
@@ -739,7 +740,7 @@ def _docstring(descriptor: _Json) -> str:
 
 def stubs(tools: Iterable[Tool | Callable[..., Any]]) -> str:
     """Python stubs for a prompt: each tool as a `def` with the signature and docstring the
-    guest's function carries, under a first line `from host import tools`.
+    program's function carries, under a first line `from host import tools`.
 
     Args:
         tools: The tools, each a `Tool` or a plain function, which goes through `tool()`.
@@ -766,7 +767,7 @@ def stubs(tools: Iterable[Tool | Callable[..., Any]]) -> str:
 
 
 __all__ = [
-    "PROTOCOL",
+    "PROTOCOL_VERSION",
     "Tool",
     "ToolCall",
     "ToolDenied",

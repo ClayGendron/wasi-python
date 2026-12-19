@@ -1,4 +1,4 @@
-"""Host-driven virtual mounts: a path provider's staging adapter, a handle provider's dispatcher.
+"""Mounts the caller serves: a path provider's staging adapter, a handle provider's dispatcher.
 
 Handles both synchronous and `async def` Python providers seamlessly over `wasiverse-core`'s
 18-operation handle-based `FsRequest` yield protocol. Catches `Exception` (never `BaseException`,
@@ -154,7 +154,7 @@ class _MountRecorder:
         self.refused_total = 0
 
     def try_reserve(self, old_held: int, new_held: int) -> bool:
-        """Reserve `new_held` bytes in place of `old_held`, returning False if over cap."""
+        """Reserve `new_held` bytes in place of `old_held`, returning False if over the limit."""
         if new_held < 0:
             return False
         if new_held <= old_held:
@@ -238,7 +238,7 @@ class _PathMountAdapter:
 
     def __init__(self, mount: Mount, recorder: _MountRecorder) -> None:
         self.mount = mount
-        self.provider: Any = mount.provider
+        self.provider: Any = mount.source
         self.guest = mount.sandbox_path
         self.writable = mount.writable
         self.rec = recorder
@@ -490,7 +490,7 @@ class _PathMountAdapter:
             return self._set_times_sync(seq, req)
         if op == "readlink":
             return self._readlink_sync(seq, req)
-        if op in ("mkdir", "unlink", "rmdir", "rename"):
+        if op in ("mkdir", "remove", "rmdir", "rename"):
             return self._path_write_sync(seq, op, req)
         return _err_reply(seq, Errno.ENOTSUP)
 
@@ -529,7 +529,7 @@ class _PathMountAdapter:
             return await self._set_times_async(seq, req)
         if op == "readlink":
             return await self._readlink_async(seq, req)
-        if op in ("mkdir", "unlink", "rmdir", "rename"):
+        if op in ("mkdir", "remove", "rmdir", "rename"):
             return await self._path_write_async(seq, op, req)
         return _err_reply(seq, Errno.ENOTSUP)
 
@@ -909,14 +909,14 @@ class _PathMountAdapter:
             if err is None:
                 self._rewrite_handles_renamed(src, dst)
         else:
-            method = "remove" if op == "unlink" else op
+            method = op
             path = _check_virtual_path(req["path"])
             if path is None:
                 return _err_reply(seq, Errno.EINVAL)
             fn = getattr(self.provider, method)
             ok, res = self._call_sync(method, path, fn, path)
             err = self._parse_write_result(method, (path,), "call", ok, res)
-            if err is None and op in ("unlink", "rmdir"):
+            if err is None and op in ("remove", "rmdir"):
                 self._mark_handles_unlinked(path)
         if err is not None:
             return _err_reply(seq, err)
@@ -936,14 +936,14 @@ class _PathMountAdapter:
             if err is None:
                 self._rewrite_handles_renamed(src, dst)
         else:
-            method = "remove" if op == "unlink" else op
+            method = op
             path = _check_virtual_path(req["path"])
             if path is None:
                 return _err_reply(seq, Errno.EINVAL)
             fn = getattr(self.provider, method)
             ok, res = await self._call_async(method, path, fn, path)
             err = self._parse_write_result(method, (path,), "call", ok, res)
-            if err is None and op in ("unlink", "rmdir"):
+            if err is None and op in ("remove", "rmdir"):
                 self._mark_handles_unlinked(path)
         if err is not None:
             return _err_reply(seq, err)
@@ -962,7 +962,7 @@ _HANDLE_READ_METHODS = (
     "stat_path",
     "set_flags",
 )
-_HANDLE_WRITE_METHODS = ("write", "set_size", "sync", "mkdir", "unlink", "rmdir", "rename")
+_HANDLE_WRITE_METHODS = ("write", "set_size", "sync", "mkdir", "remove", "rmdir", "rename")
 
 
 class _HandleMountAdapter:
@@ -970,7 +970,7 @@ class _HandleMountAdapter:
 
     def __init__(self, mount: Mount, recorder: _MountRecorder) -> None:
         self.mount = mount
-        self.provider = cast("HandleFileProvider", mount.provider)
+        self.provider = cast("HandleFileProvider", mount.source)
         self.guest = mount.sandbox_path
         self.writable = mount.writable
         self.rec = recorder
@@ -1036,8 +1036,8 @@ class _HandleMountAdapter:
             return op, path, p.stat_path(path, follow_symlinks=bool(req["follow_symlinks"]))
         if op == "mkdir":
             return op, path, p.mkdir(path)
-        if op == "unlink":
-            return op, path, p.unlink(path)
+        if op == "remove":
+            return op, path, p.remove(path)
         if op == "rmdir":
             return op, path, p.rmdir(path)
         if op == "rename":

@@ -63,7 +63,7 @@ A symbolic link inside a granted folder cannot lead out of it. A symbolic link t
 
 ## The Working Directory
 
-A program starts at `/` unless you name another folder with `cwd`. The folder must be one that a grant serves. The program reads it as `PWD`, and every program in the catalogue enters it before anything else. A relative name such as `sales.csv` is then read there.
+A program starts at `/` unless you name another folder with `cwd`. The folder must be one that a grant serves. The program reads it as `PWD`, and every program in the catalog enters it before anything else. A relative name such as `sales.csv` is then read there.
 
 ```python
 # read sales.csv from /data without naming the folder
@@ -75,7 +75,7 @@ A folder that does not exist ends the run with exit status 125 and one line on s
 
 ## A Folder as `/`
 
-A program's `/` holds only the folders you grant or mount. A program that writes a scratch file to `/tmp` then fails, because there is no `/tmp`. `root` gives the program a writable folder as its `/`.
+A program's `/` holds only the folders you grant or mount. A program that writes a temporary file to `/tmp` then fails, because there is no `/tmp`. `root` gives the program a writable folder as its `/`.
 
 - `True` makes a new private folder, readable only by your user, with an empty `tmp`. It is removed when the run or the session ends.
 - A path uses that folder of yours, writable.
@@ -124,7 +124,7 @@ Each refusal is an ordinary error in the program's own language. The program can
 
 Every run takes six limits. A limit you leave out takes its default.
 
-| Limit | What it bounds | Default |
+| Limit | What it limits | Default |
 |---|---|---|
 | Time | Seconds on the clock | 60 seconds |
 | Compute | WebAssembly instructions, counted as fuel | none |
@@ -135,7 +135,7 @@ Every run takes six limits. A limit you leave out takes its default.
 
 A file call is one request from the program to wasiverse's file layer. Each read, each write, and each look-up counts. One write moves at most 64 KiB, and a larger one takes several calls. Python's own modules and its built-in packages are not files in your grants, and importing them costs no file call. `import pandas` runs under a file-call limit of 0.
 
-A limit stops a program in one of two ways. Time, compute, and file calls stop it where it stands, and the result's `trapped` says which one. Memory and open files make a single request fail, and the program sees an error it can handle. Output never stops a program. Writes past the limit are dropped, and the result's `truncated` names the stream that was cut.
+A limit stops a program in one of two ways. Time, compute, and file calls stop it where it stands, and the result's `stopped` says which one. Memory and open files make a single request fail, and the program sees an error it can handle. Output never stops a program. Writes past the limit are dropped, and the result's `truncated` names the stream that was cut.
 
 ```python
 import wasiverse
@@ -143,24 +143,24 @@ import wasiverse
 MIB = 1024 * 1024
 
 code_spin = "while True: pass"
-done = wasiverse.run("python", ["-c", code_spin], deadline_s=1)
-print("time    ->", done.trapped)
+done = wasiverse.run("python", ["-c", code_spin], timeout_s=1)
+print("time    ->", done.stopped)
 
 code_heavy = "print(sum(n * n for n in range(10**9)))"
-done = wasiverse.run("python", ["-c", code_heavy], fuel=1_000_000_000)
-print("compute ->", done.trapped)
+done = wasiverse.run("python", ["-c", code_heavy], max_fuel=1_000_000_000)
+print("compute ->", done.stopped)
 
 code_big = "data = bytearray(512 * 1024 * 1024)"
-done = wasiverse.run("python", ["-c", code_big], memory_bytes=128 * MIB)
+done = wasiverse.run("python", ["-c", code_big], max_memory_bytes=128 * MIB)
 print("memory  ->", done.stderr.decode().strip().splitlines()[-1])
 
 code_loud = "print('x' * 10_000_000)"
-done = wasiverse.run("python", ["-c", code_loud], output_bytes=1_000_000)
+done = wasiverse.run("python", ["-c", code_loud], max_output_bytes=1_000_000)
 print("output  ->", len(done.stdout), "bytes kept of 10,000,001")
 ```
 
 ```text
-time    -> deadline
+time    -> timeout
 compute -> out of fuel
 memory  -> MemoryError
 output  -> 1000000 bytes kept of 10,000,001
@@ -189,7 +189,7 @@ code_calls = "import os\nwhile True: os.stat('/notes')"
 done = wasiverse.run(
     "python", ["-c", code_calls], grants=[Grant("notes", "/notes")], max_file_calls=1_000
 )
-print("file calls ->", done.trapped)
+print("file calls ->", done.stopped)
 ```
 
 ```text
@@ -203,22 +203,22 @@ file calls -> out of file calls
 
 | Limit | In the program | In the result |
 |---|---|---|
-| Time | It stops | `trapped` is `"deadline"`, with no exit code |
-| Compute | It stops | `trapped` is `"out of fuel"`, with no exit code |
-| File calls | It stops | `trapped` is `"out of file calls"`, with no exit code |
+| Time | It stops | `stopped` is `"timeout"`, with no exit code |
+| Compute | It stops | `stopped` is `"out of fuel"`, with no exit code |
+| File calls | It stops | `stopped` is `"out of file calls"`, with no exit code |
 | Memory | An allocation fails, as Python's `MemoryError` | The program's own exit code and message |
 | Open files | Opening a file fails, as `OSError` | The program's own exit code and message |
 | Output | Nothing. Its writes succeed | The output is cut at the limit, and `truncated` names the stream |
 
 A stopped program has no exit code. Python returns `None`, Node and Bun return `null`, and Rust returns `None`.
 
-### Every Value of `trapped`
+### Every Value of `stopped`
 
-`trapped` is set only when the program was stopped. A program that exits, with any status, leaves it empty.
+`stopped` is set only when the program was stopped. A program that exits, with any status, leaves it empty.
 
-| `trapped` | Why the program stopped |
+| `stopped` | Why the program stopped |
 |---|---|
-| `"deadline"` | The time limit passed |
+| `"timeout"` | The time limit passed |
 | `"out of fuel"` | The compute limit was reached |
 | `"out of file calls"` | The file-call limit was reached |
 | `"cancelled"` | You cancelled the run |
@@ -229,23 +229,23 @@ A stopped program has no exit code. Python returns `None`, Node and Bun return `
 | ``"wasm `unreachable` instruction executed"`` | The program reached code its compiler marked as never reached, as `abort()` does |
 | `"uncaught exception"` | A WebAssembly exception that nothing caught |
 | `"wasm trap: "` and a description | Any other WebAssembly trap, in Wasmtime's words |
-| Other text | The engine stopped the run for another reason, such as a module that breaks WASI's rules. The text is the error's first line |
+| Other text | The engine stopped the run for another reason, such as a WebAssembly file that breaks WASI's rules. The text is the error's first line |
 
 A cancel is a set `cancel` event in Python's `run`, an `AbortSignal` in Node and Bun, and a `CancelHandle` in Rust. A cancelled `run_async` task in Python raises `asyncio.CancelledError` instead of returning. [When a Run Fails](when-a-run-fails.md) says what to do about each one.
 
 ## The Same Names in Every Library
 
-The names differ, and so do some units. A time limit of ten seconds is `deadline_s=10` in Python, `deadlineMs: 10_000` in Node, and `Duration::from_secs(10)` in Rust.
+The names differ, and so do some units. A time limit of ten seconds is `timeout_s=10` in Python, `timeoutMs: 10_000` in Node, and `Duration::from_secs(10)` in Rust.
 
 | | Python | Node and Bun | Rust | The command | Default |
 |---|---|---|---|---|---|
-| Time | `deadline_s`, seconds | `deadlineMs`, milliseconds | `deadline`, a `Duration` | `--deadline-s`, seconds | 60 seconds |
-| Compute | `fuel`, instructions | `fuelLimit`, instructions | `fuel_limit`, instructions | `--fuel`, instructions | none |
-| Memory | `memory_bytes`, bytes | `memoryBytes`, bytes | `memory_bytes`, bytes | `--memory-mib`, MiB | 1 GiB |
-| Output | `output_bytes`, bytes | `outputBytes`, bytes | `output_bytes`, bytes | `--output-bytes`, bytes | 16 MiB |
+| Time | `timeout_s`, seconds | `timeoutMs`, milliseconds | `timeout`, a `Duration` | `--timeout-s`, seconds | 60 seconds |
+| Compute | `max_fuel`, instructions | `maxFuel`, instructions | `max_fuel`, instructions | `--max-fuel`, instructions | none |
+| Memory | `max_memory_bytes`, bytes | `maxMemoryBytes`, bytes | `max_memory_bytes`, bytes | `--max-memory-mib`, MiB | 1 GiB |
+| Output | `max_output_bytes`, bytes | `maxOutputBytes`, bytes | `max_output_bytes`, bytes | `--max-output-bytes`, bytes | 16 MiB |
 | File calls | `max_file_calls` | `maxFileCalls` | `max_file_calls` | `--max-file-calls` | 10,000 |
 | Open files | `max_open_files` | `maxOpenFiles` | `max_open_files` | `--max-open-files` | 1,024 |
-| A folder | `Grant` | `grants` | `Grant` | `--grant`, `--grant-rw` | none |
+| A folder | `Grant` | `grants` | `Grant` | `--grant`, `--grant-writable` | none |
 | The working directory | `cwd` | `cwd` | `cwd` | `--cwd` | `/` |
 | A folder as `/` | `root` | `root` | `root` | | none |
 

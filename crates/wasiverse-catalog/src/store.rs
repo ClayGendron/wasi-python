@@ -34,7 +34,7 @@ pub trait PrecompiledCache {
 /// Verification status for one catalog file on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct VerifiedFile {
+pub struct DownloadedFile {
     pub program: String,
     pub role: String,
     pub path: PathBuf,
@@ -55,10 +55,10 @@ impl ArtifactStore {
         Self { root, manifest }
     }
 
-    /// A store at `root` holding the catalogue built into this crate.
+    /// A store at `root` holding the catalog built into this crate.
     pub fn embedded_at(root: PathBuf) -> Result<Self, CatalogError> {
         let manifest = CatalogManifest::embedded()
-            .map_err(|e| CatalogError::Artifact(format!("the built-in catalogue: {e}")))?;
+            .map_err(|e| CatalogError::Artifact(format!("the built-in catalog: {e}")))?;
         Ok(Self::new(root, manifest))
     }
 
@@ -84,7 +84,7 @@ impl ArtifactStore {
     pub fn verify_program_readonly(
         &self,
         program_name: &str,
-    ) -> Result<Vec<VerifiedFile>, CatalogError> {
+    ) -> Result<Vec<DownloadedFile>, CatalogError> {
         let program = self
             .manifest
             .resolve_program(program_name)
@@ -110,7 +110,7 @@ impl ArtifactStore {
         &self,
         program: &ProgramEntry,
         file: &ArtifactFile,
-    ) -> Result<VerifiedFile, CatalogError> {
+    ) -> Result<DownloadedFile, CatalogError> {
         let path = self.local_path_for(program, file);
         let f = File::open(&path).map_err(|e| {
             CatalogError::Artifact(format!("missing file '{}': {e}", path.display()))
@@ -123,7 +123,7 @@ impl ArtifactStore {
                 file.sha256
             )));
         }
-        Ok(VerifiedFile {
+        Ok(DownloadedFile {
             program: program.name.clone(),
             role: file.role.clone(),
             path,
@@ -143,7 +143,7 @@ impl ArtifactStore {
         base_url_override: Option<&str>,
         cache: Option<&dyn PrecompiledCache>,
         cpu_profile: &str,
-    ) -> Result<Vec<VerifiedFile>, CatalogError> {
+    ) -> Result<Vec<DownloadedFile>, CatalogError> {
         self.download_program_from(
             program_name,
             DownloadSource::Url(base_url_override),
@@ -195,7 +195,7 @@ impl ArtifactStore {
         cache: Option<&dyn PrecompiledCache>,
         cpu_profile: &str,
         progress: &mut dyn FnMut(u64, u64),
-    ) -> Result<Vec<VerifiedFile>, CatalogError> {
+    ) -> Result<Vec<DownloadedFile>, CatalogError> {
         let program = self
             .manifest
             .resolve_program(program_name)
@@ -279,7 +279,7 @@ impl ArtifactStore {
                 && let Ok(actual) = sha256_reader(existing, &file.asset_name)
                 && actual == file.sha256
             {
-                results.push(VerifiedFile {
+                results.push(DownloadedFile {
                     program: program.name.clone(),
                     role: file.role.clone(),
                     path: dest,
@@ -289,7 +289,7 @@ impl ArtifactStore {
                 continue;
             }
             let written = fetch_to_path(&resolved, &url_of(file), file, &dest, &mut meter)?;
-            results.push(VerifiedFile {
+            results.push(DownloadedFile {
                 program: program.name.clone(),
                 role: file.role.clone(),
                 path: dest,

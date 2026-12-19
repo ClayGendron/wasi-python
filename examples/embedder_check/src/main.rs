@@ -11,7 +11,7 @@ use wasiverse_core::config::{Entrypoint, PoolConfig, RunConfig};
 use wasiverse_core::epoch::EpochTicker;
 use wasiverse_core::error::Termination;
 use wasiverse_core::step::{HostReply, HostRequest, Step};
-use wasiverse_core::wasi_p1::DeterminismConfig;
+use wasiverse_core::wasi_p1::Determinism;
 use wasiverse_core::wasmtime::{Config as WtConfig, Engine, Module, Store};
 
 const HELPER_MODULE_WAT: &str = r#"
@@ -122,7 +122,7 @@ fn run_embedder_check() {
                     &det_wasm,
                     RunConfig {
                         entrypoint: Entrypoint::Command,
-                        determinism: DeterminismConfig::deterministic(seed),
+                        determinism: Determinism::deterministic(seed),
                         ..RunConfig::default()
                     },
                     |seq, _| HostReply::Slept { seq },

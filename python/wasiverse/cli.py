@@ -225,21 +225,22 @@ def _run_main(args: list[str]) -> int:
         "env": env,
         "stdin": stdin_bytes,
     }
-    for attr in (
-        "deadline_s",
-        "memory_bytes",
-        "output_bytes",
-        "output_keep",
-        "fuel",
-        "max_open_files",
+    # The command keeps its own flags; each is passed under the name the library takes.
+    for attr, keyword in (
+        ("deadline_s", "timeout_s"),
+        ("memory_bytes", "max_memory_bytes"),
+        ("output_bytes", "max_output_bytes"),
+        ("output_keep", "output_keep"),
+        ("fuel", "max_fuel"),
+        ("max_open_files", "max_open_files"),
     ):
         if hasattr(ns, attr):
-            kwargs[attr] = getattr(ns, attr)
+            kwargs[keyword] = getattr(ns, attr)
     if ns.stream:
 
         def _emit(chunk: OutputChunk) -> None:
             row: dict[str, Any] = {"stream": chunk.stream, **_bytes_field("data", chunk.data)}
-            if chunk.cut:
+            if chunk.truncated:
                 row["cut"] = True
             _write(row)
 
@@ -256,7 +257,8 @@ def _run_main(args: list[str]) -> int:
     payload: dict[str, Any] = {
         "exit_code": done.exit_code,
         "fuel_used": done.fuel_used,
-        "trapped": done.trapped,
+        # The command keeps its own words: a run past its time is "deadline" here.
+        "trapped": "deadline" if done.stopped == "timeout" else done.stopped,
         "truncated": list(done.truncated),
         **_bytes_field("stdout", done.stdout),
         **_bytes_field("stderr", done.stderr),

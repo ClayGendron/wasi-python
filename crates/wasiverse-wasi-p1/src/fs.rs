@@ -255,7 +255,7 @@ pub enum FsRequest {
         mount_id: MountId,
         path: String,
     },
-    Unlink {
+    Remove {
         mount_id: MountId,
         path: String,
     },
@@ -308,7 +308,7 @@ impl FsRequest {
             | Self::ReaddirPage { mount_id, .. }
             | Self::StatPath { mount_id, .. }
             | Self::Mkdir { mount_id, .. }
-            | Self::Unlink { mount_id, .. }
+            | Self::Remove { mount_id, .. }
             | Self::Rmdir { mount_id, .. }
             | Self::Rename { mount_id, .. }
             | Self::SetTimes { mount_id, .. }
@@ -331,7 +331,7 @@ impl FsRequest {
             Self::ReaddirPage { .. } => "readdir_page",
             Self::StatPath { .. } => "stat_path",
             Self::Mkdir { .. } => "mkdir",
-            Self::Unlink { .. } => "unlink",
+            Self::Remove { .. } => "remove",
             Self::Rmdir { .. } => "rmdir",
             Self::Rename { .. } => "rename",
             Self::SetTimes { .. } => "set_times",

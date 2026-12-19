@@ -1,6 +1,6 @@
 # Rust
 
-The `wasiverse` crate runs the catalogue's programs from Rust. The catalogue is the list of programs built into the crate. This page goes from adding it to tools, sessions, and results, then lists the names the crate offers. The general pages explain the ideas. This one shows the Rust for them.
+The `wasiverse` crate runs the catalog's programs from Rust. The catalog is the list of programs built into the crate. This page goes from adding it to tools, sessions, and results, then lists the names the crate offers. The general pages explain the ideas. This one shows the Rust for them.
 
 ## Install
 
@@ -8,7 +8,7 @@ The `wasiverse` crate runs the catalogue's programs from Rust. The catalogue is 
 cargo add wasiverse
 ```
 
-The crate builds with Rust 1.97 or later, on any platform that Rust and Wasmtime support. Its default features also build the `wasiverse` command. A library that does not want the command turns default features off and picks what it needs. `download` fetches programs, `cranelift` compiles them, and `cache` keeps the compiled modules on disk for the next process.
+The crate builds with Rust 1.97 or later, on any platform that Rust and Wasmtime support. Its default features also build the `wasiverse` command. A library that does not want the command turns default features off and picks what it needs. `download` fetches programs, `cranelift` compiles them, and `cache` keeps the compiled programs on disk for the next process.
 
 ```toml
 [dependencies.wasiverse]
@@ -21,7 +21,7 @@ The crate is blocking and needs no async runtime. In async code, run a call on y
 
 ## Download, Then Run
 
-Every call is a method on a `Wasiverse`, which holds the store, the folder where wasiverse keeps programs, and the engine that runs them. `Wasiverse::new()` uses the default store, `$WASIVERSE_ARTIFACTS` or your platform's folder for it.
+Every call is a method on a `Wasiverse`, which holds the store, the folder where wasiverse keeps programs, and the engine that runs them. `Wasiverse::new()` uses the default store, `$WASIVERSE_STORE` or your platform's folder for it.
 
 A program is downloaded once and kept in the store. `download` fetches programs, checks every file against the SHA-256 its release pins, and makes no request for a file already checked. `run` never downloads.
 
@@ -43,7 +43,7 @@ fn main() -> Result<(), wasiverse::Error> {
 3
 ```
 
-`run` takes the program's name, its arguments, and a `RunOptions`. It returns a `Completed`, the result of a finished run, with `exit_code`, `stdout`, `stderr`, `trapped`, and `fuel_used`. A program that is not downloaded returns `Error::NotInstalled`, whose message is "jq is not downloaded; run 'wasiverse download jq' first".
+`run` takes the program's name, its arguments, and a `RunOptions`. It returns a `Completed`, the result of a finished run, with `exit_code`, `stdout`, `stderr`, `stopped`, and `fuel_used`. A program that is not downloaded returns `Error::NotDownloaded`, whose message is "jq is not downloaded; run 'wasiverse download jq' first".
 
 ## Standard Input
 
@@ -68,13 +68,13 @@ EAST
 WEST
 ```
 
-`on_output` receives each piece of output as the program writes it, as an `OutputChunk`. `cancel` takes a `CancelHandle`. Call `cancel()` on a clone of it from another thread, and the run stops with `trapped` set to `"cancelled"`.
+`on_output` receives each piece of output as the program writes it, as an `OutputChunk`. `cancel` takes a `CancelHandle`. Call `cancel()` on a clone of it from another thread, and the run stops with `stopped` set to `"cancelled"`.
 
 ## Grants and Limits
 
 A `Grant` gives a program a folder from your machine. `Grant::read_only(host_path, sandbox_path)` grants it read-only, and `Grant::writable` lets the program write in it. A relative host path is read from the folder your process runs in.
 
-Every limit is a field of `RunOptions`. A limit set to `None` has no bound. In this example, `data/sales.csv` holds a header line and two rows, `east,165` and `west,80`.
+Every limit is a field of `RunOptions`. A limit set to `None` has no limit. In this example, `data/sales.csv` holds a header line and two rows, `east,165` and `west,80`.
 
 ```rust
 use std::time::Duration;
@@ -95,14 +95,14 @@ fn main() -> Result<(), wasiverse::Error> {
     // data is read-only and out is writable, with ten seconds and 256 MiB
     let opts = RunOptions {
         grants: vec![Grant::read_only("data", "/data"), Grant::writable("out", "/out")],
-        deadline: Some(Duration::from_secs(10)),
-        memory_bytes: Some(256 << 20),
-        fuel_limit: Some(5_000_000_000),
+        timeout: Some(Duration::from_secs(10)),
+        max_memory_bytes: Some(256 << 20),
+        max_fuel: Some(5_000_000_000),
         ..RunOptions::default()
     };
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
-    println!("{:?} {:?}", done.exit_code, done.trapped);
+    println!("{:?} {:?}", done.exit_code, done.stopped);
     Ok(())
 }
 ```
@@ -116,7 +116,7 @@ Some(0) None
 
 ## Mounts
 
-A mount is a folder that is not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `source`, a `MountSource`. `MountSource::Memory` serves files from a map of paths to bytes, and `MountSource::Zip` serves the files of a zip archive. `MountSource::Provider` serves them from your own `MountProvider`, which answers each file operation. Its `serve` takes an `FsRequest` and returns an `FsReply` or an `FsError`. The types those are made of, such as `FileStat` and `DirPage`, are the crate's own names. Paths in the map are relative to the mount.
+A mount is a folder that is not on your disk. A `Mount` has a `sandbox_path`, `writable`, and a `source`, a `MountSource`. `MountSource::Memory` serves files from a map of paths to bytes, and `MountSource::Zip` serves the files of a zip archive. `MountSource::Provider` serves them from your own `HandleFileProvider`, which answers each file operation. Its `serve` takes an `FsRequest` and returns an `FsReply` or an `FsError`. The types those are made of, such as `FileStat` and `DirPage`, are the crate's own names. Paths in the map are relative to the mount.
 
 ```rust
 use std::collections::BTreeMap;
@@ -157,7 +157,7 @@ q1.txt revenue 3632
 q2.txt revenue 3606
 ```
 
-A writable mount keeps the program's writes for as long as the run or the session. A run that traps keeps none of them.
+A writable mount keeps the program's writes for as long as the run or the session. A run that is stopped keeps none of them.
 
 ## Tools
 
@@ -209,11 +209,11 @@ fn main() -> Result<(), wasiverse::Error> {
 2 overdue, 1500 owed
 ```
 
-wasiverse checks every call's arguments against the schema before the closure runs. The closure fails a call with `Err(Error::ToolError { message })` and refuses it with `Err(Error::ToolDenied { message })`. The program reads the message. Any other error reaches the program as "internal error". `Tool::builder(name, about, schema, f).timeout(d).build()?` makes a tool whose calls are answered `timeout` once they run past `d`.
+wasiverse checks every call's arguments against the schema before the closure runs. The closure fails a call with `Err(Error::ToolError { message })` and denies it with `Err(Error::ToolDenied { message })`. The program reads the message. Any other error reaches the program as "internal error". `Tool::builder(name, about, schema, f).timeout(d).build()?` makes a tool whose calls are answered `timeout` once they run past `d`.
 
 Positional arguments bind in the order the schema lists its properties, the required ones first.
 
-A `Gate`, in `RunOptions::gate`, sees each call first. `Gate::new` makes one from a closure that takes the `ToolCall`, with the tool and its `arguments`. It returns `Ok(true)` to allow the call, `Ok(false)` to refuse it, or `Err(Error::ToolDenied { message })` to refuse it with a reason. The program catches a refusal as `ToolDenied`.
+A `Gate`, in `RunOptions::gate`, sees each call first. `Gate::new` makes one from a closure that takes the `ToolCall`, with the tool and its `arguments`. It returns `Ok(true)` to allow the call, `Ok(false)` to deny it, or `Err(Error::ToolDenied { message })` to deny it with a reason. The program catches a denial as `ToolDenied`.
 
 ```rust
 use serde_json::json;
@@ -267,7 +267,7 @@ sent
 held 1200 - reminders over 1,000 need a person to approve them
 ```
 
-The result's `tools` records every call and what became of it. `max_tool_calls` and `max_tool_request_bytes` bound a run's calls and the bytes of its requests. [Tools](tools.md) covers the record and the pattern of one program that calls several tools.
+The result's `tools` records every call and what became of it. `max_tool_requests` and `max_tool_request_bytes` limit a run's calls and the bytes of its requests. [Tools](tools.md) covers the record and the pattern of one program that calls several tools.
 
 ## Sessions and Snapshots
 
@@ -292,7 +292,7 @@ fn main() -> Result<(), wasiverse::Error> {
     let fork = SessionOptions { snapshot: Some(snapshot), ..SessionOptions::default() };
     let mut session = wv.open_session("python", fork)?;
     // this turn's own time limit
-    let turn = TurnOptions::default().deadline(Duration::from_secs(5));
+    let turn = TurnOptions::default().timeout(Duration::from_secs(5));
     let done = session.run("sales.sum()", turn)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
     Ok(())
@@ -307,7 +307,7 @@ A Python turn prints the value of its last expression, as the Python prompt does
 
 `wv.make_snapshot(program, from, SessionOptions)` runs code in a new session and returns its snapshot in one call. `from` is the code as a `&str`, or a `SnapshotFrom` that names Python packages to import.
 
-A session ends when you close it, after `idle` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended()` gives the reason. A session past its idle time or its lifetime ends the next time you touch it, with a turn, a snapshot, or `session.check()`, which returns the reason. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`. In `TurnOptions`, a limit left unset is the session's. `TurnOptions::default().deadline(d)` gives one turn its own time limit, and `.no_deadline()` lifts it for that turn. `fuel_limit` and `output_bytes` have the same pair. A turn may set its own fuel limit whether or not the session has one. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle_timeout` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended_reason()` gives the reason. A session past its idle time or its lifetime ends the next time you touch it, with a turn, a snapshot, or `session.check()`, which returns the reason. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`. In `TurnOptions`, a limit left unset is the session's. `TurnOptions::default().timeout(d)` gives one turn its own time limit, and `.no_timeout()` lifts it for that turn. `max_fuel` and `max_output_bytes` have the same pair. A turn may set its own fuel limit whether or not the session has one. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
 
 ## Results
 
@@ -386,7 +386,7 @@ Results are for the `python` program, and `run_wasm` refuses them. A session tak
 
 ## A Store of Your Own
 
-`Wasiverse::new()` uses the default store, `$WASIVERSE_ARTIFACTS` or your platform's folder for it. `Wasiverse::with_options` takes a `WasiverseOptions` with a store folder, a catalogue, and a compiled-module cache of your choosing.
+`Wasiverse::new()` uses the default store, `$WASIVERSE_STORE` or your platform's folder for it. `Wasiverse::with_options` takes a `WasiverseOptions` with a store folder, a catalog, and a compile cache of your choosing.
 
 ```rust
 use wasiverse::{RunOptions, Wasiverse, WasiverseOptions};
@@ -414,29 +414,29 @@ fn main() -> Result<(), wasiverse::Error> {
 
 | Error | Code | When |
 |---|---|---|
-| `Error::UnknownProgram` | `UNKNOWN_PROGRAM` | No program in the catalogue has the name |
-| `Error::NotInstalled` | `NOT_INSTALLED` | The program is in the catalogue and not in the store |
+| `Error::UnknownProgram` | `UNKNOWN_PROGRAM` | No program in the catalog has the name |
+| `Error::NotDownloaded` | `NOT_DOWNLOADED` | The program is in the catalog and not in the store |
 | `Error::NotSupported` | `NOT_SUPPORTED` | The program has no sessions, snapshots, tools, or package listing |
 | `Error::SessionEnded` | `SESSION_ENDED` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
 | `Error::SnapshotMismatch` | `SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |
 | `Error::SnapshotFailed` | `SNAPSHOT_FAILED` | A snapshot could not be made, because a file was left open or the code failed |
 | `Error::Invalid` | `INVALID` | An option out of range, or one the program cannot take |
 | `Error::InvalidGrant` | `INVALID_GRANT` | A grant the engine judged unsafe, or a working directory no grant or mount serves |
-| `Error::Prepare` | `NOT_INSTALLED`, `INVALID_GRANT`, or `RUNTIME` | A program in the store could not be prepared to run. A missing or changed file is `NOT_INSTALLED`, and a path reserved for Python's library is `INVALID_GRANT` |
-| `Error::Store` | `NOT_INSTALLED` or `RUNTIME` | The store could not fetch or check a program's files, or a catalogue could not be read. A file missing, changed, or not fetched is `NOT_INSTALLED`. It holds a `StoreError`, whose `source` is the reason behind it |
-| `Error::Engine` | `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`, `PROTOCOL`, or `RUNTIME` | The engine could not start a module, set a limit, or read a file |
+| `Error::Prepare` | `NOT_DOWNLOADED`, `INVALID_GRANT`, or `RUNTIME` | A program in the store could not be prepared to run. A missing or changed file is `NOT_DOWNLOADED`, and a path reserved for Python's library is `INVALID_GRANT` |
+| `Error::Store` | `NOT_DOWNLOADED` or `RUNTIME` | The store could not fetch or check a program's files, or a catalog could not be read. A file missing, changed, or not fetched is `NOT_DOWNLOADED`. It holds a `StoreError`, whose `source` is the reason behind it |
+| `Error::Engine` | `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`, `PROTOCOL`, or `RUNTIME` | The engine could not start a WebAssembly file, set a limit, or read a file |
 | `Error::Io` | `RUNTIME` | A file of your own code could not be read or written, through `?` on a `std::io::Error` |
 
 `Error::ToolError` and `Error::ToolDenied` are what a tool or a gate returns, with the codes `TOOL_ERROR` and `TOOL_DENIED`. The program receives them, and the call does not fail.
 
-`e.code()` gives each error its code, the same in every library. A file that is missing from the store or does not match its pin is `NOT_INSTALLED`, whether `Error::NotInstalled`, `Error::Prepare`, or `Error::Store` carries it.
+`e.code()` gives each error its code, the same in every library. A file that is missing from the store or does not match its pin is `NOT_DOWNLOADED`, whether `Error::NotDownloaded`, `Error::Prepare`, or `Error::Store` carries it.
 
 ```rust
 use wasiverse::{RunOptions, Wasiverse};
 
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
-    // jq is in the catalogue, and this store does not hold it yet
+    // jq is in the catalog, and this store does not hold it yet
     match wv.run("jq", &["-n", "1"], RunOptions::default()) {
         Ok(done) => print!("{}", String::from_utf8_lossy(&done.stdout)),
         Err(e) => println!("{}", e.code()),
@@ -446,12 +446,12 @@ fn main() -> Result<(), wasiverse::Error> {
 ```
 
 ```text
-NOT_INSTALLED
+NOT_DOWNLOADED
 ```
 
 `Error` is marked `#[non_exhaustive]`, and a `match` on it needs a last arm for the rest. Its message is a sentence. A `main` that returns it prints the message and the variant's name.
 
-A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-trapped) lists every value of `trapped`.
+A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-stopped) lists every value of `stopped`.
 
 ## Stepping a Run by Hand
 
@@ -463,19 +463,19 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 
 | Method | What it does |
 |---|---|
-| `Wasiverse::new()` | The default store, the built-in catalogue, and the default compiled-module cache |
-| `Wasiverse::with_options(WasiverseOptions)` | A store folder, a catalogue, or a cache of your own |
-| `Wasiverse::default_store_folder()` | The store's folder when none is named, `$WASIVERSE_ARTIFACTS` or your platform's folder |
-| `Wasiverse::default_cache_folder()` | The compiled-module cache's folder when none is named, or `None` where the platform has none |
-| `Wasiverse::on_cache_warning(f)` | Calls `f` with each warning about the compiled-module cache, such as a folder others can open, which is then not used |
+| `Wasiverse::new()` | The default store, the built-in catalog, and the default compile cache |
+| `Wasiverse::with_options(WasiverseOptions)` | A store folder, a catalog, or a cache of your own |
+| `Wasiverse::default_store_folder()` | The store's folder when none is named, `$WASIVERSE_STORE` or your platform's folder |
+| `Wasiverse::default_cache_folder()` | The compile cache's folder when none is named, or `None` where the platform has none |
+| `Wasiverse::on_cache_warning(f)` | Calls `f` with each warning about the compile cache, such as a folder others can open, which is then not used |
 | `store_dir()` | The store's folder |
 | `download(&[..])` | Downloads programs and checks each file |
 | `download_from(&[..], folder)` | Installs programs from a folder of the release's files, with no socket |
 | `download_with(&[..], DownloadFrom, progress)` | Downloads from the release, a mirror, or a folder, and reports the bytes fetched |
 | `run(program, &args, RunOptions)` | Runs a program and returns a `Completed` |
 | `start(program, &args, RunOptions)` | Begins a run and returns a `Run` to step by hand |
-| `run_wasm(&wasm, &args, RunOptions)` | Runs a WebAssembly module of your own. `args` starts with its name |
-| `start_wasm(&wasm, &args, RunOptions)` | Begins a run of a module of your own and returns a `Run` |
+| `run_wasm(&wasm, &args, RunOptions)` | Runs a WebAssembly file of your own. `args` starts with its name |
+| `start_wasm(&wasm, &args, RunOptions)` | Begins a run of a WebAssembly file of your own and returns a `Run` |
 | `open_session(program, SessionOptions)` | Opens a session |
 | `make_snapshot(program, from, SessionOptions)` | Runs code in a new session and returns its `Snapshot` |
 | `check_snapshot(&snapshot)` | Checks that a snapshot can start a session here |
@@ -494,50 +494,50 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `mounts` | Folders served from memory, a zip, or your code, as `Mount` | none |
 | `root` | A writable folder the program sees as `/`, as [The Sandbox](sandbox.md#a-folder-as) explains | none |
 | `cwd` | The folder the program starts in | `/` |
-| `deadline` | Time limit | 60 seconds |
-| `fuel_limit` | Compute limit, in instructions | none |
-| `memory_bytes` | Memory limit | 1 GiB |
-| `output_bytes` | Bytes kept of each output stream | 16 MiB |
+| `timeout` | Time limit | 60 seconds |
+| `max_fuel` | Compute limit, in instructions | none |
+| `max_memory_bytes` | Memory limit | 1 GiB |
+| `max_output_bytes` | Bytes kept of each output stream | 16 MiB |
 | `output_keep` | Keep the head or the tail of long output | the head |
 | `max_file_calls` | File-call limit | 10,000 |
 | `max_open_files` | Limit on files open at once | 1,024 |
 | `tools` | Tools the program may call | none |
-| `gate` | Allows or refuses each tool call | none |
-| `max_tool_calls` | Tool-call limit | 1,000 |
+| `gate` | Allows or denies each tool call | none |
+| `max_tool_requests` | Tool-call limit | 1,000 |
 | `max_tool_request_bytes` | Limit on the bytes of all tool requests in a run | 16 MiB |
 | `results` | `Results::Values` or `Results::Figures`, for the `python` program | `Results::Off` |
-| `host` | A `RawHost`, your function that takes each request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
-| `max_host_request_bytes` | Size limit of one request to `host` | 1 MiB |
-| `max_staged_bytes` | Limit on the bytes the writable mounts hold together | the smaller of `memory_bytes` and 64 MiB |
+| `on_host_call` | An `OnHostCall`, your function that answers each host call. It takes the request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
+| `max_host_call_bytes` | Size limit of one request to `on_host_call` | 1 MiB |
+| `max_staged_bytes` | Limit on the bytes the writable mounts hold together | the smaller of `max_memory_bytes` and 64 MiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `cancel` | A `CancelHandle` that stops the run | none |
 | `snapshot` | A `Snapshot` to start from | none |
 | `import_path`, `local_imports` | Where the Python program imports from | none |
-| `determinism` | A `DeterminismConfig` that seeds random bytes, fixes the clocks, and steadies file listings | changes nothing |
-| `entrypoint` | Where a module of your own starts, for `run_wasm` | its command |
+| `determinism` | A `Determinism` that seeds random bytes, fixes the clocks, and steadies file listings | changes nothing |
+| `entrypoint` | Where a WebAssembly file of your own starts, for `run_wasm` | its command |
 
-`opts.staged_bytes_limit()` gives the limit on staged bytes with its default worked out. `DeterminismConfig::deterministic(seed)` fixes everything at once, with the random source keyed by `seed` and virtual clocks that start on 2026-01-01. Its default changes nothing.
+`opts.staged_bytes_limit()` gives the limit on staged bytes with its default worked out. `Determinism::deterministic(seed)` fixes everything at once, with the random source keyed by `seed` and virtual clocks that start on 2026-01-01. Its default changes nothing.
 
-`SessionOptions` has the same fields, apart from `stdin`, `output_keep`, `on_output`, `cancel`, and `entrypoint`, and three of its own, `idle`, `lifetime`, and `shutdown`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. Its `deadline` is an `Option<Option<Duration>>`, as a turn's is. `None` names no deadline and takes the default, which is 60 seconds for each turn and 600 seconds for `make_snapshot`. `Some(None)` lifts it. `TurnOptions` has `stdin`, `deadline`, `fuel_limit`, `output_bytes`, `output_keep`, `on_output`, and `cancel`.
+`SessionOptions` has the same fields, apart from `stdin`, `output_keep`, `on_output`, `cancel`, and `entrypoint`, and three of its own, `idle_timeout`, `lifetime`, and `shutdown_timeout`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. Its `timeout` is an `Option<Option<Duration>>`, as a turn's is. `None` names no time limit and takes the default, which is 60 seconds for each turn and 600 seconds for `make_snapshot`. `Some(None)` lifts it. `TurnOptions` has `stdin`, `timeout`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`.
 
 ### Types
 
 | Type | What it holds |
 |---|---|
-| `Catalogue` | A catalogue of your own for `WasiverseOptions`, read with `Catalogue::from_toml_str` or `Catalogue::from_file`. `Catalogue::built_in()` is the crate's own, and `release_tag()` names its release |
-| `Completed` | `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `image_sha256`, `files`, `tools`, `value`, `displays`, and `displays_truncated` |
+| `Catalog` | A catalog of your own for `WasiverseOptions`, read with `Catalog::from_toml_str` or `Catalog::from_file`. `Catalog::built_in()` is the crate's own, and `release_tag()` names its release |
+| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `snapshot_memory_sha256`, `files`, `tools`, `value`, `displays`, and `displays_truncated` |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
 | `Mount` | `sandbox_path`, `writable`, and `source`, a `MountSource` |
-| `Session` | `run`, `start`, `step`, `answer`, `snapshot`, `close`, `check`, `program`, `ended`, `running_calls`, `wait_limit`, `private_root`, and `shutdown_outcome` |
+| `Session` | `run`, `start`, `step`, `answer`, `snapshot`, `close`, `check`, `program`, `ended_reason`, `running_calls`, `wait_limit`, `private_root`, and `shutdown_outcome` |
 | `Run` | `step`, `answer`, `finish`, `cancel_handle`, `running_calls`, the tool calls left running, and `wait_limit`, how long you may wait on a gate or a tool before you answer `Answer::Timeout` |
-| `Snapshot` | `save`, `Snapshot::load`, and `origin`, a `SnapshotOrigin` with the `program` and the `engine_version` that made it |
-| `Program` | `name`, `aliases`, `version`, `licence`, `description`, `installed`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
+| `Snapshot` | `save`, `Snapshot::load`, and `origin`, a `SnapshotOrigin` with the `program` and the `wasiverse_version` that made it |
+| `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, and `imports`. Its `Display` is the package as one line |
-| `Stats` | The process's counters, such as `compiled`, `loaded`, and `sessions_open` |
+| `Stats` | The process's counters, such as `compiled`, `loaded_from_cache`, and `sessions_open` |
 | `Tool`, `Gate`, `ToolCall`, `ToolRecord`, `ToolOutcome` | A tool, the gate, what the gate sees, and the record of a run's calls |
 | `DownloadFrom` | Where `download_with` reads a release's files, `Release`, `Mirror(url)`, or `Folder(path)` |
-| `DeterminismConfig` | `seed`, `realtime_start_ns`, `monotonic_start_ns`, `tick_per_call_ns`, `advance_on_poll_sleep`, `sort_readdir`, `normalize_filestat`, and `canonicalize_nans` |
+| `Determinism` | `seed`, `realtime_start_ns`, `monotonic_start_ns`, `tick_per_call_ns`, `advance_on_poll_sleep`, `sort_readdir`, `normalize_filestat`, and `canonicalize_nans` |
 | `StoreError` | What went wrong in the store. Its `source` is the reason behind it |
-| `OutputChunk` | `stream`, `data`, and `cut`, one piece of output that `on_output` receives |
+| `OutputChunk` | `stream`, `data`, and `truncated`, one piece of output that `on_output` receives |
 | `tools::Value` | A value a tool takes or returns |
 | `results::Display`, `results::DisplayData` | A value or a figure a Python program returned, by MIME type |

@@ -14,7 +14,7 @@ import wasiverse
 from tests_wasiverse._fixtures import require_built_guest
 from tests_wasiverse._install import (
     DEMO_TAG,
-    DemoCatalogue,
+    DemoCatalog,
     built_command,
     clean_env,
     current_install,  # noqa: F401 - a fixture, requested by name
@@ -43,7 +43,7 @@ def test_a_first_run_of_jq_fetches_jqs_files_and_runs_it(tmp_path: Path) -> None
     cmd = built_command()
     with serving() as server:
         env = clean_env(WASIVERSE_BASE_URL=server.url)
-        argv = [str(cmd), "run", "--dir", str(tmp_path), "jq", "-n", "1"]
+        argv = [str(cmd), "run", "--store", str(tmp_path), "jq", "-n", "1"]
         done = subprocess.run(argv, env=env, capture_output=True, stdin=subprocess.DEVNULL)
         host = server.url.removeprefix("http://")
         size = format_bytes(wire_bytes("jq"))
@@ -68,7 +68,7 @@ def test_with_downloads_off_or_no_server_a_run_says_how_and_exits_3(tmp_path: Pa
             ([], clean_env(WASIVERSE_BASE_URL=server.url, WASIVERSE_NO_DOWNLOAD="1")),
         ]
         for flags, env in runs:
-            argv = [str(cmd), "run", "--dir", str(tmp_path), *flags, "jq", "-n", "1"]
+            argv = [str(cmd), "run", "--store", str(tmp_path), *flags, "jq", "-n", "1"]
             done = subprocess.run(argv, env=env, capture_output=True, stdin=subprocess.DEVNULL)
             assert (done.returncode, done.stdout) == (3, b"")
             assert done.stderr.decode() == (
@@ -77,7 +77,7 @@ def test_with_downloads_off_or_no_server_a_run_says_how_and_exits_3(tmp_path: Pa
                 "or 'wasiverse download --from <folder> jq' without a network\n"
             )
         assert server.hits == 0
-    argv = [str(cmd), "run", "--dir", str(tmp_path), "jq", "-n", "1"]
+    argv = [str(cmd), "run", "--store", str(tmp_path), "jq", "-n", "1"]
     env = clean_env(WASIVERSE_BASE_URL=dead_url())
     done = subprocess.run(argv, env=env, capture_output=True, stdin=subprocess.DEVNULL)
     lines = done.stderr.decode().splitlines(keepends=True)
@@ -92,7 +92,7 @@ def test_a_first_run_of_python_says_the_sets_size_before_it_fetches(tmp_path: Pa
     empty = tmp_path / "empty"
     empty.mkdir()
     with serving(empty) as server:
-        argv = [str(cmd), "run", "--dir", str(tmp_path / "store"), "python", "-c", "1"]
+        argv = [str(cmd), "run", "--store", str(tmp_path / "store"), "python", "-c", "1"]
         env = clean_env(WASIVERSE_BASE_URL=server.url)
         done = subprocess.run(argv, env=env, capture_output=True, stdin=subprocess.DEVNULL)
         count = sum(1 for f in program_files("python") if f["role"] != "cwasm")
@@ -112,7 +112,7 @@ def empty_roots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """Point every folder a library run searches at empty ones, and drop the mirror."""
     store = tmp_path / "store"
     store.mkdir()
-    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store))
+    monkeypatch.setenv("WASIVERSE_STORE", str(store))
     monkeypatch.delenv("WASI_PYTHON_ARTIFACTS", raising=False)
     monkeypatch.delenv("WASIVERSE_NO_DOWNLOAD", raising=False)
     return store
@@ -123,13 +123,13 @@ def test_a_library_run_never_fetches_and_names_the_command(
 ) -> None:
     with serving() as server:
         monkeypatch.setenv("WASIVERSE_BASE_URL", server.url)
-        with pytest.raises(wasiverse.NotInstalled, match="run 'wasiverse download jq' first"):
+        with pytest.raises(wasiverse.NotDownloaded, match="run 'wasiverse download jq' first"):
             wasiverse.run("jq", ["-n", "1"])
         assert server.hits == 0
 
 
 def _fetch(program: str, store: Path, manifest: Path, from_dir: Path | None = None) -> Any:
-    """A library download into `store` with no compile cache, from the catalogue `manifest`,
+    """A library download into `store` with no compile cache, from the catalog `manifest`,
     which only the library's own download seam takes."""
     from wasiverse import _download
 
@@ -141,7 +141,7 @@ def _fetch(program: str, store: Path, manifest: Path, from_dir: Path | None = No
 def test_the_mirror_variable_serves_a_library_download(
     empty_roots: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    demo = DemoCatalogue(tmp_path / "demo")
+    demo = DemoCatalog(tmp_path / "demo")
     with serving(demo.assets, DEMO_TAG) as server:
         monkeypatch.setenv("WASIVERSE_BASE_URL", server.url)
         rows = _fetch("demo", empty_roots, demo.manifest)
@@ -156,7 +156,7 @@ def test_the_mirror_variable_serves_a_library_download(
 def test_a_library_download_from_a_folder_makes_no_request(
     empty_roots: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    demo = DemoCatalogue(tmp_path / "demo")
+    demo = DemoCatalog(tmp_path / "demo")
     with serving(demo.assets, DEMO_TAG) as server:
         monkeypatch.setenv("WASIVERSE_BASE_URL", server.url)
         rows = _fetch("demo", empty_roots, demo.manifest, from_dir=demo.assets)

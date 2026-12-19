@@ -27,8 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wasiverse::tools::RunningCalls;
 use wasiverse::{
-    Cache, CancelHandle, Catalogue, Next, Run, Session, SnapshotFrom, VerifiedFile, Wasiverse,
-    WasiverseOptions,
+    Cache, CancelHandle, Catalog, Next, Run, Session, SnapshotFrom, Wasiverse, WasiverseOptions,
 };
 
 /// The bytes the writable mounts of a run or a session with these options may hold together;
@@ -53,7 +52,7 @@ pub fn deterministic(seed_hex: String) -> Result<Value> {
 
 /// The tool protocol's version, as the program sees it.
 #[napi]
-pub const PROTOCOL: u32 = wasiverse::tools::PROTOCOL;
+pub const PROTOCOL_VERSION: u32 = wasiverse::tools::PROTOCOL_VERSION;
 
 /// The first warning about the compiled-module cache that JavaScript has not yet taken.
 #[napi]
@@ -61,18 +60,18 @@ pub fn take_cache_warning() -> Option<String> {
     crate::process::take_cache_warning()
 }
 
-/// A store, a catalogue and the engines that run its programs.
+/// A store, a catalog and the engines that run its programs.
 #[napi]
 pub struct NativeWasiverse {
     inner: Arc<Wasiverse>,
 }
 
 fn front_door_options(o: &Value) -> Result<WasiverseOptions> {
-    let catalogue = match text(o, "catalogPath") {
+    let catalog = match text(o, "catalogPath") {
         Some(path) => {
             let toml = std::fs::read_to_string(path)
-                .map_err(|e| invalid(format!("cannot read the catalogue {path}: {e}")))?;
-            Some(Catalogue::from_toml_str(&toml).map_err(|e| invalid(format!("{path}: {e}")))?)
+                .map_err(|e| invalid(format!("cannot read the catalog {path}: {e}")))?;
+            Some(Catalog::from_toml_str(&toml).map_err(|e| invalid(format!("{path}: {e}")))?)
         }
         None => None,
     };
@@ -83,7 +82,7 @@ fn front_door_options(o: &Value) -> Result<WasiverseOptions> {
     };
     Ok(WasiverseOptions {
         store: text(o, "store").map(PathBuf::from),
-        catalogue,
+        catalog,
         cache,
         pooling: o.get("pooling").and_then(Value::as_bool).unwrap_or(false),
         protected: match o.get("protected") {
@@ -226,9 +225,9 @@ impl NativeWasiverse {
                         "name": p.name,
                         "aliases": p.aliases,
                         "version": p.version,
-                        "licence": p.licence,
+                        "license": p.license,
                         "description": p.description,
-                        "installed": p.installed,
+                        "downloaded": p.downloaded,
                         "sessions": p.sessions,
                         "snapshots": p.snapshots,
                         "tools": p.tools,
@@ -249,10 +248,10 @@ impl NativeWasiverse {
         let s = self.inner.stats();
         json!({
             "compiled": s.compiled,
-            "loaded": s.loaded,
-            "written": s.written,
+            "loadedFromCache": s.loaded_from_cache,
+            "writtenToCache": s.written_to_cache,
             "snapshotsMade": s.snapshots_made,
-            "snapshotsRestored": s.snapshots_restored,
+            "snapshotStarts": s.snapshot_starts,
             "sessionsOpen": s.sessions_open,
             "toolThreadsRunning": s.tool_threads_running,
             "toolCallsLeftRunning": s.tool_calls_left_running,
@@ -278,7 +277,7 @@ pub struct DownloadTask {
 }
 
 impl Task for DownloadTask {
-    type Output = Vec<VerifiedFile>;
+    type Output = Vec<wasiverse::DownloadedFile>;
     type JsValue = Vec<DownloadedFile>;
 
     fn compute(&mut self) -> Result<Self::Output> {
@@ -596,7 +595,7 @@ impl NativeRun {
     }
 }
 
-/// A session of a catalogue program, its turns stepped from JavaScript.
+/// A session of a catalog program, its turns stepped from JavaScript.
 #[napi]
 pub struct NativeSession {
     stepped: Stepped<Session>,
@@ -637,7 +636,7 @@ impl NativeSession {
             return None;
         }
         self.stepped
-            .with(|s| Ok(s.ended().map(str::to_string)))
+            .with(|s| Ok(s.ended_reason().map(str::to_string)))
             .unwrap_or_else(|_| Some("closed".to_string()))
     }
 

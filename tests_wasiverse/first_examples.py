@@ -1,4 +1,4 @@
-"""The first example of each catalogue program's own manual, and a store that holds the program,
+"""The first example of each catalog program's own manual, and a store that holds the program,
 made with no request: the guests this tree built are installed from their folder, and the Python
 set this tree staged is linked in place.
 
@@ -41,7 +41,7 @@ def _manifest() -> dict[str, object]:
 
 
 def programs() -> list[dict[str, object]]:
-    """Every program of the built-in catalogue, in the manifest's order."""
+    """Every program of the built-in catalog, in the manifest's order."""
     found = _manifest()["programs"]
     assert isinstance(found, list)
     return [dict(p) for p in found]
@@ -111,7 +111,7 @@ def stage(command: Path, store: Path, program: str) -> None:
                     target.symlink_to(source)
         return
     done = subprocess.run(
-        [str(command), "download", "--dir", str(store), "--from", str(GUESTS_DIR), program],
+        [str(command), "download", "--store", str(store), "--from", str(GUESTS_DIR), program],
         env=command_env(),
         capture_output=True,
         stdin=subprocess.DEVNULL,
@@ -124,7 +124,7 @@ def command_env() -> dict[str, str]:
     download, and the tests' warmed compiled-module cache. The cache folder is its owner's alone:
     the command and the bindings refuse one that others can read, and would then compile every
     module again, in memory, on every run."""
-    drop = ("WASIVERSE_ARTIFACTS", "WASI_PYTHON_ARTIFACTS", "WASIVERSE_BASE_URL")
+    drop = ("WASIVERSE_STORE", "WASI_PYTHON_ARTIFACTS", "WASIVERSE_BASE_URL")
     env = {k: v for k, v in os.environ.items() if k not in drop}
     TEST_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     try:
@@ -143,7 +143,7 @@ def command_argv(command: Path, store: Path, ex: Example) -> list[str]:
         str(command),
         "run",
         "--no-download",
-        "--dir",
+        "--store",
         str(store),
         "--grant",
         f"{FIXTURES_DIR}:{GUEST_FOLDER}",

@@ -26,7 +26,7 @@ DOWNLOADS_DIR = REPO_ROOT / "downloads"
 OUT_DIR = REPO_ROOT / "build" / "guests"
 GUEST_TOOL = REPO_ROOT / "target" / "release" / "guest_tool"
 
-DET_CONFIG = wasiverse.DeterminismConfig(
+DET_CONFIG = wasiverse.Determinism(
     seed=bytes(range(32)),
     realtime_start_ns=1_700_000_000_000_000_000,
     monotonic_start_ns=1_000,
@@ -65,7 +65,7 @@ def _assert_replay(
     root: str | bool = False,
     env: dict[str, str] | None = None,
     host: Any = None,
-    allow_host_door: bool = False,
+    allow_host_call: bool = False,
 ) -> int:
     r1 = wasiverse.run_wasm(
         wasm,
@@ -74,8 +74,8 @@ def _assert_replay(
         grants=grants or (),
         root=root,
         env=env,
-        host=host,
-        allow_host_door=allow_host_door,
+        on_host_call=host,
+        allow_host_call=allow_host_call,
         determinism=DET_CONFIG,
     )
     r2 = wasiverse.run_wasm(
@@ -85,11 +85,11 @@ def _assert_replay(
         grants=grants or (),
         root=root,
         env=env,
-        host=host,
-        allow_host_door=allow_host_door,
+        on_host_call=host,
+        allow_host_call=allow_host_call,
         determinism=DET_CONFIG,
     )
-    assert not r1.trapped and not r2.trapped
+    assert not r1.stopped and not r2.stopped
     assert r1.exit_code == r2.exit_code == 0, (r1.exit_code, r1.stderr, r2.exit_code, r2.stderr)
     assert r1.stdout == r2.stdout, (r1.stdout, r2.stdout)
     assert r1.stderr == r2.stderr, (r1.stderr, r2.stderr)
@@ -135,16 +135,16 @@ def verify_awk(*, require_upstream: bool = False) -> dict[str, Any]:
     wasm = (OUT_DIR / "awk.wasm").read_bytes()
     csv_in = b'name,note\n"Alice","hello, world"\n"Bob","ok"\n'
     r_csv = wasiverse.run_wasm(wasm, argv=["awk", "--csv", '{print $1 "=" $2}'], stdin=csv_in)
-    assert r_csv.exit_code == 0 and not r_csv.trapped
+    assert r_csv.exit_code == 0 and not r_csv.stopped
     assert r_csv.stdout.decode() == "name=note\nAlice=hello, world\nBob=ok\n", r_csv.stdout
 
     # Trap-free system() and popen() refusals
     r_sys = wasiverse.run_wasm(wasm, argv=["awk", 'BEGIN { rc = system("echo hi"); print rc }'])
-    assert r_sys.exit_code == 0 and not r_sys.trapped and r_sys.stdout.decode().strip() == "-1"
+    assert r_sys.exit_code == 0 and not r_sys.stopped and r_sys.stdout.decode().strip() == "-1"
     r_pipe = wasiverse.run_wasm(
         wasm, argv=["awk", 'BEGIN { rc = ("echo hi" | getline x); print rc }']
     )
-    assert not r_pipe.trapped and (r_pipe.exit_code != 0 or r_pipe.stdout.decode().strip() == "-1")
+    assert not r_pipe.stopped and (r_pipe.exit_code != 0 or r_pipe.stdout.decode().strip() == "-1")
 
     up_pass, up_excl = oracles.verify_awk_upstream_slice(
         wasm, DOWNLOADS_DIR, require_upstream=require_upstream
@@ -165,7 +165,7 @@ def verify_sed(*, require_upstream: bool = False) -> dict[str, Any]:
     r = wasiverse.run_wasm(
         wasm, argv=["sed", "-E", "s/([a-z]+)=([0-9]+)/\\2:\\1/g"], stdin=b"a=1 b=22\n"
     )
-    assert r.exit_code == 0 and not r.trapped and r.stdout == b"1:a 22:b\n", r.stdout
+    assert r.exit_code == 0 and not r.stopped and r.stdout == b"1:a 22:b\n", r.stdout
 
     # GNU optional -i and -i.bak in-place edits
     with tempfile.TemporaryDirectory() as td:
@@ -186,7 +186,7 @@ def verify_sed(*, require_upstream: bool = False) -> dict[str, Any]:
         re_ref = wasiverse.run_wasm(wasm, argv=["sed", expr], stdin=b"a\n")
         assert (
             re_ref.exit_code != 0
-            and not re_ref.trapped
+            and not re_ref.stopped
             and "sandbox" in re_ref.stderr.decode().lower()
         )
 
@@ -262,7 +262,9 @@ def verify_utils(*, require_upstream: bool = False) -> dict[str, Any]:
         )
         assert rdf.exit_code == 0 and b"1024" in rdf.stdout
         try:
-            ry = wasiverse.run_wasm(wasm, argv=["yes", "ok"], fuel=200_000, output_bytes=256)
+            ry = wasiverse.run_wasm(
+                wasm, argv=["yes", "ok"], max_fuel=200_000, max_output_bytes=256
+            )
             assert ry.stdout.startswith(b"ok\n")
         except wasiverse.FuelExhaustedError:
             pass
@@ -295,7 +297,7 @@ def verify_sqlite3(*, require_upstream: bool = False) -> dict[str, Any]:
     r = wasiverse.run_wasm(wasm, argv=["sqlite3", "-batch", ":memory:", sql])
     assert (
         r.exit_code == 0
-        and not r.trapped
+        and not r.stopped
         and r.stdout.decode().splitlines() == ["1", "20", "12.0", "1"]
     ), r.stdout
 
@@ -322,7 +324,7 @@ def verify_sqlite3(*, require_upstream: bool = False) -> dict[str, Any]:
         r3 = wasiverse.run_wasm(
             wasm, argv=["sqlite3", "-batch", "/work/t.db", "INSERT INTO k VALUES (100);"], grants=gr
         )
-        assert r3.exit_code != 0 and not r3.trapped
+        assert r3.exit_code != 0 and not r3.stopped
 
     # Captured stdio is non-TTY: no interactive prompt even without -batch
     r_nb = wasiverse.run_wasm(wasm, argv=["sqlite3", ":memory:", "SELECT 6 * 7;"])
@@ -362,7 +364,7 @@ def verify_rg(*, require_upstream: bool = False) -> dict[str, Any]:
 
         for bad_flag in (["--pre", "cat"], ["-z"], ["--search-zip"]):
             rb = wasiverse.run_wasm(wasm, argv=["rg", *bad_flag, "needle", "/work/a.txt"], grants=g)
-            assert rb.exit_code != 0 and not rb.trapped and "sandbox" in rb.stderr.decode().lower()
+            assert rb.exit_code != 0 and not rb.stopped and "sandbox" in rb.stderr.decode().lower()
 
         fuel = _assert_replay(wasm, ["rg", "-n", "--sort", "path", "needle", "/work"], grants=g)
     # The version line names no commit: rg's bytes depend on its pinned source, not on the
@@ -434,14 +436,14 @@ def _verify_perl_basics(cmd_wasm: bytes, work: pathlib.Path, grants: list[wasive
         cmd_wasm,
         argv=["perl", "-lane", "print qq($F[0]=$F[1])", "/work/data.txt"],
         grants=grants,
-        allow_host_door=True,
+        allow_host_call=True,
     )
     assert r1.exit_code == 0 and r1.stdout == b"alpha=1\nbeta=2\n", (r1.exit_code, r1.stderr)
     r_pi = wasiverse.run_wasm(
         cmd_wasm,
         argv=["perl", "-pi", "-e", "s/alpha/ALPHA/", "/work/data.txt"],
         grants=grants,
-        allow_host_door=True,
+        allow_host_call=True,
     )
     assert r_pi.exit_code == 0 and "ALPHA 1" in (work / "data.txt").read_text()
 
@@ -455,7 +457,7 @@ def _verify_perl_basics(cmd_wasm: bytes, work: pathlib.Path, grants: list[wasive
         "scalar(@{diff([qw(a b)], [qw(a c)])});"
     )
     r_xs = wasiverse.run_wasm(
-        cmd_wasm, argv=["perl", "-e", xs_code], grants=grants, allow_host_door=True
+        cmd_wasm, argv=["perl", "-e", xs_code], grants=grants, allow_host_call=True
     )
     assert r_xs.exit_code == 0 and r_xs.stdout.decode() == '{"k":[1,2]}|b,c|1', (
         r_xs.exit_code,
@@ -475,10 +477,10 @@ def _verify_perl_never_loads_pmc(
         cmd_wasm,
         argv=["perl", "-I/work", "-MNear", "-e", "print Near::word()"],
         grants=grants,
-        allow_host_door=True,
+        allow_host_call=True,
     )
     assert (r.exit_code, r.stdout) == (0, b"source"), (r.stdout, r.stderr)
-    v = wasiverse.run_wasm(cmd_wasm, argv=["perl", "-V"], grants=grants, allow_host_door=True)
+    v = wasiverse.run_wasm(cmd_wasm, argv=["perl", "-V"], grants=grants, allow_host_call=True)
     options = v.stdout.split(b"Compile-time options:")[1].split(b"Built under")[0]
     assert v.exit_code == 0 and b"PERL_DISABLE_PMC" in options.split(), options
 
@@ -521,7 +523,7 @@ def verify_perl(*, require_upstream: bool = False) -> dict[str, Any]:
             cmd_wasm,
             ["perl", "-e", "srand(1); printf '%.6f\\n', rand()"],
             grants=grants,
-            allow_host_door=True,
+            allow_host_call=True,
         )
 
     return _artifact_record(
@@ -553,7 +555,7 @@ def _verify_perl_door_and_refusals(cmd_wasm: bytes, grants: list[wasiverse.Grant
         cmd_wasm,
         argv=["perl", "-e", "use Host::Door; print Host::Door::call('ping');"],
         grants=grants,
-        host=lambda b: b"pong:" + b,
+        on_host_call=lambda b: b"pong:" + b,
     )
     assert r_door_ok.exit_code == 0 and r_door_ok.stdout == b"pong:ping", (
         r_door_ok.stdout,
@@ -562,19 +564,19 @@ def _verify_perl_door_and_refusals(cmd_wasm: bytes, grants: list[wasiverse.Grant
 
     catch_code = "use Host::Door; eval { Host::Door::call('x') }; print $@ ? 'CAUGHT:' . $@ : 'OK';"
     r_door_none = wasiverse.run_wasm(
-        cmd_wasm, argv=["perl", "-e", catch_code], grants=grants, allow_host_door=True
+        cmd_wasm, argv=["perl", "-e", catch_code], grants=grants, allow_host_call=True
     )
     assert (
-        r_door_none.exit_code == 0 and not r_door_none.trapped and b"CAUGHT:" in r_door_none.stdout
+        r_door_none.exit_code == 0 and not r_door_none.stopped and b"CAUGHT:" in r_door_none.stdout
     )
 
     def fail_host(_: bytes) -> bytes:
         raise RuntimeError("boom")
 
     r_door_err = wasiverse.run_wasm(
-        cmd_wasm, argv=["perl", "-e", catch_code], grants=grants, host=fail_host
+        cmd_wasm, argv=["perl", "-e", catch_code], grants=grants, on_host_call=fail_host
     )
-    assert r_door_err.exit_code == 0 and not r_door_err.trapped and b"CAUGHT:" in r_door_err.stdout
+    assert r_door_err.exit_code == 0 and not r_door_err.stopped and b"CAUGHT:" in r_door_err.stdout
 
     for snippet in (
         "fork()",
@@ -587,9 +589,9 @@ def _verify_perl_door_and_refusals(cmd_wasm: bytes, grants: list[wasiverse.Grant
             cmd_wasm,
             argv=["perl", "-e", f"eval {{ {snippet} }}; print $@ ? 'REFUSED' : 'ALLOWED';"],
             grants=grants,
-            allow_host_door=True,
+            allow_host_call=True,
         )
-        assert rr.exit_code == 0 and not rr.trapped and rr.stdout == b"REFUSED", (
+        assert rr.exit_code == 0 and not rr.stopped and rr.stdout == b"REFUSED", (
             snippet,
             rr.stdout,
             rr.stderr,
@@ -635,17 +637,17 @@ def _verify_js_apis(wasm: bytes) -> None:
         )
         g = [wasiverse.Grant(str(root), "/work", writable=True)]
         rapp = wasiverse.run_wasm(
-            wasm, argv=["bun", "run", "/work/app.ts"], grants=g, allow_host_door=True
+            wasm, argv=["bun", "run", "/work/app.ts"], grants=g, allow_host_call=True
         )
         assert (
             rapp.exit_code == 0
-            and not rapp.trapped
+            and not rapp.stopped
             and rapp.stdout.decode().strip() == "out.txt true"
         ), (rapp.exit_code, rapp.stdout, rapp.stderr)
         assert (root / "out.txt").read_text() == "56|quickjs oxc|ba7816bf|<span>wasiverse</span>"
 
         rtest = wasiverse.run_wasm(
-            wasm, argv=["bun", "test", "/work/sample.test.ts"], grants=g, allow_host_door=True
+            wasm, argv=["bun", "test", "/work/sample.test.ts"], grants=g, allow_host_call=True
         )
         assert rtest.exit_code == 0 and "1 pass, 0 fail" in rtest.stdout.decode(), (
             rtest.stdout,
@@ -678,7 +680,7 @@ def _verify_js_stdin(wasm: bytes) -> None:
         ),
     ]
     for code, stdin, want in cases:
-        r = wasiverse.run_wasm(wasm, argv=["node", "-e", code], stdin=stdin, allow_host_door=True)
+        r = wasiverse.run_wasm(wasm, argv=["node", "-e", code], stdin=stdin, allow_host_call=True)
         got = (r.exit_code, r.stdout.decode(), r.stderr.decode())
         assert got == (0, want, ""), (code, got)
 
@@ -688,7 +690,7 @@ def _verify_js_door_and_sandbox(wasm: bytes) -> None:
         'import { call } from "wasiverse:host"; '
         'console.log(new TextDecoder().decode(call(new TextEncoder().encode("hi"))));'
     )
-    r_hok = wasiverse.run_wasm(wasm, argv=["bun", "-e", ok_js], host=lambda b: b"ack:" + b)
+    r_hok = wasiverse.run_wasm(wasm, argv=["bun", "-e", ok_js], on_host_call=lambda b: b"ack:" + b)
     assert r_hok.exit_code == 0 and r_hok.stdout.decode().strip() == "ack:hi", (
         r_hok.stdout,
         r_hok.stderr,
@@ -699,14 +701,14 @@ def _verify_js_door_and_sandbox(wasm: bytes) -> None:
         'try { call("x"); console.log("BAD"); } '
         'catch (e) { console.log("CAUGHT:" + e.message); }'
     )
-    r_hnone = wasiverse.run_wasm(wasm, argv=["bun", "-e", catch_js], allow_host_door=True)
-    assert r_hnone.exit_code == 0 and not r_hnone.trapped and "CAUGHT:" in r_hnone.stdout.decode()
+    r_hnone = wasiverse.run_wasm(wasm, argv=["bun", "-e", catch_js], allow_host_call=True)
+    assert r_hnone.exit_code == 0 and not r_hnone.stopped and "CAUGHT:" in r_hnone.stdout.decode()
 
     def fail_host(_: bytes) -> bytes:
         raise RuntimeError("denied")
 
-    r_herr = wasiverse.run_wasm(wasm, argv=["bun", "-e", catch_js], host=fail_host)
-    assert r_herr.exit_code == 0 and not r_herr.trapped and "CAUGHT:" in r_herr.stdout.decode()
+    r_herr = wasiverse.run_wasm(wasm, argv=["bun", "-e", catch_js], on_host_call=fail_host)
+    assert r_herr.exit_code == 0 and not r_herr.stopped and "CAUGHT:" in r_herr.stdout.decode()
 
     r_timer = wasiverse.run_wasm(
         wasm,
@@ -716,7 +718,7 @@ def _verify_js_door_and_sandbox(wasm: bytes) -> None:
             'setTimeout(() => console.log("t1"), 1); setImmediate(() => console.log("t0"));',
         ],
         determinism=DET_CONFIG,
-        allow_host_door=True,
+        allow_host_call=True,
     )
     assert r_timer.exit_code == 0 and r_timer.stdout.decode().splitlines() == ["t0", "t1"]
 
@@ -727,13 +729,13 @@ def _verify_js_door_and_sandbox(wasm: bytes) -> None:
             "-e",
             "try { function f() { return f(); } f(); } catch (e) { console.log(e.name); }",
         ],
-        allow_host_door=True,
+        allow_host_call=True,
     )
     assert (
         r_stack.exit_code == 0
-        and not r_stack.trapped
+        and not r_stack.stopped
         and r_stack.stdout.decode().strip() == "RangeError"
-    ), (r_stack.exit_code, r_stack.trapped, r_stack.stdout, r_stack.stderr)
+    ), (r_stack.exit_code, r_stack.stopped, r_stack.stdout, r_stack.stderr)
 
     for code in (
         'try { require("node:child_process"); } catch (e) { console.log(e.message); }',
@@ -742,8 +744,8 @@ def _verify_js_door_and_sandbox(wasm: bytes) -> None:
         "try { Bun.serve({}); } catch (e) { console.log(e.message); }",
         'fetch("https://example.com").catch(e => console.log(e.message));',
     ):
-        rr = wasiverse.run_wasm(wasm, argv=["node", "-e", code], allow_host_door=True)
-        assert rr.exit_code == 0 and not rr.trapped and "sandbox" in rr.stdout.decode().lower(), (
+        rr = wasiverse.run_wasm(wasm, argv=["node", "-e", code], allow_host_call=True)
+        assert rr.exit_code == 0 and not rr.stopped and "sandbox" in rr.stdout.decode().lower(), (
             code,
             rr.stdout,
             rr.stderr,
@@ -775,7 +777,7 @@ def _verify_js_module_names(wasm: bytes) -> None:
             (root / name).write_text(body)
         g = [wasiverse.Grant(str(root), "/work")]
         near = wasiverse.run_wasm(
-            wasm, argv=["node", "/work/near.mjs"], grants=g, allow_host_door=True
+            wasm, argv=["node", "/work/near.mjs"], grants=g, allow_host_call=True
         )
         assert (near.exit_code, near.stdout) == (0, b"42\n"), near.stderr
         for main, said in (
@@ -789,7 +791,7 @@ def _verify_js_module_names(wasm: bytes) -> None:
             ("data.mjs", b"SyntaxError"),
         ):
             r = wasiverse.run_wasm(
-                wasm, argv=["node", f"/work/{main}"], grants=g, cwd="/work", allow_host_door=True
+                wasm, argv=["node", f"/work/{main}"], grants=g, cwd="/work", allow_host_call=True
             )
             assert r.exit_code == 1 and r.stdout == b"" and said in r.stderr, (main, r.stderr)
 
@@ -797,8 +799,8 @@ def _verify_js_module_names(wasm: bytes) -> None:
 def verify_js(*, require_upstream: bool = False) -> dict[str, Any]:
     wasm = (OUT_DIR / "js.wasm").read_bytes()
     for alias in ("bun", "node", "js", "qjs"):
-        rv = wasiverse.run_wasm(wasm, argv=[alias, "--version"], allow_host_door=True)
-        assert rv.exit_code == 0 and not rv.trapped
+        rv = wasiverse.run_wasm(wasm, argv=[alias, "--version"], allow_host_call=True)
+        assert rv.exit_code == 0 and not rv.stopped
         txt = rv.stdout.decode().strip()
         assert "wasiverse-js" in txt and "QuickJS-ng" in txt and alias in txt, txt
 
@@ -809,7 +811,7 @@ def verify_js(*, require_upstream: bool = False) -> dict[str, Any]:
             "-e",
             "const add = (a: number, b: number): number => a + b; console.log(add(20, 22));",
         ],
-        allow_host_door=True,
+        allow_host_call=True,
     )
     assert r_ts.exit_code == 0 and r_ts.stdout.decode().strip() == "42", (r_ts.stdout, r_ts.stderr)
 
@@ -821,13 +823,13 @@ def verify_js(*, require_upstream: bool = False) -> dict[str, Any]:
     if subprocess.run(["which", "node"], capture_output=True).returncode == 0:
         expr = "console.log(JSON.stringify([3,1,2].map(x => x * x).sort((a,b) => a - b)))"
         nat = subprocess.run(["node", "-e", expr], capture_output=True)
-        w = wasiverse.run_wasm(wasm, argv=["node", "-e", expr], allow_host_door=True)
+        w = wasiverse.run_wasm(wasm, argv=["node", "-e", expr], allow_host_call=True)
         assert nat.returncode == w.exit_code and nat.stdout == w.stdout
 
     if subprocess.run(["which", "bun"], capture_output=True).returncode == 0:
         ts_expr = "const xs: number[] = [4, 2, 9]; console.log(xs.reduce((a, b) => a + b, 0));"
         nat_b = subprocess.run(["bun", "-e", ts_expr], capture_output=True)
-        w_b = wasiverse.run_wasm(wasm, argv=["bun", "-e", ts_expr], allow_host_door=True)
+        w_b = wasiverse.run_wasm(wasm, argv=["bun", "-e", ts_expr], allow_host_call=True)
         assert nat_b.returncode == w_b.exit_code and nat_b.stdout == w_b.stdout
 
     slice_passed = oracles.verify_js_conformance_and_regressions(wasm, DET_CONFIG)
@@ -835,7 +837,7 @@ def verify_js(*, require_upstream: bool = False) -> dict[str, Any]:
         wasm, DOWNLOADS_DIR, require_upstream=require_upstream
     )
     fuel = _assert_replay(
-        wasm, ["node", "-e", "console.log(Math.random().toFixed(12))"], allow_host_door=True
+        wasm, ["node", "-e", "console.log(Math.random().toFixed(12))"], allow_host_call=True
     )
     return _artifact_record(
         "js",

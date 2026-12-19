@@ -706,7 +706,7 @@ async fn handle_path_unlink_file<T: WasiHostAccess>(
         let e = record_mount_rofs(
             caller.data_mut().wasi_mut(),
             ctx.mount_idx,
-            "unlink",
+            "remove",
             vec![resolved.guest_abs],
         );
         return Ok(e.as_i32());
@@ -721,7 +721,7 @@ async fn handle_path_unlink_file<T: WasiHostAccess>(
         return Ok(Errno::Busy.as_i32());
     }
     let removed_rel = resolved.rel.clone();
-    let req = FsRequest::Unlink {
+    let req = FsRequest::Remove {
         mount_id: ctx.mount_id,
         path: resolved.rel,
     };

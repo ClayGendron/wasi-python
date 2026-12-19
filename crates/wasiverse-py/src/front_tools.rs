@@ -283,7 +283,7 @@ pub(crate) fn record_to_py(py: Python<'_>, record: Option<ToolRecord>) -> PyResu
         return Ok(py.None());
     };
     let d = PyDict::new(py);
-    d.set_item("frames", r.frames)?;
+    d.set_item("requests", r.requests)?;
     d.set_item("unlisted", r.unlisted)?;
     d.set_item("abandoned", r.abandoned)?;
     let outcomes = PyList::empty(py);

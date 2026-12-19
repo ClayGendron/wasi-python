@@ -26,7 +26,7 @@ EXE = ".exe" if sys.platform == "win32" else ""
 # machine's own store or mirror never leaks in. The compiled-module cache stays: it is the tests'
 # warmed one.
 AMBIENT = (
-    "WASIVERSE_ARTIFACTS",
+    "WASIVERSE_STORE",
     "WASI_PYTHON_ARTIFACTS",
     "WASIVERSE_BASE_URL",
     "WASIVERSE_NO_DOWNLOAD",
@@ -38,7 +38,7 @@ def release_tag() -> str:
 
 
 def program_files(name: str) -> list[dict[str, object]]:
-    """The pinned files of one catalogue program."""
+    """The pinned files of one catalog program."""
     for prog in tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["programs"]:
         if prog["name"] == name:
             return list(prog["files"])
@@ -47,7 +47,7 @@ def program_files(name: str) -> list[dict[str, object]]:
 
 class GuestServer:
     """Serves `<tag>/<asset>` from a folder (the built guests, unless another is given) and counts
-    every request. The tag is the catalogue's release unless another is given."""
+    every request. The tag is the catalog's release unless another is given."""
 
     def __init__(self, folder: Path = GUESTS_DIR, tag: str | None = None) -> None:
         self.folder = folder
@@ -218,8 +218,8 @@ ECHO_WAT = """
 DEMO_TAG = "v0.0.0-install-test"
 
 
-class DemoCatalogue:
-    """A catalogue of one program, `demo` (the echo guest above), in a manifest made for the
+class DemoCatalog:
+    """A catalog of one program, `demo` (the echo guest above), in a manifest made for the
     check: its release files sit in `assets`, and its `base_url` is a loopback address nothing
     listens on, so a build that ignores a mirror or a folder fails here and reaches no host."""
 
@@ -245,7 +245,7 @@ name = "demo"
 aliases = []
 tier = 1
 version = "1.0.0"
-licence = "MIT"
+license = "MIT"
 exec_model = "command"
 description = "A guest that echoes its arguments and its input"
 
@@ -261,7 +261,7 @@ size_bytes = {len(wasm)}
     def stock(self, cmd: Path, store: Path) -> Path:
         """`store` with demo installed from the asset folder, through the command `cmd`."""
         done = subprocess.run(
-            [str(cmd), "download", "--manifest", str(self.manifest), "--dir", str(store)]
+            [str(cmd), "download", "--catalog", str(self.manifest), "--store", str(store)]
             + ["--from", str(self.assets), "demo"],
             env=clean_env(),
             capture_output=True,
@@ -272,7 +272,7 @@ size_bytes = {len(wasm)}
 
     def run_options(self) -> list[str]:
         """What `run` takes before the program's name to find demo."""
-        return ["--manifest", str(self.manifest)]
+        return ["--catalog", str(self.manifest)]
 
 
 STALE_INSTALL = (
@@ -353,7 +353,7 @@ def check_the_commands(
     prefix: list[str],
     env: dict[str, str],
     expected_version: bytes,
-    demo: DemoCatalogue,
+    demo: DemoCatalog,
     cwd: Path | None = None,
     signal: bool = True,
 ) -> None:
@@ -436,7 +436,7 @@ def _check_a_slow_pipe(
 
 
 def check_the_signal(
-    prefix: list[str], env: dict[str, str], demo: DemoCatalogue, cwd: Path | None = None
+    prefix: list[str], env: dict[str, str], demo: DemoCatalog, cwd: Path | None = None
 ) -> None:
     """The command killed by SIGTERM ends whatever started it by SIGTERM."""
     import signal

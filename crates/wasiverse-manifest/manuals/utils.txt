@@ -10,7 +10,7 @@ DESCRIPTION
     utils runs one of its sixteen commands, named by its first argument:
     base64, cmp, column, comm, df, diff, du, less, ln, md5sum, paste,
     readlink, realpath, rev, sha256sum and yes. Each command is also a
-    catalogue name of its own and has its own manual. utils COMMAND ARG
+    catalog name of its own and has its own manual. utils COMMAND ARG
     behaves as COMMAND ARG.
 
 OPTIONS

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Unified WASI preview1 descriptor table, mount registry, directory pagination state, and I/O buffers.
 
-use crate::determinism::{DeterminismConfig, DeterminismState};
+use crate::determinism::{Determinism, DeterminismState};
 use crate::fs::{FdFlags, FsError, FsHandle, HandleFs, MountId, StagedByteBudget};
 use crate::output::{DEFAULT_OUTPUT_BYTES, OutputBuffer, OutputKeep};
 use crate::path::{compute_nested_mounts, normalize_guest_mount_path};
@@ -82,7 +82,7 @@ pub struct WasiConfig {
     pub max_open_files: Option<usize>,
     pub max_file_calls: Option<u64>,
     pub max_staged_bytes: usize,
-    pub determinism: DeterminismConfig,
+    pub determinism: Determinism,
     pub mounts: Vec<MountSpec>,
 }
 
@@ -99,7 +99,7 @@ impl Default for WasiConfig {
             max_open_files: Some(DEFAULT_MAX_OPEN_FILES),
             max_file_calls: Some(DEFAULT_MAX_FILE_CALLS),
             max_staged_bytes: DEFAULT_MAX_STAGED_BYTES,
-            determinism: DeterminismConfig::default(),
+            determinism: Determinism::default(),
             mounts: Vec::new(),
         }
     }
@@ -526,11 +526,11 @@ impl WasiState {
     }
 
     pub fn stdout_bytes(&self) -> Vec<u8> {
-        self.stdout.snapshot_bytes()
+        self.stdout.captured()
     }
 
     pub fn stderr_bytes(&self) -> Vec<u8> {
-        self.stderr.snapshot_bytes()
+        self.stderr.captured()
     }
 
     pub fn stdout_truncated(&self) -> bool {

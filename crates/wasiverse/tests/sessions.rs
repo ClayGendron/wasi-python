@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 //! Sessions, checkpoints and forks at the front door, on a store made for each check. The
 //! programs are the session program the checks of every library share
-//! (`crates/wasiverse-node/test/fixtures/session_program.wat`) under three catalogue entries:
+//! (`crates/wasiverse-node/test/fixtures/session_program.wat`) under three catalog entries:
 //! `toy` and `twin` have sessions and snapshots, `quiet` has sessions alone, and `plain` has
-//! neither. The package listing is checked on the built-in catalogue.
+//! neither. The package listing is checked on the built-in catalog.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -46,11 +46,11 @@ version = "1.0"
 tier = 3
 exec_model = "command"
 description = "a program written for these checks"
-licence = "MIT"
+license = "MIT"
 upstream = "{name} 1.0"
-has_host_door = false
-supports_sessions = {sessions}
-supports_snapshots = {snapshots}
+tools = false
+sessions = {sessions}
+snapshots = {snapshots}
 
 [[programs.files]]
 role = "{role}"
@@ -64,7 +64,7 @@ sha256 = "{sha}"
     )
 }
 
-/// A front door over `store`, whose catalogue holds the four programs and whose folder holds
+/// A front door over `store`, whose catalog holds the four programs and whose folder holds
 /// the files their runs read.
 fn front_door(store: &Path) -> Wasiverse {
     let reactor = reactor();
@@ -103,7 +103,7 @@ fn front_door(store: &Path) -> Wasiverse {
     }
     Wasiverse::with_options(WasiverseOptions {
         store: Some(store.to_path_buf()),
-        catalogue: Some(wasiverse::Catalogue::from_toml_str(&toml).unwrap()),
+        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -118,13 +118,13 @@ fn door_front_door(store: &Path) -> Wasiverse {
          base_url = \"https://example.invalid\"\n",
     );
     let program = entry("doorman", "", true, false, ("reactor", &doorman));
-    toml.push_str(&program.replace("has_host_door = false", "has_host_door = true"));
+    toml.push_str(&program.replace("tools = false", "tools = true"));
     let dir = store.join("v0.1.0").join("doorman");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("doorman.wasm"), &doorman).unwrap();
     Wasiverse::with_options(WasiverseOptions {
         store: Some(store.to_path_buf()),
-        catalogue: Some(wasiverse::Catalogue::from_toml_str(&toml).unwrap()),
+        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -154,10 +154,10 @@ fn a_session_opens_by_name_and_keeps_its_state_across_turns() {
     };
     assert_eq!(s.run("two;", with_stdin).unwrap().stdout, b"<in>one;two;");
     let exited = s.run("x", TurnOptions::default()).unwrap();
-    assert_eq!((exited.exit_code, s.ended()), (Some(3), None));
+    assert_eq!((exited.exit_code, s.ended_reason()), (Some(3), None));
     assert_eq!(s.shutdown_outcome(), None);
     let quit = s.run("q", TurnOptions::default()).unwrap();
-    assert_eq!((quit.exit_code, s.ended()), (Some(7), Some("quit")));
+    assert_eq!((quit.exit_code, s.ended_reason()), (Some(7), Some("quit")));
     assert!(s.shutdown_outcome().is_some());
     let Err(Error::SessionEnded { reason }) = s.run("three;", TurnOptions::default()) else {
         panic!("a turn after the session quit must be refused");
@@ -185,7 +185,7 @@ fn a_session_gets_its_name_as_given_and_the_callers_environment() {
 fn a_session_ends_on_idle_by_default_and_has_no_lifetime_unless_given() {
     let opts = SessionOptions::default();
     assert_eq!(
-        (opts.idle, opts.lifetime, opts.shutdown),
+        (opts.idle_timeout, opts.lifetime, opts.shutdown_timeout),
         (Some(Duration::from_secs(900)), None, Duration::from_secs(5))
     );
 }
@@ -249,10 +249,10 @@ fn a_checkpoint_forks_sessions_and_runs_that_start_where_it_was_taken() {
     base.run("base;", TurnOptions::default()).unwrap();
     let origin = image.origin();
     assert_eq!(
-        (origin.program.as_str(), origin.kind.as_str()),
-        ("toy", "checkpoint")
+        (origin.program.as_str(), origin.made_from.as_str()),
+        ("toy", "session")
     );
-    assert_eq!(origin.snapshot_sha256, sha256_hex(&reactor()));
+    assert_eq!(origin.wasm_sha256, sha256_hex(&reactor()));
     assert_eq!(origin.made_at.len(), "2026-12-17T00:00:00Z".len());
     let mut a = wv.open_session("toy", fork_of(&image)).unwrap();
     let mut b = wv.open_session("toy-alias", fork_of(&image)).unwrap();
@@ -350,7 +350,7 @@ fn the_package_listing_is_pythons_and_refuses_another_name() {
     );
     assert!(matches!(
         wv.packages("python3"),
-        Err(Error::NotInstalled { ref program }) if program == "python"
+        Err(Error::NotDownloaded { ref program }) if program == "python"
     ));
 }
 
@@ -375,15 +375,15 @@ fn a_turn_steps_by_hand_streams_its_output_and_records_where_the_session_started
     };
     assert_eq!(done.stdout, b"one;");
     assert_eq!(chunks, b"one;");
-    assert_eq!(done.image_sha256, None);
+    assert_eq!(done.snapshot_memory_sha256, None);
     assert!(s.step().is_err());
     let image = s.snapshot().unwrap();
     let mut fork = wv.open_session("toy", fork_of(&image)).unwrap();
     let again = fork.run("two;", TurnOptions::default()).unwrap();
     assert_eq!(again.stdout, b"one;two;");
     assert_eq!(
-        again.image_sha256.as_deref(),
-        Some(image.origin().image_sha256.as_str())
+        again.snapshot_memory_sha256.as_deref(),
+        Some(image.origin().memory_sha256.as_str())
     );
 }
 
@@ -410,19 +410,19 @@ fn a_snapshots_deadline_is_the_one_its_caller_named_or_ten_minutes() {
     // A caller who names the session's own minute gets a minute, not the ten a caller who names
     // nothing gets; one who lifts the deadline gets none.
     let minute = Duration::from_secs(60);
-    let named = |deadline| SessionOptions {
-        deadline,
+    let named = |timeout| SessionOptions {
+        timeout,
         ..SessionOptions::default()
     };
     let unnamed = SessionOptions::default();
-    assert_eq!(unnamed.snapshot_deadline(), Some(Duration::from_secs(600)));
-    assert_eq!(unnamed.turn_deadline(), Some(minute));
-    assert_eq!(named(Some(Some(minute))).snapshot_deadline(), Some(minute));
-    assert_eq!(named(Some(Some(minute))).turn_deadline(), Some(minute));
-    assert_eq!(named(Some(None)).snapshot_deadline(), None);
-    assert_eq!(named(Some(None)).turn_deadline(), None);
+    assert_eq!(unnamed.snapshot_timeout(), Some(Duration::from_secs(600)));
+    assert_eq!(unnamed.turn_timeout(), Some(minute));
+    assert_eq!(named(Some(Some(minute))).snapshot_timeout(), Some(minute));
+    assert_eq!(named(Some(Some(minute))).turn_timeout(), Some(minute));
+    assert_eq!(named(Some(None)).snapshot_timeout(), None);
+    assert_eq!(named(Some(None)).turn_timeout(), None);
     let short = Duration::from_secs(5);
-    assert_eq!(named(Some(Some(short))).snapshot_deadline(), Some(short));
+    assert_eq!(named(Some(Some(short))).snapshot_timeout(), Some(short));
 }
 
 #[test]
@@ -430,7 +430,7 @@ fn a_streamed_turn_keeps_the_sessions_output_limit() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let opts = SessionOptions {
-        output_bytes: Some(4),
+        max_output_bytes: Some(4),
         ..SessionOptions::default()
     };
     let mut s = wv.open_session("toy", opts).unwrap();
@@ -450,7 +450,7 @@ fn a_streamed_turn_keeps_the_sessions_output_limit() {
     assert_eq!(done.truncated, vec![wasiverse::OutputStream::Stdout]);
     assert_eq!(*seen.lock().unwrap(), b"bcde");
     let lifted = TurnOptions {
-        output_bytes: Some(None),
+        max_output_bytes: Some(None),
         ..TurnOptions::default()
     };
     assert_eq!(s.run("j;", lifted).unwrap().stdout, b"bcdefg;hi;j;");
@@ -462,7 +462,7 @@ fn a_turn_stepped_by_hand_keeps_its_own_limits() {
     let wv = front_door(store.path());
     let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
     let limited = TurnOptions {
-        output_bytes: Some(Some(3)),
+        max_output_bytes: Some(Some(3)),
         ..TurnOptions::default()
     };
     s.start("bcdefg;", limited).unwrap();
@@ -488,7 +488,7 @@ fn a_cancelled_turn_stops_and_the_next_turn_runs() {
         ..TurnOptions::default()
     };
     let done = s.run("two;", stopped).unwrap();
-    assert_eq!(done.trapped.as_deref(), Some("cancelled"));
+    assert_eq!(done.stopped.as_deref(), Some("cancelled"));
     assert_eq!(done.stdout, b"");
 }
 
@@ -503,7 +503,7 @@ fn each_turn_of_a_session_with_tools_has_its_own_frames_and_record() {
     .unwrap();
     let opts = SessionOptions {
         tools: vec![nothing],
-        max_tool_calls: Some(1),
+        max_tool_requests: Some(1),
         ..SessionOptions::default()
     };
     let mut s = wv.open_session("doorman", opts).unwrap();
@@ -515,10 +515,10 @@ fn each_turn_of_a_session_with_tools_has_its_own_frames_and_record() {
         let done = s.run("d-not-json", TurnOptions::default()).unwrap();
         assert_eq!(String::from_utf8(done.stdout).unwrap(), not_json);
         let record = done.tools.expect("a turn with tools keeps a record");
-        assert_eq!((record.frames, record.outcomes[0].seq), (1, 1));
+        assert_eq!((record.requests, record.outcomes[0].seq), (1, 1));
     }
     let without = s.run("i", TurnOptions::default()).unwrap();
-    assert_eq!(without.tools.map(|r| r.frames), Some(0));
+    assert_eq!(without.tools.map(|r| r.requests), Some(0));
 }
 
 #[test]
@@ -544,7 +544,7 @@ fn a_program_is_installed_and_runs_with_only_the_files_a_run_reads() {
         .into_iter()
         .find(|p| p.name == "plain")
         .unwrap();
-    assert!(plain.installed);
+    assert!(plain.downloaded);
     let done = wv.run("plain", &[], RunOptions::default()).unwrap();
     assert_eq!(done.exit_code, Some(0));
     std::fs::remove_file(store.path().join("v0.1.0/plain/plain.wasm")).unwrap();
@@ -553,10 +553,10 @@ fn a_program_is_installed_and_runs_with_only_the_files_a_run_reads() {
         .into_iter()
         .find(|p| p.name == "plain")
         .unwrap();
-    assert!(!gone.installed);
+    assert!(!gone.downloaded);
     assert!(matches!(
         wv.run("plain", &[], RunOptions::default()),
-        Err(Error::NotInstalled { .. })
+        Err(Error::NotDownloaded { .. })
     ));
 }
 
@@ -584,7 +584,7 @@ fn a_closed_session_says_its_program_shut_down() {
     s.run("one;", TurnOptions::default()).unwrap();
     s.close();
     assert_eq!(
-        (s.ended(), s.shutdown_outcome()),
+        (s.ended_reason(), s.shutdown_outcome()),
         (Some("closed"), Some("finished"))
     );
 }
@@ -631,7 +631,7 @@ fn listing_store(store: &Path, stdlib_on_disk: &[u8], kept: &[&str]) -> Wasivers
     let mut toml = String::from(
         "schema_version = 1\nrelease_tag = \"v0.1.0\"\nwasmtime_version = \"51.0\"\n\
          base_url = \"https://example.invalid\"\n\n[[programs]]\nname = \"python\"\n\
-         aliases = []\ntier = 1\nversion = \"3.15\"\nlicence = \"PSF\"\n\
+         aliases = []\ntier = 1\nversion = \"3.15\"\nlicense = \"PSF\"\n\
          exec_model = \"command\"\ndescription = \"Python\"\n",
     );
     for (role, name, bytes) in files {
@@ -655,7 +655,7 @@ fn listing_store(store: &Path, stdlib_on_disk: &[u8], kept: &[&str]) -> Wasivers
     }
     Wasiverse::with_options(WasiverseOptions {
         store: Some(store.to_path_buf()),
-        catalogue: Some(wasiverse::Catalogue::from_toml_str(&toml).unwrap()),
+        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
         cache: Cache::Off,
         ..WasiverseOptions::default()
     })
@@ -688,7 +688,7 @@ fn the_package_listing_finds_the_python_set_as_a_run_does() {
     let wv = listing_store(store.path(), b"", &[]);
     assert!(matches!(
         wv.packages("python"),
-        Err(Error::NotInstalled { .. })
+        Err(Error::NotDownloaded { .. })
     ));
 
     let store = TempDir::new().unwrap();
@@ -714,7 +714,7 @@ fn an_answer_to_an_ended_session_says_it_ended() {
     let wv = front_door(store.path());
     let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
     s.close();
-    let err = s.answer(wasiverse::Answer::Raw(None)).unwrap_err();
+    let err = s.answer(wasiverse::Answer::HostCall(None)).unwrap_err();
     assert!(
         matches!(err, wasiverse::Error::SessionEnded { .. }),
         "{err:?}"
@@ -727,7 +727,7 @@ fn an_idle_session_ends_at_its_next_touch_and_skips_its_shutdown() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let zero = SessionOptions {
-        idle: Some(std::time::Duration::ZERO),
+        idle_timeout: Some(std::time::Duration::ZERO),
         ..SessionOptions::default()
     };
     let err = wv
@@ -736,13 +736,13 @@ fn an_idle_session_ends_at_its_next_touch_and_skips_its_shutdown() {
         .expect("a zero idle bound is refused");
     assert!(matches!(err, wasiverse::Error::Invalid { .. }), "{err}");
     let opts = SessionOptions {
-        idle: Some(std::time::Duration::from_millis(1)),
+        idle_timeout: Some(std::time::Duration::from_millis(1)),
         ..SessionOptions::default()
     };
     let mut s = wv.open_session("toy", opts).unwrap();
     // a short wait past the one-millisecond bound
     std::thread::sleep(std::time::Duration::from_millis(20));
-    assert_eq!(s.ended(), None, "a read alone changes nothing");
+    assert_eq!(s.ended_reason(), None, "a read alone changes nothing");
     assert_eq!(s.check(), Some("idle"));
     assert_eq!(s.shutdown_outcome(), Some("skipped"));
     let err = s.run("x", TurnOptions::default()).unwrap_err();

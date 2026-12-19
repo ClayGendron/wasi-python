@@ -1,11 +1,11 @@
-"""The caller's tools at the front door.
+"""The caller's tools in wasiverse.
 
-The front door reads each tool frame, checks it against the tool's schema and the run's budgets,
+Wasiverse reads each tool request, checks it against the tool's schema and the run's limits,
 answers `list`, decides whether a call may start, and keeps the record. It hands this module each
 call that passes: first to the gate, then to the tool. Each runs as the caller's Python callable,
-on a thread of its own or on the caller's event loop, for as long as the front door's
+on a thread of its own or on the caller's event loop, for as long as wasiverse's
 `wait_limit()` allows. A call still running then is answered timed out or cancelled, left to
-finish, and reported to the front door's `running_calls()` when it does.
+finish, and reported to wasiverse's `running_calls()` when it does.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ _LOOP_THREAD = "wasiverse-tool--loop"  # no tool name starts with "-": no tool t
 
 
 def descriptors(tools: tuple[Tool, ...] | None) -> list[dict[str, Any]] | None:
-    """The tools as the front door takes them: each one's name, description, schemas, time
+    """The tools as wasiverse takes them: each one's name, description, schemas, time
     limit and hints."""
     if tools is None:
         return None
@@ -48,7 +48,7 @@ def descriptors(tools: tuple[Tool, ...] | None) -> list[dict[str, Any]] | None:
 
 
 def record(raw: Mapping[str, Any] | None) -> ToolRecord | None:
-    """The front door's record of the tool frames, as Python's `ToolRecord`."""
+    """Wasiverse's record of the tool requests, as Python's `ToolRecord`."""
     from wasiverse.tools import ToolOutcome, ToolRecord
 
     if raw is None:
@@ -68,7 +68,7 @@ def record(raw: Mapping[str, Any] | None) -> ToolRecord | None:
         for o in raw["outcomes"]
     )
     return ToolRecord(
-        frames=raw["frames"],
+        requests=raw["requests"],
         outcomes=outcomes,
         unlisted=raw["unlisted"],
         abandoned=raw["abandoned"],
@@ -99,7 +99,7 @@ def _is_async_fn(fn: Any) -> bool:
 
 
 class _Outcome:
-    """How a gate or a tool came out, as the front door is answered with it."""
+    """How a gate or a tool came out, as wasiverse is answered with it."""
 
     __slots__ = ("args", "method")
 
@@ -235,7 +235,7 @@ class _ToolLoop:
 class _Call:
     """One gate or tool call on a thread of its own, in a copy of the caller's context. A call
     the run stops waiting for is abandoned: its thread runs to its end, its result is dropped,
-    and the front door hears when it ends."""
+    and wasiverse hears when it ends."""
 
     def __init__(self, running: Any) -> None:
         self._running = running
@@ -295,7 +295,7 @@ _Work = tuple[Callable[[], Any], Callable[[Any], _Outcome], Callable[[BaseExcept
 
 class DoorTools:
     """Runs the gate and the tool of each call of one run or turn, each within the wait the
-    front door allows."""
+    wasiverse allows."""
 
     def __init__(
         self,
@@ -407,7 +407,7 @@ class DoorTools:
 
     async def answer_async(self, run: Any, event: Mapping[str, Any]) -> None:
         """Answer the event: an async gate or tool as a task on the caller's loop, any other
-        on a thread of its own, each within the wait the front door allows."""
+        on a thread of its own, each within the wait wasiverse allows."""
         self._calls_of(run)
         work = self._work(event)
         if isinstance(work, _Outcome):

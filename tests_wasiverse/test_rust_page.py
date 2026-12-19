@@ -1,11 +1,11 @@
 """The Rust page's examples are code that runs. Each Rust block on the page is a file the crate
 compiles, its example `rust_page` runs that file by name, and what it prints is the page's
 output block. The page shows `Wasiverse::new()`, and the file writes
-`Wasiverse::with_options(page_options())`, the same front door with a catalogue the caller may
+`Wasiverse::with_options(page_options())`, the same front door with a catalog the caller may
 name. That one call is the only difference allowed.
 
 The runs need the programs this tree builds and the staged Python set. Where the switch that
-pins the catalogue to the built programs is on, the examples run against that catalogue.
+pins the catalog to the built programs is on, the examples run against that catalog.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conformance.programs import catalogue_for_built
+from conformance.programs import catalog_for_built
 
 from tests_wasiverse._fixtures import REPO_ROOT, TEST_CACHE_DIR
 from tests_wasiverse._install import built_example, clean_env, serving
@@ -93,8 +93,8 @@ def test_each_example_prints_what_the_page_says(name: str, tmp_path: Path) -> No
         pytest.skip(f"not built or staged: {', '.join(missing)}")
     shown = dict(page_examples(PAGE.read_text(encoding="utf-8")))
     output = shown[as_shown(name)]
-    catalogue = catalogue_for_built(tmp_path)
-    store = store_of(tmp_path, programs, catalogue)
+    catalog = catalog_for_built(tmp_path)
+    store = store_of(tmp_path, programs, catalog)
     work = tmp_path / "work"
     for path, body in GRANTED.items():
         (work / path).parent.mkdir(parents=True, exist_ok=True)
@@ -106,11 +106,11 @@ def test_each_example_prints_what_the_page_says(name: str, tmp_path: Path) -> No
     with serving() as server:
         env = clean_env(
             WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_ARTIFACTS=str(store),
+            WASIVERSE_STORE=str(store),
             WASIVERSE_CACHE=str(TEST_CACHE_DIR),
         )
-        if catalogue is not None:
-            env["WASIVERSE_PAGE_CATALOGUE"] = str(catalogue)
+        if catalog is not None:
+            env["WASIVERSE_PAGE_CATALOG"] = str(catalog)
         done = subprocess.run(
             [str(exe), name], env=env, capture_output=True, cwd=work, stdin=subprocess.DEVNULL
         )

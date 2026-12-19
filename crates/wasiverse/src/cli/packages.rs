@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! `wasiverse packages <program>`: list the packages a program carries without starting a guest.
+//! `wasiverse packages <program>`: list the packages a program carries without starting a program.
 //! The listing is the library's ([`wasiverse::listing`]); this module reads the options and
 //! prints it.
 
@@ -12,7 +12,7 @@ use wasiverse::Package;
 use wasiverse::internal::{ArtifactStore, listing};
 
 const USAGE: &str =
-    "Usage: wasiverse packages <program> [--json] [--dir <path>] [--manifest <path>]";
+    "Usage: wasiverse packages <program> [--json] [--store <path>] [--catalog <path>]";
 
 pub fn cmd_packages(args: &[String]) -> u8 {
     let mut json_mode = false;
@@ -27,8 +27,8 @@ pub fn cmd_packages(args: &[String]) -> u8 {
                 json_mode = true;
                 Ok(())
             }
-            "--dir" => next_val(args, &mut idx, "--dir").map(|v| dir = Some(PathBuf::from(v))),
-            "--manifest" => next_val(args, &mut idx, "--manifest")
+            "--store" => next_val(args, &mut idx, "--store").map(|v| dir = Some(PathBuf::from(v))),
+            "--catalog" => next_val(args, &mut idx, "--catalog")
                 .map(|v| manifest_path = Some(PathBuf::from(v))),
             word if !word.starts_with('-') && program.is_none() => {
                 program = Some(word);
@@ -88,9 +88,9 @@ fn load_and_list(
         manifest,
     );
     listing::packages(&store, program).map_err(|e| match e {
-        Error::NotInstalled { .. } => (
+        Error::NotDownloaded { .. } => (
             3,
-            "the Python set is not downloaded; run 'wasiverse download python'".to_string(),
+            "Python's files are not downloaded; run 'wasiverse download python'".to_string(),
         ),
         Error::Prepare {
             step: wasiverse::PrepareStep::Verify,

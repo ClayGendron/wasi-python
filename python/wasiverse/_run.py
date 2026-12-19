@@ -1,6 +1,6 @@
-"""A run of a catalogue program through the front door.
+"""A run of a catalog program through wasiverse.
 
-Python checks the caller's arguments and turns them into the front door's options; the front door
+Python checks the caller's arguments and turns them into wasiverse's options; wasiverse
 finds the program in the store, prepares it, and runs it. The loop in `_drive` answers the events
 that need the caller's code. What a run returns becomes a `Completed`.
 """
@@ -19,7 +19,7 @@ from wasiverse import _artifacts, _door_tools, _drive, _mounts
 from wasiverse._process import process, translate_native_error
 from wasiverse._types import (
     Completed,
-    DeterminismConfig,
+    Determinism,
     Display,
     Grant,
     Mount,
@@ -70,7 +70,7 @@ def options(
     on_output: Callable[[OutputChunk], object] | None,
     output_keep: str,
     limits: Mapping[str, Any],
-    determinism: DeterminismConfig | None,
+    determinism: Determinism | None,
     import_path: tuple[str, ...] = (),
     local_imports: bool = False,
     snapshot: Any = None,
@@ -78,8 +78,8 @@ def options(
     gate: bool = False,
     results_mode: str | None = None,
 ) -> dict[str, Any]:
-    """The front door's options for a run, from the caller's checked arguments. `limits` holds
-    only the limits the caller named; the front door fills in each of the others."""
+    """Wasiverse's options for a run, from the caller's checked arguments. `limits` holds
+    only the limits the caller named; wasiverse fills in each of the others."""
     det = determinism
     return {
         "env": env,
@@ -93,7 +93,7 @@ def options(
         "local_imports": local_imports,
         **limits,
         "output_keep": output_keep,
-        "host": host,
+        "on_host_call": host,
         "stream": on_output is not None,
         "determinism": None
         if det is None
@@ -141,7 +141,7 @@ def call_params(p: Mapping[str, Any], place: Place | None = None) -> dict[str, A
 
 
 def front_door(p: Mapping[str, Any] | None) -> Any:
-    """The process's front door for this call's store, cache folder and pooling."""
+    """The process's wasiverse for this call's store, cache folder and pooling."""
     q: Mapping[str, Any] = {} if p is None else p
     cache_path, disable_cache = _artifacts.resolve_cache_dir(q.get("cache_dir"))
     return process().front_door(
@@ -149,7 +149,7 @@ def front_door(p: Mapping[str, Any] | None) -> Any:
         cache_dir=cache_path,
         disable_cache=disable_cache or bool(q.get("disable_cache")),
         pooling=bool(q.get("pooling")),
-        catalogue=_artifacts.catalogue_override(),
+        catalog=_artifacts.catalog_override(),
     )
 
 
@@ -162,7 +162,7 @@ def dispatcher(mounts: tuple[Mount, ...], limits: Mapping[str, Any]) -> _mounts.
 
 
 def completed(out: Mapping[str, Any], dispatch: Any) -> Completed:
-    """The caller's `Completed` from what the front door returned."""
+    """The caller's `Completed` from what wasiverse returned."""
     files = (
         dispatch.recorder.snapshot(native_record=out.get("file_record"))
         if dispatch.active
@@ -173,25 +173,25 @@ def completed(out: Mapping[str, Any], dispatch: Any) -> Completed:
         exit_code=out["exit_code"],
         stdout=bytes(out["stdout"]),
         stderr=bytes(out["stderr"]),
-        trapped=out["trapped"],
+        stopped=out["stopped"],
         fuel_used=out["fuel_used"],
         truncated=(*out["truncated"], *(("displays",) if out.get("displays_truncated") else ())),
         files=files,
         tools=_door_tools.record(out.get("tools")),
-        image_sha256=out["image_sha256"],
+        snapshot_memory_sha256=out["snapshot_memory_sha256"],
         value=None if value is None else _display(value),
         displays=tuple(_display(d) for d in out.get("displays", ())),
     )
 
 
 def _display(raw: tuple[list[tuple[str, str | bytes]], list[str], int, int]) -> Display:
-    """A display the front door kept, as Python's `Display`."""
+    """A display wasiverse kept, as Python's `Display`."""
     data, truncated, stdout_at, stderr_at = raw
     return Display(dict(data), tuple(truncated), stdout_at, stderr_at)
 
 
 def open_session(door: Any, program: str, opts: dict[str, Any], serve: Any) -> Any:
-    """Open a session at the front door: its module is loaded and its program started."""
+    """Open a session in wasiverse: its WebAssembly file is loaded and its program started."""
     try:
         return door.open_session(program, opts, serve)
     except BaseException as exc:
@@ -206,7 +206,7 @@ def make_snapshot(
     serve: Any,
     host: Any,
 ) -> Any:
-    """Make a snapshot at the front door, from code, named packages or every listed package."""
+    """Make a snapshot in wasiverse, from code, named packages or every listed package."""
     code, packages, every = source
     try:
         return door.make_snapshot(program, code, packages, every, opts, serve, host)
@@ -286,12 +286,12 @@ class CheckedRun:
     on_output: Callable[[OutputChunk], object] | None
     output_keep: Literal["head", "tail"]
     limits: Mapping[str, Any]
-    determinism: DeterminismConfig | None
+    determinism: Determinism | None
 
 
 def check_run(p: Mapping[str, Any], *, asynchronous: bool) -> CheckedRun:
     """Check that each argument is the kind of thing its option takes. Whether its value is
-    allowed, for this program, is the front door's to say."""
+    allowed, for this program, is wasiverse's to say."""
     program = _check_program(p["program"], entry="run_async" if asynchronous else "run")
     checked_argv = _check_argv(p["args"])
     local = _check_local_imports(p["local_imports"])
@@ -304,7 +304,7 @@ def check_run(p: Mapping[str, Any], *, asynchronous: bool) -> CheckedRun:
     checked_env = _check_env(p["env"])
     checked_cwd = _check_cwd(p["cwd"])
     checked_stdin = _check_stdin(p["stdin"])
-    host = _check_sync_host(p["host"])
+    host = _check_sync_host(p["on_host_call"])
     checked_tools, checked_gate = _check_tools(p["tools"], p["gate"])
     results_mode = _check_results(p["results"], p["figures"])
     return CheckedRun(
@@ -339,7 +339,7 @@ def ending_feed_on_failure(feed: OutputFeed | None) -> Iterator[None]:
 
 
 def front_call(c: CheckedRun, p: Mapping[str, Any], *, asynchronous: bool = False) -> Call:
-    """The call as the front door runs it. The front door refuses, as the run starts and before
+    """The call as wasiverse runs it. Wasiverse refuses, as the run starts and before
     any work, a name it does not hold and every value it does not allow."""
     from wasiverse._snapshot import Snapshot
 

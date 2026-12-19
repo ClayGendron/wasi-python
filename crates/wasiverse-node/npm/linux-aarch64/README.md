@@ -6,4 +6,4 @@ Install [`wasiverse`](https://www.npmjs.com/package/wasiverse) rather than this 
 
 - Install: https://claygendron.github.io/wasiverse/install/
 - Source: https://github.com/ClayGendron/wasiverse
-- Licence: Apache-2.0; the licences of the code compiled into the binaries are in `THIRD-PARTY-NOTICES.md`.
+- License: Apache-2.0; the licenses of the code compiled into the binaries are in `THIRD-PARTY-NOTICES.md`.

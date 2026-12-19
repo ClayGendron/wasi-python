@@ -230,7 +230,7 @@ class _SimpleHandleProvider:
     def mkdir(self, path: str) -> wasiverse.Errno:
         return wasiverse.Errno.ENOTSUP
 
-    def unlink(self, path: str) -> None | wasiverse.Errno:
+    def remove(self, path: str) -> None | wasiverse.Errno:
         if path not in self.files:
             return wasiverse.Errno.ENOENT
         del self.files[path]
@@ -351,7 +351,7 @@ def test_mount_provider_reads_writes_faults_refusals_and_max_file_calls(
         max_file_calls=3,
     )
     assert capped.exit_code is None
-    assert capped.trapped == "out of file calls"
+    assert capped.stopped == "out of file calls"
 
 
 def test_async_mount_and_handle_mount(artifacts_ready: Path) -> None:
@@ -487,7 +487,7 @@ def test_mount_staging_cap_refuses_oversize_ftruncate_and_sparse_write(
             "print('efbig-ok')\n",
         ],
         mounts=[wasiverse.Mount(prov, "/m", writable=True)],
-        memory_bytes=cap_bytes,
+        max_memory_bytes=cap_bytes,
     )
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
     assert done.stdout.strip() == b"efbig-ok"
@@ -583,7 +583,7 @@ def test_the_staged_bytes_bound_is_the_front_doors() -> None:
     from wasiverse import _run, _validate
 
     for memory, bound in ((64 << 10, 64 << 10), (None, 64 << 20), (1 << 30, 64 << 20)):
-        limits = _validate._check_limits({"memory_bytes": memory})
+        limits = _validate._check_limits({"max_memory_bytes": memory})
         assert _run.dispatcher((), limits).recorder.staging_limit == bound
     # A call that names no memory limit gets the front door's, and the bound that follows from it.
     assert _run.dispatcher((), _validate._check_limits({})).recorder.staging_limit == 64 << 20

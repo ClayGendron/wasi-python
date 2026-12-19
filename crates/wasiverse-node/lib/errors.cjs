@@ -2,7 +2,7 @@
 
 const ERROR_CODES = Object.freeze({
   UNKNOWN_PROGRAM: "ERR_WASIVERSE_UNKNOWN_PROGRAM",
-  NOT_INSTALLED: "ERR_WASIVERSE_NOT_INSTALLED",
+  NOT_DOWNLOADED: "ERR_WASIVERSE_NOT_DOWNLOADED",
   NOT_SUPPORTED: "ERR_WASIVERSE_NOT_SUPPORTED",
   SESSION_ENDED: "ERR_WASIVERSE_SESSION_ENDED",
   SNAPSHOT_MISMATCH: "ERR_WASIVERSE_SNAPSHOT_MISMATCH",
@@ -32,12 +32,12 @@ const CODE_PREFIX_RE = /^\[(ERR_WASIVERSE_[A-Z_]+)(?: ([A-Za-z0-9+/=]+))?\]\s*/;
 // `null` when no code ran.
 function addDetail(err, detail) {
   err.reason = detail.reason;
-  err.completed = detail.output
+  err.completed = detail.completed
     ? Object.freeze({
-        exitCode: detail.output.exitCode ?? null,
-        trapped: detail.output.trapped ?? null,
-        stdout: Buffer.from(detail.output.stdoutB64, "base64"),
-        stderr: Buffer.from(detail.output.stderrB64, "base64"),
+        exitCode: detail.completed.exitCode ?? null,
+        stopped: detail.completed.stopped ?? null,
+        stdout: Buffer.from(detail.completed.stdoutB64, "base64"),
+        stderr: Buffer.from(detail.completed.stderrB64, "base64"),
         fuelUsed: null,
       })
     : null;

@@ -25,7 +25,7 @@ use wasmtime::{Engine, Instance, InstancePre, Store, Trap, UpdateDeadline};
 /// when no explicit guest fuel limit is configured.
 pub(crate) const SETUP_FUEL_BUDGET: u64 = u64::MAX / 4;
 
-/// Default unthrottled guest fuel budget when `fuel_limit` is `None`.
+/// Default unthrottled guest fuel budget when `max_fuel` is `None`.
 pub(crate) const UNLIMITED_FUEL_BUDGET: u64 = u64::MAX / 4;
 
 /// Sentinel error returned by `epoch_deadline_callback` to distinguish deadline vs cancellation.
@@ -487,10 +487,10 @@ pub(crate) fn arm_store_epoch(store: &mut Store<StoreState>, deadline: Option<Du
 /// Configure store fuel and `fuel_async_yield_interval` cleanly for guest execution.
 pub(crate) fn arm_guest_fuel(
     store: &mut Store<StoreState>,
-    fuel_limit: Option<u64>,
+    max_fuel: Option<u64>,
     fuel_slice: u64,
 ) -> Result<u64, CoreError> {
-    let budget = fuel_limit.unwrap_or(UNLIMITED_FUEL_BUDGET);
+    let budget = max_fuel.unwrap_or(UNLIMITED_FUEL_BUDGET);
     store
         .set_fuel(budget)
         .map_err(|e| CoreError::Wasmtime(format!("set_fuel failed: {e:#}")))?;
@@ -542,7 +542,7 @@ pub(crate) fn restore_memory_image(
     let data_len = data.len();
     if data_len < image.len() {
         return Err(CoreError::SnapshotMismatch(
-            "guest linear memory smaller than snapshot image after grow".to_string(),
+            "program memory smaller than the snapshot after grow".to_string(),
         ));
     }
     data[..image.len()].copy_from_slice(image);
@@ -718,7 +718,7 @@ impl StepMachine {
         crate::cwd::apply_cwd(config.cwd.as_deref(), &mut config.env, &config.mounts)?;
         let cancel = CancelHandle::new(Arc::clone(&engine));
         let slot: SharedStepSlot = Arc::default();
-        let max_staged = config.memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024);
+        let max_staged = config.max_memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024);
 
         let wasi_cfg = WasiConfig {
             args: config.args,
@@ -737,11 +737,11 @@ impl StepMachine {
         let wasi = WasiState::new(wasi_cfg).map_err(CoreError::WasiSetup)?;
         let door = DoorState::with_oversize(
             config.host_door_enabled,
-            config.max_host_request_bytes,
+            config.max_host_call_bytes,
             config.yield_oversize_door,
         );
         let door_max_request_bytes = door.cap_handle();
-        let limiter = WasiverseLimiter::new(config.memory_bytes, max_table_elements);
+        let limiter = WasiverseLimiter::new(config.max_memory_bytes, max_table_elements);
 
         let state = StoreState::new(
             wasi,
@@ -759,14 +759,14 @@ impl StepMachine {
         arm_store_epoch(&mut store, config.deadline);
 
         let entrypoint = config.entrypoint;
-        let fuel_limit = config.fuel_limit;
+        let max_fuel = config.max_fuel;
         let fuel_slice = config.fuel_slice;
-        let memory_bytes = config.memory_bytes;
+        let max_memory_bytes = config.max_memory_bytes;
         let snapshot_image = config.snapshot_image;
 
         let fut = Box::pin(async move {
-            // Immediate fuel_limit == Some(0) exits with OutOfFuel before running guest code.
-            if fuel_limit == Some(0) {
+            // Immediate max_fuel == Some(0) exits with OutOfFuel before running guest code.
+            if max_fuel == Some(0) {
                 finish_open_handles(&mut store, false).await;
                 return Ok(RunOutput {
                     termination: Termination::OutOfFuel,
@@ -794,7 +794,7 @@ impl StepMachine {
                     .map_err(|e| CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}")))?;
                 None
             } else {
-                Some(arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?)
+                Some(arm_guest_fuel(&mut store, max_fuel, fuel_slice)?)
             };
             let instance = match pre.instantiate_async(&mut store).await {
                 Ok(inst) => inst,
@@ -831,16 +831,16 @@ impl StepMachine {
                 store.data_mut().limiter.record_initial_memory(sz);
             }
             if let Some(ref img) = snapshot_image {
-                restore_memory_image(&mut store, &instance, img, memory_bytes)?;
+                restore_memory_image(&mut store, &instance, img, max_memory_bytes)?;
                 crate::process::process()
                     .stats
-                    .snapshots_restored
+                    .snapshot_starts
                     .fetch_add(1, Ordering::Relaxed);
             }
 
             let budget = match pre_budget {
                 Some(b) => b,
-                None => arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?,
+                None => arm_guest_fuel(&mut store, max_fuel, fuel_slice)?,
             };
 
             let exec_res: wasmtime::Result<u8> = match entrypoint {

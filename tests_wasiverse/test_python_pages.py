@@ -8,7 +8,7 @@ them. Each block is listed here with a digest of its text. A changed block fails
 reads the page until it is listed again, which is when it is run again.
 
 The runs need the programs this tree builds and the staged Python set. Where the switch that
-pins the catalogue to the built programs is on, the library is given that catalogue before the
+pins the catalog to the built programs is on, the library is given that catalog before the
 first block runs, as the conformance suite gives it.
 """
 
@@ -45,7 +45,7 @@ PAGES: dict[str, list[tuple[str, str, str | None]]] = {
         ("d873fbee57a5", AFTER, None),
         ("d706cd3f8aa2", NEW, None),
         ("f5ff185ccc73", NEW, None),
-        ("50e2a6754526", AFTER, None),
+        ("9361f30e5b29", AFTER, None),
         ("05377d9c7294", NEW, None),
         ("0c57392e37ac", NEW, None),
         ("708bb892ebcc", NEW, None),
@@ -62,8 +62,8 @@ PAGES: dict[str, list[tuple[str, str, str | None]]] = {
         ("9cf661938be7", NEW, None),
         ("7b50ca6e3346", AFTER, None),
         ("3f182fa3b807", NEW, None),
-        ("92aa32784f2b", NEW, None),
-        ("8b4e523a99f7", NEW, None),
+        ("4d4efdaef4e2", NEW, None),
+        ("200d775309f8", NEW, None),
     ],
     "tools.md": [
         ("983a4f18ee4f", NEW, None),
@@ -78,8 +78,8 @@ PAGES: dict[str, list[tuple[str, str, str | None]]] = {
         ("0131c8c91d1d", NEW, None),
         ("e1edc680d9ce", AFTER, None),
         ("22868c3c796d", AFTER, None),
-        ("83670e822325", NEW, None),
-        ("d30070ed4a82", NEW, None),
+        ("5ec2a704f1c6", NEW, None),
+        ("8594d4619c9b", NEW, None),
     ],
 }
 

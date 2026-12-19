@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! The bounds of a tool call, the same for a blocking run and a run stepped by hand: whether the
-//! call may start (the run's cancel, its deadline, and the calls left running), and how long its
+//! call may start (the run's cancel, its timeout, and the calls left running), and how long its
 //! caller may wait on it. A blocking run's gate and tool run on a thread of their own while the
 //! run's thread waits beside them in slices; a call past its bound is answered and left running,
 //! and a run or a session may leave at most four such calls running before its next call is
@@ -26,7 +26,7 @@ const MAX_ABANDONED: usize = 4;
 const MAX_ABANDONED_IN_PROCESS: u64 = 64;
 /// How long a call waits when nothing else bounds it.
 const WAIT_CEILING: Duration = Duration::from_secs(3600);
-/// A call ends this long before the run's deadline.
+/// A call ends this long before the run's timeout.
 const DEADLINE_MARGIN: Duration = Duration::from_millis(20);
 /// The waiting thread's slice.
 const SLICE: Duration = Duration::from_millis(10);
@@ -159,7 +159,7 @@ impl Bound {
             return Some(("cancelled", format!("{name} was cancelled")));
         }
         if self.deadline_near() {
-            let why = "the run's deadline is too near to start it";
+            let why = "the run's timeout is too near to start it";
             return Some(("timeout", format!("{name} timed out: {why}")));
         }
         if self.running.count() >= MAX_ABANDONED {
@@ -176,7 +176,7 @@ impl Bound {
     }
 
     /// How long the caller may wait on a call whose tool allows `limit`: that, or the time to
-    /// the run's deadline less the margin, whichever is sooner; `None` when nothing bounds it.
+    /// the run's timeout less the margin, whichever is sooner; `None` when nothing bounds it.
     pub(crate) fn wait_limit(&self, limit: Option<Duration>) -> Option<Duration> {
         let to_deadline = self
             .deadline_at
@@ -187,8 +187,8 @@ impl Bound {
         }
     }
 
-    /// Whether a call the caller stopped waiting on ran out of time at the run's deadline: the
-    /// deadline is within the margin a caller is given before it.
+    /// Whether a call the caller stopped waiting on ran out of time at the run's timeout: the
+    /// timeout is within the margin a caller is given before it.
     pub(crate) fn at_deadline(&self) -> bool {
         self.deadline_at
             .is_some_and(|d| Instant::now() + DEADLINE_MARGIN * 2 >= d)
@@ -277,7 +277,7 @@ impl Bound {
         if self.cancelled() {
             Some(("cancelled", format!("{name} was cancelled")))
         } else if self.deadline_near() {
-            Some(("timeout", format!("{name} timed out at the run's deadline")))
+            Some(("timeout", format!("{name} timed out at the run's timeout")))
         } else if until.is_some_and(|u| Instant::now() >= u) {
             let secs = general(limit.as_secs_f64());
             Some(("timeout", format!("{name} timed out after {secs} s")))

@@ -1,4 +1,4 @@
-"""The session conformance runner's own logic: which catalogue it uses, the skip that becomes a
+"""The session conformance runner's own logic: which catalog it uses, the skip that becomes a
 failure where every case is required, a pending mark that cannot outlive its cause, and a summary
 that never reports a pass over nothing."""
 
@@ -121,7 +121,7 @@ def test_node_and_bun_run_the_node_packages_driver_or_say_what_is_absent(
         assert module.surface_driver(surface) is None
 
 
-def test_a_program_unlike_its_pins_runs_only_with_the_catalogue_pinned_to_it(
+def test_a_program_unlike_its_pins_runs_only_with_the_catalog_pinned_to_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module = _sessions()
@@ -157,7 +157,7 @@ def test_the_summary_never_reports_a_pass_over_nothing() -> None:
     line = module.summary([], [], ["python", "node", "bun"], pinned=False)
     assert line.startswith("SESSIONS SKIPPED") and "PASS" not in line
     line = module.summary(["a/rust"], ["b/rust"], ["node"], pinned=True)
-    assert line.startswith("SESSIONS PASS: 1 case runs, against the catalogue pinned")
+    assert line.startswith("SESSIONS PASS: 1 case runs, against the catalog pinned")
     assert "1 pending (b/rust)" in line and "1 skipped (node)" in line
 
 

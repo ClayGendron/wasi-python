@@ -1,5 +1,5 @@
 """Which crate may do what: the engine and the system-call layer link no network client, and
-only the catalogue's store downloads."""
+only the catalog's store downloads."""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ def test_the_engine_and_the_system_calls_link_no_network_client(package: str) ->
     assert linked & NETWORK_CLIENTS == set()
 
 
-def test_the_catalogues_store_is_what_downloads() -> None:
+def test_the_catalogs_store_is_what_downloads() -> None:
     assert "ureq" in linked_crates("wasiverse-catalog")
 
 

@@ -1,6 +1,6 @@
 # Python
 
-The `wasiverse` package runs the catalogue's programs from Python. The catalogue is the list of programs built into the package. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the Python for them.
+The `wasiverse` package runs the catalog's programs from Python. The catalog is the list of programs built into the package. This page goes from installing it to tools and sessions, then lists every name the package offers. The general pages explain the ideas. This one shows the Python for them.
 
 ## Install
 
@@ -26,7 +26,7 @@ print(done.exit_code, done.stdout.decode(), end="")
 0 3
 ```
 
-`run` takes the program's name, its arguments, and options by keyword. It returns a `Completed`, the result of a finished run. A program that is not downloaded raises `NotInstalled`, whose message names the command that fetches it.
+`run` takes the program's name, its arguments, and options by keyword. It returns a `Completed`, the result of a finished run. A program that is not downloaded raises `NotDownloaded`, whose message names the command that fetches it.
 
 A program reads standard input from `stdin` and its environment from `env`.
 
@@ -71,7 +71,7 @@ got b'step 2\n'
 exit 0
 ```
 
-To stop a running call, cancel its task, and the `await` raises `asyncio.CancelledError`. The blocking `run` takes `cancel=`, a `threading.Event` that stops the program when set. That run returns with `trapped` set to `"cancelled"`.
+To stop a running call, cancel its task, and the `await` raises `asyncio.CancelledError`. The blocking `run` takes `cancel=`, a `threading.Event` that stops the program when set. That run returns with `stopped` set to `"cancelled"`.
 
 ## Grants and Limits
 
@@ -96,7 +96,7 @@ Every limit is a keyword argument of the call. To use the same limits on many ca
 
 ```python
 # ten seconds, five billion instructions, and 256 MiB
-limits = {"deadline_s": 10, "fuel": 5_000_000_000, "memory_bytes": 256 << 20}
+limits = {"timeout_s": 10, "max_fuel": 5_000_000_000, "max_memory_bytes": 256 << 20}
 done = run("python", ["-c", "print(sum(range(10)))"], **limits)
 ```
 
@@ -215,11 +215,11 @@ with wasiverse.open_session("python", snapshot=snapshot) as session:
 np.int64(245)
 ```
 
-A session ends when you close it, after `idle_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended` holds the reason. A session whose working directory cannot be entered opens, and its first turn raises `SessionEnded`. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle_timeout_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_timeout_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended_reason` holds the reason. A session whose working directory cannot be entered opens, and its first turn raises `SessionEnded`. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
 
 ## A Store of Your Own
 
-The functions above use the default store, `$WASIVERSE_ARTIFACTS` or your platform's folder for it. `Wasiverse(store=None, cache_dir=None, disable_cache=False, pooling=False)` holds a store and a compiled-module cache of your choosing, and offers every function above as a method. `disable_cache=True` compiles each program afresh and keeps nothing. `pooling=True` keeps memory for 16 runs of at most 1 GiB ready, and a seventeenth run at the same moment raises `PoolExhausted`.
+The functions above use the default store, `$WASIVERSE_STORE` or your platform's folder for it. `Wasiverse(store=None, cache_dir=None, disable_cache=False, pooling=False)` holds a store and a compile cache of your choosing, and offers every function above as a method. `disable_cache=True` compiles each program afresh and keeps nothing. `pooling=True` keeps memory for 16 runs of at most 1 GiB ready, and a seventeenth run at the same moment raises `PoolExhausted`.
 
 ```python
 # keep this application's programs in its own folder
@@ -234,8 +234,8 @@ done = wv.run("python", ["-c", "print('hello')"])
 
 | Error | When |
 |---|---|
-| `UnknownProgram` | No program in the catalogue has the name |
-| `NotInstalled` | The program is in the catalogue and not in the store, or its files do not match their pins |
+| `UnknownProgram` | No program in the catalog has the name |
+| `NotDownloaded` | The program is in the catalog and not in the store, or its files do not match their pins |
 | `NotSupported` | The program has no sessions, snapshots, tools, or package listing |
 | `SessionEnded` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |
@@ -244,9 +244,9 @@ done = wv.run("python", ["-c", "print('hello')"])
 
 [When a Run Fails](when-a-run-fails.md) shows each failure and what to do about it.
 
-`ToolError` and `ToolDenied` are in `wasiverse` and in `wasiverse.tools`. A tool raises them to fail a call with a message the program reads. The program receives them, and `run` does not raise. `@tool(timeout_s=5)` bounds one call of a tool, and a call past it reaches the program as `ToolTimeout`. While four calls are left running past their limits, the run refuses further calls until one ends.
+`ToolError` and `ToolDenied` are in `wasiverse` and in `wasiverse.tools`. A tool raises them to fail a call with a message the program reads. The program receives them, and `run` does not raise. `@tool(timeout_s=5)` limits one call of a tool, and a call past it reaches the program as `ToolTimeout`. While four calls are left running past their limits, the run refuses further calls until one ends.
 
-A program that fails is not an error of the call. Its exit code, output, and `trapped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-trapped) lists every value of `trapped`.
+A program that fails is not an error of the call. Its exit code, output, and `stopped` are in the `Completed`. [The Sandbox](sandbox.md#every-value-of-stopped) lists every value of `stopped`.
 
 ## Reference
 
@@ -254,13 +254,13 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 
 | Function | What it does |
 |---|---|
-| `download(programs, *, from_dir=None)` | Downloads programs, a name or a list of names, and checks each file. `from_dir` reads the release's files from a folder |
+| `download(programs, *, from_dir=None)` | Downloads programs, a name or a list of names, and checks each file. It returns a list of `DownloadedFile`. `from_dir` reads the release's files from a folder |
 | `run(program, args=(), **options)` | Runs a program and returns a `Completed` |
 | `run_async(program, args=(), *, executor=None, **options)` | The same, without blocking. `executor` is the `concurrent.futures.Executor` that starts the run |
-| `run_wasm(wasm, args=(), **options)` | Runs a WebAssembly module of your own, from its bytes or a path |
+| `run_wasm(wasm, args=(), **options)` | Runs a WebAssembly file of your own, from its bytes or a path |
 | `run_wasm_async(wasm, args=(), **options)` | The same, without blocking |
 | `open_session(program, **options)` | Opens a session |
-| `make_snapshot(program, code=None, packages=None, **options)` | Runs code, or imports the packages named, in a new session and returns its `Snapshot`. Its deadline is 600 seconds by default |
+| `make_snapshot(program, code=None, packages=None, **options)` | Runs code, or imports the packages named, in a new session and returns its `Snapshot`. Its timeout is 600 seconds by default |
 | `packages(program)` | Lists a program's packages. Only `python` has a listing |
 | `catalog()` | Lists every program, as `Program` |
 | `manual(name)` | Returns a program's manual |
@@ -276,42 +276,43 @@ A program that fails is not an error of the call. Its exit code, output, and `tr
 | `mounts` | Folders served by your code, as `Mount` | none |
 | `cwd` | The folder the program starts in | `/` |
 | `root` | A writable folder the program sees as `/`, `True` for a private one, as [The Sandbox](sandbox.md#a-folder-as) explains | `False` |
-| `deadline_s` | Time limit, in seconds | 60 |
-| `fuel` | Compute limit, in instructions | none |
-| `memory_bytes` | Memory limit | 1 GiB |
-| `output_bytes` | Bytes kept of each output stream | 16 MiB |
+| `timeout_s` | Time limit, in seconds | 60 |
+| `max_fuel` | Compute limit, in instructions | none |
+| `max_memory_bytes` | Memory limit | 1 GiB |
+| `max_output_bytes` | Bytes kept of each output stream | 16 MiB |
 | `output_keep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
 | `max_file_calls` | File-call limit | 10,000 |
 | `max_open_files` | Limit on files open at once | 1,024 |
 | `tools` | Tools the program may call | none |
 | `gate` | Your function that sees each tool call first | none |
-| `max_tool_calls` | Limit on tool requests | 1,000 |
+| `max_tool_requests` | Limit on tool requests | 1,000 |
 | `max_tool_request_bytes` | Limit on the bytes of all tool requests | 16 MiB |
-| `host` | A raw callback, your function that takes each request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
-| `max_host_request_bytes` | Size limit of one request to `host` | 1 MiB |
+| `on_host_call` | Your function that answers each host call. It takes the request the program sends through its import as bytes and returns the answer as bytes, as [the tool protocol](tool-protocol.md#one-import-two-layers) describes. Not with `tools` | none |
+| `max_host_call_bytes` | Size limit of one request to `on_host_call` | 1 MiB |
 | `on_output` | Receives each piece of output as an `OutputChunk` | none |
 | `snapshot` | A `Snapshot` to start from | none |
 | `import_path` | Folders the Python program imports from | none |
 | `local_imports` | Let a Python script import the files beside it | `False` |
 | `results` | Return the last expression's value and the displays | `False` |
 | `figures` | Return each Matplotlib figure as a PNG display | `False` |
-| `determinism` | A `DeterminismConfig` that seeds random bytes and fixes clocks | none |
+| `determinism` | A `Determinism` that seeds random bytes and fixes clocks | none |
 | `cancel` | A `threading.Event` that stops the run when set, in `run` | none |
 
-`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_s`, `lifetime_s`, and `shutdown_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. A turn, `session.run(code, ...)`, takes `stdin`, `deadline_s`, `fuel`, `output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `fuel` in any session, one opened without a fuel limit too.
+`open_session` takes the same options, apart from `stdin`, `on_output`, `output_keep`, and `cancel`, and three of its own, `idle_timeout_s`, `lifetime_s`, and `shutdown_timeout_s`. The last is the time the program's own shutdown may take at a close, 5 seconds by default. A turn, `session.run(code, ...)`, takes `stdin`, `timeout_s`, `max_fuel`, `max_output_bytes`, `output_keep`, `on_output`, and `cancel`. A turn's limit you leave out is the session's. A turn may set `max_fuel` in any session, one opened without a fuel limit too.
 
 ### Types
 
 | Type | What it holds |
 |---|---|
-| `Completed` | `exit_code`, `stdout`, `stderr`, `trapped`, `fuel_used`, `truncated`, `files`, `tools`, `image_sha256`, `value`, and `displays` |
+| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `files`, `tools`, `snapshot_memory_sha256`, `value`, and `displays` |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
-| `Mount` | A provider, the path where the program sees it, and `writable` |
-| `Session` | `run`, `run_async`, `snapshot`, `close`, and `ended` |
+| `Mount` | `source`, the provider, `sandbox_path`, where the program sees it, and `writable` |
+| `Session` | `run`, `run_async`, `snapshot`, `close`, and `ended_reason` |
 | `Snapshot` | `save(path)`, `Snapshot.load(path)`, and `origin`, a `SnapshotOrigin` that names the program that made it |
-| `Program` | `name`, `aliases`, `version`, `licence`, `description`, `installed`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
+| `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |
 | `Package` | `name`, `version`, and `imports` |
-| `OutputChunk` | `stream`, `data`, and `cut` |
+| `DownloadedFile` | `program`, `role`, `path`, `sha256`, and `size_bytes`, one file `download` checked |
+| `OutputChunk` | `stream`, `data`, and `truncated` |
 | `Display` | `data`, a dictionary of the display's forms by media type, `truncated`, `stdout_at`, and `stderr_at` |
 | `Stat` | `kind`, `size`, and `mtime_ns`, what a mount's provider returns from `stat` |
 | `Wasiverse` | A store, with every function above as a method |

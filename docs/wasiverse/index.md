@@ -95,7 +95,7 @@ Each prints the same table.
 
 - **Run a program.** Python, JavaScript, Perl, jq, awk, sed, SQLite, ripgrep, and sixteen POSIX utilities, each the tool you know. [Programs](programs.md) describes each one.
 - **Grant folders and set limits.** A program reads only the folders you grant and stops at the time, compute, and memory limits you set. [The Sandbox](sandbox.md) shows each one.
-- **Offer tools.** A program can call functions of your application by name. A gate, a function of yours, sees each call first and can refuse it. [Tools](tools.md) explains how a model writes one program that calls several.
+- **Offer tools.** A program can call functions of your application by name. A gate, a function of yours, sees each call first and can deny it. [Tools](tools.md) explains how a model writes one program that calls several.
 - **Keep a session.** An interpreter stays alive across turns, each turn one piece of code. A snapshot, the interpreter's memory saved, starts each new conversation already loaded. [Sessions and Snapshots](sessions.md) shows the pattern.
 
 ## Where to Go Next

@@ -96,14 +96,14 @@ pub struct ProgramEntry {
     pub aliases: Vec<String>,
     pub tier: u8,
     pub version: String,
-    pub licence: String,
+    pub license: String,
     pub exec_model: ExecModel,
     #[serde(default)]
-    pub has_host_door: bool,
+    pub tools: bool,
     #[serde(default)]
-    pub supports_sessions: bool,
+    pub sessions: bool,
     #[serde(default)]
-    pub supports_snapshots: bool,
+    pub snapshots: bool,
     #[serde(default)]
     pub release_tag: Option<String>,
     pub description: String,
@@ -272,7 +272,7 @@ impl CatalogManifest {
         None
     }
 
-    /// Return the manual text for any name the catalogue answers to, or `None` for an unknown name.
+    /// Return the manual text for any name the catalog answers to, or `None` for an unknown name.
     ///
     /// The text is compiled into this crate, so it is readable whether or not the program is
     /// installed. A name maps to a file through its program's `manuals` table.
@@ -518,7 +518,7 @@ version = "1.0"
 tier = 1
 exec_model = "command"
 description = "plain before snapshot"
-licence = "MIT"
+license = "MIT"
 upstream = "ordered 1.0"
 
 [[programs.files]]
@@ -578,7 +578,7 @@ sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     }
 
     #[test]
-    fn every_catalogue_name_has_a_manual() {
+    fn every_catalog_name_has_a_manual() {
         let m = CatalogManifest::embedded().expect("embedded manifest must parse");
         let names: Vec<&str> = m.alias_map().keys().copied().collect();
         assert_eq!(names.len(), 31);
@@ -590,7 +590,7 @@ sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         mapped.sort_unstable();
         assert_eq!(
             mapped, names,
-            "the manuals maps must name every catalogue name once"
+            "the manuals maps must name every catalog name once"
         );
         for p in &m.programs {
             for name in p.manuals.keys() {

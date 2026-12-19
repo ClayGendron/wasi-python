@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wasiverse::tools::{Gate, Tool, ToolRecord, Value};
 use wasiverse::{
-    Answer, CancelHandle, Error, Event, Next, OnOutput, RawHost, RunOptions, Wasiverse,
+    Answer, CancelHandle, Error, Event, Next, OnHostCall, OnOutput, RunOptions, Wasiverse,
 };
 use wasiverse::{Cache, WasiverseOptions};
 
@@ -135,7 +135,7 @@ fn a_stepped_run_hands_out_the_gate_then_the_tool_and_records_each_frame() {
     );
     let record = done.tools.expect("a run with tools keeps a record");
     assert_eq!(
-        (record.frames, record.unlisted, record.abandoned),
+        (record.requests, record.unlisted, record.abandoned),
         (2, 0, 0)
     );
     assert_eq!(
@@ -249,7 +249,7 @@ fn an_answer_of_the_wrong_kind_is_refused_and_the_call_still_waits() {
             Next::Done(done) => break done,
             Next::Event(Event::Tool { .. }) => {
                 assert!(run.answer(Answer::Gate(Ok(true))).is_err());
-                assert!(run.answer(Answer::Raw(None)).is_err());
+                assert!(run.answer(Answer::HostCall(None)).is_err());
                 run.answer(Answer::Tool(Ok(Value::Int(5)))).unwrap();
             }
             Next::Event(_) => {}
@@ -317,7 +317,7 @@ fn a_slow_call_is_answered_at_the_runs_deadline() {
     let (slow, release) = stuck(None);
     let opts = RunOptions {
         tools: vec![slow],
-        deadline: Some(Duration::from_millis(300)),
+        timeout: Some(Duration::from_millis(300)),
         stdin: frames(&[&call(1, "stuck", "{}")]),
         ..RunOptions::default()
     };
@@ -330,7 +330,7 @@ fn a_slow_call_is_answered_at_the_runs_deadline() {
         [(
             1,
             "timeout",
-            Some("stuck timed out at the run's deadline"),
+            Some("stuck timed out at the run's timeout"),
             true
         )]
     );
@@ -358,9 +358,9 @@ fn a_stepped_run_cancelled_while_its_call_waits_records_the_call_cancelled() {
         }
     };
     assert!(
-        done.trapped.is_some(),
+        done.stopped.is_some(),
         "a cancelled run is stopped: {:?}",
-        done.trapped
+        done.stopped
     );
     let record = done.tools.unwrap();
     assert_eq!(
@@ -402,9 +402,9 @@ fn a_blocking_runs_cancel_reaches_a_tool_that_waits() {
     drop(release);
     let done = done.expect("a cancelled run ends with what it wrote");
     assert!(
-        done.trapped.is_some(),
+        done.stopped.is_some(),
         "a cancelled run is stopped: {:?}",
-        done.trapped
+        done.stopped
     );
     let record = done.tools.unwrap();
     assert_eq!(
@@ -424,12 +424,12 @@ fn tools_options_are_checked_before_anything_starts() {
     };
     let with_host = RunOptions {
         tools: vec![echo()],
-        host: Some(RawHost::new(|_| None)),
+        on_host_call: Some(OnHostCall::new(|_| None)),
         ..RunOptions::default()
     };
     assert_eq!(
         refused(with_host),
-        "tools and host cannot be passed together"
+        "tools and on_host_call cannot be passed together"
     );
     let gate_alone = RunOptions {
         gate: Some(Gate::new(|_| Ok(true))),
@@ -530,7 +530,7 @@ fn no_tools_means_no_tool_protocol() {
         .unwrap_err()
         .to_string();
     assert!(
-        refused.contains("host door import is not enabled"),
+        refused.contains("the host call import is not enabled"),
         "{refused}"
     );
 }
@@ -643,7 +643,7 @@ fn a_blocking_runs_gate_is_answered_at_the_runs_deadline() {
             let _ = wait.lock().unwrap().recv();
             Ok(true)
         })),
-        deadline: Some(Duration::from_millis(300)),
+        timeout: Some(Duration::from_millis(300)),
         stdin: frames(&[&call(1, "echo", r#"{"text":"a"}"#)]),
         ..RunOptions::default()
     };
@@ -655,7 +655,7 @@ fn a_blocking_runs_gate_is_answered_at_the_runs_deadline() {
         [(
             1,
             "timeout",
-            Some("echo timed out at the run's deadline"),
+            Some("echo timed out at the run's timeout"),
             true
         )]
     );
@@ -743,7 +743,7 @@ fn a_blocking_runs_gate_is_answered_at_its_tools_time_limit_and_runs_no_tool() {
             Ok(true)
         })),
         // A backstop only: the gate's wait ends at the tool's limit long before it.
-        deadline: Some(Duration::from_secs(30)),
+        timeout: Some(Duration::from_secs(30)),
         stdin: frames(&[&call(1, "move", "{}")]),
         ..RunOptions::default()
     };
@@ -811,7 +811,7 @@ fn a_stepped_run_says_how_long_its_caller_may_wait_on_a_call() {
     let opts = RunOptions {
         tools: vec![slow],
         gate: Some(Gate::new(|_| Ok(true))),
-        deadline: Some(Duration::from_secs(60)),
+        timeout: Some(Duration::from_secs(60)),
         stdin: frames(&[&call(1, "stuck", "{}")]),
         ..RunOptions::default()
     };

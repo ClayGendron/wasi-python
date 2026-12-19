@@ -1,4 +1,4 @@
-// Catalogue programs from Node and Bun: download, run and runAsync by name, catalog and manual.
+// Catalog programs from Node and Bun: download, run and runAsync by name, catalog and manual.
 // Each check runs the package in a child process of the same runtime, with its own store and a
 // loopback server that serves the guests this tree built and counts every request, so nothing
 // reaches another host. Runs under `node --test` and `bun run`.
@@ -33,9 +33,9 @@ const FIELDS = [
   "name",
   "aliases",
   "version",
-  "licence",
+  "license",
   "description",
-  "installed",
+  "downloaded",
   "sessions",
   "snapshots",
   "tools",
@@ -46,7 +46,7 @@ fs.mkdirSync(TEST_CACHE, { recursive: true, mode: 0o700 });
 const releaseTag = /^release_tag = "([^"]+)"$/m.exec(fs.readFileSync(MANIFEST, "utf8"))[1];
 
 // Each program's own keys as the manifest writes them, read line by line: the values the
-// catalogue's fields come from are JSON as well as TOML (strings, numbers, booleans, arrays).
+// catalog's fields come from are JSON as well as TOML (strings, numbers, booleans, arrays).
 // A program's tier orders the list; only Python lists its packages.
 function manifestPrograms() {
   const keys = {
@@ -54,11 +54,11 @@ function manifestPrograms() {
     aliases: "aliases",
     tier: "tier",
     version: "version",
-    licence: "licence",
+    license: "license",
     description: "description",
-    has_host_door: "tools",
-    supports_sessions: "sessions",
-    supports_snapshots: "snapshots",
+    tools: "tools",
+    sessions: "sessions",
+    snapshots: "snapshots",
   };
   const programs = [];
   let current = null;
@@ -71,7 +71,7 @@ function manifestPrograms() {
           tools: false,
           sessions: false,
           snapshots: false,
-          installed: false,
+          downloaded: false,
         };
         programs.push(current);
       }
@@ -123,7 +123,7 @@ function child(body, { store, baseUrl }) {
       `const out = await (async () => {\n${body}\n})();\n` +
       `process.stdout.write(JSON.stringify(out));\n`
   );
-  const env = { ...process.env, WASIVERSE_ARTIFACTS: store, WASIVERSE_BASE_URL: baseUrl };
+  const env = { ...process.env, WASIVERSE_STORE: store, WASIVERSE_BASE_URL: baseUrl };
   env.WASIVERSE_CACHE = TEST_CACHE;
   delete env.WASIVERSE_NO_DOWNLOAD;
   return new Promise((resolve, reject) => {
@@ -177,7 +177,7 @@ testCase("the_module_functions_are_exported_from_cjs_esm_and_typed", async (serv
   for (const name of FUNCTIONS) {
     assert.match(dts, new RegExp(`export declare function ${name}\\b`), name);
   }
-  assert.match(dts, /NOT_INSTALLED: "ERR_WASIVERSE_NOT_INSTALLED"/);
+  assert.match(dts, /NOT_DOWNLOADED: "ERR_WASIVERSE_NOT_DOWNLOADED"/);
 });
 
 testCase("catalog_has_ten_fields_and_manual_answers_to_an_alias", async (server) => {
@@ -202,14 +202,14 @@ testCase("catalog_has_ten_fields_and_manual_answers_to_an_alias", async (server)
   }
   const jq = out.list.find((p) => p.name === "jq");
   assert.deepEqual(jq.aliases, ["jaq"]);
-  assert.equal(jq.installed, false);
+  assert.equal(jq.downloaded, false);
   assert.ok(out.jq.startsWith("NAME\n"));
   assert.equal(out.jaq, out.jq);
   assert.equal(out.none, null);
   assert.equal(server.hits, 0);
 });
 
-testCase("an_unknown_name_throws_naming_the_catalogue", async (server) => {
+testCase("an_unknown_name_throws_naming_the_catalog", async (server) => {
   const out = await child(
     `const caught = [];
      for (const call of [() => api.run("nosuch", []), () => api.runAsync("nosuch", [])]) {
@@ -241,7 +241,7 @@ testCase("a_program_not_downloaded_throws_not_installed_and_makes_no_request", a
     { store, baseUrl: server.url }
   );
   for (const [code, message] of out) {
-    assert.equal(code, "ERR_WASIVERSE_NOT_INSTALLED");
+    assert.equal(code, "ERR_WASIVERSE_NOT_DOWNLOADED");
     assert.match(message, /wasiverse download jq/);
   }
   assert.equal(server.hits, 0);
@@ -264,13 +264,13 @@ testCase("download_then_run_and_runAsync_print_3", async (server) => {
        files: files.map((f) => [f.program, f.role, typeof f.path, f.sha256.length, typeof f.sizeBytes]),
        done: [done.exitCode, done.stdout.toString(), done.stderr.toString()],
        sync: [sync.exitCode, sync.stdout.toString()],
-       installed: jq.installed,
+       downloaded: jq.downloaded,
      };`,
     { store, baseUrl: server.url }
   );
   assert.deepEqual(out.done, [0, "3\n", ""]);
   assert.deepEqual(out.sync, [0, "1\n"]);
-  assert.equal(out.installed, true);
+  assert.equal(out.downloaded, true);
   assert.deepEqual(
     out.files.map((f) => f[1]).sort(),
     ["notices", "plain"]
@@ -348,7 +348,7 @@ testCase("a_python_session_by_name_forks_from_its_checkpoint", async (server) =>
      return {
        set: set.exitCode,
        program: image.origin.program,
-       kind: image.origin.kind,
+       madeFrom: image.origin.madeFrom,
        forked: forked.stdout.toString(),
        loaded,
        numpy: packages.includes("numpy"),
@@ -358,7 +358,7 @@ testCase("a_python_session_by_name_forks_from_its_checkpoint", async (server) =>
   assert.deepEqual(out, {
     set: 0,
     program: "python",
-    kind: "checkpoint",
+    madeFrom: "session",
     forked: "[1]\n",
     loaded: "1\n",
     numpy: true,

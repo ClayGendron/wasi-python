@@ -11,6 +11,6 @@ const grants = [
   { hostPath: "data", sandboxPath: "/data" },
   { hostPath: "out", sandboxPath: "/out", writable: true },
 ];
-const limits = { deadlineMs: 10_000, fuelLimit: 5_000_000_000, memoryBytes: 512 << 20 };
+const limits = { timeoutMs: 10_000, maxFuel: 5_000_000_000, maxMemoryBytes: 512 << 20 };
 const done = await runAsync("python", ["-c", code], { grants, ...limits });
 process.stdout.write(done.stdout);

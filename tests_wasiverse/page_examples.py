@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from conformance.programs import catalogue_for_built, stage_argv
+from conformance.programs import catalog_for_built, stage_argv
 
 from tests_wasiverse._fixtures import GUESTS_DIR, TEST_CACHE_DIR
 from tests_wasiverse._install import built_command, clean_env, serving
@@ -71,16 +71,16 @@ def masked(text: str) -> str:
     return MEASURES.sub(r'"\1": N', FUEL.sub("FUEL", text))
 
 
-def store_of(tmp_path: Path, programs: tuple[str, ...], catalogue: Path | None) -> Path:
-    """A store holding `programs` from this tree's build, pinned as `catalogue` says, or as the
-    built-in catalogue does when it is `None`. Python's set is linked, under either."""
+def store_of(tmp_path: Path, programs: tuple[str, ...], catalog: Path | None) -> Path:
+    """A store holding `programs` from this tree's build, pinned as `catalog` says, or as the
+    built-in catalog does when it is `None`. Python's set is linked, under either."""
     store = tmp_path / "store"
     command = built_command()
     for program in programs:
-        if catalogue is None or program == "python":
+        if catalog is None or program == "python":
             stage(command, store, program)
             continue
-        argv = stage_argv(command, store, program, catalogue)
+        argv = stage_argv(command, store, program, catalog)
         done = subprocess.run(
             argv, env=command_env(), capture_output=True, stdin=subprocess.DEVNULL
         )
@@ -88,7 +88,7 @@ def store_of(tmp_path: Path, programs: tuple[str, ...], catalogue: Path | None) 
     return store
 
 
-# Gives the library the catalogue at `path` in place of its own, for the process, as it reads
+# Gives the library the catalog at `path` in place of its own, for the process, as it reads
 # its own and as its downloads check against.
 PINNED = r"""
 import types
@@ -106,7 +106,7 @@ from wasiverse import _download as _d
 _d.fetch = functools.partial(_d.fetch, manifest={path!r})
 """
 
-# Installs the programs other than Python from this tree's build, under the catalogue in force.
+# Installs the programs other than Python from this tree's build, under the catalog in force.
 INSTALL = r"""
 import wasiverse as _w
 _w.download({programs!r}, from_dir={guests!r})
@@ -117,17 +117,17 @@ def run_python(
     tmp_path: Path, programs: tuple[str, ...], script: str, stdin: bytes, work: Path
 ) -> subprocess.CompletedProcess[bytes]:
     """Run `script` through this interpreter in `work`, with a store of `programs` and the
-    catalogue they are pinned under, and no download allowed. It must exit cleanly."""
-    catalogue = catalogue_for_built(tmp_path)
-    store = store_of(tmp_path, ("python",), catalogue)
-    prelude = "" if catalogue is None else PINNED.format(path=str(catalogue))
+    catalog they are pinned under, and no download allowed. It must exit cleanly."""
+    catalog = catalog_for_built(tmp_path)
+    store = store_of(tmp_path, ("python",), catalog)
+    prelude = "" if catalog is None else PINNED.format(path=str(catalog))
     others = [p for p in programs if p != "python"]
     if others:
         prelude += INSTALL.format(programs=others, guests=str(GUESTS_DIR))
     with serving() as server:
         env = clean_env(
             WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_ARTIFACTS=str(store),
+            WASIVERSE_STORE=str(store),
             WASIVERSE_CACHE=str(TEST_CACHE_DIR),
         )
         done = subprocess.run(
@@ -168,7 +168,7 @@ for step in plan:
         "error": error,
         "ran": ran,
         "exit_code": done.exit_code if ran else None,
-        "trapped": done.trapped if ran else None,
+        "stopped": done.stopped if ran else None,
         "stderr": done.stderr[-400:].decode(errors="replace") if ran else "",
     })
 sys.__stdout__.write(json.dumps(results))
@@ -179,6 +179,6 @@ def program_failure(got: dict[str, object]) -> str | None:
     """Why the run a block made failed inside the sandbox, or `None` when it exited 0 or the
     block made no run. A block whose page shows no output is held to this, since nothing else
     would see the program fail."""
-    if not got.get("ran") or (got["exit_code"] == 0 and got["trapped"] is None):
+    if not got.get("ran") or (got["exit_code"] == 0 and got["stopped"] is None):
         return None
-    return f"exit {got['exit_code']}, trapped {got['trapped']!r}: {got['stderr']}"
+    return f"exit {got['exit_code']}, stopped {got['stopped']!r}: {got['stderr']}"

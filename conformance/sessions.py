@@ -1,4 +1,4 @@
-"""Sessions of the catalogue's programs, step by step, through each library: open, turns, a
+"""Sessions of the catalog's programs, step by step, through each library: open, turns, a
 snapshot, sessions opened from it, tools, and the close. Each case in `sessions.json` names its
 program and its steps, and each step its expected result; every surface must give that result,
 byte for byte. The Rust library's front door is the reference.
@@ -8,8 +8,8 @@ A surface prints one JSON row per case: for each step, `{"opened": true}`, a tur
 `ended`, or `{"error": <kind>, "message": <words>}` when the library refuses the step. Fuel,
 times, and random values are never in a row.
 
-The catalogue is chosen as the program part chooses it (`programs.py`): the built-in one where
-the built programs equal its pins, the catalogue pinned to them where `WASIVERSE_BUILT_PROGRAMS` is
+The catalog is chosen as the program part chooses it (`programs.py`): the built-in one where
+the built programs equal its pins, the catalog pinned to them where `WASIVERSE_BUILT_PROGRAMS` is
 `1`, and otherwise each case of a program that differs is skipped, by name. A surface that has
 no session driver yet is skipped by name. Where `WASIVERSE_REQUIRE_PROGRAM_CASES` is `1`, as in
 CI, a skip fails the run instead, save one: a program other than Python that this tree has not
@@ -62,7 +62,7 @@ def expected(case: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def differing_programs(text: str, guests: Path) -> set[str]:
-    """The programs whose built files differ from the catalogue's pins, by their folder name."""
+    """The programs whose built files differ from the catalog's pins, by their folder name."""
     _, changed = programs.repinned(text, guests, programs.TEST_ARTIFACTS_DIR)
     return {local.split("/", 1)[0] for local in changed}
 
@@ -74,8 +74,8 @@ def why_not_run(program: str, differ: set[str], pinned: bool) -> str | None:
         return f"this tree has not built {', '.join(missing)}"
     if program in differ and not pinned:
         return (
-            "the built program differs from the catalogue's pins; "
-            f"{programs.BUILT}=1 pins the catalogue to it"
+            "the built program differs from the catalog's pins; "
+            f"{programs.BUILT}=1 pins the catalog to it"
         )
     return None
 
@@ -110,10 +110,10 @@ def case_on_surface(
     case: dict[str, Any], surface: str, differ: set[str], pinned: bool
 ) -> str | None:
     """Why one case cannot run through one surface here; `None` when it can. The Python
-    library's catalogue is pinned through the seam its own tests use, which pins the guests
+    library's catalog is pinned through the seam its own tests use, which pins the guests
     under build/guests and leaves the Python set's pins as they are."""
     if surface == "python" and pinned and case["program"] == "python" and "python" in differ:
-        return "the Python library's pinned catalogue keeps the Python set's own pins"
+        return "the Python library's pinned catalog keeps the Python set's own pins"
     return None
 
 
@@ -142,7 +142,7 @@ def judge(case: dict[str, Any], surface: str, got: list[dict[str, Any]]) -> str:
     return "pass"
 
 
-def rust_rows(ids: list[str], catalogue: Path | None, env: dict[str, str]) -> Rows:
+def rust_rows(ids: list[str], catalog: Path | None, env: dict[str, str]) -> Rows:
     subprocess.run(
         ["cargo", "build", "-q", "-p", "wasiverse-tools", "--bin", "session_driver"],
         cwd=REPO_ROOT,
@@ -150,8 +150,8 @@ def rust_rows(ids: list[str], catalogue: Path | None, env: dict[str, str]) -> Ro
     )
     exe = REPO_ROOT / "target" / "debug" / f"session_driver{'.exe' if os.name == 'nt' else ''}"
     argv = [str(exe), "--suite", str(SUITE)]
-    if catalogue is not None:
-        argv += ["--manifest", str(catalogue)]
+    if catalog is not None:
+        argv += ["--catalog", str(catalog)]
     for case_id in ids:
         argv += ["--case", case_id]
     done = subprocess.run(argv, env=env, capture_output=True, text=True, cwd=REPO_ROOT)
@@ -228,7 +228,7 @@ def run_case(case):
                 program = step["open"] or case["program"]
                 extra = {"snapshot": images[step["from"]]} if step.get("from") else {}
                 if case.get("results"):
-                    extra |= {"results": True, "output_bytes": case.get("output_bytes")}
+                    extra |= {"results": True, "max_output_bytes": case.get("max_output_bytes")}
                 sessions[name] = wasiverse.open_session(
                     program, grants=grants, cwd=case.get("cwd"), tools=tools, gate=gate, **extra
                 )
@@ -241,21 +241,21 @@ def run_case(case):
                     "stdout": done.stdout.decode(errors="replace"),
                     "stderr": done.stderr.decode(errors="replace"),
                 }
-                if done.trapped:
-                    row["trapped"] = done.trapped
+                if done.stopped:
+                    row["stopped"] = done.stopped
                 if case.get("results"):
                     row["value"] = None if done.value is None else done.value.data["text/plain"]
                     row["displays"] = [d.data["text/plain"] for d in done.displays]
                     row["cut"] = "displays" in done.truncated
-                if s.ended is not None:
-                    row["ended"] = s.ended
+                if s.ended_reason is not None:
+                    row["ended"] = s.ended_reason
                 rows.append(row)
             elif "snapshot" in step:
                 images[step["snapshot"]] = sessions[name].snapshot()
                 rows.append({"snapshot": True})
             elif step.get("close"):
                 sessions[name].close()
-                rows.append({"ended": sessions[name].ended})
+                rows.append({"ended": sessions[name].ended_reason})
         except Exception as exc:
             rows.append(error_row(exc))
     for s in sessions.values():
@@ -268,9 +268,9 @@ print(json.dumps({"results": out}))
 """
 
 
-def python_rows(ids: list[str], catalogue: Path | None, env: dict[str, str]) -> Rows:
+def python_rows(ids: list[str], catalog: Path | None, env: dict[str, str]) -> Rows:
     script = PYTHON_DRIVER
-    if catalogue is not None:
+    if catalog is not None:
         script = programs.PYTHON_PINNED.format(repo=str(REPO_ROOT)) + script
     argv = [sys.executable, "-c", script, str(REPO_ROOT), str(SUITE), *ids]
     done = subprocess.run(argv, env=env, capture_output=True, text=True, cwd=REPO_ROOT)
@@ -289,10 +289,10 @@ def runtime(surface: str) -> str:
 def node_rows(surface: str) -> Any:
     """The rows of the Node package's driver under Node or Bun."""
 
-    def rows(ids: list[str], catalogue: Path | None, env: dict[str, str]) -> Rows:
+    def rows(ids: list[str], catalog: Path | None, env: dict[str, str]) -> Rows:
         argv = [str(shutil.which(runtime(surface))), str(NODE_DRIVER), "--suite", str(SUITE)]
-        if catalogue is not None:
-            argv += ["--manifest", str(catalogue)]
+        if catalog is not None:
+            argv += ["--manifest", str(catalog)]
         for case_id in ids:
             argv += ["--case", case_id]
         done = subprocess.run(argv, env=env, capture_output=True, text=True, cwd=REPO_ROOT)
@@ -312,7 +312,7 @@ DRIVERS = {
 
 def summary(passed: list[str], pending: list[str], skipped: list[str], pinned: bool) -> str:
     """The last line: never a pass over nothing."""
-    against = ", against the catalogue pinned to build/guests" if pinned else ""
+    against = ", against the catalog pinned to build/guests" if pinned else ""
     if not passed:
         return f"SESSIONS SKIPPED: no case passed through any surface{against}."
     line = f"SESSIONS PASS: {len(passed)} case runs{against}"
@@ -334,19 +334,19 @@ def run_session_cases() -> int:
         work = Path(tmp)
         store = work / "store"
         env = programs.command_env()
-        env["WASIVERSE_ARTIFACTS"] = str(store)
-        catalogue = programs.catalogue_for_built(work)
+        env["WASIVERSE_STORE"] = str(store)
+        catalog = programs.catalog_for_built(work)
         differ = differing_programs(MANIFEST.read_text(encoding="utf-8"), programs.GUESTS_DIR)
         command = programs.built_command()
         runnable: list[str] = []
         for program in dict.fromkeys(c["program"] for c in cases):
-            reason = why_not_run(program, differ, catalogue is not None)
+            reason = why_not_run(program, differ, catalog is not None)
             if reason is not None:
                 unbuilt = program if missing_files(program) else None
                 ids = [c["id"] for c in cases if c["program"] == program]
                 skipped += [skip(i, reason, unbuilt=unbuilt) for i in ids]
                 continue
-            programs._stage(command, store, program, catalogue)
+            programs._stage(command, store, program, catalog)
             runnable.append(program)
         ids = [c["id"] for c in cases if c["program"] in runnable]
         for surface in SURFACES:
@@ -356,14 +356,14 @@ def run_session_cases() -> int:
                 continue
             mine = []
             for case in (c for c in cases if c["id"] in ids):
-                reason = case_on_surface(case, surface, differ, catalogue is not None)
+                reason = case_on_surface(case, surface, differ, catalog is not None)
                 if reason is None:
                     mine.append(case["id"])
                 else:
                     skipped.append(skip(f"{case['id']}/{surface}", reason))
             if not mine:
                 continue
-            rows = DRIVERS[surface](mine, catalogue, env)
+            rows = DRIVERS[surface](mine, catalog, env)
             for case in cases:
                 if case["id"] not in mine:
                     continue
@@ -374,7 +374,7 @@ def run_session_cases() -> int:
                     failed.append(f"{case['id']}/{surface}")
                     continue
                 (passed if said == "pass" else pending).append(f"{case['id']}/{surface}")
-        print(summary(passed, pending, skipped, catalogue is not None))
+        print(summary(passed, pending, skipped, catalog is not None))
         if failed:
             raise AssertionError(f"{len(failed)} case runs failed: {', '.join(failed)}")
     return len(passed)

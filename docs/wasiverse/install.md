@@ -182,10 +182,10 @@ wasiverse.download("jq")
 done = wasiverse.run("jq", ["-n", "[1,2]|add"])
 ```
 
-- `wasiverse download jq python` fetches programs ahead of time. `wasiverse download` alone lists the catalogue, the list of programs built into each package.
+- `wasiverse download jq python` fetches programs ahead of time. `wasiverse download` alone lists the catalog, the list of programs built into each package.
 - `--no-download`, or `WASIVERSE_NO_DOWNLOAD=1`, turns first-run fetching off. A missing program then exits with status 3 and says how to get it.
 - `WASIVERSE_BASE_URL` names a mirror for every download. It must be `https://`, or `http://` on a loopback address.
-- `WASIVERSE_ARTIFACTS` names another store. The command and every library share one store.
+- `WASIVERSE_STORE` names another store. The command and every library share one store.
 
 ## Without a Network
 

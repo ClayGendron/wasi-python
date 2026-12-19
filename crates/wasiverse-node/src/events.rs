@@ -123,9 +123,9 @@ fn event_json(event: Event) -> Value {
             "kind": "output",
             "stream": stream_name(chunk.stream),
             "bytesB64": b64_encode(&chunk.data),
-            "cut": chunk.cut,
+            "truncated": chunk.truncated,
         }),
-        Event::Raw { request } => json!({ "kind": "raw", "requestB64": b64_encode(&request) }),
+        Event::HostCall { request } => json!({ "kind": "raw", "requestB64": b64_encode(&request) }),
         Event::File { mount, request } => json!({
             "kind": "file",
             "mount": mount,
@@ -151,7 +151,7 @@ fn refusal(e: &Value) -> Error {
 /// JavaScript's answer to the event that waits.
 pub fn answer_of(a: &Value) -> napi::Result<Answer> {
     match text(a, "kind") {
-        Some("raw") => Ok(Answer::Raw(match text(a, "responseB64") {
+        Some("raw") => Ok(Answer::HostCall(match text(a, "responseB64") {
             Some(b64) => Some(b64_decode(b64)?),
             None => None,
         })),
@@ -208,7 +208,7 @@ fn record_json(r: &ToolRecord) -> Value {
         })
         .collect();
     json!({
-        "frames": r.frames,
+        "requests": r.requests,
         "outcomes": outcomes,
         "unlisted": r.unlisted,
         "abandoned": r.abandoned,
@@ -238,12 +238,12 @@ pub fn completed_json(c: Completed) -> Value {
     let truncated: Vec<&str> = c.truncated.iter().map(|s| stream_name(*s)).collect();
     json!({
         "exitCode": c.exit_code,
-        "trapped": c.trapped,
+        "stopped": c.stopped,
         "stdoutB64": b64_encode(&c.stdout),
         "stderrB64": b64_encode(&c.stderr),
         "fuelUsed": c.fuel_used.map(js_count),
         "truncated": truncated,
-        "imageSha256": c.image_sha256,
+        "snapshotMemorySha256": c.snapshot_memory_sha256,
         "files": serde_json::to_value(&c.files).unwrap_or(Value::Null),
         "tools": c.tools.as_ref().map(record_json),
         "value": c.value.as_ref().map(display_json),

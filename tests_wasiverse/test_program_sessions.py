@@ -8,7 +8,7 @@ package variables, and open handles stay, and a top-level `my` lasts one turn. B
 snapshotted between turns, and a session started from the snapshot has the state in memory, its
 own random numbers, and its own clock. Both call the caller's tools by name.
 
-Where the guests were just built (`WASIVERSE_REQUIRE_BUILT_GUESTS=1`), the catalogue takes the
+Where the guests were just built (`WASIVERSE_REQUIRE_BUILT_GUESTS=1`), the catalog takes the
 digests of the files there, and a missing file fails the check instead of skipping it."""
 
 from __future__ import annotations
@@ -132,7 +132,7 @@ def test_js_errors_exit_codes_and_process_exit(js: str) -> None:
         assert s.run("process.exitCode").exit_code == 0
         done = s.run("try { process.exit(3) } finally { console.log('not run') }")
         assert (done.exit_code, out(done)) == (3, "")
-        assert s.ended == "quit"
+        assert s.ended_reason == "quit"
 
 
 def test_js_exit_handlers_run_when_the_session_closes(js: str, tmp_path: Path) -> None:
@@ -245,7 +245,7 @@ def test_perl_die_exit_and_end_blocks(perl: str, tmp_path: Path) -> None:
         s.run("END { open my $f, '>', '/work/end' or die; print $f qq(ended\\n); close $f }")
         done = s.run("exit 7; print qq(not run\\n)")
         assert (done.exit_code, out(done)) == (7, "")
-        assert s.ended == "quit"
+        assert s.ended_reason == "quit"
     assert (tmp_path / "end").read_text() == "ended\n"
 
 

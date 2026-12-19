@@ -5,12 +5,12 @@
 //! opens its front door with `Wasiverse::new()`, and the file writes
 //! `Wasiverse::with_options(page_options())`. Where the page fills its own options from
 //! `..WasiverseOptions::default()`, the file writes `..page_options()`. Either is the same
-//! front door, with the catalogue named by `$WASIVERSE_PAGE_CATALOGUE` in place of the
+//! front door, with the catalog named by `$WASIVERSE_PAGE_CATALOG` in place of the
 //! built-in one when it is set. A machine whose own build of a program differs from the
-//! catalogue's pins runs the examples against a catalogue pinned to its build. The page's check
+//! catalog's pins runs the examples against a catalog pinned to its build. The page's check
 //! holds each file to its block on the page.
 
-use wasiverse::{Catalogue, WasiverseOptions};
+use wasiverse::{Catalog, WasiverseOptions};
 
 const EXAMPLES: [&str; 11] = [
     "download_then_run",
@@ -26,14 +26,14 @@ const EXAMPLES: [&str; 11] = [
     "error_codes",
 ];
 
-/// The default front door's options, with the catalogue `$WASIVERSE_PAGE_CATALOGUE` names.
+/// The default front door's options, with the catalog `$WASIVERSE_PAGE_CATALOG` names.
 fn page_options() -> WasiverseOptions {
-    let catalogue = std::env::var_os("WASIVERSE_PAGE_CATALOGUE").map(|path| {
-        let text = std::fs::read_to_string(&path).expect("the page's catalogue file");
-        Catalogue::from_toml_str(&text).expect("the page's catalogue")
+    let catalog = std::env::var_os("WASIVERSE_PAGE_CATALOG").map(|path| {
+        let text = std::fs::read_to_string(&path).expect("the page's catalog file");
+        Catalog::from_toml_str(&text).expect("the page's catalog")
     });
     WasiverseOptions {
-        catalogue,
+        catalog,
         ..WasiverseOptions::default()
     }
 }

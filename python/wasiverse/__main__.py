@@ -1,4 +1,4 @@
-"""`python -m wasiverse`: run the `wasiverse` command this distribution installed beside it.
+"""`python -m wasiverse`: run the `wasiverse` command this distribution downloaded beside it.
 
 The command is the same binary the wheel puts on the path as `wasiverse`. It is found through the
 distribution's own file list, which records where the installer put it whatever the install
@@ -17,7 +17,7 @@ _NAMES = ("wasiverse", "wasiverse.exe")
 
 
 def command_path() -> Path | None:
-    """The installed `wasiverse` command, or None when this install has none."""
+    """The downloaded `wasiverse` command, or None when this install has none."""
     try:
         files = importlib.metadata.files("wasiverse") or []
     except importlib.metadata.PackageNotFoundError:

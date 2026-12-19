@@ -819,31 +819,33 @@ def test_the_install_page_gives_a_reader_the_same_checks() -> None:
 
 # The signed command's runs, judged from its own --json output
 
-# A real `wasiverse run --json --wasm jq.wasm -- -n 1` from an empty cache, byte for byte but for
-# the program's path, which names the folder it ran from.
+# A `wasiverse run --json --wasm jq.wasm -- -n 1` from an empty cache, as a real run printed it,
+# but for the program's path, which names the folder it ran from, and for the keys' names, which
+# are written here as the command writes them now.
 REAL_COMPILED_RUN = (
     "{\n"
     '  "program": "incoming/jq/jq.wasm",\n'
     '  "exit_code": 0,\n'
-    '  "trapped": null,\n'
+    '  "stopped": null,\n'
     '  "stdout": "1\\n",\n'
     '  "stderr": "",\n'
     '  "fuel_used": 4499510,\n'
     '  "peak_memory_bytes": 1716736,\n'
     '  "stats": {\n'
     '    "compiled": 1,\n'
-    '    "loaded": 0,\n'
-    '    "written": 0,\n'
+    '    "loaded_from_cache": 0,\n'
+    '    "written_to_cache": 0,\n'
     '    "snapshots_made": 0,\n'
-    '    "snapshots_restored": 0,\n'
+    '    "snapshot_starts": 0,\n'
     '    "sessions_open": 0,\n'
-    '    "tool_threads_running": 0\n'
+    '    "tool_threads_running": 0,\n'
+    '    "tool_calls_left_running": 0\n'
     "  }\n"
     "}\n"
 )
 # The same run loading jq precompiled: only the two counters differ.
 REAL_LOADED_RUN = REAL_COMPILED_RUN.replace('"compiled": 1,', '"compiled": 0,').replace(
-    '"loaded": 0,', '"loaded": 1,'
+    '"loaded_from_cache": 0,', '"loaded_from_cache": 1,'
 )
 STAND_IN = """#!/bin/sh
 # A stand-in for the signed command: it replays the real command's output. Its download leaves a
@@ -851,7 +853,7 @@ STAND_IN = """#!/bin/sh
 store=""
 prev=""
 for a in "$@"; do
-  [ "$prev" != "--dir" ] || store="$a"
+  [ "$prev" != "--store" ] || store="$a"
   prev="$a"
 done
 case "$1" in

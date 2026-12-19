@@ -7,7 +7,7 @@ use crate::args::{
 use crate::output::{self, errln, outln};
 use serde_json::json;
 
-const COMPILE_USAGE: &str = "Usage: wasiverse compile (--program <name> | --wasm <path>) [--dir <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--target <triple>] [--out <path>] [--manifest <path>] [--json]";
+const COMPILE_USAGE: &str = "Usage: wasiverse compile (--program <name> | --wasm <path>) [--store <path>] [--cache-dir <path>] [--system-cache] [--cpu-profile portable|native] [--target <triple>] [--out <path>] [--catalog <path>] [--json]";
 use std::path::{Path, PathBuf};
 use wasiverse::internal::{ArtifactStore, PoolConfig};
 use wasiverse_core::platform::write_atomic_private_file;
@@ -50,10 +50,10 @@ fn parse_compile_args(args: &[String]) -> Result<CompileOpts, String> {
             "--json" => opts.json = true,
             "--program" => opts.program = Some(next_val(args, &mut idx, "--program")?),
             "--wasm" => opts.wasm = Some(PathBuf::from(next_val(args, &mut idx, "--wasm")?)),
-            "--manifest" => {
-                opts.manifest = Some(PathBuf::from(next_val(args, &mut idx, "--manifest")?))
+            "--catalog" => {
+                opts.manifest = Some(PathBuf::from(next_val(args, &mut idx, "--catalog")?))
             }
-            "--dir" => opts.dir = Some(PathBuf::from(next_val(args, &mut idx, "--dir")?)),
+            "--store" => opts.dir = Some(PathBuf::from(next_val(args, &mut idx, "--store")?)),
             "--cache-dir" => {
                 opts.cache_dir = Some(PathBuf::from(next_val(args, &mut idx, "--cache-dir")?))
             }
@@ -162,7 +162,7 @@ fn compile_catalog_program(opts: &CompileOpts) -> u8 {
             "{}",
             serde_json::to_string_pretty(&json!({
                 "program": program_name,
-                "guest_sha256": guest.sha256,
+                "wasm_sha256": guest.sha256,
                 "cpu_profile": opts.cpu_profile,
                 "engine_compat_hash": compat,
                 "cache_dir": engine.module_cache().cache_dir(),

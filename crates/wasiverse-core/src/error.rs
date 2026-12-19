@@ -40,7 +40,7 @@ impl Termination {
         match self {
             Self::Exited(_) => None,
             Self::OutOfFuel => Some("out of fuel".to_string()),
-            Self::Deadline => Some("deadline".to_string()),
+            Self::Deadline => Some("timeout".to_string()),
             Self::Cancelled => Some("cancelled".to_string()),
             Self::OutOfFileCalls => Some("out of file calls".to_string()),
             Self::MemoryLimitExceeded => Some("memory limit exceeded".to_string()),
@@ -61,13 +61,13 @@ pub enum CoreError {
         "this process was forked after its WebAssembly engine started, and a forked copy cannot run programs: make the first wasiverse call after the fork, or start the worker with the spawn method"
     )]
     ForkAfterEngine,
-    #[error("disallowed guest import `{module}::{name}`: {reason}")]
+    #[error("disallowed import `{module}::{name}`: {reason}")]
     DisallowedImport {
         module: String,
         name: String,
         reason: String,
     },
-    #[error("missing required guest export `{0}`")]
+    #[error("the program lacks the export `{0}`")]
     MissingExport(String),
     #[error("step machine protocol violation: {0}")]
     ProtocolViolation(String),
@@ -87,13 +87,13 @@ pub enum CoreError {
         message: String,
         output: Option<Box<crate::step::RunOutput>>,
     },
-    #[error("unverified compiled module rejected: {0}")]
+    #[error("unverified compiled program refused: {0}")]
     UnverifiedModule(String),
-    #[error("manifest error: {0}")]
+    #[error("catalog error: {0}")]
     Manifest(#[from] ManifestError),
     #[error("WASI setup error: {0:?}")]
     WasiSetup(Errno),
-    #[error("artifact download or verification failed: {0}")]
+    #[error("download or verification failed: {0}")]
     Artifact(String),
     #[error("Wasmtime error: {0}")]
     Wasmtime(String),

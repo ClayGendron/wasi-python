@@ -101,7 +101,7 @@ impl SandboxEngine {
         register_wasi_p1(&mut linker)
             .map_err(|e| CoreError::Wasmtime(format!("failed registering WASI p1: {e:#}")))?;
         register_host_door(&mut linker)
-            .map_err(|e| CoreError::Wasmtime(format!("failed registering host door: {e:#}")))?;
+            .map_err(|e| CoreError::Wasmtime(format!("failed registering the host call: {e:#}")))?;
 
         let module_cache =
             ModuleCache::new(&engine, pool_config.cpu_profile.clone(), cache_config)?;
@@ -163,14 +163,14 @@ impl SandboxEngine {
 
     /// Compute a deterministic fingerprint combining guest `.wasm` digest, optional snapshot
     /// digest, Wasmtime version, and engine compatibility tag.
-    pub fn module_fingerprint(&self, guest_sha256: &str, snapshot_sha256: Option<&str>) -> String {
+    pub fn module_fingerprint(&self, program_sha256: &str, wasm_sha256: Option<&str>) -> String {
         let mut material = format!(
             "wasiverse:wt51:{}:{}:{}",
             self.module_cache.engine_compat_hash(),
             self.pool_config.canonicalize_nans,
-            guest_sha256
+            program_sha256
         );
-        if let Some(snap) = snapshot_sha256 {
+        if let Some(snap) = wasm_sha256 {
             material.push(':');
             material.push_str(snap);
         }
@@ -209,10 +209,10 @@ impl SandboxEngine {
     pub fn prepare_module(
         &self,
         module: &Module,
-        allow_host_door: bool,
+        allow_host_call: bool,
     ) -> Result<InstancePre<StoreState>, CoreError> {
         process().check_not_forked()?;
-        validate_imports(module, allow_host_door)?;
+        validate_imports(module, allow_host_call)?;
         self.linker
             .instantiate_pre(module)
             .map_err(|e| CoreError::Wasmtime(format!("instantiate_pre failed: {e:#}")))
@@ -256,14 +256,14 @@ impl SandboxEngine {
     pub fn prepare_arbitrary_wasm(
         &self,
         wasm_bytes: &[u8],
-        allow_host_door: bool,
+        allow_host_call: bool,
     ) -> Result<InstancePre<StoreState>, CoreError> {
         process().check_not_forked()?;
         let (module, _) = self
             .arbitrary_cache
             .compile_or_get(&self.engine, wasm_bytes)?;
         self.record_start_status(&module, wasm_has_start_section(wasm_bytes));
-        self.prepare_module(&module, allow_host_door)
+        self.prepare_module(&module, allow_host_call)
     }
 
     /// Compile and run an arbitrary untrusted `.wasm` binary through the process-private in-memory

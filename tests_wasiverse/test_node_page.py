@@ -3,8 +3,8 @@ under the package's tests, which runs as the page shows it, under Node and under
 it prints is the page's output block. The file and the block are the same text.
 
 The runs need the addon, the programs this tree builds, and the staged Python set. Where the
-switch that pins the catalogue to the built programs is on, the examples run against that
-catalogue, which the runner gives every front door the example makes.
+switch that pins the catalog to the built programs is on, the examples run against that
+catalog, which the runner gives every front door the example makes.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conformance.programs import catalogue_for_built
+from conformance.programs import catalog_for_built
 
 from tests_wasiverse._fixtures import REPO_ROOT, TEST_CACHE_DIR
 from tests_wasiverse._install import clean_env, serving
@@ -134,17 +134,17 @@ def test_each_example_prints_what_the_page_says(name: str, surface: str, tmp_pat
     if missing:
         pytest.skip(f"not built or staged: {', '.join(missing)}")
     output = dict(page_examples(PAGE.read_text(encoding="utf-8")))[source(name)]
-    catalogue = catalogue_for_built(tmp_path)
-    store = store_of(tmp_path, programs, catalogue)
+    catalog = catalog_for_built(tmp_path)
+    store = store_of(tmp_path, programs, catalog)
     work = _work(tmp_path, store)
     shutil.copy(SOURCES / f"{name}.mjs", work / "example.mjs")
     argv = [exe, str(RUNNER), str(work / "example.mjs")]
-    if catalogue is not None:
-        argv.append(str(catalogue))
+    if catalog is not None:
+        argv.append(str(catalog))
     with serving() as server:
         env = clean_env(
             WASIVERSE_BASE_URL=server.url,
-            WASIVERSE_ARTIFACTS=str(store),
+            WASIVERSE_STORE=str(store),
             WASIVERSE_CACHE=str(TEST_CACHE_DIR),
         )
         done = subprocess.run(

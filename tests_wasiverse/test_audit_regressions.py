@@ -23,7 +23,7 @@ GUESTS_DIR = REPO_ROOT / "build" / "guests"
 
 
 def _skip_without_python() -> None:
-    if not {p.name: p.installed for p in wasiverse.catalog()}.get("python"):
+    if not {p.name: p.downloaded for p in wasiverse.catalog()}.get("python"):
         pytest.skip("Python guest artifacts not staged")
 
 
@@ -93,7 +93,7 @@ def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tam
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)
 
-    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store_root))
+    monkeypatch.setenv("WASIVERSE_STORE", str(store_root))
 
     program_of = {alias: p.name for p in wasiverse.catalog() for alias in p.aliases}
     assert program_of["python3"] == "python"
@@ -116,7 +116,7 @@ def test_embedded_catalog_resolves_aliases_artifact_store_layout_and_refuses_tam
     data = bytearray(tampered_awk.read_bytes())
     data[-1] ^= 0xFF
     tampered_awk.write_bytes(bytes(data))
-    with pytest.raises(wasiverse.NotInstalled):
+    with pytest.raises(wasiverse.NotDownloaded):
         wasiverse.run("awk", ["BEGIN { print 1 }"])
 
 
@@ -138,34 +138,35 @@ def test_perl_program_mounts_stdlib_and_runs_from_catalog(
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)
 
-    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(store_root))
+    monkeypatch.setenv("WASIVERSE_STORE", str(store_root))
 
     r = wasiverse.run("perl", ["-e", "use Cpanel::JSON::XS; print encode_json([6*7]);"])
-    assert r.exit_code == 0 and not r.trapped and r.stdout == b"[42]"
+    assert r.exit_code == 0 and not r.stopped and r.stdout == b"[42]"
 
 
 def test_run_wasm_above_one_gib_routes_to_on_demand_engine() -> None:
-    """Explicit memory_bytes between 1 GiB and 4 GiB (or None) bypasses the 1 GiB pooling cap."""
+    """Explicit max_memory_bytes between 1 GiB and 4 GiB (or None) bypasses the 1 GiB pooling
+    cap."""
     # 16385 pages = 1,073,807,360 bytes (just above the 1 GiB pooling ceiling of 16384 pages).
     wasm_above_1gib = _minimal_wasm_with_initial_pages(16385)
 
-    r_2gib = run_wasm_both(wasm_above_1gib, memory_bytes=2 * 1024**3)
-    assert r_2gib.exit_code == 0 and r_2gib.trapped is None
+    r_2gib = run_wasm_both(wasm_above_1gib, max_memory_bytes=2 * 1024**3)
+    assert r_2gib.exit_code == 0 and r_2gib.stopped is None
 
-    r_uncapped = run_wasm_both(wasm_above_1gib, memory_bytes=None)
-    assert r_uncapped.exit_code == 0 and r_uncapped.trapped is None
+    r_uncapped = run_wasm_both(wasm_above_1gib, max_memory_bytes=None)
+    assert r_uncapped.exit_code == 0 and r_uncapped.stopped is None
 
 
 def test_sync_sleep_enforces_deadline() -> None:
-    """Synchronous wasiverse.run() bounds HostRequest::Sleep by deadline_s and reports deadline."""
+    """Synchronous wasiverse.run() bounds HostRequest::Sleep by timeout_s and reports deadline."""
     _skip_without_python()
     res = wasiverse.run(
         "python",
         ["-c", "from time import sleep as _guest_sleep; _guest_sleep(10)"],
-        deadline_s=0.15,
+        timeout_s=0.15,
     )
     assert res.exit_code is None
-    assert res.trapped == "deadline"
+    assert res.stopped == "timeout"
 
 
 def test_readonly_grant_and_mount_raise_eperm_and_colon_allowed_on_posix(tmp_path: Path) -> None:
@@ -248,7 +249,7 @@ def test_builtin_stdlib_mounts_excluded_from_max_file_calls(tmp_path: Path) -> N
         max_file_calls=5,
     )
     assert trapped.exit_code is None
-    assert trapped.trapped == "out of file calls"
+    assert trapped.stopped == "out of file calls"
 
 
 def test_unclosed_session_cleans_up_private_root_on_gc() -> None:
@@ -271,33 +272,31 @@ def test_session_turn_none_overrides_and_lifetime_cap() -> None:
     """Explicit None on Session.run() lifts session defaults while lifetime_s still caps turns."""
     _skip_without_python()
 
-    with wasiverse.open_session("python", deadline_s=0.15) as sess:
-        # Default turn inherits session deadline_s=0.15 and traps.
+    with wasiverse.open_session("python", timeout_s=0.15) as sess:
+        # Default turn inherits session timeout_s=0.15 and traps.
         bounded = sess.run("from time import sleep as _s; _s(5)")
         assert bounded.exit_code is None
-        assert bounded.trapped == "deadline"
+        assert bounded.stopped == "timeout"
 
-    with wasiverse.open_session("python", deadline_s=0.15) as sess:
-        # Explicit deadline_s=None lifts the session's 0.15s default so a 0.25s sleep completes.
-        lifted = sess.run(
-            "from time import sleep as _s; _s(0.25); print('lifted')", deadline_s=None
-        )
+    with wasiverse.open_session("python", timeout_s=0.15) as sess:
+        # Explicit timeout_s=None lifts the session's 0.15s default so a 0.25s sleep completes.
+        lifted = sess.run("from time import sleep as _s; _s(0.25); print('lifted')", timeout_s=None)
         assert lifted.exit_code == 0, lifted.stderr
         assert lifted.stdout.strip() == b"lifted"
 
-    with wasiverse.open_session("python", lifetime_s=0.25, deadline_s=5.0) as sess:
-        # Even with explicit deadline_s=None, remaining session lifetime_s still bounds the turn.
-        capped = sess.run("from time import sleep as _s; _s(5)", deadline_s=None)
+    with wasiverse.open_session("python", lifetime_s=0.25, timeout_s=5.0) as sess:
+        # Even with explicit timeout_s=None, remaining session lifetime_s still bounds the turn.
+        capped = sess.run("from time import sleep as _s; _s(5)", timeout_s=None)
         assert capped.exit_code is None
-        assert capped.trapped == "deadline"
+        assert capped.stopped == "timeout"
 
-    with wasiverse.open_session("python", fuel=50_000) as sess:
+    with wasiverse.open_session("python", max_fuel=50_000) as sess:
         trapped = sess.run("sum(range(50_000))")
         assert trapped.exit_code is None
-        assert trapped.trapped == "out of fuel"
+        assert trapped.stopped == "out of fuel"
 
-    with wasiverse.open_session("python", fuel=50_000) as sess:
-        uncapped = sess.run("print(sum(range(50_000)))", fuel=None)
+    with wasiverse.open_session("python", max_fuel=50_000) as sess:
+        uncapped = sess.run("print(sum(range(50_000)))", max_fuel=None)
         assert uncapped.exit_code == 0, uncapped.stderr
         assert uncapped.stdout.strip() == b"1249975000"
 
@@ -324,20 +323,18 @@ def test_a_sessions_lifetime_ends_a_turns_wait_on_a_tool() -> None:
         "    print(type(e).__name__)\n"
     )
     try:
-        with wasiverse.open_session(
-            "python", tools=[held], lifetime_s=1.0, deadline_s=None
-        ) as sess:
+        with wasiverse.open_session("python", tools=[held], lifetime_s=1.0, timeout_s=None) as sess:
             done = sess.run(code)
             # The turn came back while the tool still waited, so the lifetime ended the wait and
             # the tool's own return did not.
             waited_for_the_tool = returned.is_set()
     finally:
         release.set()
-    assert not waited_for_the_tool, (done.trapped, done.stdout)
+    assert not waited_for_the_tool, (done.stopped, done.stdout)
     # The program is told the call timed out a moment before the lifetime stops it. Whether it
     # prints that before it is stopped is the host's timing, so either ending is right.
-    assert done.stdout == b"ToolTimeout\n" or done.trapped == "deadline", (
-        done.trapped,
+    assert done.stdout == b"ToolTimeout\n" or done.stopped == "timeout", (
+        done.stopped,
         done.stdout,
         done.stderr,
     )
@@ -380,7 +377,7 @@ def test_a_close_from_another_thread_ends_a_turns_wait_on_a_tool(turn: str) -> N
         return 1
 
     held = tool(name="held")(held_async if turn.endswith("async tool") else held_sync)
-    sess = wasiverse.open_session("python", tools=[held], deadline_s=None)
+    sess = wasiverse.open_session("python", tools=[held], timeout_s=None)
     closed = threading.Event()
 
     def close_once_the_tool_waits() -> None:
@@ -408,9 +405,9 @@ def test_a_close_from_another_thread_ends_a_turns_wait_on_a_tool(turn: str) -> N
         closer.join(30)
     assert not waited_for_the_tool, ended
     assert closed_before_release
-    assert sess.ended == "closed"
+    assert sess.ended_reason == "closed"
     [answer] = ended
-    assert isinstance(answer, wasiverse.SessionEnded) or answer.trapped == "cancelled", answer
+    assert isinstance(answer, wasiverse.SessionEnded) or answer.stopped == "cancelled", answer
 
 
 def test_abandoned_session_runs_guest_shutdown_on_gc(tmp_path: Path) -> None:
@@ -443,12 +440,12 @@ def test_post_fork_refuses_a_run_and_an_inherited_session(tmp_path: Path) -> Non
         pytest.skip("os.fork not available on this platform")
 
     wasm = _minimal_wasm_with_initial_pages(1)
-    assert wasiverse.run_wasm(wasm).trapped is None
+    assert wasiverse.run_wasm(wasm).stopped is None
 
     sess: wasiverse.Session | None = None
     try:
         sess = wasiverse.open_session("python")
-    except wasiverse.NotInstalled:
+    except wasiverse.NotDownloaded:
         sess = None
 
     def told(exc: BaseException) -> bool:

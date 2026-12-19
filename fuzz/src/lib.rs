@@ -123,8 +123,8 @@ pub fn fuzz_host_door(data: &[u8]) {
     .expect("fuzz sandbox engine");
     let cfg = RunConfig {
         host_door_enabled: true,
-        max_host_request_bytes: Some(256),
-        fuel_limit: Some(50_000),
+        max_host_call_bytes: Some(256),
+        max_fuel: Some(50_000),
         ..RunConfig::default()
     };
     let _ = engine.run_wasm(&wasm, cfg, |seq, req| match req {

@@ -86,7 +86,7 @@ held ap@acme.example - reminders over 1,000 need a person to approve them
 reminded billing@cedar.example
 ```
 
-Five tool calls ran in one program. The model wrote the loop, the check for overdue invoices, and the handling of a refusal. Your gate decided which reminder went out.
+Five tool calls ran in one program. The model wrote the loop, the check for overdue invoices, and the handling of a denial. Your gate decided which reminder went out.
 
 ## Making a Tool
 
@@ -173,12 +173,12 @@ The [Tool Protocol](tool-protocol.md) page describes the requests and answers by
 A gate is your function that sees every tool call before the tool runs. It receives the call, with the tool and its checked arguments, and decides.
 
 - Return `True` or `None` to let the call run.
-- Return `False` to refuse it.
-- Raise `ToolDenied` with a message to refuse it and tell the program why.
+- Return `False` to deny it.
+- Raise `ToolDenied` with a message to deny it and tell the program why.
 
-A gate that raises any other exception refuses the call. A broken gate fails closed.
+A gate that raises any other exception denies the call. A broken gate fails closed.
 
-The gate is where your policy lives. It can allow reads and hold writes, cap amounts, check a user's permissions, or ask a person. The tools stay simple, and the rules stay in one place.
+The gate is where your policy lives. It can allow reads and hold writes, limit amounts, check a user's permissions, or ask a person. The tools stay simple, and the rules stay in one place.
 
 ## What the Program Sees
 
@@ -187,9 +187,9 @@ Each kind of failure reaches the program as its own exception. In Python, each c
 | The program catches | When |
 |---|---|
 | `ToolArgumentError` | No tool has that name, or the arguments do not match its schema |
-| `ToolDenied` | The gate refused the call, or the tool raised `ToolDenied` |
+| `ToolDenied` | The gate denied the call, or the tool raised `ToolDenied` |
 | `ToolError` | The tool raised `ToolError`. Its message crosses, and any other exception crosses only as "internal error" |
-| `ToolTimeout` | The call ran past the tool's own timeout, or the run's deadline was near |
+| `ToolTimeout` | The call ran past the tool's own timeout, or the run's time limit was near |
 | `ToolBudgetExceeded` | The run used up its tool calls |
 
 An exception in your tool never shows the program your stack trace. The program sees only a message you chose to raise.
@@ -215,7 +215,7 @@ for call in done.tools.outcomes:
 
 The first request is the program asking which tools exist, which `from host import tools` does once. Each later line is one call.
 
-[Build an Agent Loop](agent-loop.md#when-the-gate-refuses-a-call) shows how to tell the model about a call the gate refused.
+[Build an Agent Loop](agent-loop.md#when-the-gate-denies-a-call) shows how to tell the model about a call the gate denied.
 
 ## Limits on Tools
 
@@ -223,13 +223,13 @@ Tool calls have limits of their own, beside the run's other limits.
 
 | Limit | Python | Default |
 |---|---|---|
-| Time of one call | `@tool(timeout_s=...)` | none beyond the run's deadline |
-| Requests in one run | `max_tool_calls` | 1,000 |
+| Time of one call | `@tool(timeout_s=...)` | none beyond the run's time limit |
+| Requests in one run | `max_tool_requests` | 1,000 |
 | Bytes in one request | | 1 MiB |
 | Bytes of all requests in one run | `max_tool_request_bytes` | 16 MiB |
 | Bytes in one answer | | 16 MiB |
 
-A program past a limit gets an exception, not a stop. It can carry on without the tool. A timeout answers the program and leaves your function running. A tool's timeout counts from the start of the call and covers its gate too. A call the gate holds past it is answered as timed out, and the tool does not run. A gate still running then is left running, and it counts as one of the four below. While four calls are left running this way, the run refuses every further call until one of them ends, in every library. While 64 are left running across the process, every run refuses its next call the same way. The process's counters give the number left running. Give a tool that can hang a timeout, and make it stop when it is cancelled. [Security Model](security.md#what-the-sandbox-does-not-guard) says what bounds it. In Node a tool's timeout is `timeoutMs`, and in Rust it is `Tool::builder(...).timeout(d)`.
+A program past a limit gets an exception, not a stop. It can carry on without the tool. A timeout answers the program and leaves your function running. A tool's timeout counts from the start of the call and covers its gate too. A call the gate holds past it is answered as timed out, and the tool does not run. A gate still running then is left running, and it counts as one of the four below. While four calls are left running this way, the run refuses every further call until one of them ends, in every library. While 64 are left running across the process, every run refuses its next call the same way. The process's counters give the number left running. Give a tool that can hang a timeout, and make it stop when it is cancelled. [Security Model](security.md#what-the-sandbox-does-not-guard) says what limits it. In Node a tool's timeout is `timeoutMs`, and in Rust it is `Tool::builder(...).timeout(d)`.
 
 ## Tools in Every Language
 
@@ -241,7 +241,7 @@ Code in the Python, JavaScript, and Perl programs can call tools. Each calls the
 | `js` | `const { tools } = require("wasiverse:host")` | `tools.list_invoices({ region: "EMEA" })` | `tools.help()` |
 | `perl` | `use Host::Tools;` | `Host::Tools->list_invoices(region => "EMEA")` | `Host::Tools->help` |
 
-In JavaScript, a call is synchronous and returns the tool's value. A failure throws a `ToolError` with a `.kind`, and a call the gate refuses throws `ToolDenied`. Both come from `wasiverse:host`. In Perl, a call returns the value, such as a hash reference, and a failure dies with a `Host::Tools::Error` object that has `->kind` and `->message`.
+In JavaScript, a call is synchronous and returns the tool's value. A failure throws a `ToolError` with a `.kind`, and a call the gate denies throws `ToolDenied`. Both come from `wasiverse:host`. In Perl, a call returns the value, such as a hash reference, and a failure dies with a `Host::Tools::Error` object that has `->kind` and `->message`.
 
 The tools object has a few names of its own, such as `help` and `call`. A tool may share one of them. `tools.help()` and `Host::Tools->help` still list the tools. `call` reaches any tool by its name, as `tools.call("help", { topic: "x" })` in JavaScript or `Host::Tools->call("help", topic => "x")` in Perl.
 

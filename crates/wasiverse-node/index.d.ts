@@ -1,6 +1,6 @@
 export type ErrorCode =
   | "ERR_WASIVERSE_UNKNOWN_PROGRAM"
-  | "ERR_WASIVERSE_NOT_INSTALLED"
+  | "ERR_WASIVERSE_NOT_DOWNLOADED"
   | "ERR_WASIVERSE_NOT_SUPPORTED"
   | "ERR_WASIVERSE_SESSION_ENDED"
   | "ERR_WASIVERSE_SNAPSHOT_MISMATCH"
@@ -23,7 +23,7 @@ export interface WasiverseError extends Error {
   /** With `ERR_WASIVERSE_SNAPSHOT_FAILED`: the output of the code that ran, or `null` if none ran. */
   completed?: Readonly<{
     exitCode: number | null;
-    trapped: string | null;
+    stopped: string | null;
     stdout: Buffer;
     stderr: Buffer;
     fuelUsed: null;
@@ -31,10 +31,10 @@ export interface WasiverseError extends Error {
 }
 
 export declare const ERROR_CODES: Readonly<{
-  /** No catalogue program has this name; the message lists the catalogue. */
+  /** No catalog program has this name. The message lists the catalog. */
   UNKNOWN_PROGRAM: "ERR_WASIVERSE_UNKNOWN_PROGRAM";
-  /** The program is in the catalogue and not downloaded; the message names `wasiverse download`. */
-  NOT_INSTALLED: "ERR_WASIVERSE_NOT_INSTALLED";
+  /** The program is in the catalog and not downloaded. The message names `wasiverse download`. */
+  NOT_DOWNLOADED: "ERR_WASIVERSE_NOT_DOWNLOADED";
   /** The program has no sessions, no snapshots, or no package listing; the message lists those that do. */
   NOT_SUPPORTED: "ERR_WASIVERSE_NOT_SUPPORTED";
   /** The session has ended; the message gives the reason. */
@@ -45,13 +45,13 @@ export declare const ERROR_CODES: Readonly<{
   SNAPSHOT_FAILED: "ERR_WASIVERSE_SNAPSHOT_FAILED";
   /** A tool's own error, as `ToolError` carries it. */
   TOOL_ERROR: "ERR_WASIVERSE_TOOL_ERROR";
-  /** A refusal of a tool call, as `ToolDenied` carries it. */
+  /** A denial of a tool call, as `ToolDenied` carries it. */
   TOOL_DENIED: "ERR_WASIVERSE_TOOL_DENIED";
   /** An argument was wrong: an option out of range, or one the program cannot take. */
   INVALID: "ERR_WASIVERSE_INVALID";
   /** A grant the engine judged unsafe, or a working folder no grant or mount serves. */
   INVALID_GRANT: "ERR_WASIVERSE_INVALID_GRANT";
-  /** The module imports a function the engine does not offer. */
+  /** The WebAssembly file imports a function wasiverse does not offer. */
   DISALLOWED_IMPORT: "ERR_WASIVERSE_DISALLOWED_IMPORT";
   /** Every pooled instance is in use. */
   POOL_EXHAUSTED: "ERR_WASIVERSE_POOL_EXHAUSTED";
@@ -65,13 +65,13 @@ export declare const ERROR_CODES: Readonly<{
   NATIVE_PACKAGE_MISSING: "ERR_WASIVERSE_NATIVE_PACKAGE_MISSING";
 }>;
 
-/** Where a front door keeps programs and compiled modules, and how it makes instances. */
+/** Where wasiverse keeps programs and compiled programs, and how it makes instances. */
 export interface WasiverseOptions {
-  /** The store's folder, in place of `$WASIVERSE_ARTIFACTS` or the platform's folder. */
+  /** The store's folder, in place of `$WASIVERSE_STORE` or the platform's folder. */
   store?: string;
-  /** Where compiled modules are kept, in place of the default cache. */
+  /** Where compiled programs are kept, in place of the default cache. */
   cacheDir?: string;
-  /** Keep no compiled modules. */
+  /** Keep no compiled programs. */
   disableCache?: boolean;
   /** Keep instances ready in a pool, each of at most 1 GiB, rather than make each on demand. */
   pooling?: boolean;
@@ -85,7 +85,7 @@ export interface Grant {
 }
 
 /** Each field is the library's field of the same name; one left out changes nothing. */
-export interface DeterminismOptions {
+export interface Determinism {
   /** The random source's key, 32 bytes; `null` draws from the host. */
   seed?: Buffer | Uint8Array | null;
   /** The realtime clock's start. With `monotonicStartNs`, either one makes the clocks virtual. */
@@ -128,7 +128,7 @@ export interface MemorySource {
 }
 
 /** A mount served by path: the handlers the program's file calls reach. */
-export interface PathSource {
+export interface FileProvider {
   stat(path: string): PathStat | Promise<PathStat>;
   list(path: string): PathListEntry[] | Promise<PathListEntry[]>;
   read(path: string): Buffer | Uint8Array | string | Promise<Buffer | Uint8Array | string>;
@@ -140,18 +140,18 @@ export interface PathSource {
 }
 
 /** A mount served by open handle: one function answers each file request as the engine writes it. */
-export interface HandleSource {
+export interface HandleFileProvider {
   handle(request: Record<string, unknown>): unknown | Promise<unknown>;
 }
 
 /** A folder a program sees at `sandboxPath`, whose files `source` serves. */
 export declare class Mount {
   constructor(
-    source: MemorySource | PathSource | HandleSource,
+    source: MemorySource | FileProvider | HandleFileProvider,
     sandboxPath: string,
     options?: { writable?: boolean }
   );
-  readonly source: MemorySource | PathSource | HandleSource;
+  readonly source: MemorySource | FileProvider | HandleFileProvider;
   readonly sandboxPath: string;
   readonly writable: boolean;
   readonly kind: "memory" | "paths" | "handles";
@@ -204,7 +204,7 @@ export declare class ToolError extends Error {
   readonly code: "ERR_WASIVERSE_TOOL_ERROR";
 }
 
-/** A refusal of a call, by the gate or by the tool. */
+/** A denial of a tool call, by the gate or by the tool. */
 export declare class ToolDenied extends Error {
   constructor(message: string);
   readonly code: "ERR_WASIVERSE_TOOL_DENIED";
@@ -231,30 +231,30 @@ export interface CommonOptions {
   importPath?: string[];
   /** Python's alone: let it import from its working folder. */
   localImports?: boolean;
-  memoryBytes?: number | null;
-  deadlineMs?: number | null;
-  fuelLimit?: number | bigint | null;
-  outputBytes?: number | null;
+  maxMemoryBytes?: number | null;
+  timeoutMs?: number | null;
+  maxFuel?: number | bigint | null;
+  maxOutputBytes?: number | null;
   maxFileCalls?: number | null;
   maxOpenFiles?: number | null;
-  maxHostRequestBytes?: number | null;
+  maxHostCallBytes?: number | null;
   /** The most bytes the writable mounts hold together, files open included, in the host's
-   * memory. By default the smaller of `memoryBytes` and 64 MiB. A number named here is not
-   * bounded by `memoryBytes`. Unlike other limits, `null` gives the default, not no bound. */
+   * memory. By default the smaller of `maxMemoryBytes` and 64 MiB. A number named here is not
+   * limited by `maxMemoryBytes`. Unlike other limits, `null` gives the default, not no limit. */
   maxStagedBytes?: number | bigint | null;
-  /** The raw host: the function answers each request the program sends, or `null` for none. */
-  host?: (
-    frame: Buffer
+  /** Answers each host call the program makes, or `null` for none. */
+  onHostCall?: (
+    request: Buffer
   ) => Buffer | Uint8Array | string | null | undefined | Promise<Buffer | Uint8Array | string | null | undefined>;
   /** Tools the program may call. */
   tools?: Tool[];
-  /** Allows (`true`) or refuses (`false`, or a thrown `ToolDenied`) each call before its tool runs. */
+  /** Allows (`true`) or denies (`false`, or a thrown `ToolDenied`) each call before its tool runs. */
   gate?: (call: ToolCall) => boolean | Promise<boolean>;
-  /** The most frames a run or a turn may send. Default 1000. */
-  maxToolCalls?: number | null;
+  /** The most tool requests a run or a turn may send. Default 1000. */
+  maxToolRequests?: number | null;
   /** The most request bytes a run or a turn may send. Default 16 MiB. */
   maxToolRequestBytes?: number | null;
-  determinism?: DeterminismOptions;
+  determinism?: Determinism;
   /** Python's alone: keep its last expression's value and each `display()` in `Completed`. */
   results?: boolean;
   /** With `results`, keep each figure shown too. */
@@ -268,36 +268,36 @@ export interface RunOptions extends CommonOptions {
   onOutput?: (chunk: OutputChunk) => void | Promise<void>;
   /** Stops an async run. */
   signal?: AbortSignal;
-  /** A snapshot to start a catalogue program from. */
+  /** A snapshot to start a catalog program from. */
   snapshot?: Snapshot;
 }
 
-/** A module of the caller's own also names where it starts. */
+/** A WebAssembly file of your own also names where it starts. */
 export interface WasmRunOptions extends Omit<RunOptions, "snapshot" | "importPath" | "localImports"> {
   /** `"command"` (`_start`, the default), `"reactor"` (`_initialize`, then `run`), or an export's name. */
   entrypoint?: "command" | "reactor" | string;
-  /** Let a module that imports the raw callback start with no `host` and no `tools`; its
+  /** Let a WebAssembly file that imports the host call start with no `onHostCall` and no `tools`; its
    * requests are then told there is no host. */
-  allowHostDoor?: boolean;
+  allowHostCall?: boolean;
 }
 
 export interface SessionOptions extends CommonOptions {
   /** A snapshot to start from. */
   snapshot?: Snapshot;
   /** How long the session may go with no turn before it ends. Default 900000 (15 minutes). */
-  idleMs?: number | null;
-  /** How long the session may live from its opening. Default `null`, no bound. */
+  idleTimeoutMs?: number | null;
+  /** How long the session may live from its opening. Default `null`, no limit. */
   lifetimeMs?: number | null;
   /** How long the program's own shutdown may take at a close. Default 5000; not `null`. */
-  shutdownMs?: number;
+  shutdownTimeoutMs?: number;
 }
 
 /** One turn's input and limits. A limit left out is the session's; `null` lifts it for this turn. */
 export interface TurnOptions {
   stdin?: Buffer | Uint8Array | string;
-  deadlineMs?: number | null;
-  fuelLimit?: number | bigint | null;
-  outputBytes?: number | null;
+  timeoutMs?: number | null;
+  maxFuel?: number | bigint | null;
+  maxOutputBytes?: number | null;
   outputKeep?: "head" | "tail";
   /** Receives each piece of output as it is written. */
   onOutput?: (chunk: OutputChunk) => void | Promise<void>;
@@ -309,7 +309,7 @@ export interface OutputChunk {
   readonly stream: "stdout" | "stderr";
   readonly data: Buffer;
   /** Whether the stream reached its limit here. */
-  readonly cut: boolean;
+  readonly truncated: boolean;
 }
 
 export interface FileFault {
@@ -335,7 +335,7 @@ export interface FileRecord {
   refusedTotal: number;
 }
 
-/** One frame, as the record lists it. */
+/** One tool request, as the record lists it. */
 export interface ToolOutcome {
   seq: number;
   op: "list" | "call" | null;
@@ -351,9 +351,9 @@ export interface ToolOutcome {
   abandoned: boolean;
 }
 
-/** Every frame of a run or a turn counted, the first 1,000 listed. */
+/** Every tool request of a run or a turn counted, the first 1,000 listed. */
 export interface ToolRecord {
-  frames: number;
+  requests: number;
   outcomes: ToolOutcome[];
   unlisted: number;
   abandoned: number;
@@ -363,14 +363,14 @@ export interface ToolRecord {
 export declare class Completed {
   private constructor();
   readonly exitCode: number | null;
-  readonly trapped: string | null;
+  readonly stopped: string | null;
   readonly stdout: Buffer;
   readonly stderr: Buffer;
   readonly fuelUsed: number | null;
   /** The streams cut at the output limit. */
   readonly truncated: ("stdout" | "stderr")[];
-  /** The SHA-256 of the snapshot the run or session started from, if any. */
-  readonly imageSha256: string | null;
+  /** The SHA-256 of the memory of the snapshot the run or session started from, if any. */
+  readonly snapshotMemorySha256: string | null;
   readonly files: FileRecord;
   /** The tool record, when the run or the session served tools. */
   readonly tools: ToolRecord | null;
@@ -395,15 +395,15 @@ export declare class Display {
   readonly stderrAt: number;
 }
 
-/** One catalogue program. */
+/** One catalog program. */
 export interface Program {
   name: string;
   aliases: string[];
   version: string;
-  licence: string;
+  license: string;
   description: string;
   /** Whether every file a run of the program reads is in the store. */
-  installed: boolean;
+  downloaded: boolean;
   /** Whether the program keeps a live instance across turns. */
   sessions: boolean;
   /** Whether a session of the program can be saved and started from. */
@@ -426,20 +426,20 @@ export interface DownloadedFile {
 /** Where a snapshot came from. */
 export interface SnapshotOrigin {
   program: string;
-  kind: string;
-  prelude: string;
-  preludeSha256: string;
-  preludeFuel: number | null;
-  snapshotBytes: number;
-  imageSha256: string;
+  madeFrom: string;
+  code: string;
+  codeSha256: string;
+  codeFuelUsed: number | null;
+  memoryBytes: number;
+  memorySha256: string;
   home: string;
   sandboxPaths: string[];
   envNames: string[];
-  snapshotSha256: string;
-  stdlibZipSha256: string;
-  engineVersion: string;
+  wasmSha256: string;
+  librarySha256: string;
+  wasiverseVersion: string;
   madeAt: string;
-  parentSha256: string | null;
+  parentMemorySha256: string | null;
 }
 
 /** One package a program carries. */
@@ -465,12 +465,12 @@ export declare class Snapshot {
   save(path: string): void;
   /**
    * Check that the program that made the snapshot is in the store with the same files: the store
-   * of the front door that made it, or the default front door's for a loaded snapshot.
+   * of the `Wasiverse` that made it, or the default one for a loaded snapshot.
    */
   check(): void;
 }
 
-/** One live instance of a catalogue program, kept across turns. */
+/** One live instance of a catalog program, kept across turns. */
 export declare class Session {
   private constructor();
   readonly program: string;
@@ -491,10 +491,10 @@ export declare class Session {
 
 export interface Stats {
   compiled: number;
-  loaded: number;
-  written: number;
+  loadedFromCache: number;
+  writtenToCache: number;
   snapshotsMade: number;
-  snapshotsRestored: number;
+  snapshotStarts: number;
   sessionsOpen: number;
   /** The tool calls whose threads still run, answered or not. */
   toolThreadsRunning: number;
@@ -502,27 +502,27 @@ export interface Stats {
   toolCallsLeftRunning: number;
 }
 
-/** A store of catalogue programs, and the engines that run them and modules of the caller's own. */
+/** A store of catalog programs, and the engines that run them and WebAssembly files of your own. */
 export declare class Wasiverse {
   constructor(options?: WasiverseOptions);
-  /** Fetch each named catalogue program once, checking every file against its pin. */
+  /** Fetch each named catalog program once, checking every file against its pin. */
   /** With `fromDir`, the release's files are read from that folder, not fetched. */
   download(names: string[], options?: { fromDir?: string }): Promise<DownloadedFile[]>;
-  /** Run a downloaded catalogue program by name or alias; it never downloads. */
+  /** Run a downloaded catalog program by name or alias; it never downloads. */
   run(program: string, args?: string[], options?: RunOptions): Completed;
   runAsync(program: string, args?: string[], options?: RunOptions): Promise<Completed>;
-  /** Run a WebAssembly module of the caller's own: its bytes or a file's path; `args` is the list it sees, its name first. */
+  /** Run a WebAssembly file of your own: its bytes or a file's path; `args` is the list it sees, its name first. */
   runWasm(wasm: Buffer | Uint8Array | string, args?: string[], options?: WasmRunOptions): Completed;
   runWasmAsync(wasm: Buffer | Uint8Array | string, args?: string[], options?: WasmRunOptions): Promise<Completed>;
-  /** Open a session of a downloaded catalogue program by name or alias; it never downloads. */
+  /** Open a session of a downloaded catalog program by name or alias; it never downloads. */
   openSession(program: string, options?: SessionOptions): Session;
   /** Make a snapshot of `program` from code, or from the packages to import. */
   makeSnapshot(program: string, from: SnapshotFrom, options?: SessionOptions): Snapshot;
   /** The packages a program carries, read without starting it. Only Python has a listing. */
   packages(program: string): Package[];
-  /** Every catalogue program. */
+  /** Every catalog program. */
   catalog(): Program[];
-  /** The manual of any name the catalogue answers to, or `null`. */
+  /** The manual of any name the catalog answers to, or `null`. */
   manual(name: string): string | null;
   stats(): Stats;
 }
@@ -545,7 +545,7 @@ export declare function packages(program: string): Package[];
 export declare function catalog(): Program[];
 export declare function manual(name: string): string | null;
 /** The tool protocol's version, as the program sees it. */
-export declare const PROTOCOL: 1;
+export declare const PROTOCOL_VERSION: 1;
 /** The errors a mount's code may give a file call, as `code` on what it throws; any other is
  * `EIO`. `EOPNOTSUPP` is read as `ENOTSUP`. */
 export declare const Errno: Readonly<{
@@ -575,7 +575,7 @@ export declare const Errno: Readonly<{
 }>;
 export declare function stats(): Stats;
 /** The library's deterministic preset for a 32-byte seed: every field fixed. */
-export declare function deterministic(seed: Buffer | Uint8Array): Required<DeterminismOptions>;
+export declare function deterministic(seed: Buffer | Uint8Array): Required<Determinism>;
 
 declare const defaultExport: {
   Wasiverse: typeof Wasiverse;
@@ -599,7 +599,7 @@ declare const defaultExport: {
   packages: typeof packages;
   catalog: typeof catalog;
   manual: typeof manual;
-  PROTOCOL: typeof PROTOCOL;
+  PROTOCOL_VERSION: typeof PROTOCOL_VERSION;
   Errno: typeof Errno;
   stats: typeof stats;
   deterministic: typeof deterministic;

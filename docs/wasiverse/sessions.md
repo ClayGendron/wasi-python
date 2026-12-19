@@ -34,7 +34,7 @@ with wasiverse.open_session("python") as session:
 
 A turn returns the same result as a run, with its output, its exit code, and the fuel it used. In Python, a turn that ends in a bare expression prints its value, as the interactive interpreter does. A turn whose code raises an error exits with code 1, and the session carries on with its memory intact.
 
-A turn can take its own deadline, fuel, and output limits, its own standard input, and a cancel. A limit you leave out takes the session's. A turn stopped at a limit ends the session, as [When a Session Ends](#when-a-session-ends) explains.
+A turn can take its own time, fuel, and output limits, its own standard input, and a cancel. A limit you leave out takes the session's. A turn stopped at a limit ends the session, as [When a Session Ends](#when-a-session-ends) explains.
 
 
 ## JavaScript and Perl
@@ -183,7 +183,7 @@ conversations = {}
 
 def turn(conversation_id: str, code: str) -> str:
     session = conversations.get(conversation_id)
-    if session is None or session.ended:
+    if session is None or session.ended_reason:
         session = wasiverse.open_session("python", snapshot=loaded)
         conversations[conversation_id] = session
     done = session.run(code)
@@ -223,7 +223,7 @@ import time
 import wasiverse
 
 # end the session after one second with no turn
-session = wasiverse.open_session("python", idle_s=1)
+session = wasiverse.open_session("python", idle_timeout_s=1)
 session.run("x = 1")
 time.sleep(2)
 try:
@@ -246,7 +246,7 @@ An ended session is gone, with its memory. A snapshot is not. Keep the snapshot,
 | Run a turn | `session.run(code)` | `session.run(code)` | `session.run(code, TurnOptions)` |
 | Take a snapshot | `session.snapshot()` | `session.snapshot()` | `session.snapshot()` |
 | Start from one | `snapshot=` | `{ snapshot }` | `SessionOptions { snapshot, .. }` |
-| Idle limit | `idle_s` | `idleMs` | `idle` |
+| Idle limit | `idle_timeout_s` | `idleTimeoutMs` | `idle_timeout` |
 | Lifetime limit | `lifetime_s` | `lifetimeMs` | `lifetime` |
 | End it | `session.close()` | `session.close()` | `session.close()` |
 

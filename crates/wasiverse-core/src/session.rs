@@ -26,7 +26,7 @@
 //!   bounded by the session's shutdown timeout.
 //! - `checkpoint(i32) -> i32`, and `prepare(ptr, len) -> i32` in [`prepare_snapshot`], make
 //!   starting images. The `SnapshotOrigin` they record names the program, its module, and its
-//!   library, and a start from the image is refused for any other. Only a program whose catalogue
+//!   library, and a start from the image is refused for any other. Only a program whose catalog
 //!   entry says it has snapshots calls them.
 
 use crate::config::{OutputConfig, SessionConfig};
@@ -68,11 +68,11 @@ pub enum SessionPhase {
 pub struct TurnConfig {
     pub code: Vec<u8>,
     pub stdin: Vec<u8>,
-    pub fuel_limit: Option<u64>,
+    pub max_fuel: Option<u64>,
     pub fuel_slice: u64,
     pub deadline: Option<Duration>,
     pub output: OutputConfig,
-    /// When true, `fuel_limit == None` explicitly disables the fuel limit for this turn instead of
+    /// When true, `max_fuel == None` explicitly disables the fuel limit for this turn instead of
     /// inheriting the session's `default_fuel_limit`.
     pub override_fuel: bool,
     /// When true, `deadline == None` explicitly disables the per-turn deadline (still bounded by
@@ -88,7 +88,7 @@ impl Default for TurnConfig {
         Self {
             code: Vec::new(),
             stdin: Vec::new(),
-            fuel_limit: None,
+            max_fuel: None,
             fuel_slice: crate::config::DEFAULT_FUEL_SLICE,
             deadline: None,
             output: OutputConfig::default(),
@@ -182,7 +182,7 @@ impl SessionMachine {
         let entering_cwd = config.cwd.clone();
         let cancel = CancelHandle::new(Arc::clone(&engine));
         let slot: SharedStepSlot = Arc::default();
-        let max_staged = config.memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024);
+        let max_staged = config.max_memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024);
 
         let wasi_cfg = WasiConfig {
             args: config.args,
@@ -201,11 +201,11 @@ impl SessionMachine {
         let wasi = WasiState::new(wasi_cfg).map_err(CoreError::WasiSetup)?;
         let door = DoorState::with_oversize(
             config.host_door_enabled,
-            config.max_host_request_bytes,
+            config.max_host_call_bytes,
             config.yield_oversize_door,
         );
         let door_max_request_bytes = door.cap_handle();
-        let limiter = WasiverseLimiter::new(config.memory_bytes, max_table_elements);
+        let limiter = WasiverseLimiter::new(config.max_memory_bytes, max_table_elements);
         let state = StoreState::new(
             wasi,
             door,
@@ -218,7 +218,7 @@ impl SessionMachine {
         store.limiter(|s| &mut s.limiter);
         arm_store_epoch(&mut store, config.default_deadline);
 
-        let memory_limit = config.memory_bytes;
+        let memory_limit = config.max_memory_bytes;
         let snapshot_image = config.snapshot_image;
         let init_fuel_limit = config.default_fuel_limit;
         let init_fuel_slice = config.fuel_slice;
@@ -249,7 +249,7 @@ impl SessionMachine {
                     restore_memory_image(&mut store, &instance, img, memory_limit)?;
                     process()
                         .stats
-                        .snapshots_restored
+                        .snapshot_starts
                         .fetch_add(1, Ordering::Relaxed);
                 }
                 if is_start_free {
@@ -445,9 +445,9 @@ impl SessionMachine {
                     Ok(code) => code,
                     Err(e) => {
                         return Err(CoreError::SnapshotFailed {
-                            reason: "trapped".to_string(),
+                            reason: "stopped".to_string(),
                             message: format!(
-                                "cannot snapshot the session: the program trapped as it got ready: {e:#}"
+                                "cannot snapshot the session: the program was stopped as it got ready: {e:#}"
                             ),
                             output: None,
                         });
@@ -479,9 +479,9 @@ impl SessionMachine {
                 let restore_rc = checkpoint_fn.call_async(&mut live_owned.store, 0).await;
                 if let Err(e) = restore_rc {
                     return Err(CoreError::SnapshotFailed {
-                        reason: "trapped".to_string(),
+                        reason: "stopped".to_string(),
                         message: format!(
-                            "cannot snapshot the session: the program trapped as it resumed: {e:#}"
+                            "cannot snapshot the session: the program was stopped as it resumed: {e:#}"
                         ),
                         output: None,
                     });
@@ -649,10 +649,10 @@ impl SessionMachine {
             reason: "closed".to_string(),
         })?;
 
-        let fuel_limit = if turn.override_fuel {
-            turn.fuel_limit
+        let max_fuel = if turn.override_fuel {
+            turn.max_fuel
         } else {
-            turn.fuel_limit.or(self.default_fuel_limit)
+            turn.max_fuel.or(self.default_fuel_limit)
         };
         let fuel_slice = if turn.fuel_slice > 0 {
             turn.fuel_slice
@@ -694,7 +694,7 @@ impl SessionMachine {
         let stdin_bytes = turn.stdin;
 
         let fut = Box::pin(async move {
-            if fuel_limit == Some(0) {
+            if max_fuel == Some(0) {
                 let out = TurnOutput {
                     termination: Termination::OutOfFuel,
                     stdout: Vec::new(),
@@ -717,8 +717,8 @@ impl SessionMachine {
             }
 
             // Arm the turn's real fuel limit and yield interval BEFORE calling ANY guest export
-            // (`host_alloc`, `turn_input`, or `turn`) so guest helpers cannot bypass `fuel_limit`.
-            let budget = arm_guest_fuel(&mut live.store, fuel_limit, fuel_slice)?;
+            // (`host_alloc`, `turn_input`, or `turn`) so guest helpers cannot bypass `max_fuel`.
+            let budget = arm_guest_fuel(&mut live.store, max_fuel, fuel_slice)?;
 
             let host_alloc = live
                 .instance
@@ -1048,13 +1048,13 @@ where
     let _keep_ticker = ticker_reg;
     if config.cwd.is_some() {
         return Err(CoreError::InvalidCwd(
-            "a starting image is made with no cwd: it carries no directory of a call".to_string(),
+            "a snapshot is made with no cwd: it carries no working directory of a run".to_string(),
         ));
     }
     crate::cwd::check_env_without_pwd(&config.env)?;
     let cancel = CancelHandle::new(Arc::clone(&engine));
     let slot: SharedStepSlot = Arc::default();
-    let max_staged = config.memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024);
+    let max_staged = config.max_memory_bytes.unwrap_or(4 * 1024 * 1024 * 1024);
 
     let wasi_cfg = WasiConfig {
         args: config.args,
@@ -1071,8 +1071,8 @@ where
         mounts: config.mounts,
     };
     let wasi = WasiState::new(wasi_cfg).map_err(CoreError::WasiSetup)?;
-    let door = DoorState::new(config.host_door_enabled, config.max_host_request_bytes);
-    let limiter = WasiverseLimiter::new(config.memory_bytes, max_table_elements);
+    let door = DoorState::new(config.host_door_enabled, config.max_host_call_bytes);
+    let limiter = WasiverseLimiter::new(config.max_memory_bytes, max_table_elements);
     let state = StoreState::new(
         wasi,
         door,
@@ -1086,7 +1086,7 @@ where
     arm_store_epoch(&mut store, config.default_deadline);
 
     let prelude_bytes = prelude_code.as_bytes().to_vec();
-    let fuel_limit = config.default_fuel_limit;
+    let max_fuel = config.default_fuel_limit;
     let fuel_slice = config.fuel_slice;
 
     let (image, used_fuel) = poll_sync_future(
@@ -1098,7 +1098,7 @@ where
                     .map_err(|e| CoreError::Wasmtime(format!("set_fuel(setup) failed: {e:#}")))?;
                 None
             } else {
-                Some(arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?)
+                Some(arm_guest_fuel(&mut store, max_fuel, fuel_slice)?)
             };
             let capture_out =
                 |store: &mut Store<StoreState>, term: Termination, fuel_opt: Option<u64>| {
@@ -1129,7 +1129,7 @@ where
                     let (term, fuel_opt) = classify_error(&e, mem_hit, used);
                     let reason = term
                         .trapped_string()
-                        .unwrap_or_else(|| "trapped".to_string());
+                        .unwrap_or_else(|| "stopped".to_string());
                     let output = Some(capture_out(&mut store, term, fuel_opt));
                     CoreError::SnapshotFailed {
                         reason,
@@ -1140,7 +1140,7 @@ where
             })?;
             let budget = match pre_budget {
                 Some(b) => b,
-                None => arm_guest_fuel(&mut store, fuel_limit, fuel_slice)?,
+                None => arm_guest_fuel(&mut store, max_fuel, fuel_slice)?,
             };
             let host_alloc = instance
                 .get_typed_func::<i32, i32>(&mut store, "host_alloc")
@@ -1162,7 +1162,7 @@ where
                         let (term, fuel_opt) = classify_error(&e, mem_hit, used);
                         let reason = term
                             .trapped_string()
-                            .unwrap_or_else(|| "trapped".to_string());
+                            .unwrap_or_else(|| "stopped".to_string());
                         let output = Some(capture_out(&mut store, term, fuel_opt));
                         CoreError::SnapshotFailed {
                             reason,
@@ -1178,7 +1178,8 @@ where
                     ));
                     return Err(CoreError::SnapshotFailed {
                         reason: "memory".to_string(),
-                        message: "guest host_alloc returned null for prepare prelude".to_string(),
+                        message: "the program's host_alloc returned null for the snapshot's code"
+                            .to_string(),
                         output,
                     });
                 }
@@ -1196,7 +1197,7 @@ where
                     let (term, fuel_opt) = classify_error(&e, mem_hit, used);
                     let reason = term
                         .trapped_string()
-                        .unwrap_or_else(|| "trapped".to_string());
+                        .unwrap_or_else(|| "stopped".to_string());
                     let err_bytes = store.data().wasi.stderr_bytes();
                     let detail = String::from_utf8_lossy(&err_bytes);
                     let last_line = detail
@@ -1302,11 +1303,11 @@ fn write_guest_bytes(
     let start = ptr as usize;
     let end = start
         .checked_add(bytes.len())
-        .ok_or_else(|| CoreError::Wasmtime("guest buffer pointer overflow".to_string()))?;
+        .ok_or_else(|| CoreError::Wasmtime("program buffer pointer overflow".to_string()))?;
     let data = mem.data_mut(&mut *store);
     if end > data.len() {
         return Err(CoreError::Wasmtime(
-            "guest host_alloc pointer out of memory bounds".to_string(),
+            "the program's host_alloc pointer is out of memory bounds".to_string(),
         ));
     }
     data[start..end].copy_from_slice(bytes);

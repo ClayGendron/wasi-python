@@ -20,12 +20,12 @@ const { Tool, ToolError, ToolDenied, tool, fromWire, toWire, refusal, prepareToo
 );
 const { nativePackageDir } = require("./lib/platform.cjs");
 
-// The key a check of this package gives a catalogue file under; not part of the package's API.
+// The key a check of this package gives a catalog file under; not part of the package's API.
 const TEST_CATALOG = Symbol.for("wasiverse.testCatalog");
 
 let cachedNative = null;
 let nativeDir = null;
-// A catalogue file a check of this package names for every front door made after it, the
+// A catalog file a check of this package names for every front door made after it, the
 // default one included, through the same key on the module; never set otherwise.
 let testCatalogPath = null;
 
@@ -129,12 +129,12 @@ function deterministic(seed) {
 // The options each call takes; any other is refused by name, as Python refuses a keyword it does
 // not know, so a misspelt limit never runs unbounded.
 const COMMON_KEYS = [
-  "env", "cwd", "root", "importPath", "localImports", "grants", "mounts", "memoryBytes",
-  "deadlineMs", "fuelLimit", "outputBytes", "maxFileCalls", "maxOpenFiles",
-  "maxHostRequestBytes", "maxStagedBytes", "maxToolCalls", "maxToolRequestBytes", "host",
+  "env", "cwd", "root", "importPath", "localImports", "grants", "mounts", "maxMemoryBytes",
+  "timeoutMs", "maxFuel", "maxOutputBytes", "maxFileCalls", "maxOpenFiles",
+  "maxHostCallBytes", "maxStagedBytes", "maxToolRequests", "maxToolRequestBytes", "onHostCall",
   "tools", "gate", "determinism", "results", "figures",
 ];
-const RUN_KEYS = ["stdin", "outputKeep", "onOutput", "signal", "entrypoint", "allowHostDoor"];
+const RUN_KEYS = ["stdin", "outputKeep", "onOutput", "signal", "entrypoint", "allowHostCall"];
 const KEYS = {
   run: new Set([...COMMON_KEYS, ...RUN_KEYS, "snapshot"]),
   // A module of the caller's own starts from no snapshot and has no Python import path.
@@ -142,8 +142,8 @@ const KEYS = {
     ...COMMON_KEYS.filter((k) => k !== "importPath" && k !== "localImports"),
     ...RUN_KEYS,
   ]),
-  session: new Set([...COMMON_KEYS, "snapshot", "idleMs", "lifetimeMs", "shutdownMs"]),
-  turn: new Set(["stdin", "deadlineMs", "fuelLimit", "outputBytes", "outputKeep", "onOutput", "signal"]),
+  session: new Set([...COMMON_KEYS, "snapshot", "idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]),
+  turn: new Set(["stdin", "timeoutMs", "maxFuel", "maxOutputBytes", "outputKeep", "onOutput", "signal"]),
   wasiverse: new Set(["store", "cacheDir", "disableCache", "pooling"]),
   download: new Set(["fromDir"]),
   determinism: new Set([
@@ -166,7 +166,7 @@ function prepareOptions(options, kind) {
   const mounts = prepareMounts(o.mounts);
   const tools = prepareTools(o.tools);
   const handlers = {
-    host: checkFunction(o.host, "host"),
+    onHostCall: checkFunction(o.onHostCall, "onHostCall"),
     gate: checkFunction(o.gate, "gate"),
     onOutput: checkOutput(o),
     tools: tools.byName,
@@ -180,17 +180,17 @@ function prepareOptions(options, kind) {
     localImports: o.localImports,
     grants: checkGrants(o.grants),
     mounts: mounts.native,
-    memoryBytes: normalizeU64Opt(o.memoryBytes, "memoryBytes"),
-    deadlineMs: o.deadlineMs,
-    fuelLimit: normalizeU64Opt(o.fuelLimit, "fuelLimit"),
-    outputBytes: normalizeU64Opt(o.outputBytes, "outputBytes"),
+    maxMemoryBytes: normalizeU64Opt(o.maxMemoryBytes, "maxMemoryBytes"),
+    timeoutMs: o.timeoutMs,
+    maxFuel: normalizeU64Opt(o.maxFuel, "maxFuel"),
+    maxOutputBytes: normalizeU64Opt(o.maxOutputBytes, "maxOutputBytes"),
     maxFileCalls: normalizeU64Opt(o.maxFileCalls, "maxFileCalls"),
     maxOpenFiles: normalizeU64Opt(o.maxOpenFiles, "maxOpenFiles"),
-    maxHostRequestBytes: normalizeU64Opt(o.maxHostRequestBytes, "maxHostRequestBytes"),
+    maxHostCallBytes: normalizeU64Opt(o.maxHostCallBytes, "maxHostCallBytes"),
     maxStagedBytes: normalizeU64Opt(o.maxStagedBytes, "maxStagedBytes"),
-    maxToolCalls: normalizeU64Opt(o.maxToolCalls, "maxToolCalls"),
+    maxToolRequests: normalizeU64Opt(o.maxToolRequests, "maxToolRequests"),
     maxToolRequestBytes: normalizeU64Opt(o.maxToolRequestBytes, "maxToolRequestBytes"),
-    host: handlers.host !== null,
+    onHostCall: handlers.onHostCall !== null,
     tools: tools.native,
     gate: handlers.gate !== null,
     determinism: determinismToNative(o.determinism),
@@ -198,7 +198,7 @@ function prepareOptions(options, kind) {
     figures: o.figures,
   };
   if (kind === "session") {
-    for (const key of ["idleMs", "lifetimeMs", "shutdownMs"]) {
+    for (const key of ["idleTimeoutMs", "lifetimeMs", "shutdownTimeoutMs"]) {
       if (o[key] !== undefined) native[key] = o[key];
     }
   } else {
@@ -206,14 +206,14 @@ function prepareOptions(options, kind) {
     native.outputKeep = o.outputKeep;
     native.streamOutput = handlers.onOutput !== null;
     native.entrypoint = o.entrypoint;
-    native.allowHostDoor = o.allowHostDoor;
+    native.allowHostCall = o.allowHostCall;
   }
   assertNoBigInt(native, "options");
   mounts.budget.limitBytes = rethrow(() => loadNative().stagedBytesLimit(native));
   return { native, handlers };
 }
 
-// The output callback, which receives each piece of output as `{ stream, data, cut }`.
+// The output callback, which receives each piece of output as `{ stream, data, truncated }`.
 function checkOutput(o) {
   if (o.onStdout !== undefined || o.onStderr !== undefined) {
     throw invalid("output comes to onOutput(chunk), whose chunk.stream says which stream");
@@ -228,9 +228,9 @@ function prepareTurn(options, session) {
   const onOutput = checkOutput(o);
   const native = {
     stdinB64: o.stdin !== undefined ? toBuffer(o.stdin).toString("base64") : undefined,
-    deadlineMs: o.deadlineMs,
-    fuelLimit: normalizeU64Opt(o.fuelLimit, "fuelLimit"),
-    outputBytes: normalizeU64Opt(o.outputBytes, "outputBytes"),
+    timeoutMs: o.timeoutMs,
+    maxFuel: normalizeU64Opt(o.maxFuel, "maxFuel"),
+    maxOutputBytes: normalizeU64Opt(o.maxOutputBytes, "maxOutputBytes"),
     outputKeep: o.outputKeep,
     streamOutput: onOutput !== null,
   };
@@ -294,12 +294,12 @@ class Display {
 class Completed {
   constructor(raw) {
     this.exitCode = raw.exitCode;
-    this.trapped = raw.trapped;
+    this.stopped = raw.stopped;
     this.stdout = Buffer.from(raw.stdoutB64, "base64");
     this.stderr = Buffer.from(raw.stderrB64, "base64");
     this.fuelUsed = raw.fuelUsed;
     this.truncated = raw.truncated;
-    this.imageSha256 = raw.imageSha256;
+    this.snapshotMemorySha256 = raw.snapshotMemorySha256;
     this.files = fileRecord(raw.files);
     this.tools = raw.tools;
     this.value = raw.value ? new Display(raw.value) : null;
@@ -358,7 +358,7 @@ function outputCallback(ev, handlers) {
   const chunk = Object.freeze({
     stream: ev.stream,
     data: Buffer.from(ev.bytesB64, "base64"),
-    cut: Boolean(ev.cut),
+    truncated: Boolean(ev.truncated),
   });
   return () => cb(chunk);
 }
@@ -379,7 +379,7 @@ function serveSync(ev, handlers) {
     }
     case "raw":
       try {
-        const out = handlers.host(Buffer.from(ev.requestB64, "base64"));
+        const out = handlers.onHostCall(Buffer.from(ev.requestB64, "base64"));
         return dropped(out) ? rawAnswer(null) : rawAnswer(out);
       } catch {
         return rawAnswer(null);
@@ -468,7 +468,7 @@ async function serveAsync(ev, handlers, signal, limitMs) {
     }
     case "raw":
       try {
-        const out = await race(() => handlers.host(Buffer.from(ev.requestB64, "base64")), signal, limitMs);
+        const out = await race(() => handlers.onHostCall(Buffer.from(ev.requestB64, "base64")), signal, limitMs);
         return rawAnswer(out.stopped ? null : out.value);
       } catch {
         return rawAnswer(null);
@@ -590,7 +590,7 @@ class Snapshot {
   }
 }
 
-// One live instance of a catalogue program, kept across turns.
+// One live instance of a catalog program, kept across turns.
 class Session {
   constructor(nativeSession, handlers, maker) {
     this._native = nativeSession;
@@ -670,7 +670,7 @@ function asPackage({ text, ...pkg }) {
   return Object.defineProperty(pkg, "toString", { value: () => text });
 }
 
-// A store of catalogue programs, and the engines that run them and modules of the caller's own.
+// A store of catalog programs, and the engines that run them and modules of the caller's own.
 class Wasiverse {
   constructor(options) {
     const o = checkWasiverseOptions(options);
@@ -690,7 +690,7 @@ class Wasiverse {
     );
   }
 
-  // Fetch each named catalogue program once, checking every file against its pin.
+  // Fetch each named catalog program once, checking every file against its pin.
   async download(names, options) {
     if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) {
       throw invalid("download takes an array of program names");
@@ -724,7 +724,7 @@ class Wasiverse {
     return { stepper, handlers };
   }
 
-  // Run a downloaded catalogue program by name or alias, and wait for it to end.
+  // Run a downloaded catalog program by name or alias, and wait for it to end.
   run(program, args, options) {
     const { stepper, handlers } = this._start(program, args, options);
     try {
@@ -764,7 +764,7 @@ class Wasiverse {
     }
   }
 
-  // Open a session of a downloaded catalogue program by name or alias.
+  // Open a session of a downloaded catalog program by name or alias.
   openSession(program, options) {
     checkName(program, "openSession");
     const { image, rest } = takeSnapshot(options);
@@ -797,12 +797,12 @@ class Wasiverse {
     return rethrow(() => this._native.packages(program)).map(asPackage);
   }
 
-  // Every catalogue program, by tier and then name.
+  // Every catalog program, by tier and then name.
   catalog() {
     return rethrow(() => this._native.catalog());
   }
 
-  // The manual of any name the catalogue answers to, or null.
+  // The manual of any name the catalog answers to, or null.
   manual(name) {
     checkName(name, "manual");
     return this._native.manual(name) ?? null;
@@ -821,10 +821,10 @@ function front() {
 }
 
 // The tool protocol's version, as the program sees it; a check holds it to the library's.
-const PROTOCOL = 1;
+const PROTOCOL_VERSION = 1;
 
 module.exports = {
-  PROTOCOL,
+  PROTOCOL_VERSION,
   Errno,
   Wasiverse,
   Session,

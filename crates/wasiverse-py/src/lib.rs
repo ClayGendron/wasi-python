@@ -28,10 +28,10 @@ fn native_stats(py: Python<'_>) -> PyResult<PyObject> {
     let snap = wasiverse::internal::stats();
     let d = PyDict::new(py);
     d.set_item("compiled", snap.compiled)?;
-    d.set_item("loaded", snap.loaded)?;
-    d.set_item("written", snap.written)?;
+    d.set_item("loaded_from_cache", snap.loaded_from_cache)?;
+    d.set_item("written_to_cache", snap.written_to_cache)?;
     d.set_item("snapshots_made", snap.snapshots_made)?;
-    d.set_item("snapshots_restored", snap.snapshots_restored)?;
+    d.set_item("snapshot_starts", snap.snapshot_starts)?;
     d.set_item("sessions_open", snap.sessions_open)?;
     d.set_item("tool_threads_running", snap.tool_threads_running)?;
     d.set_item("tool_calls_left_running", snap.tool_calls_left_running)?;
@@ -59,10 +59,10 @@ fn native_set_warning_callback(callback: Option<Py<PyAny>>) {
     }));
 }
 
-/// The built-in catalogue as the TOML the library was built with.
+/// The built-in catalog as the TOML the library was built with.
 #[pyfunction]
 fn native_catalog_manifest_toml() -> &'static str {
-    wasiverse::internal::built_in_catalogue_toml()
+    wasiverse::internal::built_in_catalog_toml()
 }
 
 /// The front door's default folder of compiled modules, if the platform has one.
@@ -77,7 +77,7 @@ fn native_default_cache_dir() -> Option<String> {
 fn native_staged_bytes_limit(limits: &Bound<'_, PyDict>) -> PyResult<usize> {
     let own = wasiverse::RunOptions::default();
     let options = wasiverse::RunOptions {
-        memory_bytes: front::named(limits, "memory_bytes", own.memory_bytes)?,
+        max_memory_bytes: front::named(limits, "max_memory_bytes", own.max_memory_bytes)?,
         ..own
     };
     Ok(options.staged_bytes_limit())
@@ -86,7 +86,7 @@ fn native_staged_bytes_limit(limits: &Bound<'_, PyDict>) -> PyResult<usize> {
 /// Download and SHA-256 verify pinned catalog program assets (and matching platform `.cwasm`
 /// into the guarded module cache) through the front door's download.
 #[pyfunction]
-#[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, allow_unattested_test_manifest=false, from_dir=None, catalogue=None))]
+#[pyo3(signature = (programs, store_dir=None, cache_dir=None, disable_cache=false, cpu_profile="portable", base_url=None, manifest_path=None, allow_unattested_test_manifest=false, from_dir=None, catalog=None))]
 #[allow(clippy::too_many_arguments)]
 fn native_download_programs(
     py: Python<'_>,
@@ -99,7 +99,7 @@ fn native_download_programs(
     manifest_path: Option<String>,
     allow_unattested_test_manifest: bool,
     from_dir: Option<String>,
-    catalogue: Option<String>,
+    catalog: Option<String>,
 ) -> PyResult<Vec<PyObject>> {
     use std::path::PathBuf;
     use wasiverse::internal::{CacheConfig, PoolConfig};
@@ -109,24 +109,24 @@ fn native_download_programs(
             "cpu_profile must be 'portable' or 'native', got {cpu_profile:?}"
         )));
     }
-    if manifest_path.is_some() && catalogue.is_some() {
+    if manifest_path.is_some() && catalog.is_some() {
         return Err(PyValueError::new_err(
-            "a catalogue file and a catalogue that stands in cannot be combined",
+            "a catalog file and a catalog that stands in cannot be combined",
         ));
     }
-    // A catalogue that stands in for the built-in one is the only one this download reads.
-    let is_custom_manifest = manifest_path.is_some() || catalogue.is_some();
+    // A catalog that stands in for the built-in one is the only one this download reads.
+    let is_custom_manifest = manifest_path.is_some() || catalog.is_some();
     let chosen = match manifest_path.as_deref() {
-        None if catalogue.is_some() => front::parse_catalogue(catalogue.as_deref().unwrap_or(""))?,
+        None if catalog.is_some() => front::parse_catalog(catalog.as_deref().unwrap_or(""))?,
         Some(path) => {
             let text = std::fs::read_to_string(path).map_err(|e| {
                 PyRuntimeError::new_err(format!("cannot read manifest '{path}': {e}"))
             })?;
-            wasiverse::internal::catalogue_from_toml(&text)
+            wasiverse::internal::catalog_from_toml(&text)
                 .map_err(|e| PyValueError::new_err(format!("invalid manifest '{path}': {e}")))?
         }
         None => {
-            wasiverse::internal::catalogue_from_toml(wasiverse::internal::built_in_catalogue_toml())
+            wasiverse::internal::catalog_from_toml(wasiverse::internal::built_in_catalog_toml())
                 .map_err(|e| PyRuntimeError::new_err(format!("embedded manifest error: {e}")))?
         }
     };
@@ -152,7 +152,7 @@ fn native_download_programs(
     };
 
     let profile = cpu_profile.to_string();
-    let verified = py.allow_threads(move || -> PyResult<Vec<wasiverse::VerifiedFile>> {
+    let verified = py.allow_threads(move || -> PyResult<Vec<wasiverse::DownloadedFile>> {
         let engine = |e: wasiverse::Error| PyValueError::new_err(e.to_string());
         // A download that may not install compiled modules opens no cache folder at all.
         let cache_cfg = CacheConfig {
@@ -171,11 +171,11 @@ fn native_download_programs(
         let mut door =
             wasiverse::internal::from_parts(store, pool_cfg, cache_cfg).map_err(engine)?;
         // The front door decides whether a download installs compiled modules, as every
-        // download does; a catalogue of the caller's own is let in only where it allowed one.
+        // download does; a catalog of the caller's own is let in only where it allowed one.
         if is_custom_manifest && allow_cwasm {
             wasiverse::internal::allow_unattested_test_manifest(&mut door).map_err(engine)?;
         }
-        // "all" names every program of the catalogue, by tier and then name; the front door
+        // "all" names every program of the catalog, by tier and then name; the front door
         // resolves and checks the rest.
         let mut selected: Vec<String> = Vec::new();
         for item in programs {

@@ -176,7 +176,7 @@ fn populate_fs_path_request(d: &Bound<'_, PyDict>, req: FsRequest) -> PyResult<(
             d.set_item("follow_symlinks", follow_symlinks)?;
         }
         FsRequest::Mkdir { mount_id, path }
-        | FsRequest::Unlink { mount_id, path }
+        | FsRequest::Remove { mount_id, path }
         | FsRequest::Rmdir { mount_id, path }
         | FsRequest::Readlink { mount_id, path } => {
             d.set_item("mount_id", mount_id)?;
@@ -348,20 +348,20 @@ pub fn file_record_to_py(py: Python<'_>, rec: FileRecord) -> PyResult<PyObject> 
 pub fn origin_to_py(py: Python<'_>, o: &SnapshotOrigin) -> PyResult<PyObject> {
     let d = PyDict::new(py);
     d.set_item("program", &o.program)?;
-    d.set_item("prelude", &o.prelude)?;
-    d.set_item("prelude_sha256", &o.prelude_sha256)?;
-    d.set_item("prelude_fuel", o.prelude_fuel)?;
-    d.set_item("snapshot_bytes", o.snapshot_bytes)?;
-    d.set_item("image_sha256", &o.image_sha256)?;
+    d.set_item("code", &o.code)?;
+    d.set_item("code_sha256", &o.code_sha256)?;
+    d.set_item("code_fuel_used", o.code_fuel_used)?;
+    d.set_item("memory_bytes", o.memory_bytes)?;
+    d.set_item("memory_sha256", &o.memory_sha256)?;
     d.set_item("home", &o.home)?;
     d.set_item("sandbox_paths", &o.sandbox_paths)?;
     d.set_item("env_names", &o.env_names)?;
-    d.set_item("snapshot_sha256", &o.snapshot_sha256)?;
-    d.set_item("stdlib_zip_sha256", &o.stdlib_zip_sha256)?;
-    d.set_item("engine_version", &o.engine_version)?;
+    d.set_item("wasm_sha256", &o.wasm_sha256)?;
+    d.set_item("library_sha256", &o.library_sha256)?;
+    d.set_item("wasiverse_version", &o.wasiverse_version)?;
     d.set_item("made_at", &o.made_at)?;
-    d.set_item("kind", &o.kind)?;
-    d.set_item("parent_sha256", &o.parent_sha256)?;
+    d.set_item("made_from", &o.made_from)?;
+    d.set_item("parent_memory_sha256", &o.parent_memory_sha256)?;
     Ok(d.into_any().unbind())
 }
 

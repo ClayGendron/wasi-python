@@ -1,4 +1,4 @@
-// Run one catalogue program by name through the Node package, under Node or Bun, and pass its
+// Run one catalog program by name through the Node package, under Node or Bun, and pass its
 // output and exit code through as this process's own: `program_driver.mjs [--grant HOST:GUEST]...
 // <program> [args...]`. Each grant is read-only. It never downloads.
 import { run } from "../crates/wasiverse-node/index.mjs";

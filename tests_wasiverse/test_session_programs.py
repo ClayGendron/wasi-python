@@ -1,8 +1,8 @@
-"""A session names its program first, and any catalogue program whose manifest entry says it has
+"""A session names its program first, and any catalog program whose manifest entry says it has
 sessions is driven the same way: one live instance, its `turn` export called once a turn.
 
-Python, JavaScript, and Perl have sessions in the shipped catalogue. The checks here drive any
-program through a small one, `toy`, put into the catalogue: a reactor written here in the
+Python, JavaScript, and Perl have sessions in the shipped catalog. The checks here drive any
+program through a small one, `toy`, put into the catalog: a reactor written here in the
 WebAssembly text format whose `turn` keeps the code of every turn and echoes it, so state across
 turns is visible.
 """
@@ -56,12 +56,12 @@ def _toy_entry(reactor_sha: str, command_sha: str, *, snapshots: bool = False) -
         "aliases": ["toy-alias"],
         "tier": 3,
         "version": "1.0",
-        "licence": "MIT",
+        "license": "MIT",
         "description": "a reactor written for these checks",
         "exec_model": "command",
-        "has_host_door": True,
-        "supports_sessions": True,
-        "supports_snapshots": snapshots,
+        "tools": True,
+        "sessions": True,
+        "snapshots": snapshots,
         "files": [
             {"role": "plain", "local_path": "toy.wasm", "sha256": command_sha},
             {"role": "reactor", "local_path": "toy-reactor.wasm", "sha256": reactor_sha},
@@ -70,7 +70,7 @@ def _toy_entry(reactor_sha: str, command_sha: str, *, snapshots: bool = False) -
 
 
 def _with_program(monkeypatch: pytest.MonkeyPatch, entry: dict[str, Any]) -> None:
-    """Answer catalogue questions from the shipped catalogue with `entry` added to it."""
+    """Answer catalog questions from the shipped catalog with `entry` added to it."""
     cat = _artifacts._catalog()
     programs = [*copy.deepcopy(cat.programs), entry]
     by_name = dict(cat.by_name)
@@ -84,7 +84,7 @@ def _install_toy(
     monkeypatch: pytest.MonkeyPatch, folder: Path, *, snapshots: bool, beside_python: bool = False
 ) -> Path:
     """Make `folder` the store, with the toy's files where it keeps them, and put the toy's
-    entry in the catalogue. Beside Python, the store also holds the Python set the checks
+    entry in the catalog. Beside Python, the store also holds the Python set the checks
     stage, linked."""
     tag = _artifacts._catalog().default_tag
     reactor = bytes(wasmtime.wat2wasm(TOY_REACTOR_WAT))
@@ -100,7 +100,7 @@ def _install_toy(
                 os.link(f, folder / tag / "python" / f.name)
             except OSError:
                 shutil.copyfile(f, folder / tag / "python" / f.name)
-    monkeypatch.setenv("WASIVERSE_ARTIFACTS", str(folder))
+    monkeypatch.setenv("WASIVERSE_STORE", str(folder))
     shas = (hashlib.sha256(reactor).hexdigest(), hashlib.sha256(command).hexdigest())
     _with_program(monkeypatch, _toy_entry(*shas, snapshots=snapshots))
     return folder / tag
@@ -108,13 +108,13 @@ def _install_toy(
 
 @pytest.fixture
 def toy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """The `toy` program in the catalogue, its files in a folder of their own."""
+    """The `toy` program in the catalog, its files in a folder of their own."""
     return _install_toy(monkeypatch, tmp_path, snapshots=False)
 
 
 @pytest.fixture
 def toy_with_snapshots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """The `toy` program, its catalogue entry saying it has snapshots."""
+    """The `toy` program, its catalog entry saying it has snapshots."""
     return _install_toy(monkeypatch, tmp_path, snapshots=True)
 
 
@@ -137,7 +137,7 @@ def toy_beside_python(
 def _open_count() -> tuple[int, int, int]:
     """Sessions open, modules compiled and modules loaded: a refusal moves none of them."""
     stats = wasiverse.stats()
-    return stats["sessions_open"], stats["compiled"], stats["loaded"]
+    return stats["sessions_open"], stats["compiled"], stats["loaded_from_cache"]
 
 
 def test_a_session_takes_the_program_first(artifacts_ready: Path) -> None:
@@ -200,13 +200,13 @@ def test_a_program_without_sessions_is_refused_by_name_before_anything_starts() 
     # The program is the first thing checked, so a bad value after it is not what is reported.
     # A value of the wrong kind is Python's to refuse, before the program is asked about.
     with pytest.raises(wasiverse.NotSupported) as first:
-        wasiverse.open_session("sqlite3", memory_bytes=0)
+        wasiverse.open_session("sqlite3", max_memory_bytes=0)
     assert str(first.value) == (
         "'sqlite3' has no sessions; programs with sessions: js, perl, python"
     )
     with pytest.raises(ValueError) as unknown:
         wasiverse.open_session("nope")
-    assert str(unknown.value).startswith("unknown program 'nope'; the catalogue holds ")
+    assert str(unknown.value).startswith("unknown program 'nope'; the catalog holds ")
     assert _open_count() == before
 
 
@@ -225,11 +225,11 @@ def test_a_session_drives_another_program_through_its_turn(toy: Path) -> None:
     second = s.run("two;", stdin=b"<in>")
     assert (second.exit_code, second.stdout) == (0, b"<in>one;two;")
     failed = s.run("x")
-    assert failed.exit_code == 3 and s.ended is None
+    assert failed.exit_code == 3 and s.ended_reason is None
     third = asyncio.run(s.run_async("three;"))
     assert third.stdout == b"one;two;three;"
     last = s.run("q")
-    assert last.exit_code == 7 and s.ended == "quit"
+    assert last.exit_code == 7 and s.ended_reason == "quit"
     with pytest.raises(wasiverse.SessionEnded):
         s.run("four;")
     s.close()
@@ -246,7 +246,7 @@ def test_a_session_ends_cleanly_through_the_programs_shutdown(toy: Path) -> None
     s = wasiverse.open_session("toy")
     s.run("one;")
     s.close()
-    assert (s.ended, s.shutdown_outcome) == ("closed", "finished")
+    assert (s.ended_reason, s.shutdown_outcome) == ("closed", "finished")
 
 
 def test_a_session_has_no_lifetime_unless_one_is_given(
@@ -263,19 +263,19 @@ def test_a_session_has_no_lifetime_unless_one_is_given(
             now[0] += 600.0
             assert kept.run("k;").exit_code == 0
             process().reap_sessions()
-        assert (kept.ended, bounded.ended) == (None, "lifetime")
+        assert (kept.ended_reason, bounded.ended_reason) == (None, "lifetime")
         with pytest.raises(wasiverse.SessionEnded):
             bounded.run("k;")
         # The idle bound still holds by default.
         now[0] += 901.0
         process().reap_sessions()
-        assert kept.ended == "idle"
+        assert kept.ended_reason == "idle"
 
 
 def test_a_program_without_its_session_file_is_refused(toy: Path) -> None:
     (toy / "toy-reactor.wasm").unlink()
     before = _open_count()
-    with pytest.raises(wasiverse.NotInstalled) as error:
+    with pytest.raises(wasiverse.NotDownloaded) as error:
         wasiverse.open_session("toy")
     assert re.search(r"missing file '[^']*[/\\]toy-reactor\.wasm': ", str(error.value))
     assert str(error.value).endswith("run 'wasiverse download toy' to fetch it again")
@@ -285,7 +285,7 @@ def test_a_program_without_its_session_file_is_refused(toy: Path) -> None:
 def test_a_session_file_that_does_not_match_its_pin_is_refused(toy: Path) -> None:
     (toy / "toy-reactor.wasm").write_bytes(bytes(wasmtime.wat2wasm(TOY_COMMAND_WAT)))
     named = r"SHA-256 mismatch for '[^']*[/\\]toy-reactor\.wasm': expected "
-    with pytest.raises(wasiverse.NotInstalled, match=named):
+    with pytest.raises(wasiverse.NotDownloaded, match=named):
         wasiverse.open_session("toy")
 
 
@@ -343,9 +343,9 @@ def test_a_run_of_another_program_refuses_a_snapshot_before_anything_starts(
         "programs with snapshots: js, perl, python"
     )
     after = wasiverse.stats()
-    assert (after["loaded"], after["snapshots_restored"]) == (
-        before["loaded"],
-        before["snapshots_restored"],
+    assert (after["loaded_from_cache"], after["snapshot_starts"]) == (
+        before["loaded_from_cache"],
+        before["snapshot_starts"],
     )
 
 
@@ -363,7 +363,7 @@ def test_a_run_refuses_what_only_python_has_for_another_program(
     with pytest.raises(ValueError) as error:
         wasiverse.run("toy", [], grants=[wasiverse.Grant(str(toy), "/lib")], **options)
     assert str(error.value) == message
-    assert wasiverse.stats()["loaded"] == before["loaded"]
+    assert wasiverse.stats()["loaded_from_cache"] == before["loaded_from_cache"]
 
 
 def test_a_program_with_snapshots_forks_from_its_checkpoint(
@@ -373,7 +373,7 @@ def test_a_program_with_snapshots_forks_from_its_checkpoint(
         base.run("one;")
         image = base.snapshot()
         base.run("base;")
-    assert (image.origin.program, image.origin.kind) == ("toy", "checkpoint")
+    assert (image.origin.program, image.origin.made_from) == ("toy", "session")
     with (
         wasiverse.open_session("toy", snapshot=image) as a,
         wasiverse.open_session("toy", snapshot=image) as b,
@@ -398,7 +398,7 @@ def test_a_snapshots_origin_names_its_size_and_its_sandbox_paths(
         s.run("one;")
         image = s.snapshot()
     origin = image.origin
-    assert origin.snapshot_bytes > 0 and origin.snapshot_bytes % 65536 == 0
+    assert origin.memory_bytes > 0 and origin.memory_bytes % 65536 == 0
     assert all(p.startswith("/") for p in origin.sandbox_paths)
     for old in ("image_bytes", "guest_paths"):
         assert not hasattr(origin, old), old
@@ -406,7 +406,7 @@ def test_a_snapshots_origin_names_its_size_and_its_sandbox_paths(
     image.save(saved)
     _, header, _ = saved.read_bytes().split(b"\n", 2)
     written = json.loads(header)["origin"]
-    assert written["snapshot_bytes"] == origin.snapshot_bytes
+    assert written["memory_bytes"] == origin.memory_bytes
     assert written["sandbox_paths"] == list(origin.sandbox_paths)
     assert wasiverse.Snapshot.load(saved).origin == origin
 
@@ -479,7 +479,7 @@ def test_a_checkpoint_is_refused_for_a_program_without_snapshots(toy: Path) -> N
 
 def test_every_program_with_sessions_names_the_file_a_session_opens() -> None:
     manifest = tomllib.loads((REPO_ROOT / "manifests" / "artifacts.toml").read_text("utf-8"))
-    with_sessions = [p for p in manifest["programs"] if p.get("supports_sessions")]
+    with_sessions = [p for p in manifest["programs"] if p.get("sessions")]
     assert with_sessions
     for p in with_sessions:
         roles = {f["role"] for f in p.get("files", [])}
@@ -490,5 +490,5 @@ def test_every_program_with_sessions_names_the_file_a_session_opens() -> None:
     # A snapshot is a session's checkpoint, its header names the program and its files, so any
     # program that says it has snapshots has sessions too.
     for p in manifest["programs"]:
-        if p.get("supports_snapshots"):
-            assert p.get("supports_sessions"), p["name"]
+        if p.get("snapshots"):
+            assert p.get("sessions"), p["name"]

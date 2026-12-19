@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! The `wasiverse` command: it lists, downloads, runs, compiles and verifies the catalogue's
+//! The `wasiverse` command: it lists, downloads, runs, compiles and verifies the catalog's
 //! programs, and lists the packages of the Python set.
 
 mod args;
@@ -23,17 +23,17 @@ fn usage() -> String {
 Usage: wasiverse <subcommand> [options]
 
 Subcommands:
-    run         Run a catalogue program, downloading it first if needed: run jq -n 1
-    download    Download and verify catalogue programs: download jq python
-    catalog     List the catalogue's programs, aliases and sizes
-    manual      Print the manual of a catalogue program
+    run         Run a catalog program, downloading it first if needed: run jq -n 1
+    download    Download and verify catalog programs: download jq python
+    catalog     List the catalog's programs, aliases and sizes
+    manual      Print the manual of a catalog program
     packages    List the packages a program carries (Python only): packages python
     compile     Compile a verified program into the cache, or for another target
-    verify      Verify downloaded programs and the compiled-module cache
+    verify      Verify downloaded programs and the compile cache
 
 Options:
     -h, --help       Print this help
-    -V, --version    Print the version, the target and the catalogue's release
+    -V, --version    Print the version, the target and the catalog's release
 
 Run 'wasiverse <subcommand> --help' for its options.
 ",
@@ -42,11 +42,11 @@ Run 'wasiverse <subcommand> --help' for its options.
 }
 
 fn version_line() -> String {
-    let tag = wasiverse::Catalogue::built_in()
+    let tag = wasiverse::Catalog::built_in()
         .map(|c| c.release_tag().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
     format!(
-        "wasiverse {} ({}; catalogue {tag})\n",
+        "wasiverse {} ({}; catalog {tag})\n",
         env!("CARGO_PKG_VERSION"),
         env!("WASIVERSE_BUILD_TARGET")
     )

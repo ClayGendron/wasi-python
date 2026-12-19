@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! The library's front door: download a catalogue program, run it by name or run a module of the
+//! The library's `Wasiverse`: download a catalog program, run it by name or run a module of the
 //! caller's own, open a session of a program, make a snapshot, and list the packages a program
 //! carries.
 
@@ -10,9 +10,9 @@ use crate::lower::{PythonOptions, Started, Target};
 use crate::options::{OutputStream, RunOptions, SessionOptions};
 use crate::program;
 use crate::session::Session;
-use crate::snapshot::Snapshot;
 #[cfg(feature = "download")]
-use crate::snapshot::VerifiedFile;
+use crate::snapshot::DownloadedFile;
+use crate::snapshot::Snapshot;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -25,13 +25,13 @@ use wasiverse_core::grants::GrantJudgeContext;
 use wasiverse_manifest::CatalogManifest;
 use wasiverse_wasi_p1::FileRecord;
 
-use crate::{Catalogue, Program};
+use crate::{Catalog, Program};
 
 /// Where a download reads the release's files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DownloadFrom<'a> {
-    /// The catalogue's release, or the mirror `$WASIVERSE_BASE_URL` names.
+    /// The catalog's release, or the mirror `$WASIVERSE_BASE_URL` names.
     Release,
     /// A mirror at this base URL, which must be `https://` or a loopback address.
     Mirror(&'a str),
@@ -39,7 +39,7 @@ pub enum DownloadFrom<'a> {
     Folder(&'a std::path::Path),
 }
 
-/// The instances a pooled front door keeps ready.
+/// The instances a pooled `Wasiverse` keeps ready.
 const POOLED_INSTANCES: u32 = 16;
 /// The largest memory of a pooled instance: 1 GiB.
 const POOLED_MEMORY_BYTES: usize = 1 << 30;
@@ -65,7 +65,7 @@ pub struct Wasiverse {
     cache: CacheConfig,
     /// The caller's folders no writable grant may reach.
     protected: Vec<PathBuf>,
-    /// Whether a catalogue other than the built-in one may put compiled modules in the engine's
+    /// Whether a catalog other than the built-in one may put compiled modules in the engine's
     /// cache, which the caller has said is a folder of its own.
     #[cfg(feature = "download")]
     unattested_cache: bool,
@@ -77,9 +77,9 @@ pub struct Wasiverse {
 pub struct Completed {
     /// The program's exit status, or `None` when it was stopped.
     pub exit_code: Option<u8>,
-    /// Why the program was stopped (`"out of fuel"`, `"deadline"`, `"cancelled"`, a trap), or
+    /// Why the program was stopped (`"out of fuel"`, `"timeout"`, `"cancelled"`, a trap), or
     /// `None`.
-    pub trapped: Option<String>,
+    pub stopped: Option<String>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     /// Instructions the program used, or `None` when an interrupt stopped it mid-count.
@@ -87,7 +87,7 @@ pub struct Completed {
     /// The streams that reached their byte limit.
     pub truncated: Vec<OutputStream>,
     /// The hash of the snapshot the run or the session started from, or `None`.
-    pub image_sha256: Option<String>,
+    pub snapshot_memory_sha256: Option<String>,
     /// The file calls the run made under its mounts, the faults, and the writes refused.
     pub files: FileRecord,
     /// Every tool frame the program sent, when the run served tools.
@@ -103,13 +103,13 @@ pub struct Completed {
     pub peak_memory_bytes: usize,
 }
 
-/// Where a front door keeps programs and compiled modules, and how it makes instances.
+/// Where a `Wasiverse` keeps programs and compiled modules, and how it makes instances.
 #[derive(Debug, Clone, Default)]
 pub struct WasiverseOptions {
-    /// The store's folder; `None` is `$WASIVERSE_ARTIFACTS`, else the platform's folder.
+    /// The store's folder; `None` is `$WASIVERSE_STORE`, else the platform's folder.
     pub store: Option<PathBuf>,
-    /// A catalogue in place of the built-in one.
-    pub catalogue: Option<Catalogue>,
+    /// A catalog in place of the built-in one.
+    pub catalog: Option<Catalog>,
     /// Where compiled modules are kept.
     pub cache: Cache,
     /// Keep instances ready in a pool, each of at most 1 GiB, rather than make each on demand.
@@ -119,7 +119,7 @@ pub struct WasiverseOptions {
     pub protected: Vec<PathBuf>,
 }
 
-/// Where a front door keeps the modules it compiles.
+/// Where a `Wasiverse` keeps the modules it compiles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Cache {
     /// `$WASIVERSE_CACHE`, else the platform's cache folder.
@@ -160,12 +160,12 @@ impl From<String> for SnapshotFrom {
 #[non_exhaustive]
 pub struct Stats {
     pub compiled: u64,
-    pub loaded: u64,
-    pub written: u64,
+    pub loaded_from_cache: u64,
+    pub written_to_cache: u64,
     pub snapshots_made: u64,
-    pub snapshots_restored: u64,
+    pub snapshot_starts: u64,
     pub sessions_open: u64,
-    /// Threads running a tool call now, Python's and the front door's alike.
+    /// Threads running a tool call now, Python's and wasiverse's alike.
     pub tool_threads_running: u64,
     /// Tool calls answered without waiting for them, as timed out or cancelled, that have not
     /// ended yet, across every run and session. While 64 are running, every run's next call is
@@ -176,20 +176,20 @@ pub struct Stats {
 }
 
 impl Wasiverse {
-    /// The default store (`$WASIVERSE_ARTIFACTS`, else the platform's folder) with the built-in
-    /// catalogue, and an engine with the default compiled-module cache (`$WASIVERSE_CACHE`, else
+    /// The default store (`$WASIVERSE_STORE`, else the platform's folder) with the built-in
+    /// catalog, and an engine with the default compiled-module cache (`$WASIVERSE_CACHE`, else
     /// the platform's folder). A download reads `$WASIVERSE_BASE_URL` for a mirror.
     pub fn new() -> Result<Self, Error> {
         Self::with_options(WasiverseOptions::default())
     }
 
-    /// The store's folder a front door uses when none is named: `$WASIVERSE_ARTIFACTS`, else the
+    /// The store's folder a `Wasiverse` uses when none is named: `$WASIVERSE_STORE`, else the
     /// platform's folder.
     pub fn default_store_folder() -> Result<PathBuf, Error> {
         crate::store::default_store_folder()
     }
 
-    /// The compiled-module cache's folder a front door uses when none is named:
+    /// The compiled-module cache's folder a `Wasiverse` uses when none is named:
     /// `$WASIVERSE_CACHE`, else the platform's folder, or `None` where the platform has none.
     pub fn default_cache_folder() -> Option<PathBuf> {
         crate::store::default_cache_folder()
@@ -208,15 +208,15 @@ impl Wasiverse {
         )));
     }
 
-    /// A front door over the store, the catalogue and the cache `opts` name.
+    /// A `Wasiverse` over the store, the catalog and the cache `opts` name.
     pub fn with_options(opts: WasiverseOptions) -> Result<Self, Error> {
         let store = match &opts.store {
             Some(dir) => ArtifactStore::embedded_at(dir.clone())?,
             None => crate::store::default_store()?,
         };
-        let store = match opts.catalogue {
-            Some(catalogue) => {
-                ArtifactStore::new(store.root().to_path_buf(), catalogue.into_manifest())
+        let store = match opts.catalog {
+            Some(catalog) => {
+                ArtifactStore::new(store.root().to_path_buf(), catalog.into_manifest())
             }
             None => store,
         };
@@ -246,7 +246,7 @@ impl Wasiverse {
         Ok(door)
     }
 
-    /// A front door over a store, from the engine settings the command and the bindings choose.
+    /// A `Wasiverse` over a store, from the engine settings the command and the bindings choose.
     pub(crate) fn from_parts(
         store: ArtifactStore,
         pool: PoolConfig,
@@ -268,7 +268,7 @@ impl Wasiverse {
     /// The engine a run with `determinism` uses: the one that canonicalizes NaNs when it asks.
     pub(crate) fn engine_for(
         &self,
-        determinism: &crate::DeterminismConfig,
+        determinism: &crate::Determinism,
     ) -> Result<&SandboxEngine, Error> {
         if !determinism.canonicalize_nans || self.pool.canonicalize_nans {
             return Ok(&self.engine);
@@ -307,9 +307,9 @@ impl Wasiverse {
         self.store.root()
     }
 
-    /// Let a catalogue other than the built-in one put the compiled modules it pins into the
+    /// Let a catalog other than the built-in one put the compiled modules it pins into the
     /// engine's cache, for tests. The cache must be a folder of the caller's own, apart from
-    /// every default cache; without this, a download with such a catalogue compiles nothing
+    /// every default cache; without this, a download with such a catalog compiles nothing
     /// ahead.
     #[cfg(feature = "download")]
     pub(crate) fn allow_unattested_test_manifest(&mut self) -> Result<(), Error> {
@@ -324,7 +324,7 @@ impl Wasiverse {
     }
 
     /// Whether a download may install compiled modules: only into a cache folder, and then the
-    /// built-in catalogue's always, another catalogue's only when the caller allowed it for a
+    /// built-in catalog's always, another catalog's only when the caller allowed it for a
     /// cache of its own.
     #[cfg(feature = "download")]
     pub(crate) fn installs_precompiled(&self) -> bool {
@@ -347,7 +347,7 @@ impl Wasiverse {
     /// it in the store. A program already in place is checked and left alone, with no request.
     /// An empty list is an error.
     #[cfg(feature = "download")]
-    pub fn download(&self, names: &[&str]) -> Result<Vec<VerifiedFile>, Error> {
+    pub fn download(&self, names: &[&str]) -> Result<Vec<DownloadedFile>, Error> {
         self.download_with(names, DownloadFrom::Release, &mut |_, _, _| {})
     }
 
@@ -359,7 +359,7 @@ impl Wasiverse {
         &self,
         names: &[&str],
         folder: &std::path::Path,
-    ) -> Result<Vec<VerifiedFile>, Error> {
+    ) -> Result<Vec<DownloadedFile>, Error> {
         self.download_with(names, DownloadFrom::Folder(folder), &mut |_, _, _| {})
     }
 
@@ -372,7 +372,7 @@ impl Wasiverse {
         names: &[&str],
         from: DownloadFrom<'_>,
         progress: &mut dyn FnMut(&str, u64, u64),
-    ) -> Result<Vec<VerifiedFile>, Error> {
+    ) -> Result<Vec<DownloadedFile>, Error> {
         use wasiverse_catalog::download::DownloadSource;
         let source = match from {
             DownloadFrom::Release => DownloadSource::Url(None),
@@ -409,20 +409,20 @@ impl Wasiverse {
                         &mut |done, total| progress(name, done, total),
                     )?
                     .into_iter()
-                    .map(VerifiedFile::of),
+                    .map(DownloadedFile::of),
             );
         }
         Ok(files)
     }
 
-    /// Run the catalogue program `program` (a name or an alias) with `args` after its name, and
+    /// Run the catalog program `program` (a name or an alias) with `args` after its name, and
     /// wait for it to end, answering each event from the callbacks in `opts`. It never downloads:
-    /// a program not in the store fails with [`Error::NotInstalled`].
+    /// a program not in the store fails with [`Error::NotDownloaded`].
     pub fn run(&self, program: &str, args: &[&str], opts: RunOptions) -> Result<Completed, Error> {
         self.start(program, args, opts)?.finish()
     }
 
-    /// Start the catalogue program `program` as [`Wasiverse::run`] does, and hand back the run to
+    /// Start the catalog program `program` as [`Wasiverse::run`] does, and hand back the run to
     /// step by hand.
     pub fn start(&self, program: &str, args: &[&str], opts: RunOptions) -> Result<Run, Error> {
         let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -432,13 +432,13 @@ impl Wasiverse {
         // The two options that are a module's alone, refused once the program is known.
         if opts.entrypoint != crate::options::Entrypoint::Command {
             return Err(crate::options::invalid(
-                "entrypoint is for a module of the caller's own; a catalogue program starts where \
-                 its catalogue says",
+                "entrypoint is for a module of the caller's own; a catalog program starts where \
+                 its catalog says",
             ));
         }
-        if opts.allow_host_door {
+        if opts.allow_host_call {
             return Err(crate::options::invalid(
-                "allow_host_door is for a module of the caller's own; a catalogue program's entry \
+                "allow_host_call is for a module of the caller's own; a catalog program's entry \
                  says whether it has the door",
             ));
         }
@@ -492,7 +492,7 @@ impl Wasiverse {
         }
         if opts.snapshot.is_some() {
             return Err(crate::options::invalid(
-                "a snapshot starts a catalogue program, not a module of the caller's own",
+                "a snapshot starts a catalog program, not a module of the caller's own",
             ));
         }
         let entrypoint = match &opts.entrypoint {
@@ -506,7 +506,7 @@ impl Wasiverse {
         let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         crate::lower::refuse_module_call(&crate::lower::Call::of_run(&opts, &argv))?;
         let engine = self.engine_for(&opts.determinism)?;
-        let links_door = opts.allow_host_door;
+        let links_door = opts.allow_host_call;
         let mut started = Started::new(opts, argv)?;
         started.cfg.entrypoint = entrypoint;
         let links_door = links_door || started.cfg.host_door_enabled;
@@ -517,8 +517,8 @@ impl Wasiverse {
         started.into_run(engine, pre, Some(guard))
     }
 
-    /// Open a session of the catalogue program `program` (a name or an alias): one live instance
-    /// kept across turns. Its catalogue entry must say it has sessions; the refusal lists those
+    /// Open a session of the catalog program `program` (a name or an alias): one live instance
+    /// kept across turns. Its catalog entry must say it has sessions; the refusal lists those
     /// that do. With `opts.snapshot`, the session starts from that snapshot.
     pub fn open_session(&self, program: &str, opts: SessionOptions) -> Result<Session, Error> {
         Session::open(self, program, opts)
@@ -526,7 +526,7 @@ impl Wasiverse {
 
     /// Run code in a new session of `program` and keep its memory as a snapshot, for a session
     /// or a run to start from. `from` is the code, or the packages to import: a `&str` is code.
-    /// Its deadline is ten minutes unless `opts` names another, since importing many packages
+    /// Its timeout is ten minutes unless `opts` names another, since importing many packages
     /// takes longer than a turn.
     /// Code that fails is refused with [`Error::SnapshotFailed`]. Packages are Python's alone,
     /// named by distribution; a name its listing lacks that is a Python identifier is imported
@@ -577,12 +577,12 @@ impl Wasiverse {
         listing::packages(&self.store, program)
     }
 
-    /// Every catalogue program, by name, and whether the store holds it.
+    /// Every catalog program, by name, and whether the store holds it.
     pub fn catalog(&self) -> Vec<Program> {
         program::catalog(&self.store)
     }
 
-    /// The manual of any name the catalogue answers to, whether or not it is installed.
+    /// The manual of any name the catalog answers to, whether or not it is installed.
     pub fn manual(&self, name: &str) -> Option<&'static str> {
         self.store.manifest().manual(name)
     }
@@ -599,10 +599,10 @@ impl Stats {
         let s = wasiverse_core::process::stats();
         Self {
             compiled: s.compiled,
-            loaded: s.loaded,
-            written: s.written,
+            loaded_from_cache: s.loaded,
+            written_to_cache: s.written,
             snapshots_made: s.snapshots_made,
-            snapshots_restored: s.snapshots_restored,
+            snapshot_starts: s.snapshot_starts,
             sessions_open: s.sessions_open,
             tool_threads_running: s.tool_threads_running,
             tool_calls_left_running: s.tool_calls_left_running,
@@ -610,9 +610,9 @@ impl Stats {
     }
 }
 
-/// `opts` with the deadline that making a snapshot from them has, named or not, in place.
+/// `opts` with the timeout that making a snapshot from them has, named or not, in place.
 fn with_snapshot_deadline(mut opts: SessionOptions) -> SessionOptions {
-    opts.deadline = Some(opts.snapshot_deadline());
+    opts.timeout = Some(opts.snapshot_timeout());
     opts
 }
 
@@ -646,7 +646,7 @@ mod tests {
         let store = tempfile::TempDir::new().unwrap();
         Wasiverse::with_options(WasiverseOptions {
             store: Some(store.path().to_path_buf()),
-            catalogue: Some(Catalogue::from_manifest(manifest)),
+            catalog: Some(Catalog::from_manifest(manifest)),
             cache: cache_dir.map_or(Cache::Off, |d| Cache::Folder(d.to_path_buf())),
             ..WasiverseOptions::default()
         })
@@ -654,12 +654,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_built_in_catalogue_installs_compiled_modules_into_a_folder_unless_the_caller_allows_it()
+    fn only_the_built_in_catalog_installs_compiled_modules_into_a_folder_unless_the_caller_allows_it()
      {
         let embedded = CatalogManifest::embedded().unwrap();
         let cache = tempfile::TempDir::new().unwrap();
         assert!(front_door(embedded.clone(), Some(cache.path())).installs_precompiled());
-        // With the cache off there is no folder to install into, whatever the catalogue.
+        // With the cache off there is no folder to install into, whatever the catalog.
         assert!(!front_door(embedded.clone(), None).installs_precompiled());
         let mut other = embedded;
         other.release_tag = "v0.0.0-test".to_string();
@@ -674,24 +674,24 @@ mod tests {
 }
 
 #[cfg(test)]
-mod snapshot_deadline {
+mod snapshot_timeout {
     use super::*;
     use std::time::Duration;
 
     #[test]
     fn a_snapshot_waits_ten_minutes_unless_the_caller_names_a_deadline() {
         let made = with_snapshot_deadline(SessionOptions::default());
-        assert_eq!(made.deadline, Some(Some(Duration::from_secs(600))));
+        assert_eq!(made.timeout, Some(Some(Duration::from_secs(600))));
         for named in [
             Some(Duration::from_secs(5)),
             Some(Duration::from_secs(60)),
             None,
         ] {
             let opts = SessionOptions {
-                deadline: Some(named),
+                timeout: Some(named),
                 ..SessionOptions::default()
             };
-            assert_eq!(with_snapshot_deadline(opts).deadline, Some(named));
+            assert_eq!(with_snapshot_deadline(opts).timeout, Some(named));
         }
     }
 }

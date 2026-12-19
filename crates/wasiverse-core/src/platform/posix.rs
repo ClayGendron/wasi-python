@@ -127,20 +127,20 @@ pub fn default_artifacts_dir() -> Option<PathBuf> {
             home.join("Library")
                 .join("Application Support")
                 .join("wasiverse")
-                .join("artifacts"),
+                .join("store"),
         )
     }
     #[cfg(not(target_os = "macos"))]
     {
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(xdg).join("wasiverse").join("artifacts"));
+            return Some(PathBuf::from(xdg).join("wasiverse").join("store"));
         }
         let home = home_dir_from_env().or_else(|| passwd_home_for_uid(current_euid()))?;
         Some(
             home.join(".local")
                 .join("share")
                 .join("wasiverse")
-                .join("artifacts"),
+                .join("store"),
         )
     }
 }
@@ -338,7 +338,7 @@ fn check_one_ancestor(
     if !meta.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotADirectory,
-            format!("cache ancestor '{}' is not a directory", path.display()),
+            format!("cache ancestor '{}' is not a folder", path.display()),
         ));
     }
     let uid = meta.uid();

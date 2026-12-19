@@ -18,7 +18,7 @@ if (!wasmDir || !casesPath) {
 /** A tool record as every host writes it, without the faults, whose words are each host's. */
 function recordRow(record) {
   return {
-    frames: record.frames,
+    requests: record.requests,
     unlisted: record.unlisted,
     abandoned: record.abandoned,
     outcomes: record.outcomes.map((o) => [
@@ -94,7 +94,7 @@ function refusedRow(id) {
   return {
     id,
     exit_code: null,
-    trapped: null,
+    stopped: null,
     stdout_b64: "",
     stderr_b64: "",
     fuel_used: null,
@@ -117,14 +117,14 @@ for (const c of suite.cases) {
   const opts = {
     env: c.env || {},
     stdin: c.stdin_b64 ? Buffer.from(c.stdin_b64, "base64") : Buffer.alloc(0),
-    fuelLimit: c.fuel_limit !== undefined ? c.fuel_limit : null,
+    maxFuel: c.max_fuel !== undefined ? c.max_fuel : null,
   };
-  if (c.memory_bytes !== undefined) opts.memoryBytes = c.memory_bytes;
-  if (c.output_bytes !== undefined) opts.outputBytes = c.output_bytes;
+  if (c.max_memory_bytes !== undefined) opts.maxMemoryBytes = c.max_memory_bytes;
+  if (c.max_output_bytes !== undefined) opts.maxOutputBytes = c.max_output_bytes;
   if (c.output_keep !== undefined) opts.outputKeep = c.output_keep;
   if (c.max_file_calls !== undefined) opts.maxFileCalls = c.max_file_calls;
   if (c.cwd !== undefined) opts.cwd = c.cwd;
-  if (c.max_host_request_bytes !== undefined) opts.maxHostRequestBytes = c.max_host_request_bytes;
+  if (c.max_host_call_bytes !== undefined) opts.maxHostCallBytes = c.max_host_call_bytes;
   const streamed = [];
   if (c.stream_output) {
     opts.onOutput = (chunk) => {
@@ -183,7 +183,7 @@ for (const c of suite.cases) {
   }
 
   if (c.host_door && c.host_door.enabled) {
-    opts.host =
+    opts.onHostCall =
       c.host_door.mode === "prefix_pong"
         ? (frame) => Buffer.concat([Buffer.from("pong:"), frame])
         : () => null;
@@ -191,7 +191,7 @@ for (const c of suite.cases) {
   if (c.tools) {
     opts.tools = namedTools();
     if (c.gate) opts.gate = namedGate(c.gate);
-    if (c.max_tool_calls !== undefined) opts.maxToolCalls = c.max_tool_calls;
+    if (c.max_tool_requests !== undefined) opts.maxToolRequests = c.max_tool_requests;
     if (c.max_tool_request_bytes !== undefined) {
       opts.maxToolRequestBytes = c.max_tool_request_bytes;
     }
@@ -225,7 +225,7 @@ for (const c of suite.cases) {
   const row = {
     id: c.id,
     exit_code: res.exitCode,
-    trapped: res.trapped,
+    stopped: res.stopped,
     stdout_b64: res.stdout.toString("base64"),
     stderr_b64: res.stderr.toString("base64"),
     fuel_used: res.fuelUsed,

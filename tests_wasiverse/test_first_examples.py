@@ -1,4 +1,4 @@
-"""The command's output for the first example of each catalogue program's manual: exit status,
+"""The command's output for the first example of each catalog program's manual: exit status,
 standard output and standard error, byte for byte as recorded in `expected/first_examples.json`.
 The record was taken from the command before its run path moved into the library, so a change to
 how the command prepares or drives a run that alters a byte fails here."""
@@ -19,7 +19,7 @@ from tests_wasiverse._install import built_command
 PROGRAMS = [str(p["name"]) for p in fe.programs()]
 
 
-def test_every_catalogue_program_has_a_recorded_first_example() -> None:
+def test_every_catalog_program_has_a_recorded_first_example() -> None:
     recorded = fe.expected()
     assert sorted(recorded) == sorted(PROGRAMS)
     for name in PROGRAMS:

@@ -18,7 +18,7 @@ from wasiverse import (
     _snapshot,
     _wasm_run,
 )
-from wasiverse._types import Completed, Program
+from wasiverse._types import Completed, DownloadedFile, Program
 
 if TYPE_CHECKING:
     from wasiverse._packages import Package
@@ -40,7 +40,7 @@ def _bound(fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
 class Wasiverse:
     """Programs kept in the store folder `store`, and the modules compiled from them in
     `cache_dir`, or nowhere with `disable_cache=True`. `None` is the default for each:
-    `$WASIVERSE_ARTIFACTS` or the platform's folder for the store, `$WASIVERSE_CACHE` or the
+    `$WASIVERSE_STORE` or the platform's folder for the store, `$WASIVERSE_CACHE` or the
     platform's cache folder for the modules. `pooling=True` keeps instances of at most 1 GiB
     ready in a pool, and a run past the pool's size raises `PoolExhausted`. Each method takes
     what the function of the same name takes."""
@@ -76,9 +76,10 @@ class Wasiverse:
     def _params(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
         return _run.call_params(_bound(fn, args, kwargs), self._place)
 
-    def download(self, programs: str | Iterable[str], **options: Any) -> Any:
+    def download(self, programs: str | Iterable[str], **options: Any) -> list[DownloadedFile]:
         """Download programs into this store."""
-        return _download.fetch(self._params(_download.download, programs, **options))
+        rows = _download.fetch(self._params(_download.download, programs, **options))
+        return _download.downloaded_files(rows)
 
     def run(self, program: str, args: Iterable[str] = (), **options: Any) -> Completed:
         """Run a program from this store."""
@@ -91,13 +92,13 @@ class Wasiverse:
         return await _runner._run_async_impl(params, executor)
 
     def run_wasm(self, wasm: Any, args: Iterable[str] = (), **options: Any) -> Completed:
-        """Run a WebAssembly module of the caller's own, with this instance's compiled modules."""
+        """Run a WebAssembly file of the caller's own, with this instance's compiled modules."""
         return _wasm_run._run_wasm_impl(self._params(_wasm_run.run_wasm, wasm, args, **options))
 
     async def run_wasm_async(
         self, wasm: Any, args: Iterable[str] = (), **options: Any
     ) -> Completed:
-        """Run a WebAssembly module of the caller's own, without blocking."""
+        """Run a WebAssembly file of the caller's own, without blocking."""
         params = self._params(_wasm_run.run_wasm_async, wasm, args, **options)
         executor = params.pop("executor")
         return await _wasm_run._run_wasm_async_impl(params, executor)

@@ -1,4 +1,4 @@
-"""Every catalogue program's first manual example, run by name through the command, Python, Node,
+"""Every catalog program's first manual example, run by name through the command, Python, Node,
 Bun and Rust against one store.
 
 The store is made with no request: the guests this tree built are installed from their folder and
@@ -13,12 +13,12 @@ Python set that is not staged, or a surface that is absent, fails the run. Where
 `WASIVERSE_REQUIRE_BUILT_GUESTS` is `1`, as in the release, every guest was just built here, so
 a program whose files are missing fails at once instead of being skipped.
 
-A machine whose own build of a program differs from the build the catalogue pins (another
-system, another toolchain) cannot install that build under the built-in catalogue's pins. Where
+A machine whose own build of a program differs from the build the catalog pins (another
+system, another toolchain) cannot install that build under the built-in catalog's pins. Where
 `WASIVERSE_BUILT_PROGRAMS` is `1` and a built file differs from its pin, each surface is given
-the catalogue pinned to the files under `build/guests`, through its own option for a catalogue of
+the catalog pinned to the files under `build/guests`, through its own option for a catalog of
 the caller's, and the summary says so. A run that requires every surface never takes it: there a
-difference fails. Where the bytes equal the pins, the built-in catalogue is used, as without the
+difference fails. Where the bytes equal the pins, the built-in catalog is used, as without the
 switch, and a run without the switch, the release's among them, is unchanged by it.
 """
 
@@ -75,18 +75,18 @@ sys.stdout.flush()
 raise SystemExit(125 if done.exit_code is None else done.exit_code)
 """
 
-# Run before Python's case where the catalogue is pinned to the built programs: the library's
-# catalogue takes the digests of the files under build/guests, as its own tests' does.
+# Run before Python's case where the catalog is pinned to the built programs: the library's
+# catalog takes the digests of the files under build/guests, as its own tests' does.
 PYTHON_PINNED = """
 import sys
 sys.path.insert(0, {repo!r})
 from wasiverse import _artifacts
-from tests_wasiverse._fixtures import GUESTS_DIR, _catalogue_of
-_pinned = _catalogue_of(GUESTS_DIR, _artifacts._catalog())
+from tests_wasiverse._fixtures import GUESTS_DIR, _catalog_of
+_pinned = _catalog_of(GUESTS_DIR, _artifacts._catalog())
 _artifacts._catalog = lambda: _pinned
 """
 
-# A program file's table in the catalogue, or a program's, each starting a part of the text.
+# A program file's table in the catalog, or a program's, each starting a part of the text.
 TABLE = re.compile(r"(?m)^(?=\[\[programs(?:\.files)?\]\]$)")
 PINS = ("sha256", "size_bytes", "compressed_sha256", "compressed_size_bytes")
 
@@ -153,7 +153,7 @@ def _file_pins(table: str, guests: Path, python_set: Path | None) -> dict[str, s
 
 
 def repinned(text: str, guests: Path, python_set: Path | None = None) -> tuple[str, list[str]]:
-    """The catalogue `text` with each program file found under `guests`, or in the staged
+    """The catalog `text` with each program file found under `guests`, or in the staged
     `python_set`, pinned to the bytes there, and the files whose pins that changed. Every other
     line is kept as it is."""
     parts = TABLE.split(text)
@@ -173,8 +173,8 @@ def repinned(text: str, guests: Path, python_set: Path | None = None) -> tuple[s
     return "".join(parts), changed
 
 
-def catalogue_for_built(work: Path) -> Path | None:
-    """The catalogue pinned to the programs under build/guests, written in `work`, where the
+def catalog_for_built(work: Path) -> Path | None:
+    """The catalog pinned to the programs under build/guests, written in `work`, where the
     switch asks for it and a built file differs from its pin; `None` keeps the built-in one."""
     if os.environ.get(BUILT) != "1":
         return None
@@ -183,42 +183,42 @@ def catalogue_for_built(work: Path) -> Path | None:
         return None
     if os.environ.get(REQUIRE) == "1":
         raise AssertionError(
-            f"{REQUIRE}=1 and the built programs differ from the catalogue's pins: "
+            f"{REQUIRE}=1 and the built programs differ from the catalog's pins: "
             f"{', '.join(changed)}"
         )
-    print(f"catalogue pinned to build/guests: {', '.join(changed)} differ from the built-in pins")
-    path = work / "catalogue.toml"
+    print(f"catalog pinned to build/guests: {', '.join(changed)} differ from the built-in pins")
+    path = work / "catalog.toml"
     path.write_text(text, encoding="utf-8")
     return path
 
 
-def pinned_surfaces(surfaces: dict[str, Surface], catalogue: Path) -> dict[str, Surface]:
-    """Each surface with the catalogue given through its own option for one of the caller's: the
-    command's `--manifest`, the Rust example's `--manifest` (the front door made from its parts),
-    and the Python library's catalogue, which it passes to its native module. A surface with no
+def pinned_surfaces(surfaces: dict[str, Surface], catalog: Path) -> dict[str, Surface]:
+    """Each surface with the catalog given through its own option for one of the caller's: the
+    command's `--catalog`, the Rust example's `--manifest` (the front door made from its parts),
+    and the Python library's catalog, which it passes to its native module. A surface with no
     such option is skipped, by name."""
     given: dict[str, Surface] = {}
     pinned = PYTHON_PINNED.format(repo=str(REPO_ROOT))
     for name, argv in surfaces.items():
         if name == "command":
-            given[name] = lambda ex, f=argv: [*f(ex)[:2], "--manifest", str(catalogue), *f(ex)[2:]]
+            given[name] = lambda ex, f=argv: [*f(ex)[:2], "--catalog", str(catalog), *f(ex)[2:]]
         elif name == "rust":
-            given[name] = lambda ex, f=argv: [f(ex)[0], "--manifest", str(catalogue), *f(ex)[1:]]
+            given[name] = lambda ex, f=argv: [f(ex)[0], "--manifest", str(catalog), *f(ex)[1:]]
         elif name == "python":
             given[name] = lambda ex, f=argv: [*f(ex)[:2], pinned + f(ex)[2], *f(ex)[3:]]
         else:
-            print(f"skip {name}: its driver takes no catalogue of the caller's")
+            print(f"skip {name}: its driver takes no catalog of the caller's")
     return given
 
 
-def stage_argv(command: Path, store: Path, program: str, catalogue: Path) -> list[str]:
-    """The command line that installs `program` from build/guests under `catalogue`."""
+def stage_argv(command: Path, store: Path, program: str, catalog: Path) -> list[str]:
+    """The command line that installs `program` from build/guests under `catalog`."""
     return [
         str(command),
         "download",
-        "--manifest",
-        str(catalogue),
-        "--dir",
+        "--catalog",
+        str(catalog),
+        "--store",
         str(store),
         "--from",
         str(GUESTS_DIR),
@@ -226,23 +226,23 @@ def stage_argv(command: Path, store: Path, program: str, catalogue: Path) -> lis
     ]
 
 
-def _stage(command: Path, store: Path, program: str, catalogue: Path | None) -> None:
-    """Put `program` in `store`: as the built-in catalogue pins it, or as `catalogue` does. The
+def _stage(command: Path, store: Path, program: str, catalog: Path | None) -> None:
+    """Put `program` in `store`: as the built-in catalog pins it, or as `catalog` does. The
     Python set is not under build/guests, so its pins are the same in both."""
-    if catalogue is None or program == "python":
+    if catalog is None or program == "python":
         stage(command, store, program)
         return
-    argv = stage_argv(command, store, program, catalogue)
+    argv = stage_argv(command, store, program, catalog)
     done = subprocess.run(argv, env=command_env(), capture_output=True, stdin=subprocess.DEVNULL)
     assert done.returncode == 0, done.stderr.decode()
 
 
 def summary(ran: list[str], skipped: list[str], surfaces: list[str], pinned: bool = False) -> str:
-    """The last line: never a pass over nothing, and never a pass of the built-in catalogue's
+    """The last line: never a pass over nothing, and never a pass of the built-in catalog's
     pins when the run was given the built programs' own."""
     through = ", ".join(surfaces)
     if pinned:
-        through += ", against the catalogue pinned to build/guests"
+        through += ", against the catalog pinned to build/guests"
     if not ran:
         return f"PROGRAMS SKIPPED: no program ran; this tree has not built {', '.join(skipped)}."
     line = f"PROGRAMS PASS: {len(ran)} programs ({', '.join(ran)}), each through {through}"
@@ -278,11 +278,11 @@ def run_program_cases() -> int:
         work = Path(tmp)
         store = work / "store"
         env = command_env()
-        env["WASIVERSE_ARTIFACTS"] = str(store)
+        env["WASIVERSE_STORE"] = str(store)
         surfaces = _surfaces(command, store)
-        catalogue = catalogue_for_built(work)
-        if catalogue is not None:
-            surfaces = pinned_surfaces(surfaces, catalogue)
+        catalog = catalog_for_built(work)
+        if catalog is not None:
+            surfaces = pinned_surfaces(surfaces, catalog)
         for prog in programs():
             name = str(prog["name"])
             missing = missing_files(name)
@@ -293,7 +293,7 @@ def run_program_cases() -> int:
                 print(f"skip {name}: this tree has not built {', '.join(missing)}")
                 skipped.append(name)
                 continue
-            _stage(command, store, name, catalogue)
+            _stage(command, store, name, catalog)
             ex = first_example(name)
             want = recorded[name]
             want_outcome = (
@@ -308,7 +308,7 @@ def run_program_cases() -> int:
                         f"program {name} through {surface}: {got!r} != recorded {want_outcome!r}"
                     )
             ran.append(name)
-        print(summary(ran, skipped, list(surfaces), pinned=catalogue is not None))
+        print(summary(ran, skipped, list(surfaces), pinned=catalog is not None))
         refusal = required_missing(skipped, list(surfaces))
         if refusal is not None:
             raise AssertionError(refusal)

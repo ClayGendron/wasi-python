@@ -314,7 +314,7 @@ jobs:
               WASIVERSE_REQUIRE_BUILT_GUESTS=1 WASIVERSE_REQUIRE_TREE_PYTHON_SET="$python_set" \
                 uv run --no-sync pytest tests_wasiverse/test_cwd.py tests_wasiverse/test_files_beside_a_program.py \
                 tests_wasiverse/test_program_sessions.py -q
-              # The catalogue's programs run by name through the Rust front door, from the bytes
+              # The catalog's programs run by name through the Rust front door, from the bytes
               # this job built: sessions, snapshots, and tools in JavaScript and Perl among them.
               WASIVERSE_REQUIRE_BUILT_GUESTS=1 cargo test --locked -p wasiverse --test real_programs
             fi
@@ -642,7 +642,7 @@ jobs:
           (cd incoming/guests && sha256sum -c GUEST_SHA256SUMS)
           actual="$(sha256sum incoming/stage1-manifest/artifacts.toml | awk '{print $1}')"
           [ "$actual" = "$EXPECTED_MANIFEST_SHA" ] || { echo "ERROR: stage1 artifacts.toml SHA-256 mismatch" >&2; exit 1; }
-          # The catalogue these checks read is the one the release publishes, so the first run
+          # The catalog these checks read is the one the release publishes, so the first run
           # of a program meets the bytes the release pins.
           cp incoming/stage1-manifest/artifacts.toml manifests/artifacts.toml
           cp incoming/stage1-manifest/artifacts.toml crates/wasiverse-manifest/artifacts.toml
@@ -1941,14 +1941,14 @@ jobs:
             sleep 1
 
             # CLI pre-publish download + first-run compiled == 0 && loaded == 1 check
-            "$cmd" download python awk --dir "$STORE_DIR" --cache-dir "$CACHE_DIR" --base-url "http://127.0.0.1:18941"
-            "$cmd" run --dir "$STORE_DIR" --cache-dir "$CACHE_DIR" --json awk 'BEGIN { print 6 * 7 }' > awk-w3.json
+            "$cmd" download python awk --store "$STORE_DIR" --cache-dir "$CACHE_DIR" --base-url "http://127.0.0.1:18941"
+            "$cmd" run --store "$STORE_DIR" --cache-dir "$CACHE_DIR" --json awk 'BEGIN { print 6 * 7 }' > awk-w3.json
             python3 -I - <<'PY'
           import json
           from pathlib import Path
           row = json.loads(Path("awk-w3.json").read_text(encoding="utf-8"))
           assert row["exit_code"] == 0 and row["stdout"] == "42\n", row
-          assert row["stats"]["compiled"] == 0 and row["stats"]["loaded"] == 1, row
+          assert row["stats"]["compiled"] == 0 and row["stats"]["loaded_from_cache"] == 1, row
           print("W3 CLI pre-publish download gate PASS (compiled == 0 && loaded == 1)")
           PY
 
@@ -1956,7 +1956,7 @@ jobs:
             PY_STORE="$(mktemp -d)"
             PY_CACHE="$(mktemp -d)"
             chmod 700 "$PY_CACHE"
-            WASIVERSE_ARTIFACTS="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" W3_BASE_URL="http://127.0.0.1:18941" \
+            WASIVERSE_STORE="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" W3_BASE_URL="http://127.0.0.1:18941" \
               uv run --no-sync python - <<'PY'
           import os
           import wasiverse
@@ -1966,14 +1966,14 @@ jobs:
           after = wasiverse.stats()
           assert r.exit_code == 0 and r.stdout == b"42\n", (r.exit_code, r.stdout, r.stderr)
           assert after["compiled"] == before["compiled"] == 0, (before, after)
-          assert after["loaded"] == before["loaded"] + 1 == 1, (before, after)
+          assert after["loaded_from_cache"] == before["loaded_from_cache"] + 1 == 1, (before, after)
           print("W3 Python pre-publish download gate PASS (compiled == 0 && loaded == 1)")
           PY
 
             # Run fast legacy parity checks with fail-closed zero-skip enforcement
             PY_SET_DIR="${PY_STORE}/${RELEASE_TAG}/python"
             [ -f "${PY_SET_DIR}/MANIFEST" ] || { echo "ERROR: missing downloaded Python set at ${PY_SET_DIR}" >&2; exit 1; }
-            WASIVERSE_ARTIFACTS="$PY_STORE" WASI_PYTHON_ARTIFACTS="$PY_SET_DIR" WASIVERSE_CACHE="$PY_CACHE" \
+            WASIVERSE_STORE="$PY_STORE" WASI_PYTHON_ARTIFACTS="$PY_SET_DIR" WASIVERSE_CACHE="$PY_CACHE" \
               uv run --no-sync python tests_wasiverse/run_legacy_parity.py --fast --fail-on-skip
           else
             uv run --no-sync pytest tests_wasiverse/test_download_and_manifest.py -q
@@ -2034,7 +2034,7 @@ jobs:
           trap 'kill "$HTTP_PID" 2>/dev/null || true' EXIT
           sleep 1
 
-          WASIVERSE_ARTIFACTS="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" \
+          WASIVERSE_STORE="$PY_STORE" WASIVERSE_CACHE="$PY_CACHE" \
             uv run --no-sync python -c 'import wasiverse; wasiverse.download("python", base_url="http://127.0.0.1:18942")'
           PY_SET_DIR="${PY_STORE}/${RELEASE_TAG}/python"
           [ -f "${PY_SET_DIR}/MANIFEST" ] || { echo "ERROR: missing Python set at ${PY_SET_DIR}" >&2; exit 1; }
@@ -2046,7 +2046,7 @@ jobs:
           esac
 
           # Execute this shard directly on wasiverse; fails closed on any skipped or blocked test.
-          WASIVERSE_ARTIFACTS="$PY_STORE" WASI_PYTHON_ARTIFACTS="$PY_SET_DIR" WASIVERSE_CACHE="$PY_CACHE" \
+          WASIVERSE_STORE="$PY_STORE" WASI_PYTHON_ARTIFACTS="$PY_SET_DIR" WASIVERSE_CACHE="$PY_CACHE" \
             uv run --no-sync python tests_wasiverse/run_legacy_parity.py --upstream-shard "$SHARD"
 
   stage2-attest-and-verify:
@@ -2515,7 +2515,7 @@ jobs:
           [ "$actual" = "$EXPECTED_SUMS_SHA" ] || { echo "ERROR: SHA256SUMS digest mismatch" >&2; exit 1; }
           (cd release-assets && sha256sum -c SHA256SUMS)
           # cargo publishes what it packs, so the tree must pack to the attested tarballs: the
-          # same catalogue goes in first.
+          # same catalog goes in first.
           if [ -f incoming/stage1-manifest/artifacts.toml ]; then
             m_sha="$(sha256sum incoming/stage1-manifest/artifacts.toml | awk '{print $1}')"
             [ "$m_sha" = "$EXPECTED_MANIFEST_SHA" ] || { echo "ERROR: stage1 artifacts.toml mismatch" >&2; exit 1; }
@@ -2638,15 +2638,15 @@ jobs:
           if [ "$BUILD_GUESTS" = "true" ]; then
             mkdir -p "$live/store" "$live/cache"
             chmod 700 "$live/cache" 2>/dev/null || true
-            "$cmd" download awk --dir "$live/store" --cache-dir "$live/cache"
-            "$cmd" run --dir "$live/store" --cache-dir "$live/cache" --json awk 'BEGIN { print 6 * 7 }' > "$live/live.json"
+            "$cmd" download awk --store "$live/store" --cache-dir "$live/cache"
+            "$cmd" run --store "$live/store" --cache-dir "$live/cache" --json awk 'BEGIN { print 6 * 7 }' > "$live/live.json"
             py - "$live/live.json" <<'PY'
           import json
           import sys
           from pathlib import Path
           row = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
           assert row["exit_code"] == 0 and row["stdout"] == "42\n", row
-          assert row["stats"]["compiled"] == 0 and row["stats"]["loaded"] == 1, row
+          assert row["stats"]["compiled"] == 0 and row["stats"]["loaded_from_cache"] == 1, row
           PY
             echo "the published command downloads awk and runs it precompiled"
           fi

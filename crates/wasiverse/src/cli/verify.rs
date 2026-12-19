@@ -7,7 +7,7 @@ use crate::args::{
 use crate::output::{self, errln, outln};
 use serde_json::json;
 
-const VERIFY_USAGE: &str = "Usage: wasiverse verify [--programs <csv> | --all] [--dir <path>] [--cache-dir <path>] [--system-cache] [--cache] [--manifest <path>] [--json]";
+const VERIFY_USAGE: &str = "Usage: wasiverse verify [--programs <csv> | --all] [--store <path>] [--cache-dir <path>] [--system-cache] [--cache] [--catalog <path>] [--json]";
 use std::path::PathBuf;
 use wasiverse::internal::{ArtifactStore, PoolConfig, SandboxEngine};
 
@@ -44,12 +44,12 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyOpts, String> {
             "--cache" => opts.cache = true,
             "--json" => opts.json = true,
             "--programs" => opts.programs = Some(next_val(args, &mut idx, "--programs")?),
-            "--dir" => opts.dir = Some(PathBuf::from(next_val(args, &mut idx, "--dir")?)),
+            "--store" => opts.dir = Some(PathBuf::from(next_val(args, &mut idx, "--store")?)),
             "--cache-dir" => {
                 opts.cache_dir = Some(PathBuf::from(next_val(args, &mut idx, "--cache-dir")?))
             }
-            "--manifest" => {
-                opts.manifest = Some(PathBuf::from(next_val(args, &mut idx, "--manifest")?))
+            "--catalog" => {
+                opts.manifest = Some(PathBuf::from(next_val(args, &mut idx, "--catalog")?))
             }
             other => return Err(format!("unknown option '{other}' for verify")),
         }

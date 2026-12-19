@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use wasiverse_wasi_p1::types::{clockid, eventtype, fdflags, oflags, rights, whence};
 use wasiverse_wasi_p1::{
-    ALL_WASI_P1_FUNCTIONS, AccessMode, ClockMode, DeterminismConfig, DirEntry, DirPage, Errno,
-    FdFlags, FileStat, FileType, FsError, FsHandle, FsReply, FsRequest, HandleFs, MAX_IOVECS,
-    MemFs, MountBackend, MountSpec, OpenFlags, OpenedHandle, OutputKeep, OutputStream,
-    PREAD_CHUNK_BYTES, PathFsAdapter, RandomMode, SimplePathFs, StagedByteBudget, WasiConfig,
-    WasiExit, WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState, WriteTarget, ZipFs,
+    ALL_WASI_P1_FUNCTIONS, AccessMode, ClockMode, Determinism, DirEntry, DirPage, Errno, FdFlags,
+    FileStat, FileType, FsError, FsHandle, FsReply, FsRequest, HandleFs, MAX_IOVECS, MemFs,
+    MountBackend, MountSpec, OpenFlags, OpenedHandle, OutputKeep, OutputStream, PREAD_CHUNK_BYTES,
+    PathFsAdapter, RandomMode, SimplePathFs, StagedByteBudget, WasiConfig, WasiExit,
+    WasiHostAccess, WasiHostReply, WasiHostRequest, WasiState, WriteTarget, ZipFs,
     register_wasi_p1,
 };
 use wasmtime::{Config, Engine, Linker, Module, Store};
@@ -301,7 +301,7 @@ fn args_and_sorted_environ_roundtrip() {
 fn clocks_and_random_virtual_seeded_and_yield_to_host() {
     let seed = [0x42u8; 32];
     let det_cfg = WasiConfig {
-        determinism: DeterminismConfig {
+        determinism: Determinism {
             random: RandomMode::Seeded(seed),
             clocks: ClockMode::Virtual {
                 realtime_start_ns: 1_000_000,
@@ -365,7 +365,7 @@ fn clocks_and_random_virtual_seeded_and_yield_to_host() {
 
     // YieldToHost clocks, sleep, and random.
     let yield_cfg = WasiConfig {
-        determinism: DeterminismConfig {
+        determinism: Determinism {
             random: RandomMode::YieldToHost,
             clocks: ClockMode::YieldToHost,
             sort_readdir: false,
@@ -1124,9 +1124,9 @@ fn fd_readdir_pagination_across_small_buffers() {
             backend: MountBackend::Inline(mem_fs.into_arc()),
             count_calls: true,
         }],
-        determinism: DeterminismConfig {
+        determinism: Determinism {
             sort_readdir: true,
-            ..DeterminismConfig::default()
+            ..Determinism::default()
         },
         ..WasiConfig::default()
     };
@@ -1568,9 +1568,9 @@ fn remaining_fd_and_path_syscalls_and_normalized_filestat() {
             backend: MountBackend::Inline(mem_fs.into_arc()),
             count_calls: true,
         }],
-        determinism: DeterminismConfig {
+        determinism: Determinism {
             normalize_filestat: true,
-            ..DeterminismConfig::default()
+            ..Determinism::default()
         },
         ..WasiConfig::default()
     };
@@ -1918,9 +1918,9 @@ fn random_get_chunks_large_requests_within_chunk_cap() {
 
     // YieldToHost requests fixed chunks <= PREAD_CHUNK_BYTES rather than one giant allocation.
     let yield_cfg = WasiConfig {
-        determinism: DeterminismConfig {
+        determinism: Determinism {
             random: RandomMode::YieldToHost,
-            ..DeterminismConfig::default()
+            ..Determinism::default()
         },
         ..WasiConfig::default()
     };
@@ -1946,7 +1946,7 @@ fn random_get_chunks_large_requests_within_chunk_cap() {
 
     // Seeded mode produces identical deterministic bytes across two independent runs.
     let seeded_cfg = WasiConfig {
-        determinism: DeterminismConfig::deterministic([0x5au8; 32]),
+        determinism: Determinism::deterministic([0x5au8; 32]),
         ..WasiConfig::default()
     };
     let (r1, _, m1) = run_wat(&wat, seeded_cfg.clone());
@@ -2370,9 +2370,9 @@ fn fuel_remaining_hook_records_fuel_before_host_yield() {
     }));
     let recorded_fuel = Arc::new(Mutex::new(Vec::new()));
     let wasi = WasiState::new(WasiConfig {
-        determinism: DeterminismConfig {
+        determinism: Determinism {
             clocks: ClockMode::YieldToHost,
-            ..DeterminismConfig::default()
+            ..Determinism::default()
         },
         ..WasiConfig::default()
     })
@@ -2684,9 +2684,9 @@ fn sort_readdir_sorts_across_multiple_pages_from_unsorted_provider() {
             false,
             MountBackend::Inline(provider),
         )],
-        determinism: DeterminismConfig {
+        determinism: Determinism {
             sort_readdir: true,
-            ..DeterminismConfig::default()
+            ..Determinism::default()
         },
         ..WasiConfig::default()
     };

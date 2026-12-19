@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-//! `wasiverse run`: run a catalogue program, fetching it first when it is not downloaded, or a
-//! `.wasm` module given by path. Every word after the program goes to the guest.
+//! `wasiverse run`: run a catalog program, fetching it first when it is not downloaded, or a
+//! `.wasm` module given by path. Every word after the program goes to the program.
 
 use crate::args::{
     format_bytes, load_manifest, next_val, resolve_cache_config, resolve_store_dir,
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use wasiverse::internal::{self, ArtifactStore, PoolConfig};
 use wasiverse::{
-    Completed, DeterminismConfig, Entrypoint, Error, Grant, RunOptions, VerifiedFile, Wasiverse,
+    Completed, Determinism, DownloadedFile, Entrypoint, Error, Grant, RunOptions, Wasiverse,
 };
 use wasiverse_core::config::{Defaults, HostGrant};
 use wasiverse_core::process::process;
@@ -27,33 +27,33 @@ const NO_DOWNLOAD_ENV: &str = "WASIVERSE_NO_DOWNLOAD";
 const USAGE: &str = "Usage: wasiverse run [options] <program> [args...]
        wasiverse run [options] --wasm <path> [args...]
 
-Runs a catalogue program (a name or an alias); a program not downloaded yet is fetched and
+Runs a catalog program (a name or an alias); a program not downloaded yet is fetched and
 verified first, unless --no-download or WASIVERSE_NO_DOWNLOAD=1 is given. Every word after the
 program goes to the program. Standard input is read whole when it is a pipe or a file.
 
 Options:
-    --wasm <path>              Run a .wasm module from a file instead of a catalogue program
+    --wasm <path>              Run a WebAssembly file instead of a catalog program
     --no-download              Do not fetch a program that is not downloaded
     --grant <host:sandbox>     Give the program a host folder, read-only
-    --grant-rw <host:sandbox>  Give the program a host folder it may write
+    --grant-writable <host:sandbox>  Give the program a host folder it may write
     --cwd <sandbox_path>       Start the program in this folder
     --env <KEY=VALUE>          Give the program this variable; repeat for more. The program
                                sees only the variables named here, none of the command's own
     --entrypoint <name>        With --wasm, start at this export, or 'command' or 'reactor'
-    --memory-mib <N>           Memory limit, MiB
-    --deadline-s <F>           Wall-clock limit, seconds
-    --fuel <N>                 Instruction budget
-    --output-bytes <N>         Output limit, bytes
+    --max-memory-mib <N>       Memory limit, MiB
+    --timeout-s <F>            Wall-clock limit, seconds
+    --max-fuel <N>             Instruction budget
+    --max-output-bytes <N>     Output limit, bytes
     --max-stdin-bytes <N>      Standard input limit, bytes
     --max-file-calls <N>       File-call limit
     --max-open-files <N>       Open-file limit
     --seed <hex64>             Seed the program's random numbers
     --virtual-clock            Give the program a clock that only it moves
-    --dir <path>               The program store ($WASIVERSE_ARTIFACTS)
-    --cache-dir <path>         The compiled-module cache ($WASIVERSE_CACHE)
-    --system-cache             Use the system-wide compiled-module cache
+    --store <path>             The program store ($WASIVERSE_STORE)
+    --cache-dir <path>         The compile cache ($WASIVERSE_CACHE)
+    --system-cache             Use the system-wide compile cache
     --cpu-profile <profile>    portable or native
-    --manifest <path>          A catalogue file other than the built-in one
+    --catalog <path>           A catalog file other than the built-in one
     --json                     Print one JSON object with the outputs and counters";
 
 struct RunOpts {
@@ -64,10 +64,10 @@ struct RunOpts {
     cache_dir: Option<PathBuf>,
     system_cache: bool,
     cpu_profile: String,
-    memory_bytes: Option<usize>,
+    max_memory_bytes: Option<usize>,
     deadline: Option<Duration>,
-    fuel_limit: Option<u64>,
-    output_bytes: Option<usize>,
+    max_fuel: Option<u64>,
+    max_output_bytes: Option<usize>,
     max_stdin_bytes: usize,
     max_file_calls: Option<u64>,
     max_open_files: Option<usize>,
@@ -93,10 +93,10 @@ fn default_run_opts() -> RunOpts {
         cache_dir: None,
         system_cache: false,
         cpu_profile: "portable".to_string(),
-        memory_bytes: d.memory_bytes,
-        deadline: d.deadline_s.map(Duration::from_secs_f64),
-        fuel_limit: d.fuel_limit,
-        output_bytes: d.output_bytes,
+        max_memory_bytes: d.max_memory_bytes,
+        deadline: d.timeout_s.map(Duration::from_secs_f64),
+        max_fuel: d.max_fuel,
+        max_output_bytes: d.max_output_bytes,
         max_stdin_bytes: DEFAULT_MAX_STDIN_BYTES,
         max_file_calls: d.max_file_calls,
         max_open_files: d.max_open_files,
@@ -121,7 +121,7 @@ fn parse_grant_spec(spec: &str, writable: bool) -> Result<HostGrant, String> {
     };
     if host.is_empty() || !guest.starts_with('/') {
         return Err(format!(
-            "invalid grant '{spec}' (host path must be non-empty and guest path must start with '/')"
+            "invalid grant '{spec}' (the host path must be non-empty and the sandbox path must start with '/')"
         ));
     }
     Ok(HostGrant {
@@ -161,38 +161,38 @@ fn apply_limit_flag(
     opts: &mut RunOpts,
 ) -> Result<bool, String> {
     match flag {
-        "--memory-mib" => {
-            let mib: usize = next_val(args, idx, "--memory-mib")?
+        "--max-memory-mib" => {
+            let mib: usize = next_val(args, idx, "--max-memory-mib")?
                 .parse()
-                .map_err(|_| "--memory-mib must be a positive integer")?;
+                .map_err(|_| "--max-memory-mib must be a positive integer")?;
             let bytes = mib
                 .checked_mul(1024 * 1024)
-                .ok_or_else(|| "--memory-mib overflow".to_string())?;
+                .ok_or_else(|| "--max-memory-mib overflow".to_string())?;
             if bytes == 0 || bytes > 4usize << 30 {
-                return Err("--memory-mib must be between 1 and 4096".to_string());
+                return Err("--max-memory-mib must be between 1 and 4096".to_string());
             }
-            opts.memory_bytes = Some(bytes);
+            opts.max_memory_bytes = Some(bytes);
         }
-        "--deadline-s" => {
-            let secs: f64 = next_val(args, idx, "--deadline-s")?
+        "--timeout-s" => {
+            let secs: f64 = next_val(args, idx, "--timeout-s")?
                 .parse()
-                .map_err(|_| "--deadline-s must be a positive number")?;
+                .map_err(|_| "--timeout-s must be a positive number")?;
             if !secs.is_finite() || secs <= 0.0 {
-                return Err("--deadline-s must be finite and positive".to_string());
+                return Err("--timeout-s must be finite and positive".to_string());
             }
             opts.deadline = Some(Duration::from_secs_f64(secs));
         }
-        "--fuel" => {
-            let fuel: u64 = next_val(args, idx, "--fuel")?
+        "--max-fuel" => {
+            let fuel: u64 = next_val(args, idx, "--max-fuel")?
                 .parse()
-                .map_err(|_| "--fuel must be a non-negative integer")?;
-            opts.fuel_limit = Some(fuel);
+                .map_err(|_| "--max-fuel must be a non-negative integer")?;
+            opts.max_fuel = Some(fuel);
         }
-        "--output-bytes" => {
-            let n: usize = next_val(args, idx, "--output-bytes")?
+        "--max-output-bytes" => {
+            let n: usize = next_val(args, idx, "--max-output-bytes")?
                 .parse()
-                .map_err(|_| "--output-bytes must be a non-negative integer")?;
-            opts.output_bytes = Some(n);
+                .map_err(|_| "--max-output-bytes must be a non-negative integer")?;
+            opts.max_output_bytes = Some(n);
         }
         "--max-stdin-bytes" => {
             let n: usize = next_val(args, idx, "--max-stdin-bytes")?
@@ -241,10 +241,10 @@ fn parse_run_args(args: &[String]) -> Result<RunOpts, String> {
             "--no-download" => opts.no_download = true,
             "--program" => opts.program = Some(next_val(args, &mut idx, "--program")?),
             "--wasm" => opts.wasm = Some(PathBuf::from(next_val(args, &mut idx, "--wasm")?)),
-            "--manifest" => {
-                opts.manifest = Some(PathBuf::from(next_val(args, &mut idx, "--manifest")?))
+            "--catalog" => {
+                opts.manifest = Some(PathBuf::from(next_val(args, &mut idx, "--catalog")?))
             }
-            "--dir" => opts.dir = Some(PathBuf::from(next_val(args, &mut idx, "--dir")?)),
+            "--store" => opts.dir = Some(PathBuf::from(next_val(args, &mut idx, "--store")?)),
             "--cache-dir" => {
                 opts.cache_dir = Some(PathBuf::from(next_val(args, &mut idx, "--cache-dir")?))
             }
@@ -256,8 +256,8 @@ fn parse_run_args(args: &[String]) -> Result<RunOpts, String> {
                 let g = parse_grant_spec(&next_val(args, &mut idx, "--grant")?, false)?;
                 opts.grants.push(g);
             }
-            "--grant-rw" => {
-                let g = parse_grant_spec(&next_val(args, &mut idx, "--grant-rw")?, true)?;
+            "--grant-writable" => {
+                let g = parse_grant_spec(&next_val(args, &mut idx, "--grant-writable")?, true)?;
                 opts.grants.push(g);
             }
             "--cwd" => opts.cwd = Some(next_val(args, &mut idx, "--cwd")?),
@@ -275,7 +275,7 @@ fn parse_run_args(args: &[String]) -> Result<RunOpts, String> {
             }
             word => {
                 // The first word that is not an option names the program, unless --wasm or
-                // --program already did; it and every word after it go to the guest otherwise.
+                // --program already did; it and every word after it go to the program otherwise.
                 if opts.program.is_none() && opts.wasm.is_none() {
                     opts.program = Some(word.to_string());
                     opts.guest_args.extend_from_slice(&args[idx + 1..]);
@@ -302,7 +302,7 @@ pub fn cmd_run(args: &[String]) -> u8 {
         return output::out_line(USAGE).err().unwrap_or(0);
     }
     if opts.program.is_some() == opts.wasm.is_some() {
-        errln!("error: name one program, or one module with --wasm <path>\n{USAGE}");
+        errln!("error: name one program, or one WebAssembly file with --wasm <path>\n{USAGE}");
         return 2;
     }
     let wv = match front_door(&opts) {
@@ -319,8 +319,8 @@ pub fn cmd_run(args: &[String]) -> u8 {
     }
 }
 
-/// The front door a run goes through: the store at `--dir` with the catalogue `--manifest`
-/// names, and the compile cache and CPU profile the options give. A catalogue of the caller's
+/// Wasiverse a run goes through: the store at `--store` with the catalog `--catalog`
+/// names, and the compile cache and CPU profile the options give. A catalog of the caller's
 /// own never installs compiled modules on a run's first download.
 fn front_door(opts: &RunOpts) -> Result<Wasiverse, String> {
     let (manifest, _) = load_manifest(opts.manifest.as_deref())?;
@@ -356,15 +356,15 @@ fn read_bounded_stdin(max_bytes: usize) -> Result<Vec<u8>, String> {
 /// output taken whole.
 fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
     // The library's preset, with the random source and the clocks only as the flags ask.
-    let mut determinism = DeterminismConfig::default();
+    let mut determinism = Determinism::default();
     if opts.seed.is_some() || opts.virtual_clock {
-        let preset = DeterminismConfig::deterministic([0; 32]);
-        determinism = DeterminismConfig {
+        let preset = Determinism::deterministic([0; 32]);
+        determinism = Determinism {
             seed: opts.seed,
             ..preset.clone()
         };
         if !opts.virtual_clock {
-            let d = DeterminismConfig::default();
+            let d = Determinism::default();
             determinism.realtime_start_ns = d.realtime_start_ns;
             determinism.monotonic_start_ns = d.monotonic_start_ns;
             determinism.tick_per_call_ns = d.tick_per_call_ns;
@@ -389,10 +389,10 @@ fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
             Some("reactor") => Entrypoint::Reactor,
             Some(name) => Entrypoint::Export(name.to_string()),
         },
-        memory_bytes: opts.memory_bytes,
-        deadline: opts.deadline,
-        fuel_limit: opts.fuel_limit,
-        output_bytes: opts.output_bytes,
+        max_memory_bytes: opts.max_memory_bytes,
+        timeout: opts.deadline,
+        max_fuel: opts.max_fuel,
+        max_output_bytes: opts.max_output_bytes,
         max_file_calls: opts.max_file_calls,
         max_open_files: opts.max_open_files,
         determinism,
@@ -437,7 +437,7 @@ fn run_catalog_program(wv: &Wasiverse, opts: &RunOpts, program_name: &str) -> u8
     let installed = wv
         .catalog()
         .into_iter()
-        .any(|p| p.name == entry.name && p.installed);
+        .any(|p| p.name == entry.name && p.downloaded);
     if !installed && let Err(reason) = first_run_download(wv, opts, &entry.name) {
         errln!(
             "error: {name} is not downloaded and could not be fetched ({reason}); \
@@ -469,24 +469,24 @@ fn run_catalog_program(wv: &Wasiverse, opts: &RunOpts, program_name: &str) -> u8
 }
 
 /// Say why a program could not be prepared, in the library's words, and return its status: 3 when
-/// the store holds no copy it can run, 2 for a name the catalogue lacks, 1 otherwise.
+/// the store holds no copy it can run, 2 for a name the catalog lacks, 1 otherwise.
 fn report_prepare_error(e: &Error) -> u8 {
     errln!("error: {e}");
     match e.code() {
-        "NOT_INSTALLED" => 3,
+        "NOT_DOWNLOADED" => 3,
         "UNKNOWN_PROGRAM" => 2,
         _ => 1,
     }
 }
 
 /// Fetch a program a run needs, saying so on standard error first; the reason it could not be
-/// fetched otherwise. `--no-download` and `$WASIVERSE_NO_DOWNLOAD=1` forbid it. The front door
+/// fetched otherwise. `--no-download` and `$WASIVERSE_NO_DOWNLOAD=1` forbid it. Wasiverse
 /// decides whether the download may install compiled modules, as its own download does.
 fn first_run_download(
     wv: &Wasiverse,
     opts: &RunOpts,
     name: &str,
-) -> Result<Vec<VerifiedFile>, String> {
+) -> Result<Vec<DownloadedFile>, String> {
     let env_off = std::env::var(NO_DOWNLOAD_ENV).is_ok_and(|v| !v.is_empty() && v != "0");
     if opts.no_download || env_off {
         return Err("downloads are turned off".to_string());
@@ -518,26 +518,27 @@ fn first_run_download(
 
 fn emit_run_output(opts: &RunOpts, label: &str, out: Completed) -> u8 {
     let exit_code = out.exit_code;
-    let trapped = out.trapped.as_deref();
+    let stopped = out.stopped.as_deref();
     let cli_exit = exit_code.unwrap_or(125);
     if opts.json {
         let st = process().stats.snapshot();
         let payload = json!({
             "program": label,
             "exit_code": exit_code,
-            "trapped": trapped,
+            "stopped": stopped,
             "stdout": String::from_utf8_lossy(&out.stdout),
             "stderr": String::from_utf8_lossy(&out.stderr),
             "fuel_used": out.fuel_used,
             "peak_memory_bytes": out.peak_memory_bytes,
             "stats": {
                 "compiled": st.compiled,
-                "loaded": st.loaded,
-                "written": st.written,
+                "loaded_from_cache": st.loaded,
+                "written_to_cache": st.written,
                 "snapshots_made": st.snapshots_made,
-                "snapshots_restored": st.snapshots_restored,
+                "snapshot_starts": st.snapshot_starts,
                 "sessions_open": st.sessions_open,
                 "tool_threads_running": st.tool_threads_running,
+                "tool_calls_left_running": st.tool_calls_left_running,
             }
         });
         let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
@@ -545,7 +546,7 @@ fn emit_run_output(opts: &RunOpts, label: &str, out: Completed) -> u8 {
             return code;
         }
     } else {
-        // The guest's output is the command's output: a write that fails ends the command with
+        // The program's output is the command's output: a write that fails ends the command with
         // its own status, never in silence.
         if let Err(code) = output::out(&out.stdout) {
             return code;
@@ -553,8 +554,8 @@ fn emit_run_output(opts: &RunOpts, label: &str, out: Completed) -> u8 {
         if let Err(code) = output::err(&out.stderr) {
             return code;
         }
-        if let Some(reason) = trapped {
-            errln!("wasiverse: the program trapped ({reason})");
+        if let Some(reason) = stopped {
+            errln!("wasiverse: the program was stopped ({reason})");
         }
     }
     cli_exit

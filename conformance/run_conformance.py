@@ -3,8 +3,8 @@
 Compiles ``conformance/fixtures/*.wat`` into a temporary directory at runtime (zero
 tracked ``.wasm`` binaries), runs every case in ``conformance/cases.json`` across
 all four hosts, validates expected outputs, and asserts exact byte-for-byte parity
-on ``exit_code``, ``stdout_b64``, ``stderr_b64``, ``trapped``, ``fuel_used``,
-``output_truncated``, and committed ``fs_after`` state. Then runs each catalogue program's first
+on ``exit_code``, ``stdout_b64``, ``stderr_b64``, ``stopped``, ``fuel_used``,
+``output_truncated``, and committed ``fs_after`` state. Then runs each catalog program's first
 manual example through the command, Python, Node, Bun and Rust (``programs.py``).
 """
 
@@ -120,7 +120,7 @@ def _refused_row(case_id: str) -> dict[str, Any]:
     return {
         "id": case_id,
         "exit_code": None,
-        "trapped": None,
+        "stopped": None,
         "stdout_b64": "",
         "stderr_b64": "",
         "fuel_used": None,
@@ -230,7 +230,7 @@ def _record_row(record: Any) -> dict[str, Any] | None:
         return "".join("\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in message)
 
     return {
-        "frames": record.frames,
+        "requests": record.requests,
         "unlisted": record.unlisted,
         "abandoned": record.abandoned,
         "outcomes": [
@@ -253,13 +253,13 @@ def _run_python_tools_case(case: dict[str, Any], wasm_bytes: bytes) -> dict[str,
         wasm_bytes,
         case.get("args") or [case["id"]],
         stdin=base64.b64decode(case.get("stdin_b64") or ""),
-        allow_host_door=True,
+        allow_host_call=True,
     )
     bound.apply_defaults()
     params = dict(bound.arguments)
     call = _wasm_run._check_wasm_call(params, asynchronous=False)
     # A limit the case names is sent as the caller's own; one it leaves out is the front door's.
-    named = {k: case[k] for k in ("max_tool_calls", "max_tool_request_bytes") if k in case}
+    named = {k: case[k] for k in ("max_tool_requests", "max_tool_request_bytes") if k in case}
     call = dataclasses.replace(call, limits={**call.limits, **named})
     door_call = _wasm_run.wasm_call(
         call, params, tools=tuple(_python_tools()), gate=_python_gate(case.get("gate"))
@@ -268,7 +268,7 @@ def _run_python_tools_case(case: dict[str, Any], wasm_bytes: bytes) -> dict[str,
     return {
         "id": case["id"],
         "exit_code": completed.exit_code,
-        "trapped": completed.trapped,
+        "stopped": completed.stopped,
         "stdout_b64": base64.b64encode(completed.stdout).decode("ascii"),
         "stderr_b64": base64.b64encode(completed.stderr).decode("ascii"),
         "fuel_used": completed.fuel_used,
@@ -318,11 +318,11 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
             grant_dirs.append(gdir)
 
         det = case.get("determinism")
-        det_cfg: wasiverse.DeterminismConfig | None = None
+        det_cfg: wasiverse.Determinism | None = None
         if det and det.get("preset"):
-            det_cfg = wasiverse.DeterminismConfig.deterministic(bytes.fromhex(det["preset"]))
+            det_cfg = wasiverse.Determinism.deterministic(bytes.fromhex(det["preset"]))
         elif det:
-            det_cfg = wasiverse.DeterminismConfig(
+            det_cfg = wasiverse.Determinism(
                 seed=bytes.fromhex(det["seed_hex"]) if det.get("seed_hex") else None,
                 realtime_start_ns=det.get("realtime_start_ns")
                 if det.get("virtual_clock")
@@ -347,16 +347,16 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
             cancel_ev.set()
 
         extra_kw: dict[str, Any] = {}
-        if "memory_bytes" in case:
-            extra_kw["memory_bytes"] = case["memory_bytes"]
-        if "output_bytes" in case:
-            extra_kw["output_bytes"] = case["output_bytes"]
+        if "max_memory_bytes" in case:
+            extra_kw["max_memory_bytes"] = case["max_memory_bytes"]
+        if "max_output_bytes" in case:
+            extra_kw["max_output_bytes"] = case["max_output_bytes"]
         if "output_keep" in case:
             extra_kw["output_keep"] = case["output_keep"]
         if "max_file_calls" in case:
             extra_kw["max_file_calls"] = case["max_file_calls"]
-        if "max_host_request_bytes" in case:
-            extra_kw["max_host_request_bytes"] = case["max_host_request_bytes"]
+        if "max_host_call_bytes" in case:
+            extra_kw["max_host_call_bytes"] = case["max_host_call_bytes"]
         streamed = bytearray()
         if case.get("stream_output"):
             extra_kw["on_output"] = lambda chunk, sink=streamed: sink.extend(chunk.data)
@@ -369,8 +369,8 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
             args=case.get("args") or [case["id"]],
             env=case.get("env") or {},
             stdin=base64.b64decode(case["stdin_b64"]) if case.get("stdin_b64") else b"",
-            fuel=case.get("fuel_limit"),
-            host=_host_cb if door_enabled else None,
+            max_fuel=case.get("max_fuel"),
+            on_host_call=_host_cb if door_enabled else None,
             mounts=mounts,
             grants=grants,
             determinism=det_cfg,
@@ -392,7 +392,7 @@ def _run_python_host(wasm_dir: Path, suite: dict[str, Any]) -> list[dict[str, An
         row: dict[str, Any] = {
             "id": case["id"],
             "exit_code": completed.exit_code,
-            "trapped": completed.trapped,
+            "stopped": completed.stopped,
             "stdout_b64": base64.b64encode(completed.stdout).decode("ascii"),
             "stderr_b64": base64.b64encode(completed.stderr).decode("ascii"),
             "fuel_used": completed.fuel_used,
@@ -433,13 +433,13 @@ def _check_expected(case: dict[str, Any], host: str, row: dict[str, Any]) -> Non
         raise AssertionError(
             f"{host}/{case['id']}: exit_code {row['exit_code']} != {exp['exit_code']}"
         )
-    if "trapped" in exp and row["trapped"] != exp["trapped"]:
+    if "stopped" in exp and row["stopped"] != exp["stopped"]:
         raise AssertionError(
-            f"{host}/{case['id']}: trapped {row['trapped']!r} != {exp['trapped']!r}"
+            f"{host}/{case['id']}: stopped {row['stopped']!r} != {exp['stopped']!r}"
         )
-    if exp.get("trapped_non_null") and not row["trapped"]:
+    if exp.get("trapped_non_null") and not row["stopped"]:
         raise AssertionError(
-            f"{host}/{case['id']}: expected non-null trapped, got {row['trapped']!r}"
+            f"{host}/{case['id']}: expected non-null stopped, got {row['stopped']!r}"
         )
     if "stdout_b64" in exp and row["stdout_b64"] != exp["stdout_b64"]:
         raise AssertionError(
@@ -488,7 +488,7 @@ def main() -> int:
             for field in (
                 "id",
                 "exit_code",
-                "trapped",
+                "stopped",
                 "stdout_b64",
                 "stderr_b64",
                 "fuel_used",

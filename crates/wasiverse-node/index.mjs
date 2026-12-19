@@ -4,7 +4,7 @@ const require = createRequire(import.meta.url);
 const api = require("./index.cjs");
 
 export const {
-  PROTOCOL,
+  PROTOCOL_VERSION,
   Errno,
   Wasiverse,
   Session,

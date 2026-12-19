@@ -1,4 +1,4 @@
-"""The packages a program carries, read by the front door without starting it."""
+"""The packages a program carries, read by wasiverse without starting it."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def packages(program: str) -> tuple[Package, ...]:
     """List every package the program `program` carries, without starting it.
 
     Only Python has a package listing: its packages are read from its standard-library zip. Any
-    other catalogue name raises `NotSupported`, and an unknown one `UnknownProgram`.
+    other catalog name raises `NotSupported`, and an unknown one `UnknownProgram`.
     """
     return _packages({"program": program, "store": None, "cache_dir": None})
 

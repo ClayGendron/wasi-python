@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 import wasiverse
-from wasiverse.tools import PROTOCOL, ToolCall, ToolDenied, ToolError, stubs, tool
+from wasiverse.tools import PROTOCOL_VERSION, ToolCall, ToolDenied, ToolError, stubs, tool
 
 from tests_wasiverse._fixtures import _wasiverse_test_env, artifacts_ready
 
@@ -36,8 +36,8 @@ def test_raw_host_door_and_pre_copy_cap(artifacts_ready: Path) -> None:
             "    pass\n"
             "print('door-ok')\n",
         ],
-        host=_echo,
-        max_host_request_bytes=128,
+        on_host_call=_echo,
+        max_host_call_bytes=128,
     )
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
     assert done.stdout.strip() == b"door-ok"
@@ -45,7 +45,7 @@ def test_raw_host_door_and_pre_copy_cap(artifacts_ready: Path) -> None:
 
 
 def test_each_entry_limits_raw_host_requests_given_on_the_call(artifacts_ready: Path) -> None:
-    """`max_host_request_bytes` given on the call, or on the session for its turns, refuses a
+    """`max_host_call_bytes` given on the call, or on the session for its turns, refuses a
     longer request before the host sees it, whether it is an int or has `__index__`."""
 
     class Index:
@@ -63,20 +63,22 @@ def test_each_entry_limits_raw_host_requests_given_on_the_call(artifacts_ready: 
         seen.append(frame)
         return frame
 
-    once = wasiverse.run("python", ["-c", code], host=echo, max_host_request_bytes=Index())  # type: ignore[arg-type]
+    once = wasiverse.run("python", ["-c", code], on_host_call=echo, max_host_call_bytes=Index())  # type: ignore[arg-type]
     awaited = asyncio.run(
-        wasiverse.run_async("python", ["-c", code], host=echo, max_host_request_bytes=3)
+        wasiverse.run_async("python", ["-c", code], on_host_call=echo, max_host_call_bytes=3)
     )
-    with wasiverse.open_session("python", host=echo, max_host_request_bytes=Index()) as session:  # type: ignore[arg-type]
+    with wasiverse.open_session(
+        "python", on_host_call=echo, max_host_call_bytes=Index()
+    ) as session:  # type: ignore[arg-type]
         turn = session.run(code)
         next_turn = asyncio.run(session.run_async(code))
     for done in (once, awaited, turn, next_turn):
-        assert (done.exit_code, done.stdout, done.trapped) == (0, b"refused\nabc\n", None), done
+        assert (done.exit_code, done.stdout, done.stopped) == (0, b"refused\nabc\n", None), done
     assert seen == [b"abc"] * 4
 
 
 def test_tools_protocol_gate_stubs_budget_and_async_tools(artifacts_ready: Path) -> None:
-    assert PROTOCOL == 1
+    assert PROTOCOL_VERSION == 1
 
     @tool(read_only=True)
     def add(a: int, b: int = 1) -> int:
@@ -114,7 +116,7 @@ def test_tools_protocol_gate_stubs_budget_and_async_tools(artifacts_ready: Path)
     assert any("tool_error" in ln and "non-negative" in ln for ln in out_lines)
     assert any("denied" in ln and "999 is blocked" in ln for ln in out_lines)
     assert done.tools is not None
-    assert done.tools.frames >= 4
+    assert done.tools.requests >= 4
     kinds = [o.outcome for o in done.tools.outcomes]
     assert "ok" in kinds and "tool_error" in kinds and "denied" in kinds
 
@@ -176,7 +178,7 @@ def test_sync_tool_timeout_tracks_abandoned_in_stats(artifacts_ready: Path) -> N
                 "    print('caught', str(e))\n",
             ],
             tools=[slow_tool],
-            deadline_s=None,
+            timeout_s=None,
         )
         assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
         assert b"timed out" in done.stdout
@@ -217,13 +219,15 @@ def test_the_process_counts_the_tool_calls_it_left_running(artifacts_ready: Path
         if wasiverse.stats()["tool_threads_running"] == 0:
             break
         threading.Event().wait(0.01)
+    # A wait that gave up fails here, by name, rather than as a wrong count further on.
+    assert wasiverse.stats()["tool_threads_running"] == 0
     before = wasiverse.stats()["tool_calls_left_running"]
     try:
         done = wasiverse.run(
             "python",
             ["-c", "from host import tools\ntry:\n    tools.held()\nexcept Exception:\n    pass\n"],
             tools=[held],
-            deadline_s=None,
+            timeout_s=None,
         )
         assert done.tools is not None and done.tools.abandoned == 1
         assert wasiverse.stats()["tool_calls_left_running"] == before + 1
@@ -277,11 +281,11 @@ def test_on_output_streaming_cut_and_output_feed(artifacts_ready: Path) -> None:
             "sys.stdout.flush()\n"
             "sys.stdout.write('A' * 100)\n",
         ],
-        output_bytes=20,
+        max_output_bytes=20,
         on_output=chunks.append,
     )
     assert done.exit_code == 0
-    assert any(c.cut for c in chunks)
+    assert any(c.truncated for c in chunks)
     delivered = b"".join(c.data for c in chunks if c.stream == "stdout")
     assert len(delivered) == 20
     assert delivered.startswith(b"hello ")
@@ -382,7 +386,7 @@ def test_the_tool_request_byte_budget_holds_as_the_record_shows(artifacts_ready:
     served = [o.request_bytes for o in outcomes if o.outcome == "ok"]
     assert all(o.request_bytes > 0 and o.response_bytes > 0 for o in outcomes)
     assert sum(served) <= 1_000_000 < sum(served) + refused.request_bytes
-    assert done.tools.frames == 5 and done.tools.unlisted == 0
+    assert done.tools.requests == 5 and done.tools.unlisted == 0
 
     ran.clear()
     done = wasiverse.run("python", ["-c", BYTES_BUDGET], tools=[store])
@@ -446,11 +450,11 @@ _SEND = (
     ("size", "options", "kind"),
     [
         # Past the larger of the two caps: refused from its length, before it is copied.
-        (1_500_000, {"output_bytes": 1000}, "too_large"),
+        (1_500_000, {"max_output_bytes": 1000}, "too_large"),
         # Under that cap, for a display's room is larger, but over the tool request's own.
-        (1_500_000, {"output_bytes": 1 << 20}, "too_large"),
+        (1_500_000, {"max_output_bytes": 1 << 20}, "too_large"),
         # Under both caps, and past the run's budget of tool request bytes.
-        (3000, {"output_bytes": 1 << 20, "max_tool_request_bytes": 2000}, "budget_exceeded"),
+        (3000, {"max_output_bytes": 1 << 20, "max_tool_request_bytes": 2000}, "budget_exceeded"),
     ],
     ids=["past-both-caps", "past-the-tool-cap", "past-the-byte-budget"],
 )
@@ -471,7 +475,7 @@ def test_a_tool_frame_is_the_tool_hosts_while_results_are_on(
     assert done.tools is not None
     # The program lists the tools first, then sends the call.
     assert [o.outcome for o in done.tools.outcomes] == ["ok", kind]
-    assert done.tools.frames == 2
+    assert done.tools.requests == 2
 
 
 def test_a_display_past_the_copy_cap_with_tools_on_arrives_cut_and_says_so(
@@ -485,7 +489,7 @@ def test_a_display_past_the_copy_cap_with_tools_on_arrives_cut_and_says_so(
         ["-c", "display('a' * 2_000_000)\nprint('after')\n"],
         tools=[measure],
         results=True,
-        output_bytes=4096,
+        max_output_bytes=4096,
     )
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
     assert b"after" in done.stdout
@@ -501,8 +505,8 @@ def test_a_turn_with_no_output_limit_keeps_no_copy_cap_from_the_turn_before(
     """Each turn sets the engine's copy cap afresh: a turn with no output limit after one with
     a small limit still receives a display of five thousand bytes whole."""
     with wasiverse.open_session("python", results=True) as sess:
-        sess.run("1", output_bytes=10)
-        done = sess.run("display('a' * 5000)", output_bytes=None)
+        sess.run("1", max_output_bytes=10)
+        done = sess.run("display('a' * 5000)", max_output_bytes=None)
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
     assert len(done.displays) == 1, done
     assert done.displays[0].data["text/plain"] == repr("a" * 5000)

@@ -16,13 +16,13 @@ fn main() -> Result<(), wasiverse::Error> {
     // data is read-only and out is writable, with ten seconds and 256 MiB
     let opts = RunOptions {
         grants: vec![Grant::read_only("data", "/data"), Grant::writable("out", "/out")],
-        deadline: Some(Duration::from_secs(10)),
-        memory_bytes: Some(256 << 20),
-        fuel_limit: Some(5_000_000_000),
+        timeout: Some(Duration::from_secs(10)),
+        max_memory_bytes: Some(256 << 20),
+        max_fuel: Some(5_000_000_000),
         ..RunOptions::default()
     };
     let done = wv.run("python", &["-c", CODE], opts)?;
     print!("{}", String::from_utf8_lossy(&done.stdout));
-    println!("{:?} {:?}", done.exit_code, done.trapped);
+    println!("{:?} {:?}", done.exit_code, done.stopped);
     Ok(())
 }

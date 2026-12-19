@@ -1,6 +1,6 @@
-"""A `Session`: one program kept alive across turns at the front door.
+"""A `Session`: one program kept alive across turns in wasiverse.
 
-The front door opens the session, runs each turn and ends it. Python keeps the session's phase,
+Wasiverse opens the session, runs each turn and ends it. Python keeps the session's phase,
 its clocks for the idle and lifetime bounds, and the caller's mounts, host and tools, which
 `_drive` answers turn by turn; `run_async` holds no worker thread across an await.
 """
@@ -23,7 +23,7 @@ from wasiverse._process import process, translate_native_error
 from wasiverse._types import (
     _UNSET,
     Completed,
-    DeterminismConfig,
+    Determinism,
     Grant,
     Mount,
     OutputChunk,
@@ -73,7 +73,7 @@ def _finalize_door_session(owner_pid: int, native: Any) -> None:
 
 @dataclasses.dataclass(frozen=True)
 class _DoorRoot:
-    """A session's private root that the front door made; it goes with the native session."""
+    """A session's private root that wasiverse made; it goes with the native session."""
 
     path: Path
 
@@ -109,20 +109,22 @@ class _TurnCancel(threading.Event):
 
 def _session_bounds(p: Mapping[str, Any]) -> dict[str, float | None]:
     """The session's idle, lifetime and shutdown bounds the call names, each seconds. One it
-    omits is not here: the front door fills it in, and says which values a bound may take."""
+    omits is not here: wasiverse fills it in, and says which values a bound may take."""
     named: dict[str, float | None] = {}
-    for key in ("idle_s", "lifetime_s"):
+    for key in ("idle_timeout_s", "lifetime_s"):
         if p[key] is not _UNSET:
             named[key] = _check_seconds(key, p[key])
-    if p["shutdown_s"] is not _UNSET:
-        named["shutdown_s"] = _check_seconds("shutdown_s", p["shutdown_s"], allow_none=False)
+    if p["shutdown_timeout_s"] is not _UNSET:
+        named["shutdown_timeout_s"] = _check_seconds(
+            "shutdown_timeout_s", p["shutdown_timeout_s"], allow_none=False
+        )
     return named
 
 
 class Session:
     """A sandboxed program kept alive across turns, with no stack held between them.
 
-    `program` names a catalogue program whose manifest entry says it has sessions."""
+    `program` names a catalog program whose manifest entry says it has sessions."""
 
     def __init__(
         self,
@@ -135,25 +137,25 @@ class Session:
         local_imports: bool = False,
         env: Mapping[str, str] | None = None,
         cwd: str | None = None,
-        host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
+        on_host_call: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
         snapshot: Snapshot | None = None,
-        fuel: int | None = None,
-        deadline_s: float | None = _UNSET,
-        memory_bytes: int | None = _UNSET,
-        output_bytes: int | None = _UNSET,
+        max_fuel: int | None = None,
+        timeout_s: float | None = _UNSET,
+        max_memory_bytes: int | None = _UNSET,
+        max_output_bytes: int | None = _UNSET,
         max_file_calls: int | None = _UNSET,
         tools: Iterable[Tool | Callable[..., Any]] | None = None,
         gate: Callable[[ToolCall], Any] | None = None,
-        max_tool_calls: int | None = _UNSET,
-        max_host_request_bytes: int | None = _UNSET,
+        max_tool_requests: int | None = _UNSET,
+        max_host_call_bytes: int | None = _UNSET,
         max_tool_request_bytes: int | None = _UNSET,
         max_open_files: int | None = _UNSET,
-        idle_s: float | None = _UNSET,
+        idle_timeout_s: float | None = _UNSET,
         lifetime_s: float | None = _UNSET,
-        shutdown_s: float = _UNSET,
+        shutdown_timeout_s: float = _UNSET,
         results: bool = False,
         figures: bool = False,
-        determinism: DeterminismConfig | None = None,
+        determinism: Determinism | None = None,
     ) -> None:
         params = dict(locals())
         params.pop("self")
@@ -193,7 +195,7 @@ class Session:
         checked_import_path = _validate._check_import_path(p["import_path"])
         checked_env = _validate._check_env(p["env"])
         self._cwd = _validate._check_cwd(p["cwd"])
-        host = _validate._check_sync_host(p["host"])
+        host = _validate._check_sync_host(p["on_host_call"])
         checked_tools, checked_gate = _validate._check_tools(p["tools"], p["gate"])
         results_mode = _validate._check_results(p["results"], p["figures"])
         cl = _validate._check_limits(p)
@@ -221,7 +223,7 @@ class Session:
         import_path: tuple[str, ...],
         cl: Mapping[str, Any],
     ) -> None:
-        """Open the session at the front door, which finds the program's files, lays out its
+        """Open the session in wasiverse, which finds the program's files, lays out its
         folders and starts it. Only the caller's mounts and callbacks stay in Python."""
         from wasiverse._snapshot import Snapshot
 
@@ -258,7 +260,7 @@ class Session:
 
         self._dispatcher = dispatcher
         self._raw_host = host
-        self._parent_sha = snapshot.origin.image_sha256 if isinstance(snapshot, Snapshot) else None
+        self._parent_sha = snapshot.origin.memory_sha256 if isinstance(snapshot, Snapshot) else None
         try:
             self._native = _run.open_session(door, self._argv0, opts, serve)
         except BaseException:
@@ -394,7 +396,7 @@ class Session:
                 self._finish_ended_locked("closed", outcome)
 
     @property
-    def ended(self) -> str | None:
+    def ended_reason(self) -> str | None:
         with self._lock:
             if self._ended_reason is not None:
                 return self._ended_reason
@@ -434,26 +436,26 @@ class Session:
 
     @staticmethod
     def _turn_limits(
-        fuel: int | None, deadline_s: float | None, output_bytes: int | None
+        max_fuel: int | None, timeout_s: float | None, max_output_bytes: int | None
     ) -> dict[str, Any]:
         """The limits a turn names, each checked. One it omits is not here, and is then the
         session's; `None` lifts the session's limit for this turn."""
         named: dict[str, Any] = {}
-        if fuel is not _UNSET:
-            named["fuel"] = _check_count("fuel", fuel)
-        if deadline_s is not _UNSET:
-            named["deadline_s"] = _check_seconds("deadline_s", deadline_s)
-        if output_bytes is not _UNSET:
-            named["output_bytes"] = _check_count("output_bytes", output_bytes)
+        if max_fuel is not _UNSET:
+            named["max_fuel"] = _check_count("max_fuel", max_fuel)
+        if timeout_s is not _UNSET:
+            named["timeout_s"] = _check_seconds("timeout_s", timeout_s)
+        if max_output_bytes is not _UNSET:
+            named["max_output_bytes"] = _check_count("max_output_bytes", max_output_bytes)
         return named
 
     def _validate_turn_args(
         self,
         *,
         code: str,
-        fuel: int | None,
-        deadline_s: float | None,
-        output_bytes: int | None,
+        max_fuel: int | None,
+        timeout_s: float | None,
+        max_output_bytes: int | None,
         stdin: bytes | bytearray | memoryview | None,
         on_output: Callable[[OutputChunk], object] | None,
         output_keep: Literal["head", "tail"],
@@ -472,7 +474,7 @@ class Session:
         checked_stdin = _validate._check_stdin(stdin)
         checked_on_output = _validate._check_on_output(on_output, asynchronous=asynchronous)
         checked_keep = _validate._check_output_keep(output_keep)
-        named = self._turn_limits(fuel, deadline_s, output_bytes)
+        named = self._turn_limits(max_fuel, timeout_s, max_output_bytes)
         return checked_code, checked_stdin, checked_on_output, checked_keep, named
 
     def _abort_turn_state(self, native: Any, default_reason: str) -> None:
@@ -490,22 +492,22 @@ class Session:
     def _door_turn(
         self,
         code: str,
-        fuel: int | None,
-        deadline_s: float | None,
-        output_bytes: int | None,
+        max_fuel: int | None,
+        timeout_s: float | None,
+        max_output_bytes: int | None,
         stdin: bytes | bytearray | memoryview | None,
         on_output: Callable[[OutputChunk], object] | None,
         output_keep: Literal["head", "tail"],
         cancel: threading.Event | None,
         asynchronous: bool,
     ) -> tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None]:
-        """Check a turn's arguments, take the session's turn and begin it at the front door. The
+        """Check a turn's arguments, take the session's turn and begin it in wasiverse. The
         session's tools answer the turn's calls within the turn's bounds."""
         checked_code, checked_stdin, checked_on_output, keep, named = self._validate_turn_args(
             code=code,
-            fuel=fuel,
-            deadline_s=deadline_s,
-            output_bytes=output_bytes,
+            max_fuel=max_fuel,
+            timeout_s=timeout_s,
+            max_output_bytes=max_output_bytes,
             stdin=stdin,
             on_output=on_output,
             output_keep=output_keep,
@@ -564,7 +566,7 @@ class Session:
         drive: Callable[[], dict[str, Any]],
     ) -> Completed:
         """Drive the turn to its end and give the session back for the next turn. A session the
-        front door ended keeps the front door's reason, such as the line of a program that could
+        wasiverse ended keeps wasiverse's reason, such as the line of a program that could
         not enter its working folder before the first turn ran."""
         native, answers, _, feed = turn
         try:
@@ -586,9 +588,9 @@ class Session:
         self,
         code: str,
         *,
-        fuel: int | None = _UNSET,
-        deadline_s: float | None = _UNSET,
-        output_bytes: int | None = _UNSET,
+        max_fuel: int | None = _UNSET,
+        timeout_s: float | None = _UNSET,
+        max_output_bytes: int | None = _UNSET,
         cancel: threading.Event | None = None,
         stdin: bytes | bytearray | memoryview | None = None,
         on_output: Callable[[OutputChunk], object] | None = None,
@@ -600,9 +602,9 @@ class Session:
         if cancel is not None and cancel.is_set():
             self._validate_turn_args(
                 code=code,
-                fuel=fuel,
-                deadline_s=deadline_s,
-                output_bytes=output_bytes,
+                max_fuel=max_fuel,
+                timeout_s=timeout_s,
+                max_output_bytes=max_output_bytes,
                 stdin=stdin,
                 on_output=on_output,
                 output_keep=output_keep,
@@ -616,12 +618,20 @@ class Session:
                 exit_code=None,
                 stdout=b"",
                 stderr=b"",
-                trapped="cancelled",
+                stopped="cancelled",
                 fuel_used=None,
-                image_sha256=self._parent_sha,
+                snapshot_memory_sha256=self._parent_sha,
             )
         turn = self._door_turn(
-            code, fuel, deadline_s, output_bytes, stdin, on_output, output_keep, cancel, False
+            code,
+            max_fuel,
+            timeout_s,
+            max_output_bytes,
+            stdin,
+            on_output,
+            output_keep,
+            cancel,
+            False,
         )
         return self._door_finish(turn, lambda: _drive.drive_sync(*turn[:2], cancel=turn[2]))
 
@@ -629,9 +639,9 @@ class Session:
         self,
         code: str,
         *,
-        fuel: int | None = _UNSET,
-        deadline_s: float | None = _UNSET,
-        output_bytes: int | None = _UNSET,
+        max_fuel: int | None = _UNSET,
+        timeout_s: float | None = _UNSET,
+        max_output_bytes: int | None = _UNSET,
         executor: concurrent.futures.Executor | None = None,
         stdin: bytes | bytearray | memoryview | None = None,
         on_output: Callable[[OutputChunk], object] | None = None,
@@ -641,9 +651,9 @@ class Session:
         loop = asyncio.get_running_loop()
         self._validate_turn_args(
             code=code,
-            fuel=fuel,
-            deadline_s=deadline_s,
-            output_bytes=output_bytes,
+            max_fuel=max_fuel,
+            timeout_s=timeout_s,
+            max_output_bytes=max_output_bytes,
             stdin=stdin,
             on_output=on_output,
             output_keep=output_keep,
@@ -653,7 +663,7 @@ class Session:
         if executor is not None:
             await loop.run_in_executor(executor, _noop)
         turn = self._door_turn(
-            code, fuel, deadline_s, output_bytes, stdin, on_output, output_keep, None, True
+            code, max_fuel, timeout_s, max_output_bytes, stdin, on_output, output_keep, None, True
         )
         try:
             out = await _drive.drive_async(*turn[:2], executor=executor)
@@ -738,27 +748,27 @@ def open_session(
     local_imports: bool = False,
     env: Mapping[str, str] | None = None,
     cwd: str | None = None,
-    host: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
+    on_host_call: Callable[[bytes], bytes | bytearray | memoryview] | None = None,
     snapshot: Snapshot | None = None,
-    fuel: int | None = None,
-    deadline_s: float | None = _UNSET,
-    memory_bytes: int | None = _UNSET,
-    output_bytes: int | None = _UNSET,
+    max_fuel: int | None = None,
+    timeout_s: float | None = _UNSET,
+    max_memory_bytes: int | None = _UNSET,
+    max_output_bytes: int | None = _UNSET,
     max_file_calls: int | None = _UNSET,
     tools: Iterable[Tool | Callable[..., Any]] | None = None,
     gate: Callable[[ToolCall], Any] | None = None,
-    max_tool_calls: int | None = _UNSET,
-    max_host_request_bytes: int | None = _UNSET,
+    max_tool_requests: int | None = _UNSET,
+    max_host_call_bytes: int | None = _UNSET,
     max_tool_request_bytes: int | None = _UNSET,
     max_open_files: int | None = _UNSET,
-    idle_s: float | None = _UNSET,
+    idle_timeout_s: float | None = _UNSET,
     lifetime_s: float | None = _UNSET,
-    shutdown_s: float = _UNSET,
+    shutdown_timeout_s: float = _UNSET,
     results: bool = False,
     figures: bool = False,
-    determinism: DeterminismConfig | None = None,
+    determinism: Determinism | None = None,
 ) -> Session:
-    """Open a session of the catalogue program `program`: one interpreter kept alive across
+    """Open a session of the catalog program `program`: one interpreter kept alive across
     turns. It works with `with`, which closes it."""
     return Session(
         program,
@@ -769,22 +779,22 @@ def open_session(
         local_imports=local_imports,
         env=env,
         cwd=cwd,
-        host=host,
+        on_host_call=on_host_call,
         snapshot=snapshot,
-        fuel=fuel,
-        deadline_s=deadline_s,
-        memory_bytes=memory_bytes,
-        output_bytes=output_bytes,
+        max_fuel=max_fuel,
+        timeout_s=timeout_s,
+        max_memory_bytes=max_memory_bytes,
+        max_output_bytes=max_output_bytes,
         max_file_calls=max_file_calls,
         tools=tools,
         gate=gate,
-        max_tool_calls=max_tool_calls,
-        max_host_request_bytes=max_host_request_bytes,
+        max_tool_requests=max_tool_requests,
+        max_host_call_bytes=max_host_call_bytes,
         max_tool_request_bytes=max_tool_request_bytes,
         max_open_files=max_open_files,
-        idle_s=idle_s,
+        idle_timeout_s=idle_timeout_s,
         lifetime_s=lifetime_s,
-        shutdown_s=shutdown_s,
+        shutdown_timeout_s=shutdown_timeout_s,
         results=results,
         figures=figures,
         determinism=determinism,

@@ -299,7 +299,7 @@ class PathMountAdapter {
       this.h.mkdir(normMountPath(p.path));
       return "Unit";
     }
-    if (kind === "Unlink") {
+    if (kind === "Remove") {
       if (!this.writable || !this.h.remove) throw fsErr("read-only", "EPERM");
       this.h.remove(normMountPath(p.path));
       return "Unit";
@@ -391,7 +391,7 @@ class PathMountAdapter {
       await this.h.mkdir(normMountPath(p.path));
       return "Unit";
     }
-    if (kind === "Unlink") {
+    if (kind === "Remove") {
       if (!this.writable || !this.h.remove) throw fsErr("read-only", "EPERM");
       await this.h.remove(normMountPath(p.path));
       return "Unit";

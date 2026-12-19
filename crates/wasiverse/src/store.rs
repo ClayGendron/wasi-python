@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! The store as the front door uses it: the default folder, and the engine's compile cache as the
+//! The store as wasiverse uses it: the default folder, and the engine's compile cache as the
 //! place a download puts a program's precompiled module.
 
 use crate::error::Error;
@@ -7,17 +7,17 @@ use std::path::{Path, PathBuf};
 use wasiverse_catalog::{ArtifactStore, PrecompiledCache, ProgramEntry};
 use wasiverse_core::cache::{ModuleCache, PinnedPrecompiled};
 
-/// The default store: `$WASIVERSE_ARTIFACTS`, else the platform's folder, with the built-in
-/// catalogue.
+/// The default store: `$WASIVERSE_STORE`, else the platform's folder, with the built-in
+/// catalog.
 pub fn default_store() -> Result<ArtifactStore, Error> {
     Ok(ArtifactStore::embedded_at(default_store_folder()?)?)
 }
 
-/// The store's folder when none is named: `$WASIVERSE_ARTIFACTS`, else the platform's folder.
+/// The store's folder when none is named: `$WASIVERSE_STORE`, else the platform's folder.
 pub fn default_store_folder() -> Result<PathBuf, Error> {
     wasiverse_core::platform::default_artifacts_dir().ok_or_else(|| {
         Error::from(wasiverse_catalog::CatalogError::Artifact(
-            "cannot find the default store folder; set $WASIVERSE_ARTIFACTS or name a store folder"
+            "cannot find the default store folder; set $WASIVERSE_STORE or name a store folder"
                 .to_string(),
         ))
     })
@@ -60,12 +60,12 @@ impl PrecompiledCache for EngineCache<'_> {
             })?;
         let guest = program
             .primary_guest_file()
-            .ok_or_else(|| format!("the catalogue pins no file to run for '{}'", program.name))?;
+            .ok_or_else(|| format!("the catalog pins no file to run for '{}'", program.name))?;
         let pin = PinnedPrecompiled {
             program: &program.name,
             sha256: &cwasm.sha256,
             asset_name: &cwasm.asset_name,
-            guest_sha256: &guest.sha256,
+            program_sha256: &guest.sha256,
             cpu_profile,
             engine_compat_hash: cwasm.engine_compat_hash.as_deref(),
         };

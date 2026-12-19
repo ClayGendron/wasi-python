@@ -99,9 +99,9 @@ class Artifacts:
 
 def artifact_dir():
     # The staged Python set: the folder the artifacts variable names, as the checks stage it.
-    found = _os.environ.get("WASI_PYTHON_ARTIFACTS") or _os.environ.get("WASIVERSE_ARTIFACTS")
+    found = _os.environ.get("WASI_PYTHON_ARTIFACTS") or _os.environ.get("WASIVERSE_STORE")
     if not found or not (_Path(found) / "MANIFEST").is_file():
-        raise _wasiverse.NotInstalled(f"no staged Python set in {found!r}")
+        raise _wasiverse.NotDownloaded(f"no staged Python set in {found!r}")
     return _Path(found).resolve()
 
 
@@ -111,8 +111,114 @@ def artifacts():
         d / "python-snapshot.wasm", d / "python.wasm", d / "python-stdlib.zip", d / "MANIFEST"
     )
 
-ArtifactsMissing = _wasiverse.NotInstalled
-HandleMount = _wasiverse.Mount
+ArtifactsMissing = _wasiverse.NotDownloaded
+NotInstalled = _wasiverse.NotDownloaded
+DeterminismConfig = _wasiverse.Determinism
+
+# wasi_python's keyword arguments, by the name wasiverse gives each.
+_OLD_KEYWORDS = {
+    "fuel": "max_fuel",
+    "deadline_s": "timeout_s",
+    "memory_bytes": "max_memory_bytes",
+    "output_bytes": "max_output_bytes",
+    "host": "on_host_call",
+    "max_tool_calls": "max_tool_requests",
+    "max_host_request_bytes": "max_host_call_bytes",
+    "idle_s": "idle_timeout_s",
+    "shutdown_s": "shutdown_timeout_s",
+    "allow_host_door": "allow_host_call",
+}
+
+# The words wasi_python says for a stop, a session's end and a failed snapshot, where
+# wasiverse's differ. A tool call's own outcome keeps its word: it is not here.
+_OLD_STOP_WORDS = {"timeout": "deadline"}
+_OLD_SNAPSHOT_REASONS = {"timeout": "deadline", "stopped": "trapped"}
+_OLD_ORIGIN_KINDS = {"session": "checkpoint", "code": "prelude"}
+
+
+def _renamed(kwargs):
+    # A keyword in wasi_python's name, under wasiverse's.
+    return {_OLD_KEYWORDS.get(k, k): v for k, v in kwargs.items()}
+
+
+class Mount(_wasiverse.Mount):
+    # wasi_python names the mount's files `provider`, by position or by keyword.
+    def __init__(self, source=None, sandbox_path=None, writable=False, *, provider=None):
+        given = provider if provider is not None else source
+        super().__init__(given, sandbox_path, writable=writable)
+
+
+HandleMount = Mount
+
+
+def _old_name(cls, old, new, words=None):
+    # A read-only alias, in wasi_python's name, of a field wasiverse names otherwise.
+    if old in cls.__dict__:
+        return
+
+    def get(self):
+        value = getattr(self, new)
+        return words.get(value, value) if words else value
+
+    setattr(cls, old, property(get))
+
+
+def _old_reason(cls, words):
+    # An exception's `reason` in wasi_python's word.
+    if getattr(cls, "_wasi_python_reasons", False):
+        return
+    made = cls.__init__
+
+    def __init__(self, *args, **kwargs):
+        made(self, *args, **kwargs)
+        self.reason = words.get(self.reason, self.reason)
+
+    cls.__init__ = __init__
+    cls._wasi_python_reasons = True
+
+
+def _install_old_names():
+    import wasiverse.tools as _tools
+
+    _old_name(_wasiverse.Completed, "trapped", "stopped", _OLD_STOP_WORDS)
+    _old_name(_wasiverse.Completed, "image_sha256", "snapshot_memory_sha256")
+    for old, new in (
+        ("prelude", "code"),
+        ("prelude_sha256", "code_sha256"),
+        ("prelude_fuel", "code_fuel_used"),
+        ("snapshot_bytes", "memory_bytes"),
+        ("image_sha256", "memory_sha256"),
+        ("snapshot_sha256", "wasm_sha256"),
+        ("stdlib_zip_sha256", "library_sha256"),
+        ("engine_version", "wasiverse_version"),
+        ("parent_sha256", "parent_memory_sha256"),
+    ):
+        _old_name(_wasiverse.SnapshotOrigin, old, new)
+    _old_name(_wasiverse.SnapshotOrigin, "kind", "made_from", _OLD_ORIGIN_KINDS)
+    _old_name(_wasiverse.Session, "ended", "ended_reason", _OLD_STOP_WORDS)
+    _old_name(_wasiverse.OutputChunk, "cut", "truncated")
+    _old_name(_wasiverse.Program, "installed", "downloaded")
+    _old_name(_wasiverse.Program, "licence", "license")
+    _old_name(_wasiverse.Mount, "provider", "source")
+    _old_name(_tools.ToolRecord, "frames", "requests")
+    _old_reason(_wasiverse.SnapshotFailed, _OLD_SNAPSHOT_REASONS)
+    _old_reason(_wasiverse.SessionEnded, _OLD_STOP_WORDS)
+    if not hasattr(_tools, "PROTOCOL"):
+        _tools.PROTOCOL = _tools.PROTOCOL_VERSION
+
+
+_install_old_names()
+
+# The process's counters, in wasi_python's names.
+_OLD_STATS = {
+    "loaded_from_cache": "loaded",
+    "written_to_cache": "written",
+    "snapshot_starts": "snapshots_restored",
+}
+
+
+def stats():
+    return {_OLD_STATS.get(k, k): v for k, v in _wasiverse.stats().items()}
 
 
 def _legacy(fn, args, kwargs):
@@ -122,6 +228,7 @@ def _legacy(fn, args, kwargs):
     from wasiverse import _run
     from wasiverse._wasiverse import _bound
 
+    kwargs = _renamed(kwargs)
     legacy = {k: kwargs.pop(k) for k in ("snapshot", "artifacts", "cache_dir") if k in kwargs}
     given = legacy.get("artifacts")
     if given is not None and given.snapshot.resolve() != artifacts().snapshot.resolve():
@@ -156,7 +263,7 @@ def _own_module(argv, found, kwargs):
     try:
         return _wasiverse.run_wasm(
             str(found.plain), ["/usr/local/bin/python.wasm", *argv], entrypoint="reactor",
-            allow_host_door=True, grants=grants, **kwargs,
+            allow_host_call=True, grants=grants, **kwargs,
         )
     finally:
         for d in made:
@@ -169,6 +276,7 @@ def run(argv, **kwargs):
     found = kwargs.get("artifacts")
     if found is not None and kwargs.get("snapshot") is False:
         if found.plain.resolve() != artifacts().plain.resolve():
+            kwargs = _renamed(kwargs)
             for k in ("artifacts", "snapshot", "cache_dir"):
                 kwargs.pop(k, None)
             return _own_module(list(argv), found, kwargs)
@@ -188,21 +296,30 @@ def packages(artifacts=None):
 
 
 def make_snapshot(code, **kwargs):
-    return _wasiverse.make_snapshot("python", code, **kwargs)
+    return _wasiverse.make_snapshot("python", code, **_renamed(kwargs))
 
 
 def make_package_snapshot(packages=None, **kwargs):
     wanted = True if packages is None else packages
-    return _wasiverse.make_snapshot("python", packages=wanted, **kwargs)
+    return _wasiverse.make_snapshot("python", packages=wanted, **_renamed(kwargs))
 
 
 class Session(_wasiverse.Session):
     def __init__(self, **kwargs):
         self._init_from_params(_legacy(_wasiverse.open_session, (), kwargs))
 
+    def run(self, code, **kwargs):
+        return super().run(code, **_renamed(kwargs))
+
+    async def run_async(self, code, **kwargs):
+        return await super().run_async(code, **_renamed(kwargs))
+
     def checkpoint(self):
         return self.snapshot()
 """
+
+# The words wasi_python says for a stop where wasiverse's differ, for the guest driver below.
+_OLD_STOP_WORDS = {"timeout": "deadline"}
 
 
 def install_wasi_python_shim() -> None:
@@ -249,6 +366,7 @@ def _write_subprocess_shim_package(parent: Path) -> Path:
     )
     (pkg / "tools.py").write_text(
         "from wasiverse.tools import *  # noqa: F403\n"
+        "from wasiverse.tools import PROTOCOL_VERSION as PROTOCOL\n"
         "from wasiverse.tools import __all__ as __all__\n",
         encoding="utf-8",
     )
@@ -309,7 +427,7 @@ def install_guest_driver_shim() -> None:
                 return False
         try:
             found = sys.modules["wasi_python"].artifacts()
-        except wasiverse.NotInstalled:
+        except wasiverse.NotDownloaded:
             return False
         return (
             stdlib.resolve() == found.stdlib_zip.resolve() and wasm_path == found.snapshot.resolve()
@@ -390,7 +508,7 @@ def install_guest_driver_shim() -> None:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(content.encode() if isinstance(content, str) else content)
 
-        det = wasiverse.DeterminismConfig(
+        det = wasiverse.Determinism(
             seed=b"\x00" * 32,
             realtime_start_ns=legacy_guest.REALTIME_START_NS,
             monotonic_start_ns=0,
@@ -405,13 +523,13 @@ def install_guest_driver_shim() -> None:
         ]
         common: dict[str, Any] = {
             "env": dict(sorted((env or {}).items())),
-            "host": host,
-            "fuel": fuel,
-            "deadline_s": None,
-            "memory_bytes": memory_limit if memory_limit is not None else 1024 * 1024 * 1024,
-            "output_bytes": None,
+            "on_host_call": host,
+            "max_fuel": fuel,
+            "timeout_s": None,
+            "max_memory_bytes": memory_limit if memory_limit is not None else 1024 * 1024 * 1024,
+            "max_output_bytes": None,
             "max_file_calls": None,
-            "max_host_request_bytes": 16 * 1024 * 1024,
+            "max_host_call_bytes": 16 * 1024 * 1024,
             "max_open_files": 4096,
             "determinism": det,
         }
@@ -437,7 +555,7 @@ def install_guest_driver_shim() -> None:
                     "entrypoint": "reactor",
                     "root": str(root) if root_writable else False,
                     "grants": [wasiverse.Grant(*g) for g in runtime] + caller_grants,
-                    "allow_host_door": True,
+                    "allow_host_call": True,
                     **common,
                 },
             )
@@ -455,7 +573,7 @@ def install_guest_driver_shim() -> None:
                 (root / "tmp").rmdir()
             except OSError:
                 pass
-        trapped = out.get("trapped")
+        trapped = _OLD_STOP_WORDS.get(out.get("stopped"), out.get("stopped"))
         exit_code = None if trapped == "out of fuel" else out.get("exit_code")
         result = legacy_guest.Result(
             exit_code=exit_code,
@@ -621,8 +739,8 @@ def run_pytest_on_wasiverse(pytest_args: list[str], *, fail_on_skip: bool = Fals
     import pytest
     from wasiverse._process import process
 
-    os.environ.setdefault("WASIVERSE_ARTIFACTS", str(REPO_ROOT / "build" / "artifacts"))
-    os.environ.setdefault("WASI_PYTHON_ARTIFACTS", os.environ["WASIVERSE_ARTIFACTS"])
+    os.environ.setdefault("WASIVERSE_STORE", str(REPO_ROOT / "build" / "artifacts"))
+    os.environ.setdefault("WASI_PYTHON_ARTIFACTS", os.environ["WASIVERSE_STORE"])
     if "WASIVERSE_CACHE" not in os.environ:
         default_cache = process().load_native().native_default_cache_dir()
         if default_cache:

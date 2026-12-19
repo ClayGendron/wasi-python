@@ -215,12 +215,12 @@ def _library_grants(stdlib: Path, workdir: Path) -> list[object]:
 class _Guest:
     wasm: Path
     entrypoint: str
-    allow_host_door: bool
+    allow_host_call: bool
     grants: list[object]
 
 
 def _find_file(guests: Path, tag: str, local_path: str) -> Path | None:
-    """A catalogue file in `guests`: where a store keeps it, at its catalogue path, or by name."""
+    """A catalog file in `guests`: where a store keeps it, at its catalog path, or by name."""
     rel = Path(local_path)
     for cand in (guests / tag / rel, guests / rel, guests / rel.name):
         if cand.is_file():
@@ -257,7 +257,7 @@ def _locate_guest(name: str, guests: Path, workdir: Path) -> _Guest:
     return _Guest(
         wasm=wasm,
         entrypoint="reactor" if reactor and role in ("snapshot", "reactor") else "command",
-        allow_host_door=bool(entry.get("has_host_door", False)),
+        allow_host_call=bool(entry.get("tools", False)),
         grants=grants,
     )
 
@@ -278,7 +278,7 @@ def run_example(ex: Example, guest: _Guest | None) -> tuple[int | None, bytes, s
 
     common = {
         "stdin": ex.stdin,
-        "determinism": wasiverse.DeterminismConfig.deterministic(SEED),
+        "determinism": wasiverse.Determinism.deterministic(SEED),
         "cancel": cancel,
         "on_output": on_output,
     }
@@ -294,24 +294,24 @@ def run_example(ex: Example, guest: _Guest | None) -> tuple[int | None, bytes, s
             guest.wasm,
             list(ex.argv),
             entrypoint=guest.entrypoint,
-            allow_host_door=guest.allow_host_door,
+            allow_host_call=guest.allow_host_call,
             grants=[*grants, *guest.grants],  # type: ignore[list-item]
             **common,  # type: ignore[arg-type]
         )
-    return done.exit_code, done.stdout, done.trapped
+    return done.exit_code, done.stdout, done.stopped
 
 
-def mismatch(ex: Example, status: int | None, stdout: bytes, trapped: str | None) -> str | None:
+def mismatch(ex: Example, status: int | None, stdout: bytes, stopped: str | None) -> str | None:
     """Describe how a run differs from its example, or return `None` when it matches."""
     where = f"{ex.file}:{ex.line} ({shlex.join(ex.argv)})"
     if ex.cap is not None:
-        if trapped != "cancelled":
-            return f"{where}: expected to be stopped after {ex.cap} bytes; ended {status}/{trapped}"
+        if stopped != "cancelled":
+            return f"{where}: expected to be stopped after {ex.cap} bytes; ended {status}/{stopped}"
         if stdout[: ex.cap] != ex.stdout[: ex.cap]:
             return f"{where}: first {ex.cap} bytes {stdout[: ex.cap]!r} != {ex.stdout[: ex.cap]!r}"
         return None
-    if status != ex.status or trapped is not None:
-        return f"{where}: exit {status} (trap {trapped}), expected {ex.status}"
+    if status != ex.status or stopped is not None:
+        return f"{where}: exit {status} (trap {stopped}), expected {ex.status}"
     if stdout != ex.stdout:
         return f"{where}: stdout {stdout!r} != {ex.stdout!r}"
     return None
@@ -349,9 +349,9 @@ def run_manuals(files: list[str], guests: Path | None) -> tuple[int, list[str]]:
                         workdir = Path(td) / f"lib-{name}"
                         workdir.mkdir()
                         located[name] = _locate_guest(name, guests, workdir)
-                status, stdout, trapped = run_example(ex, located[name])
+                status, stdout, stopped = run_example(ex, located[name])
                 ran += 1
-                problem = mismatch(ex, status, stdout, trapped)
+                problem = mismatch(ex, status, stdout, stopped)
                 if problem is not None:
                     failures.append(problem)
     return ran, failures
@@ -359,7 +359,7 @@ def run_manuals(files: list[str], guests: Path | None) -> tuple[int, list[str]]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the examples of program manuals.")
-    parser.add_argument("--programs", required=True, help="Comma-separated catalogue programs.")
+    parser.add_argument("--programs", required=True, help="Comma-separated catalog programs.")
     parser.add_argument("--guests", type=Path, help="Folder holding the programs' guest files.")
     parser.add_argument("--floor", type=int, default=0, help="Fewest examples that must run.")
     args = parser.parse_args(argv)

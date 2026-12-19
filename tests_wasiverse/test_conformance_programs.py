@@ -1,4 +1,4 @@
-"""The conformance suite's catalogue-program cases never report a pass over nothing. Where CI
+"""The conformance suite's catalog-program cases never report a pass over nothing. Where CI
 requires them, a Python set not staged or an absent surface fails the run, naming it. A program
 this tree has not built is skipped by name, and fails instead where `WASIVERSE_REQUIRE_BUILT_GUESTS`
 says every guest was just built, as in the release's job that runs them on the guests it built."""
@@ -35,7 +35,7 @@ def _one_missing_program(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.setattr(module, "_surfaces", lambda command, store: {})
     monkeypatch.setattr(module, "programs", lambda: [{"name": "demo"}])
     monkeypatch.setattr(module, "missing_files", lambda name: [f"build/guests/{name}.wasm"])
-    monkeypatch.setattr(module, "catalogue_for_built", lambda work: None)
+    monkeypatch.setattr(module, "catalog_for_built", lambda work: None)
     return module
 
 
@@ -85,7 +85,7 @@ def test_where_the_guests_were_just_built_a_missing_one_fails(
         module.run_program_cases()
 
 
-CATALOGUE = """release_tag = "v1"
+CATALOG = """release_tag = "v1"
 
 [[programs]]
 name = "demo"
@@ -129,16 +129,16 @@ def _built(folder: Path) -> dict[str, object]:
     }
 
 
-def test_a_catalogue_whose_pins_are_the_built_bytes_is_left_as_it_is(tmp_path: Path) -> None:
-    text = CATALOGUE.format(**_built(tmp_path / "guests"))
+def test_a_catalog_whose_pins_are_the_built_bytes_is_left_as_it_is(tmp_path: Path) -> None:
+    text = CATALOG.format(**_built(tmp_path / "guests"))
     assert _programs().repinned(text, tmp_path / "guests") == (text, [])
 
 
 def test_a_program_built_here_differently_is_pinned_to_its_bytes(tmp_path: Path) -> None:
     pins = _built(tmp_path / "guests")
     other = {**pins, "raw": "a" * 64, "raw_size": 1, "packed": "b" * 64, "packed_size": 2}
-    text, changed = _programs().repinned(CATALOGUE.format(**other), tmp_path / "guests")
-    assert text == CATALOGUE.format(**pins)
+    text, changed = _programs().repinned(CATALOG.format(**other), tmp_path / "guests")
+    assert text == CATALOG.format(**pins)
     assert changed == ["demo/demo.wasm"]
 
 
@@ -149,9 +149,9 @@ def _with_built_programs(
     pins = _built(tmp_path / "guests")
     if differ:
         pins = {**pins, "raw": "a" * 64}
-    catalogue = tmp_path / "artifacts.toml"
-    catalogue.write_text(CATALOGUE.format(**pins), encoding="utf-8")
-    monkeypatch.setattr(module, "MANIFEST", catalogue)
+    catalog = tmp_path / "artifacts.toml"
+    catalog.write_text(CATALOG.format(**pins), encoding="utf-8")
+    monkeypatch.setattr(module, "MANIFEST", catalog)
     monkeypatch.setattr(module, "GUESTS_DIR", tmp_path / "guests")
     monkeypatch.delenv(module.REQUIRE, raising=False)
     monkeypatch.setenv(module.BUILT, "1")
@@ -159,24 +159,24 @@ def _with_built_programs(
     return module
 
 
-def test_the_release_where_bytes_equal_pins_keeps_the_built_in_catalogue(
+def test_the_release_where_bytes_equal_pins_keeps_the_built_in_catalog(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     module = _with_built_programs(monkeypatch, tmp_path, differ=False)
-    assert module.catalogue_for_built(tmp_path / "work") is None
+    assert module.catalog_for_built(tmp_path / "work") is None
     monkeypatch.setenv(module.REQUIRE, "1")
-    assert module.catalogue_for_built(tmp_path / "work") is None
+    assert module.catalog_for_built(tmp_path / "work") is None
 
 
-def test_only_the_built_programs_switch_pins_the_catalogue_to_them(
+def test_only_the_built_programs_switch_pins_the_catalog_to_them(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     module = _with_built_programs(monkeypatch, tmp_path, differ=True)
-    written = module.catalogue_for_built(tmp_path / "work")
+    written = module.catalog_for_built(tmp_path / "work")
     assert written is not None and written.parent == tmp_path / "work"
-    assert written.read_text(encoding="utf-8") == CATALOGUE.format(**_pins_of(tmp_path))
+    assert written.read_text(encoding="utf-8") == CATALOG.format(**_pins_of(tmp_path))
     monkeypatch.delenv(module.BUILT)
-    assert module.catalogue_for_built(tmp_path / "work") is None
+    assert module.catalog_for_built(tmp_path / "work") is None
 
 
 def _pins_of(tmp_path: Path) -> dict[str, object]:
@@ -198,33 +198,33 @@ def test_where_every_surface_is_required_built_bytes_unlike_the_pins_fail(
 ) -> None:
     module = _with_built_programs(monkeypatch, tmp_path, differ=True)
     monkeypatch.setenv(module.REQUIRE, "1")
-    with pytest.raises(AssertionError, match="differ from the catalogue's pins: demo/demo.wasm"):
-        module.catalogue_for_built(tmp_path / "work")
+    with pytest.raises(AssertionError, match="differ from the catalog's pins: demo/demo.wasm"):
+        module.catalog_for_built(tmp_path / "work")
 
 
-def test_each_surface_is_given_the_pinned_catalogue_through_its_own_option(
+def test_each_surface_is_given_the_pinned_catalog_through_its_own_option(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     module = _programs()
-    catalogue = tmp_path / "catalogue.toml"
+    catalog = tmp_path / "catalog.toml"
     example = module.Example("jq.txt", 1, ("jq", "-n", "1"), b"", 0, b"1\n", None)
     surfaces = {
         "python": lambda ex: [sys.executable, "-c", "print(1)", "fixtures", *ex.argv],
         "node": lambda ex: ["node", "driver.mjs", *ex.argv],
-        "command": lambda ex: ["wasiverse", "run", "--no-download", "--dir", "s", *ex.argv],
+        "command": lambda ex: ["wasiverse", "run", "--no-download", "--store", "s", *ex.argv],
         "rust": lambda ex: ["run_program", "--grant", "a:b", *ex.argv],
     }
-    pinned = module.pinned_surfaces(surfaces, catalogue)
+    pinned = module.pinned_surfaces(surfaces, catalog)
     assert list(pinned) == ["python", "command", "rust"]
-    assert "skip node: its driver takes no catalogue of the caller's" in capsys.readouterr().out
+    assert "skip node: its driver takes no catalog of the caller's" in capsys.readouterr().out
     command = pinned["command"](example)
-    assert command[:4] == ["wasiverse", "run", "--manifest", str(catalogue)]
-    assert pinned["rust"](example)[:3] == ["run_program", "--manifest", str(catalogue)]
+    assert command[:4] == ["wasiverse", "run", "--catalog", str(catalog)]
+    assert pinned["rust"](example)[:3] == ["run_program", "--manifest", str(catalog)]
     python = pinned["python"](example)
     assert "_artifacts._catalog = " in python[2] and python[2].endswith("print(1)")
     assert python[3:] == ["fixtures", "jq", "-n", "1"]
-    stage = module.stage_argv(Path("wasiverse"), tmp_path / "store", "jq", catalogue)
-    assert stage[:4] == ["wasiverse", "download", "--manifest", str(catalogue)]
+    stage = module.stage_argv(Path("wasiverse"), tmp_path / "store", "jq", catalog)
+    assert stage[:4] == ["wasiverse", "download", "--catalog", str(catalog)]
 
 
 def test_a_staged_python_set_unlike_its_pins_is_pinned_to_its_files(tmp_path: Path) -> None:

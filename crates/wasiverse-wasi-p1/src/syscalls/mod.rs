@@ -175,7 +175,7 @@ fn exec_inline_path_ops(fs: &Arc<dyn HandleFs>, req: &FsRequest) -> Result<FsRep
             ..
         } => fs.stat_path(path, *follow_symlinks).map(FsReply::Stat),
         FsRequest::Mkdir { path, .. } => fs.mkdir(path).map(|()| FsReply::Unit),
-        FsRequest::Unlink { path, .. } => fs.unlink(path).map(|()| FsReply::Unit),
+        FsRequest::Remove { path, .. } => fs.unlink(path).map(|()| FsReply::Unit),
         FsRequest::Rmdir { path, .. } => fs.rmdir(path).map(|()| FsReply::Unit),
         FsRequest::Rename {
             old_path, new_path, ..

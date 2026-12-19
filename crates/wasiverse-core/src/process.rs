@@ -33,7 +33,7 @@ pub struct StatsSnapshot {
     pub loaded: u64,
     pub written: u64,
     pub snapshots_made: u64,
-    pub snapshots_restored: u64,
+    pub snapshot_starts: u64,
     pub sessions_open: u64,
     pub tool_threads_running: u64,
     /// Tool calls answered without waiting for them that have not ended yet.
@@ -47,7 +47,7 @@ pub struct AtomicStats {
     pub loaded: AtomicU64,
     pub written: AtomicU64,
     pub snapshots_made: AtomicU64,
-    pub snapshots_restored: AtomicU64,
+    pub snapshot_starts: AtomicU64,
     pub sessions_open: AtomicU64,
     pub tool_threads_running: AtomicU64,
     pub tool_calls_left_running: AtomicU64,
@@ -60,7 +60,7 @@ impl AtomicStats {
             loaded: self.loaded.load(Ordering::Relaxed),
             written: self.written.load(Ordering::Relaxed),
             snapshots_made: self.snapshots_made.load(Ordering::Relaxed),
-            snapshots_restored: self.snapshots_restored.load(Ordering::Relaxed),
+            snapshot_starts: self.snapshot_starts.load(Ordering::Relaxed),
             sessions_open: self.sessions_open.load(Ordering::Relaxed),
             tool_threads_running: self.tool_threads_running.load(Ordering::Relaxed),
             tool_calls_left_running: self.tool_calls_left_running.load(Ordering::Acquire),
@@ -86,16 +86,16 @@ impl AtomicStats {
         }
     }
 
-    /// Zero the counters that only observe. The calls left running are live state that the
-    /// bound on them reads, and each is taken off as it ends, so they are left as they are.
+    /// Zero the counters that only observe. The open sessions, the tool threads running and the
+    /// calls left running are live state: each is taken off as its session, thread or call ends,
+    /// and the bound on calls left running reads its count. Zeroing one under a live session or
+    /// call would let that count wrap below zero when it ends, so all three are left as they are.
     pub fn reset(&self) {
         self.compiled.store(0, Ordering::Relaxed);
         self.loaded.store(0, Ordering::Relaxed);
         self.written.store(0, Ordering::Relaxed);
         self.snapshots_made.store(0, Ordering::Relaxed);
-        self.snapshots_restored.store(0, Ordering::Relaxed);
-        self.sessions_open.store(0, Ordering::Relaxed);
-        self.tool_threads_running.store(0, Ordering::Relaxed);
+        self.snapshot_starts.store(0, Ordering::Relaxed);
     }
 }
 

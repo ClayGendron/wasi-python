@@ -8,7 +8,7 @@ This page covers what is built in, how to tell a model about it, and how to add 
 
 On your laptop, `pip install numpy` downloads a package and its compiled parts, files of native code that Python loads when you import it. A program in the sandbox cannot load native code, and it has no network to download from. Every package with compiled parts is therefore compiled into the Python program itself, when the program is built.
 
-NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the binary this way. The rest of the 90 are pure Python, carried in the program's standard library archive. They include seaborn, plotly, SymPy, NetworkX, pydantic, and readers and writers for Excel, Word, PowerPoint, and PDF.
+NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the program this way. The rest of the 90 are pure Python, carried in the program's standard library archive. They include seaborn, plotly, SymPy, NetworkX, pydantic, and readers and writers for Excel, Word, PowerPoint, and PDF.
 
 The set is fixed for each release. There is no `pip` inside the sandbox, and a package with compiled parts that is not in the set cannot be added.
 
@@ -80,7 +80,7 @@ A program can also import the files beside its own script. Pass `local_imports=T
 
 ## Values and Figures
 
-A model often wants to see a result, not only printed text. Pass `results=True`, and the run returns the value of the program's last expression as `done.value`, with each display the program shows in `done.displays`. Each holds the value's text and, where it has one, its HTML or image. Add `figures=True`, and each Matplotlib figure the program shows arrives as a PNG image in `done.displays`. `figures=True` needs `results=True`, and Matplotlib needs its writable folder.
+A model often wants to see a result, not only printed text. Pass `results=True`, and the run returns the value of the program's last expression as `done.value`, with each display the program shows in `done.displays`. Each holds the value's text and, where it has one, its HTML or picture. Add `figures=True`, and each Matplotlib figure the program shows arrives as a PNG in `done.displays`. `figures=True` needs `results=True`, and Matplotlib needs its writable folder.
 
 ```python
 # the last expression's value, as the interactive interpreter would show it

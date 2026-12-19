@@ -1,4 +1,4 @@
-"""Unit tests for `wasiverse.run_wasm` `allow_host_door` and non-Python `/usr/local/lib` grants."""
+"""Unit tests for `wasiverse.run_wasm` `allow_host_call` and non-Python `/usr/local/lib` grants."""
 
 from __future__ import annotations
 
@@ -51,15 +51,15 @@ _DOOR_PROBE_WASM = _build_door_probe_wasm()
 
 
 def test_run_wasm_allow_host_door_validation_and_no_host_code() -> None:
-    """Default `allow_host_door=False` rejects door-importing Wasm; `True` exposes DOOR_NO_HOST."""
+    """Default `allow_host_call=False` rejects door-importing Wasm; `True` exposes DOOR_NO_HOST."""
     raises_both(
-        TypeError, "allow_host_door must be a bool", _DOOR_PROBE_WASM, allow_host_door="yes"
+        TypeError, "allow_host_call must be a bool", _DOOR_PROBE_WASM, allow_host_call="yes"
     )
 
     raises_both(RuntimeError, "wasiverse_host::call", _DOOR_PROBE_WASM)
 
-    res = run_wasm_both(_DOOR_PROBE_WASM, allow_host_door=True)
-    assert not res.trapped
+    res = run_wasm_both(_DOOR_PROBE_WASM, allow_host_call=True)
+    assert not res.stopped
     assert res.exit_code == 42
 
 
@@ -78,5 +78,5 @@ def test_run_wasm_allows_usr_local_lib_grant_while_python_run_reserves_it(
         "reserved for Python's library (/usr/local/lib)"
     )
 
-    res = run_wasm_both(_DOOR_PROBE_WASM, grants=[grant], allow_host_door=True)
+    res = run_wasm_both(_DOOR_PROBE_WASM, grants=[grant], allow_host_call=True)
     assert res.exit_code == 42
