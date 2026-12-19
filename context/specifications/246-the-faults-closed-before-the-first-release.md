@@ -17,6 +17,7 @@ The known faults that a first user would meet are closed before the version is c
 3. A snapshot made from code on a program other than Python records no `code_fuel_used`. The front door does not read the turn's fuel there, and a wrong number is worse than none.
 4. Python's `max_staged_bytes`, when named, is the bound outright, as in Rust and Node. When it is not named, the bound is what it was: the smaller of the memory limit and 64 MiB.
 5. The Rust leg of the snapshot test builds its driver with `cargo build` inside the test, as the session conformance runner and the install helpers already do.
+6. **The owner's rulings, 2026-12-19, after items 1 to 8 were pushed.** State failures take a new code named `INVALID_STATE` (asked with the alternatives `WRONG_STATE` and `NOT_READY`). The three disk failures (a mount's host folder or the root folder that cannot be opened) keep `INVALID`: the argument names a folder that cannot be used.
 
 ## Design
 
@@ -28,12 +29,13 @@ The known faults that a first user would meet are closed before the version is c
 6. **Python has the names the other two libraries have.** `Completed.displays_truncated` is its own field, and `"displays"` no longer appears in `truncated` (which names streams). `Mount.kind` says `"handles"` or `"paths"`. `max_staged_bytes` is an option of `run`, `run_async`, `Session`, `open_session`, `make_snapshot`, `run_wasm` and `run_wasm_async`, and a write that would stage more than it across the mounts fails with `EFBIG`.
 7. **A Rust leg in the snapshot test across libraries.** A snapshot Python saved loads in Rust, and one Rust saved loads in Python, with the same fifteen origin fields. A small driver in `wasiverse-tools` is the Rust side.
 8. **The pages say what the code does.** `run-or-session.md` said a turn's fuel limit works only in some sessions. A turn can set its own fuel limit in any session. The command's page and the sandbox page name `--root`.
+9. **A call at the wrong moment has its own code.** A step before the last event was answered, an answer when nothing waits for one, an answer of the wrong kind, a step or a cancel of a call when no tool call waits, a step of a run that has ended, and a step or an answer when no turn is running were `Invalid` (`INVALID`), the code for a wrong argument. They are `Error::InvalidState`, code `INVALID_STATE`, in Rust, and `ERR_WASIVERSE_INVALID_STATE` in Node. Python raises `RuntimeError` for them, with no new class. The words do not change.
 
 ## Scope
 
 In scope: the eight items above, their checks, and the pins they move. Out of scope, by name:
 
-- `INVALID` is also the code for some failures of state and of the disk. A new code is a new public name and is the owner's to choose.
+- `PROTOCOL` stays the code for a program that broke the protocol with its host. The engine's own out-of-turn refusals keep it; the front door refuses first, so a caller does not meet them.
 - `python/wasiverse/cli.py` stays: the older product's checks run through it.
 
 ## Acceptance criteria
@@ -43,6 +45,7 @@ In scope: the eight items above, their checks, and the pins they move. Out of sc
 - `crates/wasiverse/tests/command.rs` holds item 5.
 - `tests_wasiverse/test_python_parity_names.py`, `tests_wasiverse/public_api.txt` and `tests_wasiverse/test_tools_results_output.py` hold item 6.
 - `tests_wasiverse/test_snapshot_across_libraries.py` holds item 7, and runs in the conformance job.
+- `crates/wasiverse/tests/session_life.rs` and `crates/wasiverse/tests/stepping.rs` hold item 9 in Rust (the kind, the code, and the words), and `crates/wasiverse-node/test/node_bun.test.mjs` on Node and Bun.
 - The common gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, the minimum Rust version's check, `cargo test`, `tests_wasiverse`, the conformance cases through four libraries, the session cases, Node and Bun, `ruff`, `mypy --strict`, `tests/lint`, and the parity adapter's fast slice.
 
 ## Landing notes
@@ -55,5 +58,7 @@ Built 2026-12-19 in one pass above `4244d58c`: five Opus builders, each with its
 - **Judge change.** `tests_wasiverse/run_legacy_parity.py` adds `"displays"` back into `truncated` for the older product's checks, which read the old view. The floor is unchanged at 486.
 - **Review.** `../reviews/246-the-faults-closed-before-the-first-release-pr-2026-12-19.md`, a fresh sub-agent, two readings. The first found three pins the change broke (the conformance reader, `reader_surface.rs`, the Python test above) and this file's missing sections; each was fixed and read again. Its two Lows are answered by Decisions 3 and 5. The second reading's verdict begins "Lands".
 - **Gates, on the tree as committed.** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and the minimum Rust version's check pass. `cargo test --workspace --no-fail-fast`: 320 passed, 3 ignored. `tests_wasiverse`: 913 passed, 289 skipped, and one failure (a retired word in a new docstring of `python/wasiverse/_run.py`) fixed and rerun with the 17 tests the fixes touch. The snapshot test across libraries, with every leg required: 14 passed with the names test. Conformance: 35 cases identical across Rust, Python, Node, and Bun. Sessions: 20 case runs. Node and Bun: three files each. `ruff`, `ruff format --check`, `mypy --strict`, `tests/lint` 14 passed. The parity adapter's fast slice: 47 passed.
-- **Not done.** The two items of Scope. A snapshot made from code on a program other than Python records no `code_fuel_used` (Decision 3). JS, Perl and rg are not built on this machine, so their cases skip here and run where their programs exist.
+- **Not done.** The items of Scope. A snapshot made from code on a program other than Python records no `code_fuel_used` (Decision 3). JS, Perl and rg are not built on this machine, so their cases skip here and run where their programs exist.
+- **Item 9, the same day, above `807dd11c`.** Built by the orchestrator after the owner's rulings (Decision 6). `Error::InvalidState` and `INVALID_STATE` in `crates/wasiverse/src/error.rs`, `invalid_state()` in `options.rs`, eight refusals in `drive.rs` and two in `session.rs` moved to it, Node's `ran_out` and its code in `lib/errors.cjs` and `index.d.ts`, the kind in both session drivers, and a row each in the Rust and Node pages. The one refusal left as `INVALID` in `drive.rs` names a value the caller passed. The three in `tools/bound.rs` (a function that panicked, a tool thread that could not start or ended without an answer) are neither kind and are untouched. The checks were changed with the code, not seen failing first: `session_life.rs` and `stepping.rs` now hold the kind and the code, and the Node test's two pins name the new code. The review's third reading begins "Lands"; its one Low, the list of codes in `Error::code`'s comment, is fixed.
+- **Gates for item 9.** The whole check again on the tree as committed: `cargo fmt --check`, clippy, the minimum Rust version. `cargo test --workspace`: 320 passed, 3 ignored. `tests_wasiverse`: 914 passed, 289 skipped. Conformance 35 cases across four libraries, sessions 20 case runs, Node and Bun three files each, `ruff`, `ruff format --check`, `mypy --strict`, `tests/lint` 14 passed, and the parity adapter's fast slice 47 passed.
 - **CI.** The run on the pushed head is named here once it is read.
