@@ -58,13 +58,12 @@ HEADINGS = [
     "Install",
     "The First Program",
     "The Programs",
-    "Python, With the Scientific Stack",
     "The Sandbox",
-    "Your Own Tools",
-    "Sessions",
+    "The Calls to Host",
+    "The Session",
     "The Things it Does Not Do",
-    "Platforms",
-    "Documentation",
+    "The Platforms",
+    "The Documentation",
 ]
 README_MOST_LINES = 450
 # The README's first program, in each library's language: the package README whose first example
@@ -352,7 +351,7 @@ def test_the_readme_says_where_the_python_wheel_is_not_published() -> None:
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     missing = no_wheel_platforms(ROOT)
     assert missing == ["Android"]
-    platforms = " ".join(section(text, "Platforms"))
+    platforms = " ".join(section(text, "The Platforms"))
     assert f"The Python wheel is published for each but {' and '.join(missing)}." in platforms
     for name in missing:
         for line in text.splitlines():
