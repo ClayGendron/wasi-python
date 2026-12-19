@@ -109,7 +109,7 @@ Remaining examples on this page will be written in Python, but are also supporte
 | Program | What it is | Version | Download |
 |---|---|---|---|
 | `python` | CPython with NumPy, pandas, SciPy, scikit-learn, statsmodels, Matplotlib, and more | 3.15.2 | 294.2 MiB |
-| `js` | JavaScript and TypeScript on QuickJS-ng, with SQLite | 0.1.0 | 3.6 MiB |
+| `js` | JavaScript and TypeScript on QuickJS-ng | 0.1.0 | 3.6 MiB |
 | `perl` | Perl with its core modules and a CSV and JSON bundle | 5.42.3 | 26.7 MiB |
 | `jq` | jaq, for JSON, YAML, TOML, XML, CSV, and more | 3.2.0 | 1.4 MiB |
 | `awk` | POSIX AWK with CSV, from onetrueawk | 20261106 | 165.5 KiB |
@@ -118,7 +118,7 @@ Remaining examples on this page will be written in Python, but are also supporte
 | `rg` | ripgrep, a fast text search | 16.0.0 | 1.2 MiB |
 | `sed` | FreeBSD's sed | 14.2.0 | 133.6 KiB |
 
-## Python, With the Scientific Stack
+### Python, With the Scientific Stack
 
 Python is the largest program in wasiverse. It is CPython 3.15 with 90 packages built in. NumPy, pandas, SciPy, scikit-learn, statsmodels, and Matplotlib are compiled into the program. The rest include seaborn, plotly, SymPy, NetworkX, pydantic, and readers and writers for Excel, Word, PowerPoint, and PDF.
 
@@ -168,13 +168,7 @@ A program does not run in a container. It runs in a WebAssembly sandbox inside y
 
 ### How WebAssembly Contains a Program
 
-WebAssembly is an instruction format built to run untrusted code in web browsers. Most languages that compile programs can compile them to it. Every program in wasiverse has been compiled to WebAssembly. That includes Python, which has NumPy, pandas, and its other native packages compiled into a single file.
-
-wasiverse runs each program with Wasmtime, which runs inside your application's process. There is no second operating system, no container, and no external service. The program's memory is one block of its own, and it cannot read or write your application's memory. If the program crashes, wasiverse returns an error and your application keeps running.
-
-A program on your machine reads a file or opens a connection by making calls to the operating system. WebAssembly has no instructions that can make these calls. The only thing a WebAssembly program can do beyond its own memory is call a function that its host handed it at the start, and the host chooses which functions exist. WASI is a standard list of such functions that stands in for an operating system, and every program here was compiled against it. When Python code opens a file, the interpreter calls WASI's open function, and that call arrives in wasiverse. wasiverse checks the path against the folders you granted before it touches the disk. A path outside them does not exist as far as the program can tell. A network call arrives the same way, and wasiverse refuses it every time.
-
-WebAssembly code is a sequence of simple instructions. The host counts each one as it runs. wasiverse names that count fuel, and it stops a program that passes the fuel limit you set. The memory block has a size limit for the same reason, and a program cannot grow past it.
+WebAssembly is an instruction format built to run untrusted code in web browsers, but it can also do the same thing on a web server. When a program is compiled, it is given instructions for calling the machine's operating system to do things like open a file or make a network call. A program can be compiled to WebAssembly instead. WebAssembly has no instructions for calling the operating system. It calls WASI instead, a standard interface that stands in for an operating system. Those calls are answered by a runtime, which in wasiverse is Wasmtime together with wasiverse's own WASI functions. That runtime is the gate between agent code and the host system. The gate covers memory too, because the runtime gives the program one block of its own and no way to read or write outside it.
 
 ### Files and Network
 
@@ -268,7 +262,7 @@ Every host has the same grants and limits, with the same defaults.
 | Open files | `max_open_files` | `maxOpenFiles` | `max_open_files` | `--max-open-files` | 1,024 |
 | A folder | `Grant` | `grants` | `Grant` | `--grant`, `--grant-writable` | none |
 
-## Your Own Tools
+## The Calls to Host
 
 A tool is a function from your application that a program can call. Decorate the function, pass it in `tools=`, and the program imports it from `host`. The program sees the function's name, signature, and docstring. A model can read `help(tools)` to learn what it can call.
 
@@ -313,7 +307,7 @@ print(done.stdout.decode(), end="")
 
 Each argument is checked against the function's signature before the function runs. A `gate=` function sees every call first and can deny it, and `done.tools` records each call.
 
-## Sessions
+## The Session
 
 A session keeps one interpreter alive across calls. A later turn can use what an earlier turn loaded or defined. Sessions are supported by Python, JavaScript, and Perl. The other programs start fresh on every call.
 
@@ -388,26 +382,24 @@ A session holds its interpreter's memory until it ends. Close it when you are do
 
 wasiverse is not a container or a virtual machine. A program in the sandbox cannot do the following.
 
-- **Reach the network.** A program cannot open a socket, and no option changes that. A tool you pass is the only way out.
-- **Install a package.** There is no `pip`, and nothing can be downloaded from inside. Each program ships a fixed set.
+- **Reach the network.** A program cannot open a socket, and no option changes that.
+- **Install a package.** There is no `pip` or `npm`, and nothing can be downloaded from inside.
 - **Run a shell.** There is no `sh` or `bash`, and no pipe between programs. Your application passes one program's output to the next as standard input.
 - **Start a process or a thread.** A program cannot start another program, and it runs on one thread.
-- **Run native code.** Only WebAssembly runs in the sandbox. A Python package with a compiled extension works only if it is in the set.
+- **Run native code.** Only WebAssembly runs in the sandbox.
 
-## Platforms
+## The Platforms
 
 The command and the npm package are prebuilt for each platform below, and installing one compiles nothing. The Python wheel is published for each but Android.
 
-- Linux x86-64 and aarch64, with glibc 2.28 or later or musl 1.2 or later
+- Linux x86-64 and aarch64
 - macOS x86-64 and aarch64
 - Windows x86-64 and aarch64
 - Android x86-64 and aarch64
 
-On Android, wasiverse runs in Termux through the npm package or the command.
-
 `cargo install wasiverse` and the Rust crate compile from source. They build on each platform above, and on any other that Rust and Wasmtime support.
 
-## Documentation
+## The Documentation
 
 The documentation is at [claygendron.github.io/wasiverse](https://claygendron.github.io/wasiverse/). Start with the page for the library you use.
 
