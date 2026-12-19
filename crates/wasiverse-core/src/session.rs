@@ -33,6 +33,7 @@ use crate::config::{OutputConfig, SessionConfig};
 use crate::door::DoorState;
 use crate::epoch::{EpochTicker, TickerRegistration};
 use crate::error::{CoreError, Termination};
+use crate::expiry::Expiry;
 use crate::grants::ActiveGrantGuard;
 use crate::limiter::WasiverseLimiter;
 use crate::process::process;
@@ -44,8 +45,8 @@ use crate::step::{
 };
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 use wasiverse_wasi_p1::{FileRecord, WasiConfig, WasiState};
@@ -156,6 +157,8 @@ pub struct SessionMachine {
     last_activity: Instant,
     counted_open: bool,
     close_requested: bool,
+    /// The session has an entry in its timer's queue, or the timer holds it to look at.
+    queued: bool,
     grant_guard: Option<ActiveGrantGuard>,
     /// The directory the session names, until its first turn finishes: that turn's setup enters
     /// it, and a failure there ends the session with the guest's line.
@@ -297,6 +300,7 @@ impl SessionMachine {
             counted_open: true,
             entering_cwd,
             close_requested: false,
+            queued: false,
             grant_guard: None,
         })
     }
@@ -326,6 +330,43 @@ impl SessionMachine {
     pub fn lifetime_ends_at(&self) -> Option<Instant> {
         self.lifetime
             .and_then(|life| self.opened_at.checked_add(life))
+    }
+
+    /// When the session is due to end by its lifetime or its idle time, whichever is first, or
+    /// `None` once it has ended or when it has neither. A turn's end and a snapshot move the
+    /// idle time later.
+    pub fn due_at(&self) -> Option<Instant> {
+        if self.phase == SessionPhase::Ended {
+            return None;
+        }
+        let idle_ends = self
+            .idle_timeout
+            .and_then(|idle| self.last_activity.checked_add(idle));
+        match (self.lifetime_ends_at(), idle_ends) {
+            (Some(life), Some(idle)) => Some(life.min(idle)),
+            (life, idle) => life.or(idle),
+        }
+    }
+
+    /// End the session at `now` if its lifetime or its idle time has run out by then, the
+    /// lifetime first, with its program's shutdown skipped, and hand back what it held so the
+    /// caller frees it once it has let the session's lock go. A session in a turn is never
+    /// ended here, a turn waiting on the host included: its lifetime ends the turn instead.
+    pub fn expire_if_due(&mut self, now: Instant) -> Expired {
+        self.queued = false;
+        if self.phase != SessionPhase::Open {
+            return Expired::Off;
+        }
+        let Some(due) = self.due_at() else {
+            return Expired::Off;
+        };
+        if now < due {
+            self.queued = true;
+            return Expired::NotYet(due);
+        }
+        let lifetime_over = self.lifetime_ends_at().is_some_and(|end| now >= end);
+        let reason = if lifetime_over { "lifetime" } else { "idle" };
+        Expired::Ended(self.mark_ended(reason, ShutdownOutcome::Skipped))
     }
 
     /// Check idle and lifetime bounds before starting a turn or checkpoint.
@@ -596,10 +637,16 @@ impl SessionMachine {
     }
 
     fn mark_ended_and_drop(&mut self, reason: &str, outcome: ShutdownOutcome) {
-        if let Some(mut live) = self.live.take() {
+        drop(self.mark_ended(reason, outcome));
+    }
+
+    /// End the session and hand back the memory and the grants it held, to drop.
+    fn mark_ended(&mut self, reason: &str, outcome: ShutdownOutcome) -> Released {
+        let mut live = self.live.take();
+        if let Some(live) = live.as_mut() {
             live.store.data_mut().wasi.close_all_inline_handles(false);
         }
-        self.grant_guard = None;
+        let grant_guard = self.grant_guard.take();
         self.ended_reason = Some(reason.to_string());
         self.shutdown_outcome = Some(outcome);
         self.phase = SessionPhase::Ended;
@@ -612,6 +659,10 @@ impl SessionMachine {
         }
         let _ = &self.engine;
         let _ = self.memory_limit;
+        Released {
+            _live: live,
+            _grant_guard: grant_guard,
+        }
     }
 
     /// Attach a validated `ActiveGrantGuard` so writable host grants stay registered until this
@@ -885,6 +936,132 @@ impl SessionMachine {
     /// Mark the session ended after an aborted/dropped `TurnStepMachine` that did not return its store.
     pub fn abort_in_flight_turn(&mut self, reason: &str) {
         self.mark_ended_and_drop(reason, ShutdownOutcome::Skipped);
+    }
+}
+
+/// What [`SessionMachine::expire_if_due`] found.
+pub enum Expired {
+    /// The session ended now; what it held is freed when this is dropped.
+    Ended(Released),
+    /// The session is due at this moment.
+    NotYet(Instant),
+    /// The session is not the timer's: it is in a turn, ending, ended, or has no bound.
+    Off,
+}
+
+/// The memory and the grants of a session that ended, freed when this is dropped.
+pub struct Released {
+    _live: Option<LiveInstance>,
+    _grant_guard: Option<ActiveGrantGuard>,
+}
+
+/// A session shared between its owner and the process's timer, which ends it at its idle time
+/// or its lifetime with no call. Each use takes the session's lock for the use alone.
+#[derive(Clone)]
+pub struct SharedMachine {
+    inner: Arc<SharedSession>,
+}
+
+/// The lock a session's owner and its timer share, and the signal of each change.
+pub(crate) struct SharedSession {
+    pub(crate) machine: Mutex<SessionMachine>,
+    pub(crate) changed: Condvar,
+    number: u64,
+    expiry: Arc<Expiry>,
+}
+
+impl SharedMachine {
+    /// Share `machine` with the process's timer.
+    pub fn new(machine: SessionMachine) -> Self {
+        Self::queued_on(machine, Arc::clone(&process().expiry))
+    }
+
+    /// Share `machine` with the timer of `expiry`.
+    pub fn queued_on(machine: SessionMachine, expiry: Arc<Expiry>) -> Self {
+        let shared = Self {
+            inner: Arc::new(SharedSession {
+                machine: Mutex::new(machine),
+                changed: Condvar::new(),
+                number: expiry.next_number(),
+                expiry,
+            }),
+        };
+        shared.with(|_| ());
+        shared
+    }
+
+    /// The session's number in its timer's queue.
+    pub fn number(&self) -> u64 {
+        self.inner.number
+    }
+
+    fn lock(&self) -> MutexGuard<'_, SessionMachine> {
+        self.inner
+            .machine
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Use the session under its lock. Its entry in the timer's queue then follows its phase,
+    /// under the session's lock and then the queue's: an open session is queued at its due
+    /// time, an ended one taken off. A warning that the timer could not start is given once
+    /// the lock is let go.
+    pub fn with<R>(&self, f: impl FnOnce(&mut SessionMachine) -> R) -> R {
+        let mut machine = self.lock();
+        let out = f(&mut machine);
+        let queued = self.follow(&mut machine);
+        drop(machine);
+        self.inner.changed.notify_all();
+        if let Err(warning) = queued {
+            process().emit_warning("session", warning);
+        }
+        out
+    }
+
+    fn follow(&self, machine: &mut SessionMachine) -> Result<(), String> {
+        let expiry = &self.inner.expiry;
+        match machine.phase {
+            SessionPhase::Ended if machine.queued => {
+                machine.queued = false;
+                expiry.dequeue(self.inner.number);
+            }
+            SessionPhase::Open if !machine.queued => {
+                if let Some(due) = machine.due_at() {
+                    machine.queued = true;
+                    return expiry.queue(self.inner.number, due, Arc::downgrade(&self.inner));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Wait until the session has ended and return why, or `None` once `backstop` has passed.
+    /// It applies no bound itself: the timer or a call ends the session.
+    pub fn wait_ended(&self, backstop: Duration) -> Option<String> {
+        let until = Instant::now().checked_add(backstop);
+        let mut machine = self.lock();
+        loop {
+            if let Some(reason) = machine.ended() {
+                return Some(reason.to_string());
+            }
+            let changed = &self.inner.changed;
+            machine = match until {
+                Some(until) => {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return None;
+                    }
+                    changed
+                        .wait_timeout(machine, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+                None => changed
+                    .wait(machine)
+                    .unwrap_or_else(PoisonError::into_inner),
+            };
+        }
     }
 }
 

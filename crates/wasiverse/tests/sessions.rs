@@ -154,10 +154,16 @@ fn a_session_opens_by_name_and_keeps_its_state_across_turns() {
     };
     assert_eq!(s.run("two;", with_stdin).unwrap().stdout, b"<in>one;two;");
     let exited = s.run("x", TurnOptions::default()).unwrap();
-    assert_eq!((exited.exit_code, s.ended_reason()), (Some(3), None));
+    assert_eq!(
+        (exited.exit_code, s.ended_reason().as_deref()),
+        (Some(3), None)
+    );
     assert_eq!(s.shutdown_outcome(), None);
     let quit = s.run("q", TurnOptions::default()).unwrap();
-    assert_eq!((quit.exit_code, s.ended_reason()), (Some(7), Some("quit")));
+    assert_eq!(
+        (quit.exit_code, s.ended_reason().as_deref()),
+        (Some(7), Some("quit"))
+    );
     assert!(s.shutdown_outcome().is_some());
     let Err(Error::SessionEnded { reason }) = s.run("three;", TurnOptions::default()) else {
         panic!("a turn after the session quit must be refused");
@@ -584,7 +590,7 @@ fn a_closed_session_says_its_program_shut_down() {
     s.run("one;", TurnOptions::default()).unwrap();
     s.close();
     assert_eq!(
-        (s.ended_reason(), s.shutdown_outcome()),
+        (s.ended_reason().as_deref(), s.shutdown_outcome()),
         (Some("closed"), Some("finished"))
     );
 }
@@ -721,13 +727,18 @@ fn an_answer_to_an_ended_session_says_it_ended() {
     );
 }
 
-/// A session idle past its bound reads as ended at its next touch, and its memory goes back then.
+/// How long a test waits for the timer before it fails: a bound that fails the test by name,
+/// never a duration the result depends on.
+const BACKSTOP: Duration = Duration::from_secs(60);
+
+/// A session idle past its bound ends on the process's timer with no call, its shutdown
+/// skipped, and every later turn is refused with the reason.
 #[test]
-fn an_idle_session_ends_at_its_next_touch_and_skips_its_shutdown() {
+fn an_idle_session_ends_at_its_idle_time_with_no_call_and_skips_its_shutdown() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let zero = SessionOptions {
-        idle_timeout: Some(std::time::Duration::ZERO),
+        idle_timeout: Some(Duration::ZERO),
         ..SessionOptions::default()
     };
     let err = wv
@@ -736,15 +747,70 @@ fn an_idle_session_ends_at_its_next_touch_and_skips_its_shutdown() {
         .expect("a zero idle bound is refused");
     assert!(matches!(err, wasiverse::Error::Invalid { .. }), "{err}");
     let opts = SessionOptions {
-        idle_timeout: Some(std::time::Duration::from_millis(1)),
+        idle_timeout: Some(Duration::from_millis(1)),
         ..SessionOptions::default()
     };
     let mut s = wv.open_session("toy", opts).unwrap();
-    // a short wait past the one-millisecond bound
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    assert_eq!(s.ended_reason(), None, "a read alone changes nothing");
-    assert_eq!(s.check(), Some("idle"));
+    let ended = wasiverse::internal::wait_ended(&s, BACKSTOP);
+    assert_eq!(
+        ended.as_deref(),
+        Some("idle"),
+        "the timer ends the idle session before the backstop"
+    );
+    assert_eq!(s.ended_reason().as_deref(), Some("idle"));
     assert_eq!(s.shutdown_outcome(), Some("skipped"));
     let err = s.run("x", TurnOptions::default()).unwrap_err();
     assert!(matches!(err, wasiverse::Error::SessionEnded { ref reason } if reason == "idle"));
+}
+
+/// A provider that counts the calls it is given and serves none.
+struct Counted(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl wasiverse::HandleFileProvider for Counted {
+    fn serve(&self, _: wasiverse::FsRequest) -> Result<wasiverse::FsReply, wasiverse::FsError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(wasiverse::FsError::errno(wasiverse::Errno::NoSys))
+    }
+}
+
+/// The timer ends a session without calling any of the caller's code: not its provider, its
+/// gate, or its tool, and its program's shutdown is skipped.
+#[test]
+fn the_timer_ends_a_session_without_calling_the_callers_code() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let store = TempDir::new().unwrap();
+    let wv = door_front_door(store.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (by_tool, by_gate) = (Arc::clone(&calls), Arc::clone(&calls));
+    let schema = wasiverse::tools::Value::parse(r#"{"type": "object", "properties": {}}"#);
+    let tool = wasiverse::tools::Tool::new("count", "Count.", schema.unwrap(), move |_| {
+        by_tool.fetch_add(1, Ordering::SeqCst);
+        Ok(wasiverse::tools::Value::Null)
+    })
+    .unwrap();
+    let opts = SessionOptions {
+        idle_timeout: Some(Duration::from_millis(1)),
+        tools: vec![tool],
+        gate: Some(wasiverse::tools::Gate::new(move |_| {
+            by_gate.fetch_add(1, Ordering::SeqCst);
+            Ok(true)
+        })),
+        mounts: vec![wasiverse::Mount {
+            sandbox_path: "/work".to_string(),
+            writable: true,
+            source: wasiverse::MountSource::Provider(Arc::new(Counted(Arc::clone(&calls)))),
+        }],
+        ..SessionOptions::default()
+    };
+    let s = wv.open_session("doorman", opts).unwrap();
+    let at_open = calls.load(Ordering::SeqCst);
+    let ended = wasiverse::internal::wait_ended(&s, BACKSTOP);
+    assert_eq!(ended.as_deref(), Some("idle"));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        at_open,
+        "no call after the open"
+    );
+    assert_eq!(s.shutdown_outcome(), Some("skipped"));
 }

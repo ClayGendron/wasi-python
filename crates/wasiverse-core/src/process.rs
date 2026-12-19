@@ -1,15 +1,25 @@
 #![forbid(unsafe_code)]
 //! Single owner of process-wide mutable state, atomic observability counters, lock ordering,
-//! lock-free warning delivery, and fork-after-engine detection.
+//! lock-free warning delivery, fork-after-engine detection, and the sessions' timer.
 //!
 //! Documented lock acquisition order (never acquire out of order):
-//! 1. `live_dirs` (active writable grant and snapshot folder identities)
-//! 2. `cache` (in-memory compiled module and cache registries)
-//! 3. `ticker` (epoch ticker weak engine list)
+//! 1. a lock the front door keeps for one session, before that session's own
+//! 2. a session's machine (`SharedMachine`)
+//! 3. the session timer's queue (`expiry`), or `live_dirs` (active writable grant and snapshot
+//!    folder identities); never one inside the other
+//! 4. `cache` (in-memory compiled module and cache registries), after `live_dirs`
+//! 5. `ticker` (epoch ticker weak engine list)
+//!
+//! The timer's thread holds the queue's lock alone or one session's lock alone, never both, and
+//! only tries a session's lock. It frees a session it ended with neither held. No lock here is
+//! held while the program's code or a caller's code runs, except a session's machine during its
+//! own long operations: a turn's end, a snapshot, and a close's shutdown. A warning that the
+//! timer could not start is given once every lock is let go.
 //!
 //! Atomic counters (`Stats`) and the warning sink are read without holding any of the above locks.
 
 use crate::error::CoreError;
+use crate::expiry::Expiry;
 use crate::platform::{FileIdentity, current_pid};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -171,6 +181,8 @@ pub struct ProcessState {
     pub stats: AtomicStats,
     pub live_dirs: Mutex<LiveDirRegistry>,
     warning_sink: RwLock<Option<WarningSink>>,
+    /// The one queue of sessions the process's timer ends at their idle time or lifetime.
+    pub(crate) expiry: Arc<Expiry>,
 }
 
 impl ProcessState {
@@ -182,6 +194,7 @@ impl ProcessState {
             stats: AtomicStats::default(),
             live_dirs: Mutex::new(LiveDirRegistry::default()),
             warning_sink: RwLock::new(None),
+            expiry: Expiry::for_process(),
         }
     }
 

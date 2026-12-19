@@ -85,6 +85,29 @@ pub fn invalid_grant_detail(e: &Error) -> Option<&str> {
     Some(message.strip_prefix(kind.as_str()).unwrap_or(message))
 }
 
+/// Wait until `session` has ended and return why, or `None` once `backstop` has passed, for a
+/// test that waits on the process's timer rather than on a clock. It applies no bound itself.
+pub fn wait_ended(session: &crate::Session, backstop: std::time::Duration) -> Option<String> {
+    end_watch(session).wait(backstop)
+}
+
+/// A handle that waits for a session's end without the session, for a binding that keeps the
+/// session behind a lock of its own and must not hold that lock while it waits.
+#[derive(Clone)]
+pub struct EndWatch(wasiverse_core::session::SharedMachine);
+
+impl EndWatch {
+    /// As [`wait_ended`].
+    pub fn wait(&self, backstop: std::time::Duration) -> Option<String> {
+        self.0.wait_ended(backstop)
+    }
+}
+
+/// The handle that waits for `session`'s end.
+pub fn end_watch(session: &crate::Session) -> EndWatch {
+    EndWatch(session.shared_machine().clone())
+}
+
 /// The engine's rule for a working directory, for a binding that checks one before it prepares
 /// a program, so that a refused one costs no work: the spelling of `cwd`, then `PWD` among the
 /// names in `env`, then whether one of `served`, the sandbox paths of the call's root, grants

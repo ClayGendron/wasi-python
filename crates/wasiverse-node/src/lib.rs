@@ -602,11 +602,33 @@ pub struct NativeSession {
     program: String,
     turn_cancel: Mutex<CancelHandle>,
     running: RunningCalls,
+    /// Waits for the session's end without the lock a step holds.
+    end: wasiverse::internal::EndWatch,
+}
+
+/// A wait for a session's end, off JavaScript's thread.
+pub struct WaitEnded {
+    end: wasiverse::internal::EndWatch,
+    backstop: std::time::Duration,
+}
+
+impl Task for WaitEnded {
+    type Output = Option<String>;
+    type JsValue = Option<String>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        Ok(self.end.wait(self.backstop))
+    }
+
+    fn resolve(&mut self, _env: Env, reason: Self::Output) -> Result<Self::JsValue> {
+        Ok(reason)
+    }
 }
 
 impl NativeSession {
     fn new(session: Session) -> Self {
         Self {
+            end: wasiverse::internal::end_watch(&session),
             program: session.program().to_string(),
             running: session.running_calls(),
             stepped: Stepped::new(session),
@@ -636,8 +658,20 @@ impl NativeSession {
             return None;
         }
         self.stepped
-            .with(|s| Ok(s.ended_reason().map(str::to_string)))
+            .with(|s| Ok(s.ended_reason()))
             .unwrap_or_else(|_| Some("closed".to_string()))
+    }
+
+    /// Resolves with why the session ended once it has, or `null` once `backstop_ms` has
+    /// passed. It applies no bound itself; a test waits here for the session's timer.
+    #[napi]
+    pub fn wait_ended(&self, backstop_ms: f64) -> AsyncTask<WaitEnded> {
+        let backstop = std::time::Duration::try_from_secs_f64(backstop_ms.max(0.0) / 1000.0)
+            .unwrap_or(std::time::Duration::MAX);
+        AsyncTask::new(WaitEnded {
+            end: self.end.clone(),
+            backstop,
+        })
     }
 
     /// How the program's own shutdown went at a close, or `null` before one.

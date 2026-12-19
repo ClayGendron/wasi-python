@@ -207,7 +207,7 @@ fn a_javascript_session_keeps_its_declarations_echoes_and_refuses_a_static_impor
         )
     );
     assert_eq!(out(&turn(&mut s, "process.exit(2)")), (Some(2), "", ""));
-    assert_eq!(s.ended_reason(), Some("quit"));
+    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
     let Err(Error::SessionEnded { reason }) = s.run("1", TurnOptions::default()) else {
         panic!("a turn after process.exit must be refused");
     };
@@ -255,7 +255,7 @@ fn a_perl_session_keeps_our_and_loses_my() {
         (Some(255), "", "nope\n")
     );
     assert_eq!(out(&turn(&mut s, "exit 4")), (Some(4), "", ""));
-    assert_eq!(s.ended_reason(), Some("quit"));
+    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
 }
 
 /// Two sessions from one snapshot: each starts with the state at the snapshot, neither sees the
@@ -335,7 +335,7 @@ fn a_missing_working_folder_ends_the_session(program: &str, stepped: bool) {
         matches!(&refused, Error::SessionEnded { reason } if reason == line),
         "{program}: {refused:?}"
     );
-    assert_eq!(s.ended_reason(), Some(line), "{program}");
+    assert_eq!(s.ended_reason().as_deref(), Some(line), "{program}");
 }
 
 #[test]
@@ -397,7 +397,7 @@ fn a_javascript_top_level_await_that_never_settles_ends_the_session() {
             "wasiverse: the turn's top-level await never settled\n"
         )
     );
-    assert_eq!(s.ended_reason(), Some("quit"));
+    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
 }
 
 #[test]
@@ -411,7 +411,7 @@ fn javascript_process_exit_after_an_await_stops_the_turn_at_once() {
         "setTimeout(() => console.log('after'), 0); await null; process.exit(3)",
     );
     assert_eq!(out(&done), (Some(3), "", ""));
-    assert_eq!(s.ended_reason(), Some("quit"));
+    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
 }
 
 #[test]

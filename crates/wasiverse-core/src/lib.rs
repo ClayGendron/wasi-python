@@ -15,6 +15,7 @@ pub mod cwd;
 pub mod door;
 pub mod epoch;
 pub mod error;
+pub mod expiry;
 pub mod grants;
 pub mod imports;
 pub mod limiter;

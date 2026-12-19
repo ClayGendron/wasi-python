@@ -213,7 +213,7 @@ impl NativeDoorSession {
                 .ok_or_else(|| PyRuntimeError::new_err("the session is gone"))?;
             let out = f(session);
             if let Ok(mut status) = self.status.lock() {
-                status.ended = session.ended_reason().map(str::to_string);
+                status.ended = session.ended_reason();
                 status.shutdown = session.shutdown_outcome();
             }
             out.map_err(error_to_py)

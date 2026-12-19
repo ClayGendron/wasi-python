@@ -12,7 +12,7 @@ use crate::snapshot::Snapshot;
 use std::time::Instant;
 use wasiverse_core::config::{OutputConfig, SessionConfig};
 use wasiverse_core::session::{
-    SessionMachine, ShutdownOutcome, TurnConfig, TurnStep, TurnStepMachine,
+    SharedMachine, ShutdownOutcome, TurnConfig, TurnStep, TurnStepMachine,
 };
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::HostRequest;
@@ -37,7 +37,9 @@ use wasiverse_manifest::{CatalogManifest, ProgramEntry};
 /// A turn can also be stepped by hand: [`Session::start`] begins it, [`Session::step`] runs it
 /// to its next event or its end, and [`Session::answer`] answers an event.
 pub struct Session {
-    machine: SessionMachine,
+    /// The engine's session, shared with the process's timer, which ends it at its idle time
+    /// or its lifetime with no call.
+    machine: SharedMachine,
     program: String,
     manifest: CatalogManifest,
     provenance: SnapshotProvenance,
@@ -219,7 +221,7 @@ impl Session {
             .open_session(prepared.program.pre, opened.cfg, direct(&opened.callbacks))?
             .with_grant_guard(prepared.program.grant_guard);
         Ok(Self {
-            machine,
+            machine: SharedMachine::new(machine),
             program: program_name.to_string(),
             manifest: wv.store().manifest().clone(),
             provenance: prepared.provenance,
@@ -237,20 +239,28 @@ impl Session {
     }
 
     /// Why the session ended (`closed`, `idle`, `lifetime`, `quit`, `exit`, a trap), or `None`
-    /// while it is open. A session past its idle or lifetime bound reads as open here until
-    /// [`Session::check`], its next turn, or its close.
-    pub fn ended_reason(&self) -> Option<&str> {
-        self.machine.ended()
+    /// while it is open. The process's timer ends a session at its idle time or its lifetime,
+    /// with no call; [`Session::check`] ends one past its bound at once.
+    pub fn ended_reason(&self) -> Option<String> {
+        self.machine.with(|m| m.ended().map(str::to_string))
     }
 
     /// Apply the idle and lifetime bounds now, between turns: a session past one ends here, with
     /// `idle` or `lifetime` as its reason, and its memory goes back at once. Every turn and
     /// snapshot does this first. Returns why the session ended, if it has.
-    pub fn check(&mut self) -> Option<&str> {
-        if self.turn.is_none() && self.machine.ended().is_none() {
-            let _ = self.machine.check_bounds();
-        }
-        self.machine.ended()
+    pub fn check(&mut self) -> Option<String> {
+        let between_turns = self.turn.is_none();
+        self.machine.with(|m| {
+            if between_turns && m.ended().is_none() {
+                let _ = m.check_bounds();
+            }
+            m.ended().map(str::to_string)
+        })
+    }
+
+    /// The engine's session, for a caller that waits for its end.
+    pub(crate) fn shared_machine(&self) -> &SharedMachine {
+        &self.machine
     }
 
     /// The private folder on the host the session sees as `/`, with `root: Some(Root::Private)`;
@@ -263,10 +273,12 @@ impl Session {
     /// `stopped` when it trapped or ran past its bound, `skipped` when it was not run. `None`
     /// while the session is open.
     pub fn shutdown_outcome(&self) -> Option<&'static str> {
-        self.machine.shutdown_outcome().map(|o| match o {
-            ShutdownOutcome::Clean => "finished",
-            ShutdownOutcome::Trapped(_) => "stopped",
-            ShutdownOutcome::Skipped => "skipped",
+        self.machine.with(|m| {
+            m.shutdown_outcome().map(|o| match o {
+                ShutdownOutcome::Clean => "finished",
+                ShutdownOutcome::Trapped(_) => "stopped",
+                ShutdownOutcome::Skipped => "skipped",
+            })
         })
     }
 
@@ -305,7 +317,7 @@ impl Session {
             .timeout
             .unwrap_or(defaults.deadline)
             .and_then(|d| Instant::now().checked_add(d));
-        let deadline_at = match (turn_ends, self.machine.lifetime_ends_at()) {
+        let deadline_at = match (turn_ends, self.machine.with(|m| m.lifetime_ends_at())) {
             (Some(turn), Some(life)) => Some(turn.min(life)),
             (turn, life) => turn.or(life),
         };
@@ -332,7 +344,7 @@ impl Session {
         let results =
             defaults.result_host(opts.max_output_bytes.unwrap_or(defaults.max_output_bytes));
         let running = defaults.running.clone();
-        let machine = self.machine.start_turn_step(turn)?;
+        let machine = self.machine.with(|m| m.start_turn_step(turn))?;
         // Every turn sets its own cap, so none is left from the turn before; a turn without
         // results or tools has the session's own limit.
         machine.set_max_host_request_bytes(crate::lower::pre_copy_cap(
@@ -388,7 +400,7 @@ impl Session {
                     let tools = host.tool_record();
                     let kept = host.kept();
                     self.turn = None;
-                    let out = self.machine.finish_turn_step(finished);
+                    let out = self.machine.with(|m| m.finish_turn_step(finished));
                     if out.cwd_not_entered {
                         return Err(Error::SessionEnded {
                             reason: String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
@@ -414,7 +426,7 @@ impl Session {
                 }
                 Err(e) => {
                     self.turn = None;
-                    self.machine.abort_in_flight_turn("error");
+                    self.machine.with(|m| m.abort_in_flight_turn("error"));
                     return Err(e.into());
                 }
             }
@@ -426,9 +438,7 @@ impl Session {
         match self.turn.as_mut() {
             Some((_, host)) => host.answer(answer),
             None => match self.ended_reason() {
-                Some(reason) => Err(Error::SessionEnded {
-                    reason: reason.to_string(),
-                }),
+                Some(reason) => Err(Error::SessionEnded { reason }),
                 None => Err(invalid("no turn is running in this session")),
             },
         }
@@ -463,22 +473,27 @@ impl Session {
             made_at: program::utc_now(),
             ..self.provenance.clone()
         };
-        Ok(Snapshot::of(self.machine.checkpoint(provenance)?))
+        Ok(Snapshot::of(
+            self.machine.with(|m| m.checkpoint(provenance))?,
+        ))
     }
 
     /// End the session, running the program's own shutdown within the session's bound.
     pub fn close(&mut self) {
-        if self.turn.take().is_some() {
-            self.machine.abort_in_flight_turn("closed");
-        }
+        let in_turn = self.turn.take().is_some();
         let callbacks = self.callbacks.clone();
-        self.machine.close_with_handler(&mut direct(&callbacks));
+        self.machine.with(|m| {
+            if in_turn {
+                m.abort_in_flight_turn("closed");
+            }
+            m.close_with_handler(&mut direct(&callbacks));
+        });
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if self.machine.ended().is_none() {
+        if self.ended_reason().is_none() {
             self.close();
         }
     }

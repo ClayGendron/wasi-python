@@ -1360,13 +1360,12 @@ testCase("results_are_python_s_and_figures_come_with_them", () => {
   assert.equal(typeof Display, "function");
 });
 
-testCase("an_idle_session_ends_at_its_next_touch_and_frees_its_memory", () => {
+testCase("an_idle_session_ends_at_its_idle_time_and_frees_its_memory", async () => {
   const wv = storeFront(sessionStore());
   const before = stats().sessionsOpen;
   const sess = wv.openSession("toy", { idleTimeoutMs: 1 });
-  assert.equal(stats().sessionsOpen, before + 1);
-  // a short wait past the one-millisecond bound
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  // The session's timer ends it with no call; the backstop fails the test by name.
+  assert.equal(await sess._native.waitEnded(60_000), "idle", "the timer ended the session before the backstop");
   assert.equal(sess.endedReason, "idle");
   assert.equal(stats().sessionsOpen, before);
   assert.throws(() => sess.run("i"), (err) => err.code === ERROR_CODES.SESSION_ENDED);
