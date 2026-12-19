@@ -153,14 +153,15 @@ fn asking() -> SessionOptions {
 /// Wait until a step is in flight on another thread: an answer with nothing waiting is refused
 /// with no change while the turn is parked, and as busy once the step has the turn.
 fn until_stepping(s: &Session) {
-    for _ in 0..1_000_000 {
+    let until = std::time::Instant::now() + BACKSTOP;
+    while std::time::Instant::now() < until {
         match s.answer(Answer::HostCall(None)) {
             Err(Error::SessionBusy { .. }) => return,
             Err(Error::Invalid { .. }) => std::thread::yield_now(),
             other => panic!("an answer probe changed the session: {other:?}"),
         }
     }
-    panic!("the step never started");
+    panic!("the step never started before the backstop");
 }
 
 #[test]
@@ -477,4 +478,25 @@ fn a_close_during_runs_serve_of_a_tool_with_no_limit_returns() {
 fn a_session_is_shared_between_threads() {
     fn shared<T: Send + Sync>() {}
     shared::<Session>();
+}
+
+#[test]
+fn a_step_before_the_last_event_is_answered_is_refused_and_the_turn_stays_parked() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let s = wv.open_session("life", asking()).unwrap();
+    s.start("dhello", turn()).unwrap();
+    assert!(matches!(
+        s.step().unwrap(),
+        Next::Event(Event::HostCall { .. })
+    ));
+    invalid(
+        s.step().unwrap_err(),
+        "answer the last event before the next step",
+    );
+    assert_eq!(s.ended_reason(), None, "the session is still open");
+    busy(s.start("x", turn()).unwrap_err(), TURN_RUNNING);
+    s.answer(Answer::HostCall(Some(b"hi".to_vec()))).unwrap();
+    assert!(matches!(s.step().unwrap(), Next::Done(_)));
+    assert_eq!(s.run("x", turn()).unwrap().stdout, b"x");
 }

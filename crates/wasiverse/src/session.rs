@@ -14,8 +14,8 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 use wasiverse_core::config::{OutputConfig, SessionConfig};
 use wasiverse_core::session::{
-    Closing, SessionPhase, SharedMachine, ShutdownDone, ShutdownOutcome, ShutdownWork, TurnConfig,
-    TurnStep, TurnStepFinished, TurnStepMachine,
+    Closing, SessionMachine, SessionPhase, SharedMachine, ShutdownDone, ShutdownOutcome,
+    ShutdownWork, TurnConfig, TurnStep, TurnStepFinished, TurnStepMachine,
 };
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::HostRequest;
@@ -67,6 +67,52 @@ struct Slot {
     work: Work,
     /// A turn of this session has returned, so its program is ready to be snapshotted.
     turn_returned: bool,
+}
+
+/// The turn slot under its lock. The session's machine is used through it while it is held, and
+/// a warning that the timer could not start is given only once the slot is let go, so no lock of
+/// the front door's is held while it is written.
+struct HeldSlot<'a> {
+    guard: Option<MutexGuard<'a, Slot>>,
+    machine: &'a SharedMachine,
+    warning: Option<String>,
+}
+
+impl HeldSlot<'_> {
+    /// Use the session's machine under its lock, keeping the timer's warning for later.
+    fn with<R>(&mut self, f: impl FnOnce(&mut SessionMachine) -> R) -> R {
+        let (out, warning) = self.machine.with_warning(f);
+        if self.warning.is_none() {
+            self.warning = warning;
+        }
+        out
+    }
+}
+
+impl std::ops::Deref for HeldSlot<'_> {
+    type Target = Slot;
+    fn deref(&self) -> &Slot {
+        self.guard
+            .as_ref()
+            .expect("the slot is held until the guard is dropped")
+    }
+}
+
+impl std::ops::DerefMut for HeldSlot<'_> {
+    fn deref_mut(&mut self) -> &mut Slot {
+        self.guard
+            .as_mut()
+            .expect("the slot is held until the guard is dropped")
+    }
+}
+
+impl Drop for HeldSlot<'_> {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        if let Some(warning) = self.warning.take() {
+            wasiverse_core::session::warn(warning);
+        }
+    }
 }
 
 /// What a session is doing. The thread named is the one doing it: a close from that thread,
@@ -372,8 +418,12 @@ impl Session {
         })
     }
 
-    fn slot(&self) -> MutexGuard<'_, Slot> {
-        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    fn slot(&self) -> HeldSlot<'_> {
+        HeldSlot {
+            guard: Some(self.slot.lock().unwrap_or_else(PoisonError::into_inner)),
+            machine: &self.machine,
+            warning: None,
+        }
     }
 
     /// The error of a call on a session that has ended, or is ending, with its reason.
@@ -423,11 +473,12 @@ impl Session {
         limits.check()?;
         let mut slot = self.slot();
         if let Some(refusal) = slot.work.refusal(Call::Turn) {
+            drop(slot);
             return Err(self.refused(refusal));
         }
         let (turn, setup) = self.turn_config(code, opts);
         let defaults = &self.turn_defaults;
-        let machine = self.machine.with(|m| m.start_turn_step(turn))?;
+        let machine = slot.with(|m| m.start_turn_step(turn))?;
         // Every turn sets its own cap, so none is left from the turn before; a turn without
         // results or tools has the session's own limit.
         machine.set_max_host_request_bytes(crate::lower::pre_copy_cap(
@@ -494,12 +545,15 @@ impl Session {
         let mut turn = {
             let mut slot = self.slot();
             if let Some(refusal) = slot.work.refusal(Call::Step) {
+                drop(slot);
                 return Err(self.refused(refusal));
             }
-            if let Work::Parked(turn) = &mut slot.work
-                && let Some(event) = turn.host.take_event()
-            {
-                return Ok(Next::Event(event));
+            if let Work::Parked(turn) = &mut slot.work {
+                if let Some(event) = turn.host.take_event() {
+                    return Ok(Next::Event(event));
+                }
+                // The turn stays parked until its event is answered.
+                turn.host.ready_to_step()?;
             }
             match std::mem::replace(&mut slot.work, Work::Stepping(me)) {
                 Work::Parked(turn) => turn,
@@ -519,22 +573,24 @@ impl Session {
         let mut slot = self.slot();
         let (finished, host) = match stepped {
             Stepped::Event(event) => {
-                if self.machine.with(|m| m.close_requested()) {
-                    self.machine.with(|m| m.abort_in_flight_turn("closed"));
+                if slot.with(|m| m.close_requested()) {
+                    // The turn's memory is given back before a close that waits is told.
+                    drop(turn);
+                    slot.with(|m| m.abort_in_flight_turn("closed"));
                     slot.work = Work::Idle;
                     drop(slot);
-                    drop(turn);
                     return Err(self.ended_error());
                 }
                 slot.work = Work::Parked(turn);
                 return Ok(Next::Event(event));
             }
             Stepped::Failed(e) => {
-                let reason = match self.machine.with(|m| m.close_requested()) {
+                let reason = match slot.with(|m| m.close_requested()) {
                     true => "closed",
                     false => "error",
                 };
-                self.machine.with(|m| m.abort_in_flight_turn(reason));
+                drop(turn);
+                slot.with(|m| m.abort_in_flight_turn(reason));
                 slot.work = Work::Idle;
                 return Err(e);
             }
@@ -587,6 +643,7 @@ impl Session {
         let mut turn = {
             let mut slot = self.slot();
             if let Some(refusal) = slot.work.refusal(Call::Answer) {
+                drop(slot);
                 return Err(self.refused(refusal));
             }
             match std::mem::replace(&mut slot.work, Work::Serving(me)) {
@@ -598,11 +655,12 @@ impl Session {
         let served = callbacks.serve(event, &mut turn.host);
         guard.disarm();
         let mut slot = self.slot();
-        if self.machine.with(|m| m.close_requested()) {
-            self.machine.with(|m| m.abort_in_flight_turn("closed"));
+        if slot.with(|m| m.close_requested()) {
+            // The turn's memory is given back before a close that waits is told.
+            drop(turn);
+            slot.with(|m| m.abort_in_flight_turn("closed"));
             slot.work = Work::Idle;
             drop(slot);
-            drop(turn);
             return Err(self.ended_error());
         }
         slot.work = Work::Parked(turn);
@@ -613,6 +671,7 @@ impl Session {
     pub fn answer(&self, answer: Answer) -> Result<(), Error> {
         let mut slot = self.slot();
         if let Some(refusal) = slot.work.refusal(Call::Answer) {
+            drop(slot);
             return Err(self.refused(refusal));
         }
         match &mut slot.work {
@@ -648,10 +707,11 @@ impl Session {
         let work = {
             let mut slot = self.slot();
             if let Some(refusal) = slot.work.refusal(Call::Snapshot) {
+                drop(slot);
                 return Err(self.refused(refusal));
             }
             let ready = slot.turn_returned || self.snapshot_memory_sha256.is_some();
-            let work = self.machine.with(|m| -> Result<_, Error> {
+            let work = slot.with(|m| -> Result<_, Error> {
                 m.check_bounds()?;
                 if let Some(refused) = refused {
                     return Err(refused);
@@ -714,7 +774,7 @@ impl Session {
         let mut slot = self.slot();
         let worker = match &slot.work {
             Work::Idle => {
-                let closing = self.machine.with(|m| m.begin_close());
+                let closing = slot.with(|m| m.begin_close());
                 if let Closing::Shutdown(work) = closing {
                     slot.work = Work::Stopping(me);
                     drop(slot);
@@ -723,15 +783,14 @@ impl Session {
                 return;
             }
             Work::Parked(_) => {
-                let parked = std::mem::replace(&mut slot.work, Work::Idle);
-                self.machine.with(|m| m.abort_in_flight_turn("closed"));
-                drop(slot);
-                drop(parked);
+                // The turn's memory is given back before a close that waits is told.
+                drop(std::mem::replace(&mut slot.work, Work::Idle));
+                slot.with(|m| m.abort_in_flight_turn("closed"));
                 return;
             }
             work => work.worker(),
         };
-        self.machine.with(|m| {
+        slot.with(|m| {
             let _ = m.begin_close();
         });
         drop(slot);
@@ -759,7 +818,7 @@ impl Session {
             },
         };
         let mut slot = self.slot();
-        self.machine.with(|m| m.end_shutdown(done));
+        slot.with(|m| m.end_shutdown(done));
         slot.work = Work::Idle;
         drop(slot);
         if let Err(panic) = ran {
@@ -843,9 +902,7 @@ impl Drop for Unwinding<'_> {
         }
         let mut slot = self.session.slot();
         let reason = self.reason;
-        self.session
-            .machine
-            .with(|m| m.abort_in_flight_turn(reason));
+        slot.with(|m| m.abort_in_flight_turn(reason));
         slot.work = Work::Idle;
     }
 }

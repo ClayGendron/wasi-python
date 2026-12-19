@@ -441,10 +441,17 @@ impl HostSide {
 
     /// The reply the engine resumes with. A step while an event waits for its answer is refused.
     pub(crate) fn take_reply(&mut self) -> Result<Option<HostReply>, Error> {
-        if self.waiting.is_some() {
-            return Err(invalid("answer the last event before the next step"));
-        }
+        self.ready_to_step()?;
         Ok(self.reply.take())
+    }
+
+    /// Whether the engine may resume: refused, with nothing changed, while an event waits for
+    /// its answer.
+    pub(crate) fn ready_to_step(&self) -> Result<(), Error> {
+        match self.waiting {
+            Some(_) => Err(invalid("answer the last event before the next step")),
+            None => Ok(()),
+        }
     }
 
     /// Answer `request` here when wasiverse can; otherwise the event the caller answers.
