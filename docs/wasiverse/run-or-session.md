@@ -123,7 +123,7 @@ The numbers are for this task. A step that loads nothing costs little in any of 
 
 A fresh run holds nothing. Its memory is freed when the call returns.
 
-A session holds its program's memory from the moment it opens until it ends. That is the interpreter with pandas, `sales`, and whatever else the turns made. It ends when you close it, or leave its `with` block. It also ends after 15 minutes with no turn, its idle limit. wasiverse checks the idle limit once a second and frees the memory of a session past it. Set the limit with `idle_timeout_s` when you open the session, or turn it off with `idle_timeout_s=None`. A session has no lifetime limit unless you set `lifetime_s`.
+A session holds its program's memory from the moment it opens until it ends. That is the interpreter with pandas, `sales`, and whatever else the turns made. It ends when you close it, or leave its `with` block. It also ends after 15 minutes with no turn, its idle limit. A timer ends a session at its idle limit and frees its memory, with no call from you. Set the limit with `idle_timeout_s` when you open the session, or turn it off with `idle_timeout_s=None`. A session has no lifetime limit unless you set `lifetime_s`.
 
 wasiverse sets no limit on how many sessions one process holds. Each one holds its own memory, up to its memory limit, 1 GiB by default. `wasiverse.stats()["sessions_open"]` counts the sessions open now.
 
