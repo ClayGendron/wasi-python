@@ -36,10 +36,12 @@ pub fn effective_base_url(explicit: Option<&str>, manifest_base: &str) -> (Strin
     }
 }
 
-/// The host (with its port) a base URL names, as a person reads it.
-pub fn url_host(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    rest.split('/').next().unwrap_or(rest)
+/// The host (with its port) a base URL names, as a person reads it: no credential, query or
+/// fragment of the URL is in it.
+pub fn url_host(url: &str) -> String {
+    let shown = shown_url(url);
+    let rest = shown.split_once("://").map_or(shown.as_str(), |(_, r)| r);
+    rest.split('/').next().unwrap_or(rest).to_string()
 }
 
 /// A URL as a message may show it: without the credential its authority may carry, and without
@@ -180,8 +182,15 @@ fn open_asset(
         Source::Url => {
             validate_download_url(asset_url)?;
             let resp = ureq::get(asset_url).call().map_err(|e| {
+                // The client's own words for an address with no scheme or host repeat the
+                // address whole, with any token in it, so that failure is said in fixed words.
+                // The check above lets no such address through today; this holds if it changes.
+                let why = match &e {
+                    ureq::Error::BadUri(_) => "the address is not a URL it can fetch".to_string(),
+                    other => other.to_string(),
+                };
                 CatalogError::Download(format!(
-                    "cannot fetch '{}' from '{}': {e}",
+                    "cannot fetch '{}' from '{}': {why}",
                     file.asset_name,
                     shown_url(asset_url)
                 ))
@@ -474,6 +483,11 @@ mod tests {
     #[test]
     fn the_host_of_a_base_url_keeps_its_port() {
         assert_eq!(url_host("http://127.0.0.1:8080/base"), "127.0.0.1:8080");
+        assert_eq!(
+            url_host("https://who:secret@example.com:8443/rel?token=t#f"),
+            "example.com:8443"
+        );
+        assert_eq!(url_host("https://example.com?token=t"), "example.com");
         assert_eq!(
             url_host("https://github.com/ClayGendron/wasiverse/releases/download"),
             "github.com"

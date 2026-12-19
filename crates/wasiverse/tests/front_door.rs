@@ -390,6 +390,13 @@ fn a_download_that_cannot_fetch_or_keep_its_file_fails_as_a_download() {
     assert!(said.contains(&format!("127.0.0.1:{port}")), "{said}");
     assert!(!said.contains("hidden"), "{said}");
 
+    // An address the client cannot read is not repeated whole in its words.
+    let said = failed(wasiverse::DownloadFrom::Mirror(
+        "https:///base?token=hidden",
+    ));
+    assert!(said.contains("'quiet.wasm'"), "{said}");
+    assert!(!said.contains("hidden"), "{said}");
+
     let said = failed(wasiverse::DownloadFrom::Mirror(
         "http://someone:hidden@127.0.0.1:9/base",
     ));
