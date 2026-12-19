@@ -247,7 +247,7 @@ The names differ, and so do some units. A time limit of ten seconds is `timeout_
 | Open files | `max_open_files` | `maxOpenFiles` | `max_open_files` | `--max-open-files` | 1,024 |
 | A folder | `Grant` | `grants` | `Grant` | `--grant`, `--grant-writable` | none |
 | The working directory | `cwd` | `cwd` | `cwd` | `--cwd` | `/` |
-| A folder as `/` | `root` | `root` | `root` | | none |
+| A folder as `/` | `root` | `root` | `root` | `--root` | none |
 
 In Rust, each limit is an `Option`, and `None` means no limit.
 

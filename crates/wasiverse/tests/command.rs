@@ -758,6 +758,38 @@ fn env_names_every_variable_the_program_sees_and_entrypoint_names_where_it_start
     assert_eq!(out.stdout, b"greet\n");
 }
 
+/// `--root` gives the program a host folder as `/`, writable: the program reads a file there and
+/// creates another, which the host folder then holds.
+#[test]
+fn root_gives_the_program_a_host_folder_as_slash_that_it_may_write() {
+    let tmp = TempDir::new().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/fixtures");
+    let fs_roundtrip = tmp.path().join("fs_roundtrip.wasm");
+    let wat = std::fs::read_to_string(fixtures.join("fs_roundtrip.wat")).unwrap();
+    std::fs::write(&fs_roundtrip, wat::parse_str(wat).unwrap()).unwrap();
+    let folder = tmp.path().join("root");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("hello.txt"), b"data-from-root").unwrap();
+
+    let help = cmd().args(["run", "--help"]).output().unwrap();
+    assert!(
+        text(&help.stdout).contains("\n    --root <folder> "),
+        "{}",
+        text(&help.stdout)
+    );
+
+    let out = cmd()
+        .args(["run", "--root"])
+        .arg(&folder)
+        .arg("--wasm")
+        .arg(&fs_roundtrip)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "data-from-root");
+    assert!(folder.join("ro.txt").is_file());
+}
+
 /// A run of a program whose file in the store changed says so in the library's words and exits
 /// 3, as a program not downloaded does: the store holds no copy it can run.
 #[test]

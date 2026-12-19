@@ -246,7 +246,7 @@ def run_case(case):
                 if case.get("results"):
                     row["value"] = None if done.value is None else done.value.data["text/plain"]
                     row["displays"] = [d.data["text/plain"] for d in done.displays]
-                    row["cut"] = "displays" in done.truncated
+                    row["cut"] = done.displays_truncated
                 if s.ended_reason is not None:
                     row["ended"] = s.ended_reason
                 rows.append(row)

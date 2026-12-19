@@ -16,7 +16,7 @@ import os
 import types
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 if TYPE_CHECKING:
     from wasiverse.tools import ToolRecord
@@ -192,7 +192,14 @@ class Mount:
     writable: bool = field(default=False, kw_only=True)
 
     @property
-    def serves_handles(self) -> bool:
+    def kind(self) -> Literal["memory", "paths", "handles"]:
+        """What the source serves: `"handles"` for one that answers by open handle, `"paths"`
+        for one that answers by path. Python takes no source of files held in memory, so
+        `"memory"` is never returned here; the name is the one every library uses."""
+        return "handles" if self._serves_handles else "paths"
+
+    @property
+    def _serves_handles(self) -> bool:
         """Whether the source answers by open handle rather than by path."""
         return callable(getattr(self.source, "read_at", None))
 
@@ -390,7 +397,10 @@ class Determinism:
 
 @dataclass(frozen=True)
 class Completed:
-    """Result of one sandboxed execution or session turn."""
+    """Result of one sandboxed execution or session turn.
+
+    `truncated` names each output stream cut to its limit. `displays_truncated` is true when a
+    display was cut to fit, or refused, for want of room."""
 
     exit_code: int | None
     stdout: bytes
@@ -403,6 +413,7 @@ class Completed:
     snapshot_memory_sha256: str | None = None
     value: Display | None = None
     displays: tuple[Display, ...] = ()
+    displays_truncated: bool = False
 
 
 # The most an unsigned 64-bit field holds, which is what a count or a size is sent as.

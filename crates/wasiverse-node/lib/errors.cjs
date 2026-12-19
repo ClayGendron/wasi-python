@@ -45,6 +45,16 @@ function addDetail(err, detail) {
     : null;
 }
 
+const SESSION_ENDED_PREFIX = "the session has ended: ";
+
+// Why a session ended, as the Python and Rust libraries carry it: the message's words after
+// "the session has ended: ", such as `closed`, `idle`, or `quit`.
+function sessionEndedReason(message) {
+  return message.startsWith(SESSION_ENDED_PREFIX)
+    ? message.slice(SESSION_ENDED_PREFIX.length)
+    : message;
+}
+
 function normalizeError(err) {
   if (!(err instanceof Error)) {
     const wrapped = new Error(String(err));
@@ -58,6 +68,9 @@ function normalizeError(err) {
     if (match[2]) addDetail(err, JSON.parse(Buffer.from(match[2], "base64").toString("utf8")));
   } else if (!err.code || err.code === "GenericFailure") {
     err.code = ERROR_CODES.RUNTIME;
+  }
+  if (err.code === ERROR_CODES.SESSION_ENDED && err.reason === undefined) {
+    err.reason = sessionEndedReason(err.message);
   }
   return err;
 }

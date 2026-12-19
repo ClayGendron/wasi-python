@@ -83,7 +83,7 @@ def _check_mounts(mounts: Any) -> tuple[Mount, ...]:
         _check_guest_path(f"mounts[{i}]", m.sandbox_path)
         if type(m.writable) is not bool:
             raise TypeError(f"mounts[{i}]: writable must be bool")
-        if not m.serves_handles:
+        if not m._serves_handles:
             for req in _MOUNT_READ_METHODS:
                 if not callable(getattr(m.source, req, None)):
                     raise TypeError(f"mounts[{i}].source is missing method {req!r}")
@@ -102,7 +102,7 @@ def _check_sync_providers(mounts: tuple[Mount, ...], *, async_entry: str) -> Non
     entry that awaits it. A method that is optional, or one the mount cannot reach, is not read.
     """
     for i, m in enumerate(mounts):
-        if m.serves_handles:
+        if m._serves_handles:
             names = _HANDLE_READ_METHODS + (_HANDLE_WRITE_METHODS if m.writable else ())
         else:
             names = _MOUNT_READ_METHODS + (_MOUNT_WRITE_METHODS if m.writable else ())
@@ -289,6 +289,11 @@ def _check_limits(p: Mapping[str, Any]) -> dict[str, Any]:
     fuel = _check_count("max_fuel", p.get("max_fuel"))
     if fuel is not None:
         named["max_fuel"] = fuel
+    # Unlike the other limits, `None` here is the default bound, never no bound, so it is sent
+    # as an omission. The caller's mounts are held to it in Python.
+    staged = _check_count("max_staged_bytes", p.get("max_staged_bytes"))
+    if staged is not None:
+        named["max_staged_bytes"] = staged
     deadline = p.get("timeout_s", _UNSET)
     if deadline is not _UNSET:
         named["timeout_s"] = _check_seconds("timeout_s", deadline)

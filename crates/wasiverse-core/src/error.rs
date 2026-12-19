@@ -81,6 +81,11 @@ pub enum CoreError {
     InvalidCwd(String),
     #[error("snapshot mismatch: {0}")]
     SnapshotMismatch(String),
+    /// A snapshot, or a part of its file, over a size limit: the memory limit a start was given,
+    /// the most a load reads, or the most a header may hold. It is a limit, not a sign that the
+    /// snapshot is another program's, so its message stands alone.
+    #[error("{0}")]
+    SnapshotTooLarge(String),
     #[error("snapshot failed ({reason}): {message}")]
     SnapshotFailed {
         reason: String,

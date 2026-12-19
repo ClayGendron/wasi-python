@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use wasiverse::internal::{self, ArtifactStore, PoolConfig};
 use wasiverse::{
-    Completed, Determinism, DownloadedFile, Entrypoint, Error, Grant, RunOptions, Wasiverse,
+    Completed, Determinism, DownloadedFile, Entrypoint, Error, Grant, Root, RunOptions, Wasiverse,
 };
 use wasiverse_core::config::{Defaults, HostGrant};
 use wasiverse_core::process::process;
@@ -36,6 +36,7 @@ Options:
     --no-download              Do not fetch a program that is not downloaded
     --grant <host:sandbox>     Give the program a host folder, read-only
     --grant-writable <host:sandbox>  Give the program a host folder it may write
+    --root <folder>            Give the program a host folder as /, writable
     --cwd <sandbox_path>       Start the program in this folder
     --env <KEY=VALUE>          Give the program this variable; repeat for more. The program
                                sees only the variables named here, none of the command's own
@@ -72,6 +73,7 @@ struct RunOpts {
     max_file_calls: Option<u64>,
     max_open_files: Option<usize>,
     grants: Vec<HostGrant>,
+    root: Option<PathBuf>,
     cwd: Option<String>,
     env: std::collections::BTreeMap<String, String>,
     entrypoint: Option<String>,
@@ -101,6 +103,7 @@ fn default_run_opts() -> RunOpts {
         max_file_calls: d.max_file_calls,
         max_open_files: d.max_open_files,
         grants: Vec::new(),
+        root: None,
         cwd: None,
         env: std::collections::BTreeMap::new(),
         entrypoint: None,
@@ -260,6 +263,7 @@ fn parse_run_args(args: &[String]) -> Result<RunOpts, String> {
                 let g = parse_grant_spec(&next_val(args, &mut idx, "--grant-writable")?, true)?;
                 opts.grants.push(g);
             }
+            "--root" => opts.root = Some(PathBuf::from(next_val(args, &mut idx, "--root")?)),
             "--cwd" => opts.cwd = Some(next_val(args, &mut idx, "--cwd")?),
             "--env" => {
                 let spec = next_val(args, &mut idx, "--env")?;
@@ -382,6 +386,7 @@ fn run_options(opts: &RunOpts, stdin: Vec<u8>) -> RunOptions {
                 writable: g.writable,
             })
             .collect(),
+        root: opts.root.clone().map(Root::Folder),
         cwd: opts.cwd.clone(),
         env: opts.env.clone(),
         entrypoint: match opts.entrypoint.as_deref() {

@@ -20,6 +20,10 @@ path = "src/bin/conformance_driver.rs"
 name = "session_driver"
 path = "src/bin/session_driver.rs"
 
+[[bin]]
+name = "snapshot_driver"
+path = "src/bin/snapshot_driver.rs"
+
 [dependencies]
 wasiverse = { path = "../wasiverse", default-features = false, features = ["cranelift", "pooling", "cache", "os-fs"] }
 wasiverse-catalog = { path = "../wasiverse-catalog", default-features = false }

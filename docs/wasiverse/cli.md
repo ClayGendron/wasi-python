@@ -42,7 +42,8 @@ Standard input is passed to the program when it is a pipe or a file.
 |---|---|---|
 | `--grant <host>:<sandbox>` | Grants a folder from your machine, read-only, at a path in the sandbox | none |
 | `--grant-writable <host>:<sandbox>` | Grants a folder the program may write | none |
-| `--cwd <path>` | Starts the program in this sandbox folder, which a grant must serve | `/` |
+| `--root <folder>` | Gives the program a folder from your machine as its `/`, writable | none |
+| `--cwd <path>` | Starts the program in this sandbox folder, which a grant or the root must serve | `/` |
 | `--env <KEY>=<VALUE>` | Gives the program one environment variable; repeat it for more. The program sees only the variables named here | none |
 | `--entrypoint <name>` | With `--wasm`, starts the WebAssembly file at this export, or `command` or `reactor` | `command` |
 | `--timeout-s <seconds>` | Time limit, in seconds | 60 |

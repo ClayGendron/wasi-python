@@ -171,6 +171,7 @@ def make_snapshot(
     max_output_bytes: int | None = _UNSET,
     max_file_calls: int | None = _UNSET,
     max_open_files: int | None = _UNSET,
+    max_staged_bytes: int | None = None,
 ) -> Snapshot:
     """Run `code`, or import `packages` (`True` for every package the program lists), once in a
     new session of `program`, and keep its memory as a `Snapshot`. Clocks and random bytes are

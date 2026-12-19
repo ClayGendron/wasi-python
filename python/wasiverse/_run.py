@@ -154,8 +154,12 @@ def front_door(p: Mapping[str, Any] | None) -> Any:
 
 
 def dispatcher(mounts: tuple[Mount, ...], limits: Mapping[str, Any]) -> _mounts._MountDispatcher:
-    """The caller's mounts, ready to answer their file operations within the bytes the front
-    door lets them hold together, which it decides from the limits the caller named."""
+    """The caller's mounts, ready to answer their file operations within the bytes they may hold
+    together: `max_staged_bytes` when the caller named it, else the number wasiverse
+    decides from the memory limit."""
+    named = limits.get("max_staged_bytes")
+    if named is not None:
+        return _mounts._MountDispatcher(mounts, staging_limit=int(named))
     native = process().load_native()
     staging = int(native.native_staged_bytes_limit(dict(limits)))
     return _mounts._MountDispatcher(mounts, staging_limit=staging)
@@ -175,12 +179,13 @@ def completed(out: Mapping[str, Any], dispatch: Any) -> Completed:
         stderr=bytes(out["stderr"]),
         stopped=out["stopped"],
         fuel_used=out["fuel_used"],
-        truncated=(*out["truncated"], *(("displays",) if out.get("displays_truncated") else ())),
+        truncated=tuple(out["truncated"]),
         files=files,
         tools=_door_tools.record(out.get("tools")),
         snapshot_memory_sha256=out["snapshot_memory_sha256"],
         value=None if value is None else _display(value),
         displays=tuple(_display(d) for d in out.get("displays", ())),
+        displays_truncated=bool(out.get("displays_truncated")),
     )
 
 

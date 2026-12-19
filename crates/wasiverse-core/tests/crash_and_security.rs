@@ -1599,7 +1599,7 @@ fn grant_judge_refuses_nested_ro_inside_rw_and_snapshot_load_rejects_oversize_be
     snap.save(&snap_path).unwrap();
     let err = wasiverse_core::snapshot::Snapshot::load_with_max_bytes(&snap_path, Some(65536))
         .unwrap_err();
-    assert!(matches!(err, CoreError::SnapshotMismatch(_)));
+    assert!(matches!(err, CoreError::SnapshotTooLarge(_)));
 }
 
 #[test]

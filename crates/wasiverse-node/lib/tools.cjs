@@ -11,10 +11,11 @@ class ToolError extends Error {
   }
 }
 
-// A refusal of the call, by the gate or by the tool, with the message the program reads.
-class ToolDenied extends Error {
+// A refusal of the call, by the gate or by the tool, with the message the program reads. It is a
+// `ToolError`, as in the Python library, and is always told apart from one as a denial.
+class ToolDenied extends ToolError {
   constructor(message) {
-    super(String(message));
+    super(message);
     this.name = "ToolDenied";
     this.code = ERROR_CODES.TOOL_DENIED;
   }
@@ -121,8 +122,9 @@ function toWire(value) {
 // A failure as the native answer carries it: a tool's error and a refusal keep their kind and
 // message; anything else is a fault the program reads as an internal error.
 function refusal(err) {
-  if (err instanceof ToolError) return { kind: "tool_error", message: err.message };
+  // A denial is a `ToolError` too, so it is asked first.
   if (err instanceof ToolDenied) return { kind: "denied", message: err.message };
+  if (err instanceof ToolError) return { kind: "tool_error", message: err.message };
   const message = err && typeof err === "object" && "message" in err ? String(err.message) : String(err);
   return { kind: "fault", message };
 }

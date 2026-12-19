@@ -873,6 +873,7 @@ function checkCalls(done) {
     { v: 1, id: 2, ok: true, value: { sum: 2.5 } },
     { v: 1, id: 3, ok: true, value: { $bytes: "/wIBAA==" } },
     { v: 1, id: 4, ok: false, error: { kind: "tool_error", message: "the ledger is closed" } },
+    // A `ToolDenied` is a `ToolError` too, and the program still reads it as a denial.
     { v: 1, id: 5, ok: false, error: { kind: "denied", message: "not for this run" } },
   ]);
   assert.ok(done.tools, "the run served tools, so it has a record");
@@ -1033,6 +1034,12 @@ testCase("tool_specs_are_checked_where_they_are_made", () => {
   const d = new ToolDenied("y");
   assert.equal(e.code, ERROR_CODES.TOOL_ERROR);
   assert.equal(d.code, ERROR_CODES.TOOL_DENIED);
+  // A denial is a tool's error, as in the other libraries, and keeps its own name.
+  assert.ok(d instanceof ToolError);
+  assert.ok(d instanceof ToolDenied);
+  assert.ok(!(e instanceof ToolDenied));
+  assert.equal(d.name, "ToolDenied");
+  assert.equal(e.name, "ToolError");
   assert.equal(ERROR_CODES.TOOL_ERROR, "ERR_WASIVERSE_TOOL_ERROR");
   assert.equal(ERROR_CODES.TOOL_DENIED, "ERR_WASIVERSE_TOOL_DENIED");
 });
@@ -1496,7 +1503,13 @@ testCase("a_sessions_calls_answer_with_the_tables_codes_and_words", async () => 
   assert.equal(quit.exitCode, 7);
   for (const call of [() => sess.run("x"), () => sess.snapshot()]) {
     throwsWith(call, ERROR_CODES.SESSION_ENDED, "the session has ended: quit");
+    // The error carries why the session ended, as the other libraries' errors do.
+    assert.throws(call, (err) => err.reason === "quit");
   }
+  await assert.rejects(
+    sess.runAsync("x"),
+    (err) => err.code === ERROR_CODES.SESSION_ENDED && err.reason === "quit"
+  );
   assert.throws(
     () => sess._native.stepSync(),
     (err) => err.message === "[ERR_WASIVERSE_SESSION_ENDED] the session has ended: quit"
@@ -1517,6 +1530,7 @@ testCase("a_close_during_a_turn_never_waits_and_the_turn_settles", async () => {
   assert.equal(sess.endedReason, "closed");
   assert.equal(sess.shutdownOutcome, "skipped");
   throwsWith(() => sess.run("x"), ERROR_CODES.SESSION_ENDED, "the session has ended: closed");
+  assert.throws(() => sess.run("x"), (err) => err.reason === "closed");
 });
 
 testCase("a_close_during_runAsync_while_a_tool_with_no_limit_waits_returns_and_the_turn_settles", async () => {
@@ -1542,6 +1556,7 @@ testCase("a_close_during_runAsync_while_a_tool_with_no_limit_waits_returns_and_t
   assert.ok(settled.error, "the turn's promise is rejected");
   assert.equal(settled.error.code, ERROR_CODES.SESSION_ENDED);
   assert.equal(settled.error.message, "the session has ended: closed");
+  assert.equal(settled.error.reason, "closed");
   assert.equal(sess.shutdownOutcome, "skipped");
 });
 

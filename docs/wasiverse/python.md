@@ -285,6 +285,7 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 | `output_keep` | Keep the `"head"` or the `"tail"` of long output | `"head"` |
 | `max_file_calls` | File-call limit | 10,000 |
 | `max_open_files` | Limit on files open at once | 1,024 |
+| `max_staged_bytes` | Limit on the bytes your mounts hold in memory together, across all of them. `None` gives the default, not no limit | the smaller of `max_memory_bytes` and 64 MiB |
 | `tools` | Tools the program may call | none |
 | `gate` | Your function that sees each tool call first | none |
 | `max_tool_requests` | Limit on tool requests | 1,000 |
@@ -306,9 +307,9 @@ A program that fails is not an error of the call. Its exit code, output, and `st
 
 | Type | What it holds |
 |---|---|
-| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `files`, `tools`, `snapshot_memory_sha256`, `value`, and `displays` |
+| `Completed` | `exit_code`, `stdout`, `stderr`, `stopped`, `fuel_used`, `truncated`, `files`, `tools`, `snapshot_memory_sha256`, `value`, `displays`, and `displays_truncated`, true when a display was cut or refused for want of room |
 | `Grant` | `host_path`, `sandbox_path`, and `writable` |
-| `Mount` | `source`, the provider, `sandbox_path`, where the program sees it, and `writable` |
+| `Mount` | `source`, the provider, `sandbox_path`, where the program sees it, `writable`, and `kind`, `"paths"` or `"handles"` by how the provider answers |
 | `Session` | `run`, `run_async`, `snapshot`, `close`, and `ended_reason` |
 | `Snapshot` | `save(path)`, `Snapshot.load(path)`, and `origin`, a `SnapshotOrigin` that names the program that made it |
 | `Program` | `name`, `aliases`, `version`, `license`, `description`, `downloaded`, and whether it has `sessions`, `snapshots`, `tools`, and `packages` |

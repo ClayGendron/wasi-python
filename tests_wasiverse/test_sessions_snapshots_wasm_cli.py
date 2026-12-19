@@ -287,14 +287,17 @@ def test_multi_program_dispatch_validation_and_cli(artifacts_ready: Path) -> Non
     assert bad_res.returncode == 2
 
 
-def test_typed_exception_translation_for_snapshot_mismatch_and_missing_artifacts(
+def test_typed_exception_translation_for_a_snapshot_over_its_limit_and_missing_artifacts(
     artifacts_ready: Path, tmp_path: Path
 ) -> None:
+    # A snapshot over the memory limit is a limit passed, not another program's snapshot.
     snap = wasiverse.make_snapshot("python", "M = 1\n")
-    with pytest.raises(wasiverse.SnapshotMismatch):
+    with pytest.raises(ValueError, match="exceeds the memory limit") as over:
         wasiverse.run("python", ["-c", "print(M)"], snapshot=snap, max_memory_bytes=1024 * 1024)
-    with pytest.raises(wasiverse.SnapshotMismatch):
+    assert not isinstance(over.value, wasiverse.SnapshotMismatch)
+    with pytest.raises(ValueError, match="exceeds the memory limit") as over:
         wasiverse.open_session("python", snapshot=snap, max_memory_bytes=1024 * 1024)
+    assert not isinstance(over.value, wasiverse.SnapshotMismatch)
 
     empty = tmp_path / "empty-store"
     empty.mkdir()

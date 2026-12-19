@@ -48,7 +48,8 @@ pub enum Error {
     ToolError { message: String },
     /// The gate, or the tool itself, refused the call, with the message the program reads.
     ToolDenied { message: String },
-    /// An argument was wrong: an option out of range, or one the program cannot take.
+    /// An argument was wrong: an option out of range, one the program cannot take, or a snapshot
+    /// over a size limit.
     Invalid { message: String },
     /// A step of preparing a program that is in the store failed.
     Prepare {
@@ -383,6 +384,8 @@ impl From<CoreError> for Error {
         match e {
             CoreError::SessionEnded { reason } => Self::SessionEnded { reason },
             CoreError::SnapshotMismatch(reason) => Self::SnapshotMismatch { reason },
+            // A snapshot over a limit is refused as any other size past its limit is.
+            CoreError::SnapshotTooLarge(message) => Self::Invalid { message },
             CoreError::SnapshotFailed {
                 reason,
                 message,
@@ -457,6 +460,23 @@ mod snapshot_failed_tests {
             }
             other => panic!("not SnapshotFailed: {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_too_large_tests {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_over_a_limit_is_invalid_in_its_own_words() {
+        let words = "snapshot memory size 131072 exceeds the memory limit 65536";
+        let refused = Error::from(CoreError::SnapshotTooLarge(words.to_string()));
+        assert_eq!(refused.code(), "INVALID");
+        assert!(
+            matches!(&refused, Error::Invalid { message } if message == words),
+            "{refused:?}"
+        );
+        assert_eq!(refused.to_string(), words);
     }
 }
 

@@ -177,9 +177,32 @@ def _old_reason(cls, words):
     cls._wasi_python_reasons = True
 
 
+def _old_truncated():
+    # wasi_python named a display cut or refused in `truncated`, as "displays"; wasiverse says
+    # it in `displays_truncated`. Each result is built in one place, so the old word is added
+    # there.
+    import dataclasses
+
+    from wasiverse import _run
+
+    made = _run.completed
+    if getattr(made, "_wasi_python_truncated", False):
+        return
+
+    def completed(out, dispatch):
+        done = made(out, dispatch)
+        if done.displays_truncated and "displays" not in done.truncated:
+            done = dataclasses.replace(done, truncated=(*done.truncated, "displays"))
+        return done
+
+    completed._wasi_python_truncated = True
+    _run.completed = completed
+
+
 def _install_old_names():
     import wasiverse.tools as _tools
 
+    _old_truncated()
     _old_name(_wasiverse.Completed, "trapped", "stopped", _OLD_STOP_WORDS)
     _old_name(_wasiverse.Completed, "image_sha256", "snapshot_memory_sha256")
     for old, new in (

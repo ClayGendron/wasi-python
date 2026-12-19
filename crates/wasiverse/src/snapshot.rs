@@ -82,6 +82,11 @@ impl Snapshot {
         Self { engine, origin }
     }
 
+    /// This snapshot, recorded as made by running `code` once.
+    pub(crate) fn made_from_code(self, code: &str) -> Self {
+        Self::of(self.engine.made_from_code(code))
+    }
+
     /// Where the snapshot came from.
     pub fn origin(&self) -> &SnapshotOrigin {
         &self.origin

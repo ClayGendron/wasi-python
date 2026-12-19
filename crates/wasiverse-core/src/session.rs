@@ -537,7 +537,7 @@ impl SessionMachine {
         self.last_activity = Instant::now();
         let made = captured.and_then(|image| {
             let origin = provenance.checkpoint_origin(&image);
-            Snapshot::from_raw(image, origin)
+            Snapshot::made(image, origin)
         });
         let shutdown = self.close_requested.then(|| self.begin_shutdown("closed"));
         (made, shutdown)
@@ -1716,7 +1716,7 @@ where
     )?;
 
     let origin = provenance.prelude_origin(&image, prelude_code, Some(used_fuel));
-    Snapshot::from_raw(image, origin)
+    Snapshot::made(image, origin)
 }
 
 async fn alloc_guest_input_raw(

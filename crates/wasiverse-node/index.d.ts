@@ -20,7 +20,10 @@ export type ErrorCode =
 
 export interface WasiverseError extends Error {
   code: ErrorCode;
-  /** With `ERR_WASIVERSE_SNAPSHOT_FAILED`: why the snapshot was refused. */
+  /**
+   * With `ERR_WASIVERSE_SNAPSHOT_FAILED`: why the snapshot was refused. With
+   * `ERR_WASIVERSE_SESSION_ENDED`: why the session ended, such as `"closed"`, `"idle"`, or `"quit"`.
+   */
   reason?: string;
   /** With `ERR_WASIVERSE_SNAPSHOT_FAILED`: the output of the code that ran, or `null` if none ran. */
   completed?: Readonly<{
@@ -41,7 +44,7 @@ export declare const ERROR_CODES: Readonly<{
   DOWNLOAD_FAILED: "ERR_WASIVERSE_DOWNLOAD_FAILED";
   /** The program has no sessions, no snapshots, or no package listing; the message lists those that do. */
   NOT_SUPPORTED: "ERR_WASIVERSE_NOT_SUPPORTED";
-  /** The session has ended; the message gives the reason. */
+  /** The session has ended; the message and the error's `reason` give why. */
   SESSION_ENDED: "ERR_WASIVERSE_SESSION_ENDED";
   /** The session is doing something else: a turn runs in it, a step is in flight, or a snapshot is being made. The message says which. */
   SESSION_BUSY: "ERR_WASIVERSE_SESSION_BUSY";
@@ -207,11 +210,12 @@ export declare function tool(spec: ToolSpec): Tool;
 /** A tool's failure the program reads as the tool's own error. */
 export declare class ToolError extends Error {
   constructor(message: string);
-  readonly code: "ERR_WASIVERSE_TOOL_ERROR";
+  /** `ERR_WASIVERSE_TOOL_DENIED` on a `ToolDenied`. */
+  readonly code: "ERR_WASIVERSE_TOOL_ERROR" | "ERR_WASIVERSE_TOOL_DENIED";
 }
 
-/** A denial of a tool call, by the gate or by the tool. */
-export declare class ToolDenied extends Error {
+/** A denial of a tool call, by the gate or by the tool. It is a `ToolError`, read as a denial. */
+export declare class ToolDenied extends ToolError {
   constructor(message: string);
   readonly code: "ERR_WASIVERSE_TOOL_DENIED";
 }

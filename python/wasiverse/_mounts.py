@@ -1139,7 +1139,7 @@ class _MountDispatcher:
         self._adapters: dict[int, _PathMountAdapter | _HandleMountAdapter] = {}
         self.native_specs: list[dict[str, Any]] = []
         for idx, m in enumerate(mounts, start=1):
-            if m.serves_handles:
+            if m._serves_handles:
                 self._adapters[idx] = _HandleMountAdapter(m, self.recorder)
             else:
                 self._adapters[idx] = _PathMountAdapter(m, self.recorder)

@@ -128,7 +128,20 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// A snapshot just made from a program's memory, counted once in the process's
+    /// `snapshots_made`. Only the code that makes a snapshot calls this: a session's snapshot
+    /// between two turns and a snapshot made by running code once.
+    pub fn made(image: Vec<u8>, origin: SnapshotOrigin) -> Result<Self, CoreError> {
+        let snapshot = Self::from_raw(image, origin)?;
+        process()
+            .stats
+            .snapshots_made
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(snapshot)
+    }
+
     /// Construct a validated snapshot from raw page-aligned linear memory bytes and its origin.
+    /// It counts nothing: a snapshot rebuilt from its parts was made once already.
     pub fn from_raw(image: Vec<u8>, mut origin: SnapshotOrigin) -> Result<Self, CoreError> {
         validate_snapshot_bytes(&image)?;
         let digest = sha256_hex(&image);
@@ -140,11 +153,18 @@ impl Snapshot {
         }
         origin.memory_sha256 = digest;
         origin.memory_bytes = image.len();
-        process()
-            .stats
-            .snapshots_made
-            .fetch_add(1, Ordering::Relaxed);
         Ok(Self { image, origin })
+    }
+
+    /// This snapshot, recorded as made by running `code` once. A program with no start step of
+    /// its own runs the code as a session's first turn and keeps the session's memory; the
+    /// snapshot is still one made from that code, and says so as any program's does. The fuel
+    /// the code used is kept as it was recorded.
+    pub fn made_from_code(mut self, code: &str) -> Self {
+        self.origin.made_from = "code".to_string();
+        self.origin.code = code.to_string();
+        self.origin.code_sha256 = sha256_hex(code.as_bytes());
+        self
     }
 
     pub fn image(&self) -> &[u8] {
@@ -186,7 +206,7 @@ impl Snapshot {
         if let Some(limit) = memory_limit
             && self.image.len() > limit
         {
-            return Err(CoreError::SnapshotMismatch(format!(
+            return Err(CoreError::SnapshotTooLarge(format!(
                 "snapshot memory size {} exceeds the memory limit {limit}",
                 self.image.len()
             )));
@@ -215,7 +235,7 @@ impl Snapshot {
             CoreError::SnapshotMismatch(format!("failed serializing snapshot header: {e}"))
         })?;
         if header_json.len() > MAX_SNAPSHOT_HEADER_BYTES {
-            return Err(CoreError::SnapshotMismatch(format!(
+            return Err(CoreError::SnapshotTooLarge(format!(
                 "snapshot header {} exceeds max {} bytes",
                 header_json.len(),
                 MAX_SNAPSHOT_HEADER_BYTES
@@ -259,7 +279,13 @@ impl Snapshot {
         let mut reader = BufReader::new(file);
 
         let mut magic = Vec::new();
-        read_bounded_line(&mut reader, 64, &mut magic)?;
+        if let Err(e) = read_bounded_line(&mut reader, 64, &mut magic) {
+            // A first line longer than any snapshot's is not a snapshot's, whatever its size.
+            if !matches!(e, CoreError::SnapshotTooLarge(_)) {
+                return Err(e);
+            }
+            magic.clear();
+        }
         if magic == OTHER_PRODUCTS_MAGIC {
             return Err(CoreError::SnapshotMismatch(format!(
                 "'{}' is a wasi-python snapshot, not a wasiverse one",
@@ -275,7 +301,7 @@ impl Snapshot {
         let mut header_line = Vec::new();
         read_bounded_line(&mut reader, MAX_SNAPSHOT_HEADER_BYTES + 1, &mut header_line)?;
         if header_line.len() > MAX_SNAPSHOT_HEADER_BYTES {
-            return Err(CoreError::SnapshotMismatch(
+            return Err(CoreError::SnapshotTooLarge(
                 "snapshot header exceeds maximum allowed size".to_string(),
             ));
         }
@@ -289,17 +315,14 @@ impl Snapshot {
         let cap = max_snapshot_bytes
             .unwrap_or(MAX_SNAPSHOT_IMAGE_BYTES)
             .min(MAX_SNAPSHOT_IMAGE_BYTES);
-        if header.origin.memory_bytes == 0
-            || header.origin.memory_bytes > cap
-            || !header
-                .origin
-                .memory_bytes
-                .is_multiple_of(SNAPSHOT_PAGE_BYTES)
-        {
-            return Err(CoreError::SnapshotMismatch(format!(
-                "the snapshot declares an invalid memory size of {} (limit {cap})",
-                header.origin.memory_bytes
-            )));
+        let declared = header.origin.memory_bytes;
+        let words =
+            format!("the snapshot declares an invalid memory size of {declared} (limit {cap})");
+        if declared > cap {
+            return Err(CoreError::SnapshotTooLarge(words));
+        }
+        if declared == 0 || !declared.is_multiple_of(SNAPSHOT_PAGE_BYTES) {
+            return Err(CoreError::SnapshotMismatch(words));
         }
 
         let max_read = (header.origin.memory_bytes as u64).saturating_add(1);
@@ -379,7 +402,7 @@ fn read_bounded_line<R: BufRead>(
         if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
             let take = pos + 1;
             if out.len().saturating_add(take) > max_len {
-                return Err(CoreError::SnapshotMismatch(
+                return Err(CoreError::SnapshotTooLarge(
                     "snapshot header line is over its size limit".to_string(),
                 ));
             }
@@ -389,7 +412,7 @@ fn read_bounded_line<R: BufRead>(
         }
         let len = buf.len();
         if out.len().saturating_add(len) > max_len {
-            return Err(CoreError::SnapshotMismatch(
+            return Err(CoreError::SnapshotTooLarge(
                 "snapshot header line is over its size limit".to_string(),
             ));
         }

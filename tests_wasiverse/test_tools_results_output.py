@@ -496,7 +496,7 @@ def test_a_display_past_the_copy_cap_with_tools_on_arrives_cut_and_says_so(
     assert len(done.displays) == 1, done
     shown = done.displays[0].data["text/plain"]
     assert 0 < len(shown) <= 4096
-    assert "displays" in done.truncated
+    assert done.displays_truncated
 
 
 def test_a_turn_with_no_output_limit_keeps_no_copy_cap_from_the_turn_before(
@@ -510,4 +510,4 @@ def test_a_turn_with_no_output_limit_keeps_no_copy_cap_from_the_turn_before(
     assert done.exit_code == 0, done.stderr.decode("utf-8", "replace")
     assert len(done.displays) == 1, done
     assert done.displays[0].data["text/plain"] == repr("a" * 5000)
-    assert "displays" not in done.truncated
+    assert not done.displays_truncated

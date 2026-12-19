@@ -988,7 +988,9 @@ fn snapshot_after_a_turn(
         };
         return Err(failed("exit", message));
     }
-    session.snapshot()
+    // The session's memory is kept, and the snapshot is still one made from this code. It says
+    // so as Python's does.
+    session.snapshot().map(|made| made.made_from_code(code))
 }
 
 #[cfg(test)]

@@ -523,7 +523,7 @@ pub(crate) fn restore_memory_image(
     if let Some(limit) = memory_limit
         && image.len() > limit
     {
-        return Err(CoreError::SnapshotMismatch(format!(
+        return Err(CoreError::SnapshotTooLarge(format!(
             "snapshot memory size {} exceeds the memory limit {limit}",
             image.len()
         )));
