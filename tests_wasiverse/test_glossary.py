@@ -277,7 +277,10 @@ MESSAGE_WORDS: tuple[tuple[str, str, dict[str, str], dict[str, str]], ...] = (
         "a step",
         r"(?i)(?:\b(?:a|another) |\bmid-)steps?\b",
         {},
-        {},
+        {
+            "crates/wasiverse/src/session.rs": "it names `Session::step`, the call a caller makes "
+            "on a turn it drives itself",
+        },
     ),
     ("prelude", r"(?i)\bpreludes?\b", {}, {}),
     ("checkpoint", r"(?i)\bcheckpoints?\b", {}, {}),

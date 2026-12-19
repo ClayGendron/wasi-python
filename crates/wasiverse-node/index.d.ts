@@ -490,7 +490,7 @@ export declare class Session {
    */
   run(code: string, options?: TurnOptions): Completed;
   runAsync(code: string, options?: TurnOptions): Promise<Completed>;
-  /** Keep the session's memory, between turns. Before a turn has returned, a session not started from a snapshot is refused with `ERR_WASIVERSE_SNAPSHOT_FAILED`. */
+  /** Keep the session's memory, between turns. Before a turn of its own has returned, a session is refused with `ERR_WASIVERSE_SNAPSHOT_FAILED`. */
   snapshot(): Snapshot;
   /** End the session; it never waits. A step under way is cancelled and ends the session `closed`, and a turn waiting on a gate or a tool settles. */
   close(): void;

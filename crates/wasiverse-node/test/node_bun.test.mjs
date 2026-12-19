@@ -1458,7 +1458,7 @@ testCase("a_sessions_calls_answer_with_the_tables_codes_and_words", async () => 
       return new Promise((resolve) => (release = resolve));
     },
   });
-  // Before a turn has returned, a session not started from a snapshot is refused in plain words.
+  // Before a turn of its own has returned, a session is refused in plain words.
   assert.throws(
     () => sess.snapshot(),
     (err) =>
@@ -1482,7 +1482,15 @@ testCase("a_sessions_calls_answer_with_the_tables_codes_and_words", async () => 
   await first;
   assert.ok(sess.snapshot() instanceof Snapshot);
   const fork = wv.openSession("life", { snapshot: sess.snapshot() });
-  assert.ok(fork.snapshot() instanceof Snapshot, "a session from a snapshot needs no turn of its own");
+  // A session from a snapshot needs a turn of its own too, and is refused in the same words.
+  assert.throws(
+    () => fork.snapshot(),
+    (err) =>
+      err.code === ERROR_CODES.SNAPSHOT_FAILED &&
+      err.message === "snapshot failed (no turn): a snapshot needs a turn that returned: run a turn first"
+  );
+  fork.run("x");
+  assert.ok(fork.snapshot() instanceof Snapshot);
   fork.close();
   const quit = sess.run("q");
   assert.equal(quit.exitCode, 7);

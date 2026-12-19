@@ -192,8 +192,11 @@ fn an_open_session_refuses_a_step_an_answer_and_a_snapshot_before_its_first_turn
     s.snapshot().expect("a snapshot after a turn returned");
 }
 
+/// A program may be unable to snapshot a session that has not run a turn, whatever the session
+/// started from, so the rule is one rule: a session from a snapshot waits for its own first turn
+/// too, and is refused in the same words.
 #[test]
-fn a_session_started_from_a_snapshot_snapshots_before_its_own_first_turn() {
+fn a_session_started_from_a_snapshot_needs_its_own_first_turn_too() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let s = wv.open_session("life", SessionOptions::default()).unwrap();
@@ -204,9 +207,16 @@ fn a_session_started_from_a_snapshot_snapshots_before_its_own_first_turn() {
         ..SessionOptions::default()
     };
     let forked = wv.open_session("life", fork).unwrap();
+    let err = forked.snapshot().unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "snapshot failed (no turn): a snapshot needs a turn that returned: run a turn first"
+    );
+    assert_eq!(forked.ended_reason(), None);
+    forked.run("x", turn()).unwrap();
     forked
         .snapshot()
-        .expect("a session from a snapshot goes on to its program");
+        .expect("a snapshot after the session's own turn returned");
 }
 
 #[test]

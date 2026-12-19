@@ -70,8 +70,8 @@ struct Slot {
 }
 
 /// The turn slot under its lock. The session's machine is used through it while it is held, and
-/// a warning that the timer could not start is given only once the slot is let go, so no lock of
-/// the front door's is held while it is written.
+/// a warning that the timer could not start is given only once the slot is let go, so none of
+/// the session's locks is held while it is written.
 struct HeldSlot<'a> {
     guard: Option<MutexGuard<'a, Slot>>,
     machine: &'a SharedMachine,
@@ -699,7 +699,7 @@ impl Session {
     /// Save the live session's memory between two turns as a snapshot, for a session or a run of
     /// the same program to start from. A program whose catalog entry has no snapshots is
     /// refused by name, and so is a session with a file left open, and one that has not yet
-    /// finished a turn and did not start from a snapshot.
+    /// finished a turn of its own, whatever it started from.
     pub fn snapshot(&self) -> Result<Snapshot, Error> {
         let me = std::thread::current().id();
         let refused =
@@ -710,7 +710,7 @@ impl Session {
                 drop(slot);
                 return Err(self.refused(refusal));
             }
-            let ready = slot.turn_returned || self.snapshot_memory_sha256.is_some();
+            let ready = slot.turn_returned;
             let work = slot.with(|m| -> Result<_, Error> {
                 m.check_bounds()?;
                 if let Some(refused) = refused {

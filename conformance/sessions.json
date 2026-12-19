@@ -1177,6 +1177,23 @@
           }
         },
         {
+          "snapshot": "early-in-the-second",
+          "session": "a",
+          "expect": {
+            "error": "SnapshotFailed",
+            "message": "snapshot failed (no turn): a snapshot needs a turn that returned: run a turn first"
+          }
+        },
+        {
+          "turn": "print(seen)",
+          "session": "a",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": "1\n"
+          }
+        },
+        {
           "snapshot": "again",
           "session": "a",
           "expect": {
