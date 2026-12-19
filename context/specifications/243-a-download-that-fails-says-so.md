@@ -1,6 +1,6 @@
 # 243: A download that fails says so
 
-- **Status:** drafted 2026-12-18 from the owner's ruling of that day; not built.
+- **Status:** drafted 2026-12-18 from the owner's ruling of that day; built 2026-12-18 and merged 2026-12-19 (landing notes below).
 - **Owner:** Clay Gendron
 - **Kind:** one new error of the front door and its name in every library. Not structural. No guest, artifact set or build recipe changes.
 - **Depends on:** 238.
@@ -46,4 +46,16 @@ None open. Ruled 2026-12-18: a new `DownloadFailed` (`../decisions.md`, "The gap
 
 ## Landing notes
 
-Not built.
+Built 2026-12-18 by an Opus builder in a worktree on the old names (`da9a9f4c`), and merged 2026-12-19 by cherry-pick onto the tree the glossary had renamed. Fourteen files conflicted; each took this change's side under the new names, so the error a download no longer raises is `NotDownloaded`, as the glossary's specification said the second to land would say.
+
+- **What landed.** Rust `Error::DownloadFailed { program, reason }` with the code `DOWNLOAD_FAILED` and the words "downloading {program} failed: {reason}"; Python `DownloadFailed`, a `RuntimeError`; Node `ERR_WASIVERSE_DOWNLOAD_FAILED`. The command prints the library's words once and exits 1.
+- **Every way a download fails, and its error now.** An empty list or an unknown name is `UnknownProgram`, as before. A file off its pin or of the wrong size, and a compressed file that will not unpack after its pin matched, are `NOT_DOWNLOADED`, as before. A compiled program the cache refuses, and a catalog that cannot be read, are `RUNTIME`, as before. Moved to `DOWNLOAD_FAILED`: a host not reached, an error status, a body cut short or past its limit, and a folder that lacks the file (each was `NOT_INSTALLED`); an address that is not HTTPS (was `NOT_INSTALLED`); a write, a rename, or a sync into the store (was `RUNTIME`).
+- **A crate the design did not list.** `wasiverse-catalog` gained `CatalogError::Download`, since only it knows which kind of failure it met. The enum was already `#[non_exhaustive]`.
+- **Messages.** A failed fetch says "cannot fetch '<file>' from '<address>'" with the address stripped of its credential, query, and fragment by `shown_url`. The command's line is "error: downloading X failed: ..." in place of a line that said "failed" twice.
+- **Seen failing first.** The Rust test of four sources (`left: "NOT_INSTALLED"`, `right: "DOWNLOAD_FAILED"`), the command's test (the doubled words), the unit test of `shown_url` (it did not compile), Node's test (the code was missing). **Not seen failing first:** Python's test, which without the change fails on the missing name `DownloadFailed`.
+- **A test changed.** `a_download_from_any_source_reports_its_progress_by_program` held that a refused `http://example.invalid` mirror was `Error::Store` with its exact words; it now holds `Error::DownloadFailed`, the code, and the new exact words. It is as strict as before.
+- **Review.** `../reviews/243-a-download-that-fails-says-so-pr-2026-12-19.md`: "Lands", four Lows. The merge was read against the builder's commit and nothing was dropped. Low 1 said the HTTP client's words for a bad address repeat it whole: its example did not leak when run (the client answers "invalid format" for it, and five other malformed addresses gave no token either), so the fixed words for that one error are a guard for a case the HTTPS check lets nothing reach today, and the test case added for it passes with and without them. Low 2, fixed: the host shown on a run's first-download line is now built from `shown_url`, so it carries no credential or query, with two unit cases (not run before the fix; the old function returns the credential by its code). Low 3, answered: work on `wasiverse-build` carries no news file (the owner's ruling of 2026-12-16), and these notes are written. Low 4, answered above.
+- **One probe reached for a host by mistake.** While checking Low 1 the orchestrator ran a probe list that included a made-up host name, and the session's proxy refused the connection. Nothing was sent, and the probe is not in the tree.
+- **Left open, each a gap.** A compiled program whose install fails on a write stays `RUNTIME`, since that error is a plain string. No conformance row, since the session drivers never download.
+- **Gates.** On the merged tree with the review's fixes, in one run from the top: fmt, clippy, and the 1.97.0 check pass; `cargo test --workspace` 281 passed, 3 ignored; `tests_wasiverse` 883 passed, 289 skipped; conformance 35 cases through Rust, Python, Node, and Bun, and 1 program through five hosts with 8 skipped as not built here; sessions 16 case runs with 13 skipped as not built here; Node's and Bun's three test files pass; ruff, ruff format, `mypy --strict python/wasiverse`, and `tests/lint` (14) pass; the adapter's fast slice 47 passed.
+- **CI.** The push that carries this file starts the run; its id is written here with the next commit to this file.
