@@ -1169,7 +1169,7 @@ testCase("a_step_after_the_end_is_answered_as_the_library_answers", () => {
   while (ev.kind !== "done") ev = stepper.stepSync();
   assert.throws(
     () => stepper.stepSync(),
-    (err) => /^\[ERR_WASIVERSE_INVALID\] the run has ended$/.test(err.message)
+    (err) => /^\[ERR_WASIVERSE_INVALID_STATE\] the run has ended$/.test(err.message)
   );
 });
 
@@ -1476,7 +1476,7 @@ testCase("a_sessions_calls_answer_with_the_tables_codes_and_words", async () => 
   );
   assert.throws(
     () => sess._native.stepSync(),
-    (err) => err.message === "[ERR_WASIVERSE_INVALID] no turn is running in this session"
+    (err) => err.message === "[ERR_WASIVERSE_INVALID_STATE] no turn is running in this session"
   );
   // While a turn waits on the caller's function, a turn and a snapshot are busy, and the
   // getters answer at once.

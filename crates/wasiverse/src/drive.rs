@@ -12,7 +12,9 @@
 use crate::error::Error;
 use crate::front_door::Completed;
 use crate::lower::{ProviderTable, Scratch};
-use crate::options::{CancelHandle, OnHostCall, OnOutput, OutputChunk, OutputStream, invalid};
+use crate::options::{
+    CancelHandle, OnHostCall, OnOutput, OutputChunk, OutputStream, invalid, invalid_state,
+};
 use crate::results::{Kept, ResultHost, Routed};
 use crate::tools::{
     Bound, Gate, Ran, RunningCalls, Step as ToolStep, ToolCall, ToolHost, ToolRecord, Value,
@@ -340,7 +342,7 @@ impl HostSide {
     /// Answer the tool call that waits by running it within the run's bounds.
     pub(crate) fn run_tool(&mut self, call: &ToolCall) -> Result<(), Error> {
         let (Some((_, Waiting::Tool)), Some(_)) = (self.waiting, self.tools.as_ref()) else {
-            return Err(invalid("no tool call waits for an answer"));
+            return Err(invalid_state("no tool call waits for an answer"));
         };
         let work = call.clone();
         let (limit, from) = (call.tool.timeout(), self.call_started);
@@ -372,7 +374,7 @@ impl HostSide {
         let (Some((seq, Waiting::Gate | Waiting::Tool)), Some(tools)) =
             (self.waiting, self.tools.as_mut())
         else {
-            return Err(invalid("no tool call waits for an answer"));
+            return Err(invalid_state("no tool call waits for an answer"));
         };
         let response = tools.interrupted(kind, message, true);
         self.waiting = None;
@@ -449,7 +451,7 @@ impl HostSide {
     /// its answer.
     pub(crate) fn ready_to_step(&self) -> Result<(), Error> {
         match self.waiting {
-            Some(_) => Err(invalid("answer the last event before the next step")),
+            Some(_) => Err(invalid_state("answer the last event before the next step")),
             None => Ok(()),
         }
     }
@@ -597,7 +599,9 @@ impl HostSide {
         // The gate allowed a call whose tool event the next step hands out; until then nothing
         // waits for an answer.
         if self.next_event.is_some() {
-            return Err(invalid("an event waits to be handed out; step to take it"));
+            return Err(invalid_state(
+                "an event waits to be handed out; step to take it",
+            ));
         }
         let deadline_passed = self.bound().at_deadline();
         // A gate that allows once the tool's time is spent runs no tool: the call timed out.
@@ -628,7 +632,7 @@ impl HostSide {
                         }
                     },
                     ToolStep::Answer(response) => tool_reply(seq, response),
-                    ToolStep::Gate(_) => return Err(invalid("the gate was asked twice")),
+                    ToolStep::Gate(_) => return Err(invalid_state("the gate was asked twice")),
                 }
             }
             (Some((seq, Waiting::Tool)), Answer::Tool(result), Some(tools)) => {
@@ -665,8 +669,8 @@ impl HostSide {
                 }
                 tool_reply(seq, tools.ended(&kind, message, fault, abandoned))
             }
-            (None, _, _) => return Err(invalid("no event waits for an answer")),
-            (Some(_), _, _) => return Err(invalid("the answer is not of the event's kind")),
+            (None, _, _) => return Err(invalid_state("no event waits for an answer")),
+            (Some(_), _, _) => return Err(invalid_state("the answer is not of the event's kind")),
         };
         self.waiting = None;
         self.reply = Some(reply);
@@ -721,7 +725,7 @@ impl Run {
     /// Run the program until it asks for something the caller answers, or until it ends.
     pub fn step(&mut self) -> Result<Next, Error> {
         if self.done {
-            return Err(invalid("the run has ended"));
+            return Err(invalid_state("the run has ended"));
         }
         if let Some(event) = self.host.take_event() {
             return Ok(Next::Event(event));

@@ -6,7 +6,7 @@ use crate::drive::{Answer, Callbacks, Event, HostSetup, HostSide, Next, complete
 use crate::error::{Error, SnapshotUse};
 use crate::front_door::Completed;
 use crate::lower::{self, PythonOptions, Scratch};
-use crate::options::{SessionOptions, TurnOptions, invalid};
+use crate::options::{SessionOptions, TurnOptions, invalid_state};
 use crate::program;
 use crate::snapshot::Snapshot;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -442,9 +442,9 @@ impl Session {
             Refusal::Busy(message) => Error::SessionBusy {
                 message: message.to_string(),
             },
-            Refusal::Invalid(message) => invalid(message),
+            Refusal::Invalid(message) => invalid_state(message),
             Refusal::NoTurn if self.machine.with(|m| m.ended().is_some()) => self.ended_error(),
-            Refusal::NoTurn => invalid(NO_TURN),
+            Refusal::NoTurn => invalid_state(NO_TURN),
             Refusal::Ended => self.ended_error(),
         }
     }

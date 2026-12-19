@@ -349,6 +349,7 @@ true
 | `ERR_WASIVERSE_SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |
 | `ERR_WASIVERSE_SNAPSHOT_FAILED` | A snapshot the program could not take |
 | `ERR_WASIVERSE_INVALID` | A wrong argument or option |
+| `ERR_WASIVERSE_INVALID_STATE` | A call at the wrong moment, such as a step of a run that has ended |
 | `ERR_WASIVERSE_INVALID_GRANT` | A grant, a mount, or a working directory that is refused |
 | `ERR_WASIVERSE_DISALLOWED_IMPORT` | A WebAssembly file that imports what the sandbox does not offer |
 | `ERR_WASIVERSE_POOL_EXHAUSTED` | A pooled `Wasiverse` with every slot in use |

@@ -10,6 +10,7 @@ export type ErrorCode =
   | "ERR_WASIVERSE_TOOL_ERROR"
   | "ERR_WASIVERSE_TOOL_DENIED"
   | "ERR_WASIVERSE_INVALID"
+  | "ERR_WASIVERSE_INVALID_STATE"
   | "ERR_WASIVERSE_INVALID_GRANT"
   | "ERR_WASIVERSE_DISALLOWED_IMPORT"
   | "ERR_WASIVERSE_POOL_EXHAUSTED"
@@ -58,6 +59,8 @@ export declare const ERROR_CODES: Readonly<{
   TOOL_DENIED: "ERR_WASIVERSE_TOOL_DENIED";
   /** An argument was wrong: an option out of range, or one the program cannot take. */
   INVALID: "ERR_WASIVERSE_INVALID";
+  /** A call came at the wrong moment, such as a step of a run that has ended. */
+  INVALID_STATE: "ERR_WASIVERSE_INVALID_STATE";
   /** A grant the engine judged unsafe, or a working folder no grant or mount serves. */
   INVALID_GRANT: "ERR_WASIVERSE_INVALID_GRANT";
   /** The WebAssembly file imports a function wasiverse does not offer. */

@@ -329,7 +329,7 @@ impl Stepper for Run {
 /// The error of a step or a use after a run ended, as the library gives it: the run is dropped
 /// once it ends, so its memory goes back at once, and its own answer is said here.
 fn ran_out() -> napi::Error {
-    lib_err(wasiverse::Error::Invalid {
+    lib_err(wasiverse::Error::InvalidState {
         message: "the run has ended".to_string(),
     })
 }

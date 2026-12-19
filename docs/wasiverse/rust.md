@@ -425,6 +425,7 @@ fn main() -> Result<(), wasiverse::Error> {
 | `Error::SnapshotMismatch` | `SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |
 | `Error::SnapshotFailed` | `SNAPSHOT_FAILED` | A snapshot could not be made, because a file was left open or the code failed |
 | `Error::Invalid` | `INVALID` | An option out of range, or one the program cannot take |
+| `Error::InvalidState` | `INVALID_STATE` | A call at the wrong moment, such as a step before the last event was answered, or a step of a run that has ended |
 | `Error::InvalidGrant` | `INVALID_GRANT` | A grant the engine judged unsafe, or a working directory no grant or mount serves |
 | `Error::Prepare` | `NOT_DOWNLOADED`, `INVALID_GRANT`, or `RUNTIME` | A program in the store could not be prepared to run. A missing or changed file is `NOT_DOWNLOADED`, and a path reserved for Python's library is `INVALID_GRANT` |
 | `Error::Store` | `NOT_DOWNLOADED` or `RUNTIME` | The store could not check a program's files, or a catalog could not be read. A file missing or changed is `NOT_DOWNLOADED`. It holds a `StoreError`, whose `source` is the reason behind it |

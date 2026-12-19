@@ -51,6 +51,9 @@ pub enum Error {
     /// An argument was wrong: an option out of range, one the program cannot take, or a snapshot
     /// over a size limit.
     Invalid { message: String },
+    /// A call came at the wrong moment: a step before the last event was answered, an answer
+    /// when nothing waits for one, or a step of a run that has ended.
+    InvalidState { message: String },
     /// A step of preparing a program that is in the store failed.
     Prepare {
         program: String,
@@ -72,9 +75,9 @@ pub enum Error {
 impl Error {
     /// The error's stable code, the same in every library: `UNKNOWN_PROGRAM`, `NOT_DOWNLOADED`,
     /// `DOWNLOAD_FAILED`, `NOT_SUPPORTED`, `SESSION_ENDED`, `SESSION_BUSY`, `SNAPSHOT_MISMATCH`,
-    /// `SNAPSHOT_FAILED`, `TOOL_ERROR`,
-    /// `TOOL_DENIED`, `INVALID`, `INVALID_GRANT`, `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`,
-    /// `PROTOCOL`, or `RUNTIME` for the rest. The variant's fields carry its details.
+    /// `SNAPSHOT_FAILED`, `TOOL_ERROR`, `TOOL_DENIED`, `INVALID`, `INVALID_STATE`,
+    /// `INVALID_GRANT`, `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`, `PROTOCOL`, or `RUNTIME` for the
+    /// rest. The variant's fields carry its details.
     pub fn code(&self) -> &'static str {
         match self {
             Error::UnknownProgram { .. } => "UNKNOWN_PROGRAM",
@@ -97,6 +100,7 @@ impl Error {
             Error::ToolError { .. } => "TOOL_ERROR",
             Error::ToolDenied { .. } => "TOOL_DENIED",
             Error::Invalid { .. } => "INVALID",
+            Error::InvalidState { .. } => "INVALID_STATE",
             Error::InvalidGrant { .. }
             | Error::Prepare {
                 step: PrepareStep::Reserved,
@@ -272,6 +276,7 @@ impl fmt::Display for Error {
             | Self::SessionBusy { message }
             | Self::ToolDenied { message }
             | Self::Invalid { message }
+            | Self::InvalidState { message }
             | Self::InvalidGrant { message } => f.write_str(message),
             Self::Engine(e) => e.fmt(f),
             Self::Io(e) => e.fmt(f),
@@ -346,6 +351,7 @@ impl fmt::Debug for Error {
             Self::ToolError { .. } => "ToolError",
             Self::ToolDenied { .. } => "ToolDenied",
             Self::Invalid { .. } => "Invalid",
+            Self::InvalidState { .. } => "InvalidState",
             Self::Prepare { .. } => "Prepare",
             Self::InvalidGrant { .. } => "InvalidGrant",
             Self::Store(_) => "Store",

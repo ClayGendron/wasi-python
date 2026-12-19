@@ -691,6 +691,13 @@ pub(crate) fn invalid(message: impl Into<String>) -> Error {
     }
 }
 
+/// A refusal of a call that came at the wrong moment, with the message the caller reads.
+pub(crate) fn invalid_state(message: impl Into<String>) -> Error {
+    Error::InvalidState {
+        message: message.into(),
+    }
+}
+
 #[cfg(test)]
 mod staged_bytes {
     use super::*;

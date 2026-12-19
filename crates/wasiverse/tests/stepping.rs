@@ -92,15 +92,19 @@ fn a_step_before_the_last_event_is_answered_is_refused() {
         Next::Event(Event::HostCall { .. })
     ));
     let refused = run.step().unwrap_err();
+    assert_eq!(refused.code(), "INVALID_STATE", "{refused:?}");
     assert_eq!(
         refused.to_string(),
         "answer the last event before the next step"
     );
-    let wrong = run.answer(Answer::File(Err(FsError::errno(Errno::NoSys))));
-    assert_eq!(
-        wrong.unwrap_err().to_string(),
-        "the answer is not of the event's kind"
+    let wrong = run
+        .answer(Answer::File(Err(FsError::errno(Errno::NoSys))))
+        .unwrap_err();
+    assert!(
+        matches!(wrong, wasiverse::Error::InvalidState { .. }),
+        "{wrong:?}"
     );
+    assert_eq!(wrong.to_string(), "the answer is not of the event's kind");
 }
 
 #[test]

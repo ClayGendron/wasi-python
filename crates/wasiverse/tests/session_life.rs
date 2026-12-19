@@ -124,9 +124,10 @@ fn busy(err: Error, words: &str) {
     assert_eq!(err.to_string(), words);
 }
 
-fn invalid(err: Error, words: &str) {
+fn wrong_moment(err: Error, words: &str) {
+    assert_eq!(err.code(), "INVALID_STATE", "{err:?}");
     assert!(
-        matches!(&err, Error::Invalid { message } if message == words),
+        matches!(&err, Error::InvalidState { message } if message == words),
         "{err:?}"
     );
 }
@@ -157,7 +158,7 @@ fn until_stepping(s: &Session) {
     while std::time::Instant::now() < until {
         match s.answer(Answer::HostCall(None)) {
             Err(Error::SessionBusy { .. }) => return,
-            Err(Error::Invalid { .. }) => std::thread::yield_now(),
+            Err(Error::InvalidState { .. }) => std::thread::yield_now(),
             other => panic!("an answer probe changed the session: {other:?}"),
         }
     }
@@ -169,8 +170,8 @@ fn an_open_session_refuses_a_step_an_answer_and_a_snapshot_before_its_first_turn
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
     let s = wv.open_session("life", SessionOptions::default()).unwrap();
-    invalid(s.step().unwrap_err(), NO_TURN);
-    invalid(s.answer(Answer::HostCall(None)).unwrap_err(), NO_TURN);
+    wrong_moment(s.step().unwrap_err(), NO_TURN);
+    wrong_moment(s.answer(Answer::HostCall(None)).unwrap_err(), NO_TURN);
     let err = s.snapshot().unwrap_err();
     assert_eq!(err.code(), "SNAPSHOT_FAILED");
     assert!(
@@ -235,7 +236,7 @@ fn a_parked_turn_refuses_a_second_turn_and_a_snapshot_as_busy() {
     assert_eq!((s.ended_reason(), s.shutdown_outcome()), (None, None));
     s.answer(Answer::HostCall(Some(b"hi".to_vec()))).unwrap();
     assert!(matches!(s.step().unwrap(), Next::Done(_)));
-    invalid(s.step().unwrap_err(), NO_TURN);
+    wrong_moment(s.step().unwrap_err(), NO_TURN);
 }
 
 #[test]
@@ -500,7 +501,7 @@ fn a_step_before_the_last_event_is_answered_is_refused_and_the_turn_stays_parked
         s.step().unwrap(),
         Next::Event(Event::HostCall { .. })
     ));
-    invalid(
+    wrong_moment(
         s.step().unwrap_err(),
         "answer the last event before the next step",
     );

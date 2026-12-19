@@ -88,6 +88,7 @@ fn error_row(err: &Error) -> Value {
         Error::ToolError { .. } => "ToolError",
         Error::ToolDenied { .. } => "ToolDenied",
         Error::Invalid { .. } => "Invalid",
+        Error::InvalidState { .. } => "InvalidState",
         Error::Prepare { .. } => "Prepare",
         Error::InvalidGrant { .. } => "InvalidGrant",
         _ => "Error",
