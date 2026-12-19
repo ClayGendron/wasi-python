@@ -25,6 +25,8 @@ Every call is a method on a `Wasiverse`, which holds the store, the folder where
 
 A program is downloaded once and kept in the store. `download` fetches programs, checks every file against the SHA-256 its release pins, and makes no request for a file already checked. `run` never downloads.
 
+A download that cannot reach a file, or cannot write it to the store, returns `Error::DownloadFailed`, whose message names the file and the reason. A file that arrives and does not match its pin returns `Error::Store`.
+
 `download_from(&names, folder)` installs programs from a folder that holds a release's files, and opens no socket. `download_with(&names, from, progress)` takes a `DownloadFrom`, which is `Release`, `Mirror(url)`, or `Folder(path)`, and calls `progress` with the program's name, the bytes fetched, and the bytes in all.
 
 ```rust
@@ -416,6 +418,7 @@ fn main() -> Result<(), wasiverse::Error> {
 |---|---|---|
 | `Error::UnknownProgram` | `UNKNOWN_PROGRAM` | No program in the catalog has the name |
 | `Error::NotDownloaded` | `NOT_DOWNLOADED` | The program is in the catalog and not in the store |
+| `Error::DownloadFailed` | `DOWNLOAD_FAILED` | A download could not reach a program's file, or could not write it to the store. It holds the program's name and the reason, which names the file |
 | `Error::NotSupported` | `NOT_SUPPORTED` | The program has no sessions, snapshots, tools, or package listing |
 | `Error::SessionEnded` | `SESSION_ENDED` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
 | `Error::SnapshotMismatch` | `SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |
@@ -423,7 +426,7 @@ fn main() -> Result<(), wasiverse::Error> {
 | `Error::Invalid` | `INVALID` | An option out of range, or one the program cannot take |
 | `Error::InvalidGrant` | `INVALID_GRANT` | A grant the engine judged unsafe, or a working directory no grant or mount serves |
 | `Error::Prepare` | `NOT_DOWNLOADED`, `INVALID_GRANT`, or `RUNTIME` | A program in the store could not be prepared to run. A missing or changed file is `NOT_DOWNLOADED`, and a path reserved for Python's library is `INVALID_GRANT` |
-| `Error::Store` | `NOT_DOWNLOADED` or `RUNTIME` | The store could not fetch or check a program's files, or a catalog could not be read. A file missing, changed, or not fetched is `NOT_DOWNLOADED`. It holds a `StoreError`, whose `source` is the reason behind it |
+| `Error::Store` | `NOT_DOWNLOADED` or `RUNTIME` | The store could not check a program's files, or a catalog could not be read. A file missing or changed is `NOT_DOWNLOADED`. It holds a `StoreError`, whose `source` is the reason behind it |
 | `Error::Engine` | `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`, `PROTOCOL`, or `RUNTIME` | The engine could not start a WebAssembly file, set a limit, or read a file |
 | `Error::Io` | `RUNTIME` | A file of your own code could not be read or written, through `?` on a `std::io::Error` |
 

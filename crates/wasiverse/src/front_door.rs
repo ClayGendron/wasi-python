@@ -407,7 +407,8 @@ impl Wasiverse {
                         cache.map(|c| c as _),
                         &profile,
                         &mut |done, total| progress(name, done, total),
-                    )?
+                    )
+                    .map_err(|e| download_failed(name, e))?
                     .into_iter()
                     .map(DownloadedFile::of),
             );
@@ -635,6 +636,19 @@ impl Started {
             self.callbacks,
             self.scratch,
         ))
+    }
+}
+
+/// Wasiverse's error for a store's failure in a download of `program`: a file that could not
+/// be fetched or kept is the download's own failure; any other keeps the store's error.
+#[cfg(feature = "download")]
+fn download_failed(program: &str, e: wasiverse_catalog::CatalogError) -> Error {
+    match e {
+        wasiverse_catalog::CatalogError::Download(reason) => Error::DownloadFailed {
+            program: program.to_string(),
+            reason,
+        },
+        other => other.into(),
     }
 }
 

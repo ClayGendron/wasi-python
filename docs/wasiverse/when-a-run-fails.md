@@ -271,6 +271,7 @@ snapshot -> SnapshotFailed (open file)
 |---|---|---|
 | `UnknownProgram` | No program in the catalog has the name | Use a name from `wasiverse.catalog()` |
 | `NotDownloaded` | The program is in the catalog and not in the store, or its files do not match their pins | Run `wasiverse.download(name)` first. Its message names the command |
+| `DownloadFailed` | A download could not reach a program's file, or could not write it to the store. Its message names the file and the reason | Check the network, the mirror, or the folder, and the room in the store. Then download again |
 | `NotSupported` | The program has no sessions, snapshots, tools, or package listing | Use `run` for that program. Only `python`, `js`, and `perl` have sessions |
 | `SessionEnded` | A turn on a session that has ended. Its `reason` says why | Open a new session, from a snapshot if you have one. The reasons are listed below |
 | `SnapshotFailed` | A snapshot could not be made. Its `reason` says why, such as `open file`, `exit`, `timeout`, or `out of fuel` | For `open file`, close the files the session opened. For the others, fix the code the snapshot runs |

@@ -622,6 +622,35 @@ def test_an_unknown_name_is_the_same_error_in_download_and_run(tmp_path: Path) -
     assert str(ran.value).startswith("unknown program 'pythn'; the catalog holds ")
 
 
+def test_a_download_that_cannot_reach_its_file_raises_download_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A download whose file cannot be reached, from a folder that lacks it or a loopback port
+    nothing listens on, raises `DownloadFailed`, a `RuntimeError` and not a `NotDownloaded`, in
+    words that name the file and no token of the address. Nothing leaves this machine."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    probe = socketserver.TCPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+    port = probe.server_address[1]
+    probe.server_close()
+    wv = wasiverse.Wasiverse(store=str(tmp_path / "store"), cache_dir=False)
+    attempts = [
+        lambda: wv.download("jq", from_dir=str(empty)),
+        lambda: wv.download("jq"),
+    ]
+    monkeypatch.setenv("WASIVERSE_BASE_URL", f"http://127.0.0.1:{port}/base?token=hidden")
+    for attempt in attempts:
+        with pytest.raises(wasiverse.DownloadFailed) as failed:
+            attempt()
+        assert isinstance(failed.value, RuntimeError)
+        assert not isinstance(failed.value, wasiverse.NotDownloaded)
+        said = str(failed.value)
+        assert said.startswith("downloading jq failed: "), said
+        assert "'jq.wasm" in said, said
+        assert "hidden" not in said, said
+    assert not any(p.is_file() for p in (tmp_path / "store").rglob("*"))
+
+
 def test_download_reads_the_catalog_that_stands_in(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

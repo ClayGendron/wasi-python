@@ -21,6 +21,11 @@ pub enum Error {
     /// The program is in the catalog and not in the store. A library call never downloads:
     /// `wasiverse download <program>`, or [`crate::Wasiverse::download`], fetches it.
     NotDownloaded { program: String },
+    /// A download of the program failed for a reason other than a file that did not match its
+    /// pin: its source could not be reached or read, its address was refused, or a fetched file
+    /// could not be written where it goes. `reason` names the file and why, and no credential or
+    /// query of the address.
+    DownloadFailed { program: String, reason: String },
     /// The program has no sessions, no snapshots, or no package listing.
     NotSupported { program: String, feature: Feature },
     /// The session has ended, for the reason given (`closed`, `idle`, `lifetime`, `quit`, ...).
@@ -62,7 +67,7 @@ pub enum Error {
 
 impl Error {
     /// The error's stable code, the same in every library: `UNKNOWN_PROGRAM`, `NOT_DOWNLOADED`,
-    /// `NOT_SUPPORTED`, `SESSION_ENDED`, `SNAPSHOT_MISMATCH`, `SNAPSHOT_FAILED`, `TOOL_ERROR`,
+    /// `DOWNLOAD_FAILED`, `NOT_SUPPORTED`, `SESSION_ENDED`, `SNAPSHOT_MISMATCH`, `SNAPSHOT_FAILED`, `TOOL_ERROR`,
     /// `TOOL_DENIED`, `INVALID`, `INVALID_GRANT`, `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`,
     /// `PROTOCOL`, or `RUNTIME` for the rest. The variant's fields carry its details.
     pub fn code(&self) -> &'static str {
@@ -78,6 +83,7 @@ impl Error {
             Error::Store(StoreError(wasiverse_catalog::CatalogError::Artifact(_))) => {
                 "NOT_DOWNLOADED"
             }
+            Error::DownloadFailed { .. } => "DOWNLOAD_FAILED",
             Error::NotSupported { .. } => "NOT_SUPPORTED",
             Error::SessionEnded { .. } => "SESSION_ENDED",
             Error::SnapshotMismatch { .. } => "SNAPSHOT_MISMATCH",
@@ -247,6 +253,9 @@ impl fmt::Display for Error {
                 f,
                 "{program} is not downloaded; run 'wasiverse download {program}' first"
             ),
+            Self::DownloadFailed { program, reason } => {
+                write!(f, "downloading {program} failed: {reason}")
+            }
             Self::NotSupported { program, feature } => not_supported(f, program, feature),
             Self::SessionEnded { reason } => write!(f, "the session has ended: {reason}"),
             Self::SnapshotMismatch { reason } => write!(f, "snapshot mismatch: {reason}"),
@@ -321,6 +330,7 @@ impl fmt::Debug for Error {
         let variant = match self {
             Self::UnknownProgram { .. } => "UnknownProgram",
             Self::NotDownloaded { .. } => "NotDownloaded",
+            Self::DownloadFailed { .. } => "DownloadFailed",
             Self::NotSupported { .. } => "NotSupported",
             Self::SessionEnded { .. } => "SessionEnded",
             Self::SnapshotMismatch { .. } => "SnapshotMismatch",

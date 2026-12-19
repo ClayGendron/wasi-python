@@ -248,6 +248,36 @@ testCase("a_program_not_downloaded_throws_not_installed_and_makes_no_request", a
   assert.deepEqual(fs.readdirSync(store), []);
 });
 
+testCase("a_download_that_cannot_reach_its_file_throws_download_failed", async () => {
+  const empty = fs.mkdtempSync(path.join(scratch, "empty-"));
+  const closed = http.createServer();
+  await new Promise((resolve) => closed.listen(0, "127.0.0.1", resolve));
+  const port = closed.address().port;
+  await new Promise((resolve) => closed.close(resolve));
+  const store = freshStore();
+  const out = await child(
+    `const caught = [];
+     for (const call of [() => api.download(["jq"], { fromDir: ${JSON.stringify(empty)} }),
+                         () => api.download(["jq"])]) {
+       try { await call(); caught.push(null); } catch (e) { caught.push([e.code, e.message]); }
+     }
+     return [caught, api.ERROR_CODES.DOWNLOAD_FAILED];`,
+    { store, baseUrl: `http://127.0.0.1:${port}/base?token=hidden` }
+  );
+  const [caught, named] = out;
+  assert.equal(named, "ERR_WASIVERSE_DOWNLOAD_FAILED");
+  assert.equal(caught.length, 2);
+  for (const [code, message] of caught) {
+    assert.equal(code, "ERR_WASIVERSE_DOWNLOAD_FAILED");
+    assert.match(message, /^downloading jq failed: /);
+    assert.match(message, /'jq\.wasm/);
+    assert.doesNotMatch(message, /hidden/);
+  }
+  const dts = fs.readFileSync(path.join(PKG_DIR, "index.d.ts"), "utf8");
+  assert.match(dts, /DOWNLOAD_FAILED: "ERR_WASIVERSE_DOWNLOAD_FAILED"/);
+  assert.match(dts, /\| "ERR_WASIVERSE_DOWNLOAD_FAILED"/);
+});
+
 testCase("download_then_run_and_runAsync_print_3", async (server) => {
   const missing = JQ_FILES.filter((f) => !fs.existsSync(path.join(GUESTS_DIR, f)));
   if (missing.length) {

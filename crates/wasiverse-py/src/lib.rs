@@ -15,6 +15,7 @@ use pyo3::types::PyDict;
 use snapshot::NativeSnapshot;
 
 create_exception!(wasiverse._native, NativeArtifactsMissing, PyRuntimeError);
+create_exception!(wasiverse._native, NativeDownloadFailed, PyRuntimeError);
 create_exception!(wasiverse._native, NativeSnapshotMismatch, PyValueError);
 create_exception!(wasiverse._native, NativeSnapshotFailed, PyRuntimeError);
 create_exception!(wasiverse._native, NativeSessionEnded, PyRuntimeError);
@@ -229,6 +230,10 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "NativeArtifactsMissing",
         py.get_type::<NativeArtifactsMissing>(),
+    )?;
+    m.add(
+        "NativeDownloadFailed",
+        py.get_type::<NativeDownloadFailed>(),
     )?;
     m.add(
         "NativeSnapshotMismatch",

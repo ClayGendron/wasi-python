@@ -26,7 +26,7 @@ print(done.exit_code, done.stdout.decode(), end="")
 0 3
 ```
 
-`run` takes the program's name, its arguments, and options by keyword. It returns a `Completed`, the result of a finished run. A program that is not downloaded raises `NotDownloaded`, whose message names the command that fetches it.
+`run` takes the program's name, its arguments, and options by keyword. It returns a `Completed`, the result of a finished run. A program that is not downloaded raises `NotDownloaded`, whose message names the command that fetches it. A download that cannot reach a file, or cannot write it to the store, raises `DownloadFailed`, whose message names the file and the reason.
 
 A program reads standard input from `stdin` and its environment from `env`.
 
@@ -236,6 +236,7 @@ done = wv.run("python", ["-c", "print('hello')"])
 |---|---|
 | `UnknownProgram` | No program in the catalog has the name |
 | `NotDownloaded` | The program is in the catalog and not in the store, or its files do not match their pins |
+| `DownloadFailed` | A download could not reach a program's file, or could not write it to the store |
 | `NotSupported` | The program has no sessions, snapshots, tools, or package listing |
 | `SessionEnded` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |

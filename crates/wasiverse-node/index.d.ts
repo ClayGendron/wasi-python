@@ -1,6 +1,7 @@
 export type ErrorCode =
   | "ERR_WASIVERSE_UNKNOWN_PROGRAM"
   | "ERR_WASIVERSE_NOT_DOWNLOADED"
+  | "ERR_WASIVERSE_DOWNLOAD_FAILED"
   | "ERR_WASIVERSE_NOT_SUPPORTED"
   | "ERR_WASIVERSE_SESSION_ENDED"
   | "ERR_WASIVERSE_SNAPSHOT_MISMATCH"
@@ -35,6 +36,8 @@ export declare const ERROR_CODES: Readonly<{
   UNKNOWN_PROGRAM: "ERR_WASIVERSE_UNKNOWN_PROGRAM";
   /** The program is in the catalog and not downloaded. The message names `wasiverse download`. */
   NOT_DOWNLOADED: "ERR_WASIVERSE_NOT_DOWNLOADED";
+  /** A download could not fetch a program's file, or could not write it where it goes. The message names the file. */
+  DOWNLOAD_FAILED: "ERR_WASIVERSE_DOWNLOAD_FAILED";
   /** The program has no sessions, no snapshots, or no package listing; the message lists those that do. */
   NOT_SUPPORTED: "ERR_WASIVERSE_NOT_SUPPORTED";
   /** The session has ended; the message gives the reason. */

@@ -8,8 +8,8 @@ use crate::front_session::{self, NativeDoorSession};
 use crate::front_tools;
 use crate::snapshot::NativeSnapshot;
 use crate::{
-    NativeArtifactsMissing, NativeNotSupported, NativePoolExhausted, NativeSessionEnded,
-    NativeSnapshotFailed, NativeSnapshotMismatch, NativeUnknownProgram,
+    NativeArtifactsMissing, NativeDownloadFailed, NativeNotSupported, NativePoolExhausted,
+    NativeSessionEnded, NativeSnapshotFailed, NativeSnapshotMismatch, NativeUnknownProgram,
 };
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -82,6 +82,7 @@ pub fn error_to_py(err: Error) -> PyErr {
             _ => PyRuntimeError::new_err(message),
         },
         ("NOT_DOWNLOADED", _) => NativeArtifactsMissing::new_err(message),
+        ("DOWNLOAD_FAILED", _) => NativeDownloadFailed::new_err(message),
         ("UNKNOWN_PROGRAM", _) => NativeUnknownProgram::new_err(message),
         ("NOT_SUPPORTED", _) => NativeNotSupported::new_err(message),
         ("SNAPSHOT_MISMATCH", _) => NativeSnapshotMismatch::new_err(message),

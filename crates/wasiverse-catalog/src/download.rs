@@ -42,6 +42,23 @@ pub fn url_host(url: &str) -> &str {
     rest.split('/').next().unwrap_or(rest)
 }
 
+/// A URL as a message may show it: without the credential its authority may carry, and without
+/// its query and fragment, where a token may be.
+pub fn shown_url(url: &str) -> String {
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    let url = &url[..end];
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if scheme.is_empty() {
+        format!("{host}{path}")
+    } else {
+        format!("{scheme}://{host}{path}")
+    }
+}
+
 /// Refuse any URL that is neither `https://` nor plain HTTP to a loopback address.
 pub fn validate_download_url(url: &str) -> Result<(), CatalogError> {
     if url.starts_with("https://") {
@@ -60,8 +77,9 @@ pub fn validate_download_url(url: &str) -> Result<(), CatalogError> {
             return Ok(());
         }
     }
-    Err(CatalogError::Artifact(format!(
-        "refusing a download URL that is not HTTPS: '{url}'"
+    Err(CatalogError::Download(format!(
+        "refusing a download URL that is not HTTPS: '{}'",
+        shown_url(url)
     )))
 }
 
@@ -105,23 +123,25 @@ impl<R: Read> Read for Hashing<'_, '_, R> {
     }
 }
 
-/// A writer that hashes and counts what passes through it.
+/// A writer that hashes and counts what passes through it, and remembers whether writing failed,
+/// so a full disk is told apart from bytes that would not unpack.
 struct HashingWriter<W> {
     inner: W,
     hasher: Sha256,
     len: u64,
+    failed: bool,
 }
 
 impl<W: Write> Write for HashingWriter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = self.inner.write(buf)?;
+        let n = self.inner.write(buf).inspect_err(|_| self.failed = true)?;
         self.hasher.update(&buf[..n]);
         self.len += n as u64;
         Ok(n)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
+        self.inner.flush().inspect_err(|_| self.failed = true)
     }
 }
 
@@ -149,7 +169,7 @@ fn open_asset(
         Source::Folder(dir) => {
             let path = dir.join(&file.asset_name);
             let f = File::open(&path).map_err(|e| {
-                CatalogError::Artifact(format!(
+                CatalogError::Download(format!(
                     "cannot read '{}' from '{}': {e}",
                     file.asset_name,
                     dir.display()
@@ -160,7 +180,11 @@ fn open_asset(
         Source::Url => {
             validate_download_url(asset_url)?;
             let resp = ureq::get(asset_url).call().map_err(|e| {
-                CatalogError::Artifact(format!("HTTP fetch failed for '{asset_url}': {e}"))
+                CatalogError::Download(format!(
+                    "cannot fetch '{}' from '{}': {e}",
+                    file.asset_name,
+                    shown_url(asset_url)
+                ))
             })?;
             Ok(Box::new(
                 resp.into_body()
@@ -192,7 +216,7 @@ fn is_packed(file: &ArtifactFile) -> bool {
 }
 
 fn read_error(file: &ArtifactFile) -> impl Fn(std::io::Error) -> CatalogError + '_ {
-    move |e| CatalogError::Artifact(format!("failed reading '{}': {e}", file.asset_name))
+    move |e| CatalogError::Download(format!("failed copying '{}': {e}", file.asset_name))
 }
 
 /// Check the bytes read off the wire against the compressed pin, when there is one.
@@ -252,6 +276,7 @@ fn unpack_checked(
         inner: sink,
         hasher: Sha256::new(),
         len: 0,
+        failed: false,
     };
     let unpacked = (|| -> std::io::Result<()> {
         let decoder = decode(packed)?;
@@ -262,10 +287,14 @@ fn unpack_checked(
         out.flush()
     })();
     unpacked.map_err(|e| {
-        CatalogError::Artifact(format!(
-            "zstd decompression failed for '{}': {e}",
-            file.asset_name
-        ))
+        if out.failed {
+            CatalogError::Download(format!("cannot write '{}' unpacked: {e}", file.asset_name))
+        } else {
+            CatalogError::Artifact(format!(
+                "zstd decompression failed for '{}': {e}",
+                file.asset_name
+            ))
+        }
     })?;
     check_unpacked(out.len, &out.hasher, file)?;
     Ok(out.len)
@@ -315,32 +344,36 @@ pub(crate) fn fetch_to_path_with(
     decode: &Decode<'_>,
 ) -> Result<u64, CatalogError> {
     let reader = open_asset(source, asset_url, file)?;
+    // The store's folder failing to take the file is the download's failure too.
+    let wrote = |e: std::io::Error| {
+        CatalogError::Download(format!("cannot write '{}': {e}", dest.display()))
+    };
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(wrote)?;
     }
     let wire_tmp = temp_path_beside(dest, TempRole::Wire);
     let out_tmp = temp_path_beside(dest, TempRole::Out);
     let result: Result<u64, CatalogError> = (|| {
-        let mut wire_file = create_new(&wire_tmp)?;
+        let mut wire_file = create_new(&wire_tmp).map_err(wrote)?;
         let (hasher, len) = copy_wire(reader, file, &mut wire_file, progress)?;
-        wire_file.sync_all()?;
+        wire_file.sync_all().map_err(wrote)?;
         drop(wire_file);
         let n = if is_packed(file) {
-            let checked = File::open(&wire_tmp)?;
-            let mut out = create_new(&out_tmp)?;
+            let checked = File::open(&wire_tmp).map_err(wrote)?;
+            let mut out = create_new(&out_tmp).map_err(wrote)?;
             let n = unpack_checked(
                 Box::new(std::io::BufReader::new(checked)),
                 file,
                 &mut out,
                 decode,
             )?;
-            out.sync_all()?;
+            out.sync_all().map_err(wrote)?;
             drop(out);
-            std::fs::rename(&out_tmp, dest)?;
+            std::fs::rename(&out_tmp, dest).map_err(wrote)?;
             n
         } else {
             check_unpacked(len, &hasher, file)?;
-            std::fs::rename(&wire_tmp, dest)?;
+            std::fs::rename(&wire_tmp, dest).map_err(wrote)?;
             len
         };
         Ok(n)
@@ -572,6 +605,23 @@ mod tests {
             assert!(seen.insert(wire), "a wire name came twice");
             assert!(seen.insert(out), "an unpacked name came twice");
         }
+    }
+
+    #[test]
+    fn a_shown_url_keeps_its_host_and_path_and_drops_any_credential_query_or_fragment() {
+        assert_eq!(
+            shown_url("https://who:secret@example.com:8443/rel/v1/a.wasm?token=t#f"),
+            "https://example.com:8443/rel/v1/a.wasm"
+        );
+        assert_eq!(
+            shown_url("http://127.0.0.1:9/base"),
+            "http://127.0.0.1:9/base"
+        );
+        assert_eq!(shown_url("http://h/p?x=@y"), "http://h/p");
+        let refused = validate_download_url("http://who:secret@example.com/x?k=v").unwrap_err();
+        assert!(matches!(refused, CatalogError::Download(_)), "{refused}");
+        assert!(!refused.to_string().contains("secret"), "{refused}");
+        assert!(!refused.to_string().contains("k=v"), "{refused}");
     }
 
     #[test]

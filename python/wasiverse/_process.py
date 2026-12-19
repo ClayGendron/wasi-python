@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from wasiverse._types import (
     Completed,
+    DownloadFailed,
     NotDownloaded,
     NotSupported,
     PoolExhausted,
@@ -236,6 +237,8 @@ def translate_native_error(exc: BaseException) -> BaseException:
     msg = str(exc)
     if isinstance(exc, native.NativeArtifactsMissing):
         return NotDownloaded(msg)
+    if isinstance(exc, native.NativeDownloadFailed):
+        return DownloadFailed(msg)
     if isinstance(exc, native.NativeSnapshotMismatch):
         return SnapshotMismatch(msg)
     if isinstance(exc, native.NativeUnknownProgram):

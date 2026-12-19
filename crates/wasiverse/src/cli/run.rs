@@ -511,7 +511,8 @@ fn first_run_download(
         "wasiverse: {name} is not downloaded; fetching {count} {files}, {} from {host}",
         format_bytes(bytes)
     );
-    let verified = fetch_program(wv, name, wasiverse::DownloadFrom::Release)?;
+    let verified =
+        fetch_program(wv, name, wasiverse::DownloadFrom::Release).map_err(|e| e.to_string())?;
     errln!("wasiverse: verified {name}");
     Ok(verified)
 }

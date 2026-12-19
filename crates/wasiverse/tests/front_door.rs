@@ -347,6 +347,70 @@ fn a_program_downloads_from_a_folder_of_the_releases_files() {
     assert!(wv.download_from(&[], release.path()).is_err());
 }
 
+/// A download that cannot fetch its file, or cannot put it where it goes, fails as a download:
+/// the code says so, the words name the file and why, and no credential or query of the address
+/// is shown. A file that arrives and does not match its pin keeps the error of a store whose
+/// files are wrong. Nothing here leaves this machine: the sources are a folder and a loopback
+/// port nothing listens on.
+#[test]
+#[cfg(feature = "download")]
+fn a_download_that_cannot_fetch_or_keep_its_file_fails_as_a_download() {
+    let release = TempDir::new().unwrap();
+    let store = TempDir::new().unwrap();
+    let wv = Wasiverse::with_options(WasiverseOptions {
+        store: Some(store.path().to_path_buf()),
+        catalog: Some(quiet_release(release.path())),
+        cache: Cache::Off,
+        ..WasiverseOptions::default()
+    })
+    .unwrap();
+    let failed = |from: wasiverse::DownloadFrom<'_>| {
+        let err = wv
+            .download_with(&["quiet"], from, &mut |_, _, _| {})
+            .unwrap_err();
+        assert_eq!(err.code(), "DOWNLOAD_FAILED", "{err:?}");
+        assert!(
+            matches!(err, Error::DownloadFailed { ref program, .. } if program == "quiet"),
+            "{err:?}"
+        );
+        err.to_string()
+    };
+
+    let empty = TempDir::new().unwrap();
+    let said = failed(wasiverse::DownloadFrom::Folder(empty.path()));
+    assert!(said.contains("'quiet.wasm'"), "{said}");
+
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let closed = format!("http://127.0.0.1:{port}/base?token=hidden");
+    let said = failed(wasiverse::DownloadFrom::Mirror(&closed));
+    assert!(said.contains("'quiet.wasm'"), "{said}");
+    assert!(said.contains(&format!("127.0.0.1:{port}")), "{said}");
+    assert!(!said.contains("hidden"), "{said}");
+
+    let said = failed(wasiverse::DownloadFrom::Mirror(
+        "http://someone:hidden@127.0.0.1:9/base",
+    ));
+    assert!(
+        !said.contains("hidden") && !said.contains("someone"),
+        "{said}"
+    );
+
+    // The program's folder in the store is a file, so the fetched file has nowhere to go.
+    std::fs::create_dir_all(store.path().join("v0.1.0")).unwrap();
+    std::fs::write(store.path().join("v0.1.0").join("quiet"), b"in the way").unwrap();
+    let said = failed(wasiverse::DownloadFrom::Folder(release.path()));
+    assert!(said.contains("quiet.wasm"), "{said}");
+    std::fs::remove_file(store.path().join("v0.1.0").join("quiet")).unwrap();
+
+    std::fs::write(release.path().join("quiet.wasm"), b"other bytes").unwrap();
+    let wrong = wv.download_from(&["quiet"], release.path()).unwrap_err();
+    assert!(matches!(wrong, Error::Store(_)), "{wrong:?}");
+    assert_eq!(wrong.code(), "NOT_DOWNLOADED");
+}
+
 /// The pins of `quiet_release` without writing its file again.
 #[cfg(feature = "download")]
 fn quiet_release_pins_only(dir: &Path) -> Catalog {
@@ -426,12 +490,13 @@ fn a_download_from_any_source_reports_its_progress_by_program() {
         wasiverse::DownloadFrom::Mirror("http://example.invalid"),
         &mut |_, _, _| {},
     );
-    let Err(Error::Store(e)) = refused else {
+    let Err(e @ Error::DownloadFailed { .. }) = refused else {
         panic!("a mirror that is neither https nor loopback must be refused");
     };
+    assert_eq!(e.code(), "DOWNLOAD_FAILED");
     assert_eq!(
         e.to_string(),
-        "program download or verification failed: \
+        "downloading quiet failed: \
          refusing a download URL that is not HTTPS: 'http://example.invalid'"
     );
 }

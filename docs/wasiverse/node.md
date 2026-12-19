@@ -30,7 +30,7 @@ process.stdout.write(done.stdout);
 
 `runAsync` takes the program's name, its arguments, and an options object. It runs the program off the JavaScript thread and resolves to a `Completed`, the result of a finished run. `run` is the same call, and it blocks.
 
-A program that is not downloaded throws an error whose code is `ERR_WASIVERSE_NOT_DOWNLOADED`. Its message names the command that fetches it.
+A program that is not downloaded throws an error whose code is `ERR_WASIVERSE_NOT_DOWNLOADED`. Its message names the command that fetches it. A download that cannot reach a file, or cannot write it to the store, throws an error whose code is `ERR_WASIVERSE_DOWNLOAD_FAILED`. Its message names the file and the reason.
 
 A program reads standard input from `stdin`, a string or a `Buffer`, and its environment from `env`.
 
@@ -342,6 +342,7 @@ true
 |---|---|
 | `ERR_WASIVERSE_UNKNOWN_PROGRAM` | No program in the catalog has the name |
 | `ERR_WASIVERSE_NOT_DOWNLOADED` | The program is in the catalog and not in the store, or its files do not match their pins |
+| `ERR_WASIVERSE_DOWNLOAD_FAILED` | A download could not reach a program's file, or could not write it to the store |
 | `ERR_WASIVERSE_NOT_SUPPORTED` | The program has no sessions, snapshots, tools, or package listing |
 | `ERR_WASIVERSE_SESSION_ENDED` | A turn on a session that has ended |
 | `ERR_WASIVERSE_SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |

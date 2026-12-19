@@ -33,6 +33,11 @@ class NotDownloaded(RuntimeError):
     their pins."""
 
 
+class DownloadFailed(RuntimeError):
+    """A download could not fetch a program's file, or could not write it where it goes. A file
+    that arrives and does not match its pin is `NotDownloaded`."""
+
+
 class UnknownProgram(ValueError):
     """The name is not in the catalog."""
 

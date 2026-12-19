@@ -13,7 +13,7 @@ use serde_json::json;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use wasiverse::internal::{self, ArtifactStore, PoolConfig};
-use wasiverse::{DownloadFrom, DownloadedFile, Wasiverse};
+use wasiverse::{DownloadFrom, DownloadedFile, Error, Wasiverse};
 
 const USAGE: &str = "Usage: wasiverse download <program>... [--all] [--from <folder>] [--base-url <url>] [--store <path>] [--cache-dir <path>] [--system-cache] [--compile] [--cpu-profile portable|native] [--catalog <path>] [--allow-unattested-test-manifest] [--json]
 
@@ -229,13 +229,13 @@ pub fn fetch_program(
     wv: &Wasiverse,
     name: &str,
     from: DownloadFrom<'_>,
-) -> Result<Vec<DownloadedFile>, String> {
+) -> Result<Vec<DownloadedFile>, Error> {
     let mut meter = Meter::new(name);
     let result = wv.download_with(&[name], from, &mut |_, done, total| {
         meter.update(done, total)
     });
     meter.done();
-    result.map_err(|e| e.to_string())
+    result
 }
 
 fn execute_downloads(opts: &DownloadOpts, selected: &[String], wv: &Wasiverse) -> u8 {
@@ -249,6 +249,11 @@ fn execute_downloads(opts: &DownloadOpts, selected: &[String], wv: &Wasiverse) -
     for name in selected {
         let verified = match fetch_program(wv, name, from) {
             Ok(v) => v,
+            // A failed download names the program in its own words.
+            Err(e @ Error::DownloadFailed { .. }) => {
+                errln!("error: {e}");
+                return 1;
+            }
             Err(e) => {
                 errln!("error: download '{name}' failed: {e}");
                 return 1;

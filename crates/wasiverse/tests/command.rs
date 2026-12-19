@@ -466,6 +466,47 @@ fn a_run_that_may_not_or_cannot_fetch_says_how_and_exits_3() {
     assert!(!has_temp_files(&demo.store()));
 }
 
+/// A download that cannot reach its file, from a folder that lacks it, a loopback port nothing
+/// listens on, or a server that answers 404, says so in the library's words once, naming the
+/// file, and exits 1, the status of a failure that is not the caller's argument.
+#[test]
+fn a_download_that_cannot_reach_its_file_says_so_and_exits_1() {
+    let demo = Demo::new();
+    let empty = demo.tmp.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let dead = dead_url();
+    let from_folder = demo
+        .cmd("download", &["demo", "--from", empty.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let from_dead = demo
+        .cmd("download", &["demo", "--base-url", &dead])
+        .output()
+        .unwrap();
+    let empty_server = Server::start(BTreeMap::new(), Duration::ZERO);
+    let not_found = demo
+        .cmd("download", &["demo", "--base-url", &empty_server.url])
+        .output()
+        .unwrap();
+    assert!(
+        text(&not_found.stderr).contains("404"),
+        "{}",
+        text(&not_found.stderr)
+    );
+    for out in [&from_folder, &from_dead, &not_found] {
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let err = text(&out.stderr);
+        assert!(
+            err.starts_with("error: downloading demo failed: ") && err.ends_with('\n'),
+            "{err}"
+        );
+        assert!(err.contains("'demo.wasm.zst'"), "{err}");
+        assert!(!err.contains("download 'demo' failed"), "{err}");
+    }
+    assert!(!has_temp_files(&demo.store()));
+}
+
 #[test]
 fn download_from_a_folder_opens_no_socket_and_refuses_a_changed_byte() {
     let demo = Demo::new();

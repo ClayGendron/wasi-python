@@ -16,9 +16,14 @@ pub use wasiverse_manifest::*;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CatalogError {
-    /// A file is missing, does not match its pin, or could not be fetched.
+    /// A file is missing or does not match its pin.
     #[error("program download or verification failed: {0}")]
     Artifact(String),
+    /// A file could not be fetched: its source could not be reached or read, its address was
+    /// refused, or it could not be written where it goes. The words name no credential or query
+    /// of the address.
+    #[error("download failed: {0}")]
+    Download(String),
     /// A precompiled module was refused by the cache it was to be installed in.
     #[error("unverified compiled program refused: {0}")]
     Precompiled(String),
