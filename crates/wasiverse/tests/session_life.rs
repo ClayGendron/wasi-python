@@ -1,0 +1,480 @@
+#![forbid(unsafe_code)]
+//! A session's life at the front door: what each call answers in each phase, with its error and
+//! its words, and a close from another thread or from the caller's own code. Every phase is
+//! reached by events the test controls (a caller's function that waits on a channel, a turn that
+//! sleeps until it is cancelled), never by a duration; each wait has a backstop that fails the
+//! test by name.
+
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tempfile::TempDir;
+use wasiverse::{
+    Answer, Cache, Error, Event, Next, OnHostCall, OnOutput, Session, SessionOptions, TurnOptions,
+    Wasiverse, WasiverseOptions,
+};
+use wasiverse_manifest::sha256_hex;
+
+/// The session program the checks of a session's life share, in Rust and Node: its turn `d`
+/// sends the rest of its code through the host door, `s` sleeps until the turn is cancelled,
+/// `q` quits, and any other code is written back; its `shutdown` sends `bye` through the door.
+fn life() -> Vec<u8> {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    wat::parse_file(root.join("crates/wasiverse-node/test/fixtures/session_life.wat")).unwrap()
+}
+
+/// How long a test waits for an event before it fails: a bound that fails the test by name,
+/// never a duration the result depends on.
+const BACKSTOP: Duration = Duration::from_secs(60);
+
+const TURN_RUNNING: &str = "a turn is already running in this session";
+const STEP_IN_FLIGHT: &str = "a step is in flight; wait for it";
+const NO_TURN: &str = "no turn is running in this session";
+
+/// A front door whose one program, `life`, has sessions, snapshots, and the host door.
+fn front_door(store: &Path) -> Wasiverse {
+    let wasm = life();
+    let toml = format!(
+        r#"schema_version = 1
+release_tag = "v0.1.0"
+wasmtime_version = "51.0"
+base_url = "https://example.invalid"
+
+[[programs]]
+name = "life"
+aliases = []
+version = "1.0"
+tier = 3
+exec_model = "command"
+description = "a program written for these checks"
+license = "MIT"
+upstream = "life 1.0"
+tools = true
+sessions = true
+snapshots = true
+
+[[programs.files]]
+role = "reactor"
+asset_name = "life.wasm"
+local_path = "life/life.wasm"
+size_bytes = {size}
+sha256 = "{sha}"
+"#,
+        size = wasm.len(),
+        sha = sha256_hex(&wasm),
+    );
+    let dir = store.join("v0.1.0").join("life");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("life.wasm"), &wasm).unwrap();
+    Wasiverse::with_options(WasiverseOptions {
+        store: Some(store.to_path_buf()),
+        catalog: Some(wasiverse::Catalog::from_toml_str(&toml).unwrap()),
+        cache: Cache::Off,
+        ..WasiverseOptions::default()
+    })
+    .unwrap()
+}
+
+/// A host function the test holds: each call is told on `entered` with its bytes, and the
+/// function returns only once the test sends on its release, or drops it.
+struct Held {
+    entered: Receiver<Vec<u8>>,
+    release: Sender<()>,
+}
+
+fn held_host() -> (OnHostCall, Held) {
+    let (told, entered) = mpsc::channel();
+    let (release, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let host = OnHostCall::new(move |request: &[u8]| {
+        let _ = told.send(request.to_vec());
+        let _ = wait.lock().unwrap().recv();
+        Some(b"ok".to_vec())
+    });
+    (host, Held { entered, release })
+}
+
+impl Held {
+    /// Wait for the next call, by its bytes.
+    fn next(&self) -> Vec<u8> {
+        self.entered
+            .recv_timeout(BACKSTOP)
+            .expect("the host function was called before the backstop")
+    }
+}
+
+/// The value `f` returns on another thread, or a failure named `what` at the backstop.
+fn at_once<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(f());
+    });
+    receive
+        .recv_timeout(BACKSTOP)
+        .unwrap_or_else(|_| panic!("{what} waited past the backstop"))
+}
+
+fn busy(err: Error, words: &str) {
+    assert_eq!(err.code(), "SESSION_BUSY", "{err:?}");
+    assert!(
+        matches!(&err, Error::SessionBusy { message } if message == words),
+        "{err:?}"
+    );
+    assert_eq!(err.to_string(), words);
+}
+
+fn invalid(err: Error, words: &str) {
+    assert!(
+        matches!(&err, Error::Invalid { message } if message == words),
+        "{err:?}"
+    );
+}
+
+fn ended(err: Error, reason: &str) {
+    assert!(
+        matches!(&err, Error::SessionEnded { reason: r } if r == reason),
+        "{err:?}"
+    );
+}
+
+fn turn() -> TurnOptions {
+    TurnOptions::default()
+}
+
+/// A session whose turns may ask the host, so a turn stepped by hand parks on the ask.
+fn asking() -> SessionOptions {
+    SessionOptions {
+        on_host_call: Some(OnHostCall::new(|_| None)),
+        ..SessionOptions::default()
+    }
+}
+
+/// Wait until a step is in flight on another thread: an answer with nothing waiting is refused
+/// with no change while the turn is parked, and as busy once the step has the turn.
+fn until_stepping(s: &Session) {
+    for _ in 0..1_000_000 {
+        match s.answer(Answer::HostCall(None)) {
+            Err(Error::SessionBusy { .. }) => return,
+            Err(Error::Invalid { .. }) => std::thread::yield_now(),
+            other => panic!("an answer probe changed the session: {other:?}"),
+        }
+    }
+    panic!("the step never started");
+}
+
+#[test]
+fn an_open_session_refuses_a_step_an_answer_and_a_snapshot_before_its_first_turn() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let s = wv.open_session("life", SessionOptions::default()).unwrap();
+    invalid(s.step().unwrap_err(), NO_TURN);
+    invalid(s.answer(Answer::HostCall(None)).unwrap_err(), NO_TURN);
+    let err = s.snapshot().unwrap_err();
+    assert_eq!(err.code(), "SNAPSHOT_FAILED");
+    assert!(
+        matches!(&err, Error::SnapshotFailed { reason, message, completed: None }
+            if reason == "no turn"
+            && message == "a snapshot needs a turn that returned: run a turn first"),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "snapshot failed (no turn): a snapshot needs a turn that returned: run a turn first"
+    );
+    assert_eq!(
+        (s.ended_reason(), s.shutdown_outcome(), s.wait_limit()),
+        (None, None, None)
+    );
+    assert_eq!(s.running_calls().count(), 0);
+    s.run("x", turn()).unwrap();
+    s.snapshot().expect("a snapshot after a turn returned");
+}
+
+#[test]
+fn a_session_started_from_a_snapshot_snapshots_before_its_own_first_turn() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let s = wv.open_session("life", SessionOptions::default()).unwrap();
+    s.run("x", turn()).unwrap();
+    let image = s.snapshot().unwrap();
+    let fork = SessionOptions {
+        snapshot: Some(image),
+        ..SessionOptions::default()
+    };
+    let forked = wv.open_session("life", fork).unwrap();
+    forked
+        .snapshot()
+        .expect("a session from a snapshot goes on to its program");
+}
+
+#[test]
+fn a_parked_turn_refuses_a_second_turn_and_a_snapshot_as_busy() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let s = wv.open_session("life", asking()).unwrap();
+    s.run("x", turn()).unwrap();
+    s.start("dhello", turn()).unwrap();
+    assert!(matches!(
+        s.step().unwrap(),
+        Next::Event(Event::HostCall { ref request }) if request == b"hello"
+    ));
+    busy(s.start("x", turn()).unwrap_err(), TURN_RUNNING);
+    busy(s.snapshot().unwrap_err(), TURN_RUNNING);
+    assert_eq!((s.ended_reason(), s.shutdown_outcome()), (None, None));
+    s.answer(Answer::HostCall(Some(b"hi".to_vec()))).unwrap();
+    assert!(matches!(s.step().unwrap(), Next::Done(_)));
+    invalid(s.step().unwrap_err(), NO_TURN);
+}
+
+#[test]
+fn an_ended_session_answers_every_call_with_its_reason_and_a_close_does_nothing() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let s = wv.open_session("life", SessionOptions::default()).unwrap();
+    s.run("x", turn()).unwrap();
+    s.run("q", turn()).unwrap();
+    ended(s.start("x", turn()).unwrap_err(), "quit");
+    ended(s.step().unwrap_err(), "quit");
+    ended(s.answer(Answer::HostCall(None)).unwrap_err(), "quit");
+    ended(s.snapshot().unwrap_err(), "quit");
+    s.close();
+    s.request_close();
+    assert_eq!(s.ended_reason().as_deref(), Some("quit"));
+    assert_eq!(s.shutdown_outcome(), Some("finished"));
+    assert_eq!(s.wait_limit(), None);
+}
+
+#[test]
+fn a_step_in_flight_refuses_every_call_at_once_and_a_close_waits_for_it() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let s = Arc::new(wv.open_session("life", SessionOptions::default()).unwrap());
+    s.start("sleep", turn()).unwrap();
+    let stepper = Arc::clone(&s);
+    let stepping = std::thread::spawn(move || stepper.step());
+    until_stepping(&s);
+    let probe = Arc::clone(&s);
+    let answers = at_once("a call during a step", move || {
+        (
+            probe.start("x", turn()).unwrap_err(),
+            probe.step().unwrap_err(),
+            probe.snapshot().unwrap_err(),
+            probe.ended_reason(),
+            probe.shutdown_outcome(),
+            probe.wait_limit(),
+        )
+    });
+    busy(answers.0, TURN_RUNNING);
+    busy(answers.1, STEP_IN_FLIGHT);
+    busy(answers.2, TURN_RUNNING);
+    assert_eq!((answers.3, answers.4, answers.5), (None, None, None));
+    let closer = Arc::clone(&s);
+    at_once("a close during a step", move || closer.close());
+    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
+    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    let _ = stepping.join().unwrap();
+}
+
+#[test]
+fn a_close_requested_during_a_step_returns_at_once_and_the_step_ends_the_session() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let s = Arc::new(wv.open_session("life", SessionOptions::default()).unwrap());
+    s.start("sleep", turn()).unwrap();
+    let stepper = Arc::clone(&s);
+    let stepping = std::thread::spawn(move || stepper.step());
+    until_stepping(&s);
+    s.request_close();
+    let reason = wasiverse::internal::wait_ended(&s, BACKSTOP);
+    assert_eq!(reason.as_deref(), Some("closed"));
+    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    let _ = stepping.join().unwrap();
+}
+
+#[test]
+fn a_serve_in_flight_refuses_every_call_at_once() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let (host, held) = held_host();
+    let opts = SessionOptions {
+        on_host_call: Some(host),
+        ..SessionOptions::default()
+    };
+    let s = Arc::new(wv.open_session("life", opts).unwrap());
+    let runner = Arc::clone(&s);
+    let running = std::thread::spawn(move || runner.run("dwait", turn()));
+    assert_eq!(held.next(), b"wait");
+    let probe = Arc::clone(&s);
+    let answers = at_once("a call during a serve", move || {
+        (
+            probe.start("x", turn()).unwrap_err(),
+            probe.step().unwrap_err(),
+            probe.answer(Answer::HostCall(None)).unwrap_err(),
+            probe.snapshot().unwrap_err(),
+            probe.ended_reason(),
+            probe.wait_limit(),
+        )
+    });
+    busy(answers.0, TURN_RUNNING);
+    busy(answers.1, STEP_IN_FLIGHT);
+    busy(answers.2, STEP_IN_FLIGHT);
+    busy(answers.3, TURN_RUNNING);
+    assert_eq!((answers.4, answers.5), (None, None));
+    held.release.send(()).unwrap();
+    running.join().unwrap().unwrap();
+    assert_eq!(s.ended_reason(), None);
+    let Held { entered, release } = held;
+    drop(release);
+    s.request_close();
+    assert_eq!(entered.recv_timeout(BACKSTOP).unwrap(), b"bye");
+    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
+}
+
+#[test]
+fn reads_and_calls_answer_at_once_while_a_closes_shutdown_runs_the_callers_code() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let (host, held) = held_host();
+    let opts = SessionOptions {
+        on_host_call: Some(host),
+        ..SessionOptions::default()
+    };
+    let s = Arc::new(wv.open_session("life", opts).unwrap());
+    s.run("x", turn()).unwrap();
+    let closer = Arc::clone(&s);
+    let closing = std::thread::spawn(move || closer.close());
+    assert_eq!(held.next(), b"bye", "the shutdown called the caller's code");
+    let probe = Arc::clone(&s);
+    let answers = at_once("a call during a close's shutdown", move || {
+        (
+            probe.ended_reason(),
+            probe.shutdown_outcome(),
+            probe.start("x", turn()).unwrap_err(),
+            probe.step().unwrap_err(),
+            probe.answer(Answer::HostCall(None)).unwrap_err(),
+            probe.snapshot().unwrap_err(),
+            probe.wait_limit(),
+        )
+    });
+    assert_eq!(answers.0.as_deref(), Some("closed"), "the reason to come");
+    assert_eq!(answers.1, None);
+    ended(answers.2, "closed");
+    ended(answers.3, "closed");
+    ended(answers.4, "closed");
+    ended(answers.5, "closed");
+    assert_eq!(answers.6, None);
+    let asker = Arc::clone(&s);
+    at_once("a requested close during a shutdown", move || {
+        asker.request_close()
+    });
+    held.release.send(()).unwrap();
+    closing.join().unwrap();
+    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
+    assert_eq!(s.shutdown_outcome(), Some("finished"));
+}
+
+#[test]
+fn a_close_from_another_thread_ends_a_parked_turn_at_once() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let s = Arc::new(wv.open_session("life", asking()).unwrap());
+    s.start("dhello", turn()).unwrap();
+    assert!(matches!(s.step().unwrap(), Next::Event(_)));
+    let closer = Arc::clone(&s);
+    at_once("a close of a parked turn", move || closer.close());
+    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
+    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    ended(s.step().unwrap_err(), "closed");
+}
+
+#[test]
+fn a_close_from_on_output_inside_run_returns_at_once() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let s = Arc::new(wv.open_session("life", SessionOptions::default()).unwrap());
+    let me: Arc<OnceLock<Arc<Session>>> = Arc::new(OnceLock::new());
+    me.set(Arc::clone(&s)).ok().unwrap();
+    let mine = Arc::clone(&me);
+    let streamed = TurnOptions {
+        on_output: Some(OnOutput::new(move |_| mine.get().unwrap().close())),
+        ..TurnOptions::default()
+    };
+    let runner = Arc::clone(&s);
+    let ran = at_once("a close from on_output", move || runner.run("x", streamed));
+    ended(ran.unwrap_err(), "closed");
+    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
+    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+}
+
+#[test]
+fn a_close_from_the_callers_code_during_the_sessions_own_close_returns() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let me: Arc<OnceLock<Arc<Session>>> = Arc::new(OnceLock::new());
+    let mine = Arc::clone(&me);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let opts = SessionOptions {
+        on_host_call: Some(OnHostCall::new(move |_| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            mine.get().unwrap().close();
+            None
+        })),
+        ..SessionOptions::default()
+    };
+    let s = Arc::new(wv.open_session("life", opts).unwrap());
+    me.set(Arc::clone(&s)).ok().unwrap();
+    let closer = Arc::clone(&s);
+    at_once("a close from the session's own shutdown", move || {
+        closer.close()
+    });
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
+    assert_eq!(s.shutdown_outcome(), Some("finished"));
+}
+
+#[test]
+fn a_close_during_runs_serve_of_a_tool_with_no_limit_returns() {
+    let store = TempDir::new().unwrap();
+    let wv = front_door(store.path());
+    let (told, entered) = mpsc::channel::<()>();
+    let (release, wait) = mpsc::channel::<()>();
+    let (told, wait) = (Mutex::new(told), Mutex::new(wait));
+    let schema = wasiverse::tools::Value::parse(r#"{"type": "object", "properties": {}}"#);
+    let stuck = wasiverse::tools::Tool::new("stuck", "Wait.", schema.unwrap(), move |_| {
+        let _ = told.lock().unwrap().send(());
+        let _ = wait.lock().unwrap().recv();
+        Ok(wasiverse::tools::Value::Null)
+    })
+    .unwrap();
+    let opts = SessionOptions {
+        tools: vec![stuck],
+        ..SessionOptions::default()
+    };
+    let s = Arc::new(wv.open_session("life", opts).unwrap());
+    let runner = Arc::clone(&s);
+    let running = std::thread::spawn(move || {
+        runner.run(
+            r#"d{"v":1,"id":1,"op":"call","tool":"stuck","args":{}}"#,
+            TurnOptions::default(),
+        )
+    });
+    entered
+        .recv_timeout(BACKSTOP)
+        .expect("the tool was called before the backstop");
+    let closer = Arc::clone(&s);
+    at_once("a close during a tool with no limit", move || {
+        closer.close()
+    });
+    assert_eq!(s.ended_reason().as_deref(), Some("closed"));
+    assert_eq!(s.shutdown_outcome(), Some("skipped"));
+    let _ = running.join().unwrap();
+    drop(release);
+}
+
+#[test]
+fn a_session_is_shared_between_threads() {
+    fn shared<T: Send + Sync>() {}
+    shared::<Session>();
+}

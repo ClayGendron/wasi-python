@@ -60,6 +60,11 @@ pub const QUIT_STATUSES: std::ops::RangeInclusive<i32> = 256..=511;
 pub enum SessionPhase {
     Open,
     InTurn,
+    /// A snapshot is being made: the program's `checkpoint` runs with the store out of the
+    /// machine and no lock held.
+    Snapshotting,
+    /// The program's `shutdown` runs with the store out of the machine and no lock held; the
+    /// reason the session will end with is known.
     Stopping,
     Ended,
 }
@@ -156,7 +161,10 @@ pub struct SessionMachine {
     opened_at: Instant,
     last_activity: Instant,
     counted_open: bool,
+    /// A close asked for during a turn or a snapshot, done when it returns.
     close_requested: bool,
+    /// The reason the session ends with once the shutdown under way returns.
+    stopping_reason: Option<String>,
     /// The session has an entry in its timer's queue, or the timer holds it to look at.
     queued: bool,
     grant_guard: Option<ActiveGrantGuard>,
@@ -300,6 +308,7 @@ impl SessionMachine {
             counted_open: true,
             entering_cwd,
             close_requested: false,
+            stopping_reason: None,
             queued: false,
             grant_guard: None,
         })
@@ -319,6 +328,20 @@ impl SessionMachine {
 
     pub fn shutdown_outcome(&self) -> Option<&ShutdownOutcome> {
         self.shutdown_outcome.as_ref()
+    }
+
+    /// The reason the session ends with once the shutdown under way returns; `None` unless the
+    /// session is stopping.
+    pub fn stopping_reason(&self) -> Option<&str> {
+        match self.phase {
+            SessionPhase::Stopping => self.stopping_reason.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Whether a close was asked for during the turn or the snapshot under way.
+    pub fn close_requested(&self) -> bool {
+        self.close_requested
     }
 
     pub fn cancel_handle(&self) -> CancelHandle {
@@ -369,12 +392,17 @@ impl SessionMachine {
         Expired::Ended(self.mark_ended(reason, ShutdownOutcome::Skipped))
     }
 
-    /// Check idle and lifetime bounds before starting a turn or checkpoint.
+    /// Check idle and lifetime bounds before starting a turn or checkpoint. Only an open session
+    /// is ended here: a turn, a snapshot, or a shutdown under way keeps the store out of the
+    /// machine, and its own end decides.
     pub fn check_bounds(&mut self) -> Result<(), CoreError> {
         if let Some(ref reason) = self.ended_reason {
             return Err(CoreError::SessionEnded {
                 reason: reason.clone(),
             });
+        }
+        if self.phase != SessionPhase::Open {
+            return Ok(());
         }
         let now = Instant::now();
         if let Some(life) = self.lifetime
@@ -425,23 +453,40 @@ impl SessionMachine {
         Ok(self.finish_turn_step_with_handler(finished, &mut host_handler))
     }
 
-    /// Capture a checkpoint `Snapshot` of this live session's memory.
-    ///
-    /// Refuses if any guest file or directory descriptor remains open (`SnapshotFailed { reason: "open file" }`),
-    /// keeps the session open if the module lacks a `checkpoint` export, re-arms a fresh epoch
-    /// deadline for the checkpoint call, and guarantees `checkpoint(0)` runs even if capture fails.
+    /// Capture a checkpoint `Snapshot` of this live session's memory: [`Self::begin_checkpoint`],
+    /// the program's work, and [`Self::end_checkpoint`] in one call, for an owner that holds the
+    /// session alone. A close asked for meanwhile runs its shutdown with no host.
     pub fn checkpoint(&mut self, provenance: SnapshotProvenance) -> Result<Snapshot, CoreError> {
         process().check_not_forked()?;
         self.check_bounds()?;
+        let work = self.begin_checkpoint()?;
+        let (made, shutdown) = self.end_checkpoint(work.run(), provenance);
+        if let Some(shutdown) = shutdown {
+            let mut noop = |seq: u64, req: HostRequest| default_noop_reply(seq, req);
+            let done = shutdown.run(&mut noop);
+            self.end_shutdown(done);
+        }
+        made
+    }
+
+    /// Begin a snapshot: refuse one with a guest file or directory left open
+    /// (`SnapshotFailed { reason: "open file" }`), keep the session open when the module lacks a
+    /// `checkpoint` export, and otherwise move the store out into [`CheckpointWork`] and the
+    /// session into [`SessionPhase::Snapshotting`]. The work runs with no lock held, and
+    /// [`Self::end_checkpoint`] takes what it hands back.
+    pub fn begin_checkpoint(&mut self) -> Result<CheckpointWork, CoreError> {
+        process().check_not_forked()?;
         if self.phase != SessionPhase::Open {
             return Err(CoreError::SessionEnded {
-                reason: "session is not open".to_string(),
+                reason: self
+                    .ended_reason
+                    .clone()
+                    .unwrap_or_else(|| "session is not open".to_string()),
             });
         }
         let live = self.live.as_mut().ok_or_else(|| CoreError::SessionEnded {
             reason: "closed".to_string(),
         })?;
-
         let open_fds = live.store.data().wasi.open_guest_fds();
         if open_fds > 0 {
             let noun = if open_fds == 1 { "file" } else { "files" };
@@ -453,98 +498,49 @@ impl SessionMachine {
                 output: None,
             });
         }
-
-        // Verify the `checkpoint` export exists BEFORE taking `self.live` so a missing export
-        // leaves the session open and usable.
+        // A missing export leaves the session open and usable.
         let _ = live
             .instance
             .get_typed_func::<i32, i32>(&mut live.store, "checkpoint")
             .map_err(|_| CoreError::MissingExport("checkpoint".to_string()))?;
-
-        // Re-arm a fresh epoch deadline and clear any stale between-turn cancel before calling into
-        // guest `checkpoint(1)` / `checkpoint(0)` so checkpoints work after arbitrarily long idle gaps.
+        // A fresh deadline, and no cancel left from between turns, so a snapshot works after
+        // any idle gap.
         self.cancel.clear();
-        let checkpoint_deadline = self.default_deadline;
-        let checkpoint_fuel = self.default_fuel_limit;
-        let checkpoint_slice = self.fuel_slice;
+        let mut live = self.live.take().expect("the store was just read");
+        arm_store_epoch(&mut live.store, self.default_deadline);
+        self.phase = SessionPhase::Snapshotting;
+        Ok(CheckpointWork {
+            live,
+            slot: Arc::clone(&self.slot),
+            fuel: self.default_fuel_limit,
+            slice: self.fuel_slice,
+        })
+    }
 
-        let slot = Arc::clone(&self.slot);
-        let mut live_owned = self.live.take().unwrap();
-        arm_store_epoch(&mut live_owned.store, checkpoint_deadline);
-        let mut noop_host = |seq: u64, req: HostRequest| default_noop_reply(seq, req);
-
-        let poll_res = poll_sync_future(
-            &slot,
-            Box::pin(async move {
-                let _ = arm_guest_fuel(&mut live_owned.store, checkpoint_fuel, checkpoint_slice)?;
-                let checkpoint_fn = live_owned
-                    .instance
-                    .get_typed_func::<i32, i32>(&mut live_owned.store, "checkpoint")
-                    .map_err(|_| CoreError::MissingExport("checkpoint".to_string()))?;
-
-                let rc = match checkpoint_fn.call_async(&mut live_owned.store, 1).await {
-                    Ok(code) => code,
-                    Err(e) => {
-                        return Err(CoreError::SnapshotFailed {
-                            reason: "stopped".to_string(),
-                            message: format!(
-                                "cannot snapshot the session: the program was stopped as it got ready: {e:#}"
-                            ),
-                            output: None,
-                        });
-                    }
-                };
-                if rc != 0 {
-                    // Restore checkpoint mode before returning error so the session stays usable.
-                    let _ = checkpoint_fn.call_async(&mut live_owned.store, 0).await;
-                    return Ok((
-                        live_owned,
-                        Err(CoreError::SnapshotFailed {
-                            reason: "exit".to_string(),
-                            message: format!(
-                                "cannot snapshot the session: the program could not get ready (status {rc})"
-                            ),
-                            output: None,
-                        }),
-                    ));
-                }
-
-                // Capture linear memory and ALWAYS call checkpoint(0) afterwards (matching RAII restore).
-                let captured = live_owned
-                    .instance
-                    .get_memory(&mut live_owned.store, "memory")
-                    .ok_or_else(|| CoreError::MissingExport("memory".to_string()))
-                    .map(|mem| mem.data(&live_owned.store).to_vec());
-
-                // Refresh fuel/epoch briefly if needed so checkpoint(0) always completes cleanup.
-                let restore_rc = checkpoint_fn.call_async(&mut live_owned.store, 0).await;
-                if let Err(e) = restore_rc {
-                    return Err(CoreError::SnapshotFailed {
-                        reason: "stopped".to_string(),
-                        message: format!(
-                            "cannot snapshot the session: the program was stopped as it resumed: {e:#}"
-                        ),
-                        output: None,
-                    });
-                }
-
-                Ok((live_owned, captured))
-            }),
-            &mut noop_host,
-        );
-        let (live_back, capture_res) = match poll_res {
+    /// End a snapshot with what its work handed back: the store returns and the session is open
+    /// again, or it ends when the program was stopped while it got ready. A close asked for
+    /// meanwhile is begun here, and its shutdown handed back to run with no lock held.
+    pub fn end_checkpoint(
+        &mut self,
+        ran: CheckpointRan,
+        provenance: SnapshotProvenance,
+    ) -> (Result<Snapshot, CoreError>, Option<ShutdownWork>) {
+        let (live, captured) = match ran.0 {
             Ok(pair) => pair,
             Err(e) => {
                 self.mark_ended_and_drop("snapshot error", ShutdownOutcome::Skipped);
-                return Err(e);
+                return (Err(e), None);
             }
         };
-
-        self.live = Some(live_back);
+        self.live = Some(live);
+        self.phase = SessionPhase::Open;
         self.last_activity = Instant::now();
-        let image = capture_res?;
-        let origin = provenance.checkpoint_origin(&image);
-        Snapshot::from_raw(image, origin)
+        let made = captured.and_then(|image| {
+            let origin = provenance.checkpoint_origin(&image);
+            Snapshot::from_raw(image, origin)
+        });
+        let shutdown = self.close_requested.then(|| self.begin_shutdown("closed"));
+        (made, shutdown)
     }
 
     /// Dynamically update the host door's pre-copy request size ceiling without taking any lock.
@@ -559,81 +555,66 @@ impl SessionMachine {
         self.close_with_handler(&mut noop);
     }
 
-    /// Close the session cleanly while forwarding any shutdown host requests to `host_handler`.
+    /// Close the session cleanly while forwarding any shutdown host requests to `host_handler`:
+    /// [`Self::begin_close`], the shutdown, and [`Self::end_shutdown`] in one call, for an owner
+    /// that holds the session alone.
     pub fn close_with_handler<F>(&mut self, host_handler: &mut F)
     where
         F: FnMut(u64, HostRequest) -> HostReply,
     {
+        if let Closing::Shutdown(work) = self.begin_close() {
+            let done = work.run(host_handler);
+            self.end_shutdown(done);
+        }
+    }
+
+    /// Begin a close. An open session moves to [`SessionPhase::Stopping`] and hands back its
+    /// shutdown, to run with no lock held and give to [`Self::end_shutdown`]. During a turn the
+    /// close is recorded and the turn cancelled; during a snapshot it is recorded alone; the
+    /// turn's or the snapshot's end does it. A forked child's copy ends with nothing run.
+    pub fn begin_close(&mut self) -> Closing {
+        match self.phase {
+            SessionPhase::Ended => Closing::Ended,
+            _ if process().check_not_forked().is_err() => {
+                self.mark_ended_and_drop("forked", ShutdownOutcome::Skipped);
+                Closing::Ended
+            }
+            SessionPhase::InTurn => {
+                self.close_requested = true;
+                self.cancel.cancel();
+                Closing::Recorded
+            }
+            SessionPhase::Snapshotting => {
+                self.close_requested = true;
+                Closing::Recorded
+            }
+            SessionPhase::Stopping => Closing::Recorded,
+            SessionPhase::Open => Closing::Shutdown(self.begin_shutdown("closed")),
+        }
+    }
+
+    /// Move the session to [`SessionPhase::Stopping`], to end as `reason`, and hand back its
+    /// shutdown with the store.
+    fn begin_shutdown(&mut self, reason: &str) -> ShutdownWork {
+        self.phase = SessionPhase::Stopping;
+        self.stopping_reason = Some(reason.to_string());
+        self.cancel.clear();
+        ShutdownWork {
+            live: self.live.take(),
+            reason: reason.to_string(),
+            slot: Arc::clone(&self.slot),
+            timeout: self.shutdown_timeout,
+            fuel: self.default_fuel_limit,
+            slice: self.fuel_slice,
+        }
+    }
+
+    /// End the session once its shutdown has returned.
+    pub fn end_shutdown(&mut self, done: ShutdownDone) {
         if self.phase == SessionPhase::Ended {
             return;
         }
-        if process().check_not_forked().is_err() {
-            self.mark_ended_and_drop("forked", ShutdownOutcome::Skipped);
-            return;
-        }
-        if self.phase == SessionPhase::InTurn {
-            self.close_requested = true;
-            self.cancel.cancel();
-            return;
-        }
-        let outcome = self.run_shutdown_internal(host_handler);
-        self.mark_ended_and_drop("closed", outcome);
-    }
-
-    fn run_shutdown_internal<F>(&mut self, host_handler: &mut F) -> ShutdownOutcome
-    where
-        F: FnMut(u64, HostRequest) -> HostReply,
-    {
-        self.phase = SessionPhase::Stopping;
-        let Some(mut live) = self.live.take() else {
-            return ShutdownOutcome::Skipped;
-        };
-        if self.shutdown_timeout.is_zero() {
-            live.store.data_mut().wasi.close_all_inline_handles(false);
-            return ShutdownOutcome::Skipped;
-        }
-        self.cancel.clear();
-        let shutdown_fuel = self.default_fuel_limit;
-        let shutdown_slice = self.fuel_slice;
-        arm_store_epoch(&mut live.store, Some(self.shutdown_timeout));
-        let slot = Arc::clone(&self.slot);
-        let res = poll_sync_future(
-            &slot,
-            Box::pin(async move {
-                if shutdown_fuel == Some(0) {
-                    finish_open_handles(&mut live.store, false).await;
-                    return Ok(ShutdownOutcome::Trapped("out of fuel".to_string()));
-                }
-                let _ = arm_guest_fuel(&mut live.store, shutdown_fuel, shutdown_slice)?;
-                let outcome = if let Ok(f) = live
-                    .instance
-                    .get_typed_func::<(), i32>(&mut live.store, "shutdown")
-                {
-                    match f.call_async(&mut live.store, ()).await {
-                        Ok(_) => ShutdownOutcome::Clean,
-                        Err(e) => ShutdownOutcome::Trapped(format!("{e:#}")),
-                    }
-                } else if let Ok(f) = live
-                    .instance
-                    .get_typed_func::<(), ()>(&mut live.store, "shutdown")
-                {
-                    match f.call_async(&mut live.store, ()).await {
-                        Ok(()) => ShutdownOutcome::Clean,
-                        Err(e) => ShutdownOutcome::Trapped(format!("{e:#}")),
-                    }
-                } else {
-                    ShutdownOutcome::Skipped
-                };
-                finish_open_handles(&mut live.store, matches!(outcome, ShutdownOutcome::Clean))
-                    .await;
-                Ok(outcome)
-            }),
-            host_handler,
-        );
-        match res {
-            Ok(outcome) => outcome,
-            Err(e) => ShutdownOutcome::Trapped(e.to_string()),
-        }
+        self.mark_ended_and_drop(&done.reason, done.outcome);
     }
 
     fn mark_ended_and_drop(&mut self, reason: &str, outcome: ShutdownOutcome) {
@@ -892,22 +873,36 @@ impl SessionMachine {
     where
         F: FnMut(u64, HostRequest) -> HostReply,
     {
+        let (output, shutdown) = self.return_turn(finished);
+        if let Some(work) = shutdown {
+            let done = work.run(host_handler);
+            self.end_shutdown(done);
+        }
+        output
+    }
+
+    /// Take back the store a finished turn returns. The session is open again; or it ends at
+    /// once, its shutdown skipped, after a trap or a close asked for during the turn; or, after a
+    /// quit, it moves to [`SessionPhase::Stopping`] and hands back its shutdown, to run with no
+    /// lock held and give to [`Self::end_shutdown`].
+    pub fn return_turn(
+        &mut self,
+        finished: TurnStepFinished,
+    ) -> (TurnOutput, Option<ShutdownWork>) {
         let entering_cwd = std::mem::take(&mut self.entering_cwd);
         if self.phase == SessionPhase::Ended {
             drop(finished.live);
-            return finished.output;
+            return (finished.output, None);
         }
         self.last_activity = Instant::now();
         self.live = Some(finished.live);
         if self.close_requested {
-            let outcome = self.run_shutdown_internal(host_handler);
-            self.mark_ended_and_drop("closed", outcome);
-            return finished.output;
+            self.mark_ended_and_drop("closed", ShutdownOutcome::Skipped);
+            return (finished.output, None);
         }
         let mut output = finished.output;
-        if let Some(reason) = finished.fatal_reason {
-            if reason == "quit" {
-                let outcome = self.run_shutdown_internal(host_handler);
+        match finished.fatal_reason {
+            Some(reason) if reason == "quit" => {
                 output.cwd_not_entered = entering_cwd.as_deref().is_some_and(|dir| {
                     crate::cwd::is_cannot_enter(
                         dir,
@@ -923,14 +918,18 @@ impl SessionMachine {
                 } else {
                     reason
                 };
-                self.mark_ended_and_drop(&reason, outcome);
-            } else {
-                self.mark_ended_and_drop(&reason, ShutdownOutcome::Skipped);
+                let shutdown = self.begin_shutdown(&reason);
+                (output, Some(shutdown))
             }
-        } else {
-            self.phase = SessionPhase::Open;
+            Some(reason) => {
+                self.mark_ended_and_drop(&reason, ShutdownOutcome::Skipped);
+                (output, None)
+            }
+            None => {
+                self.phase = SessionPhase::Open;
+                (output, None)
+            }
         }
-        output
     }
 
     /// Mark the session ended after an aborted/dropped `TurnStepMachine` that did not return its store.
@@ -955,6 +954,197 @@ pub enum Expired {
 pub struct Released {
     _live: Option<LiveInstance>,
     _grant_guard: Option<ActiveGrantGuard>,
+}
+
+/// What [`SessionMachine::begin_close`] did.
+pub enum Closing {
+    /// The session had ended already, or a forked child's copy ended with nothing run.
+    Ended,
+    /// A turn, a snapshot, or a shutdown is under way; its end closes the session.
+    Recorded,
+    /// The session is stopping: run this shutdown with no lock held, then give its result to
+    /// [`SessionMachine::end_shutdown`].
+    Shutdown(ShutdownWork),
+}
+
+/// A session's shutdown, out of the machine: the program's `shutdown` export, run within the
+/// session's shutdown timeout once no lock is held.
+pub struct ShutdownWork {
+    live: Option<LiveInstance>,
+    reason: String,
+    slot: SharedStepSlot,
+    timeout: Duration,
+    fuel: Option<u64>,
+    slice: u64,
+}
+
+/// How a shutdown went, for [`SessionMachine::end_shutdown`].
+pub struct ShutdownDone {
+    /// The reason the session ends with.
+    pub reason: String,
+    pub outcome: ShutdownOutcome,
+}
+
+impl ShutdownWork {
+    /// The reason the session ends with once this shutdown returns.
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+
+    /// Run the program's shutdown, forwarding its host requests to `host_handler`, and free the
+    /// session's store after it.
+    pub fn run<F>(self, host_handler: &mut F) -> ShutdownDone
+    where
+        F: FnMut(u64, HostRequest) -> HostReply,
+    {
+        let outcome = match self.live {
+            None => ShutdownOutcome::Skipped,
+            Some(mut live) if self.timeout.is_zero() => {
+                live.store.data_mut().wasi.close_all_inline_handles(false);
+                ShutdownOutcome::Skipped
+            }
+            Some(live) => run_shutdown(
+                live,
+                &self.slot,
+                self.timeout,
+                (self.fuel, self.slice),
+                host_handler,
+            ),
+        };
+        ShutdownDone {
+            reason: self.reason,
+            outcome,
+        }
+    }
+}
+
+/// Run `shutdown` in `live` within `timeout` and its fuel, and drop the store after.
+fn run_shutdown<F>(
+    mut live: LiveInstance,
+    slot: &SharedStepSlot,
+    timeout: Duration,
+    (fuel, slice): (Option<u64>, u64),
+    host_handler: &mut F,
+) -> ShutdownOutcome
+where
+    F: FnMut(u64, HostRequest) -> HostReply,
+{
+    arm_store_epoch(&mut live.store, Some(timeout));
+    let res = poll_sync_future(
+        slot,
+        Box::pin(async move {
+            if fuel == Some(0) {
+                finish_open_handles(&mut live.store, false).await;
+                return Ok(ShutdownOutcome::Trapped("out of fuel".to_string()));
+            }
+            let _ = arm_guest_fuel(&mut live.store, fuel, slice)?;
+            let outcome = if let Ok(f) = live
+                .instance
+                .get_typed_func::<(), i32>(&mut live.store, "shutdown")
+            {
+                match f.call_async(&mut live.store, ()).await {
+                    Ok(_) => ShutdownOutcome::Clean,
+                    Err(e) => ShutdownOutcome::Trapped(format!("{e:#}")),
+                }
+            } else if let Ok(f) = live
+                .instance
+                .get_typed_func::<(), ()>(&mut live.store, "shutdown")
+            {
+                match f.call_async(&mut live.store, ()).await {
+                    Ok(()) => ShutdownOutcome::Clean,
+                    Err(e) => ShutdownOutcome::Trapped(format!("{e:#}")),
+                }
+            } else {
+                ShutdownOutcome::Skipped
+            };
+            finish_open_handles(&mut live.store, matches!(outcome, ShutdownOutcome::Clean)).await;
+            Ok(outcome)
+        }),
+        host_handler,
+    );
+    res.unwrap_or_else(|e| ShutdownOutcome::Trapped(e.to_string()))
+}
+
+/// A snapshot's work, out of the machine: the program's `checkpoint(1)`, the copy of its
+/// memory, and its `checkpoint(0)`, run once no lock is held.
+pub struct CheckpointWork {
+    live: LiveInstance,
+    slot: SharedStepSlot,
+    fuel: Option<u64>,
+    slice: u64,
+}
+
+/// What a snapshot's work handed back, for [`SessionMachine::end_checkpoint`]: the store and
+/// the memory, or the program's refusal with the store; or the failure that lost the store.
+pub struct CheckpointRan(Result<(LiveInstance, Result<Vec<u8>, CoreError>), CoreError>);
+
+impl CheckpointWork {
+    /// Run the program's `checkpoint` with a host that answers nothing, and copy its memory.
+    /// `checkpoint(0)` runs even when the copy fails.
+    pub fn run(self) -> CheckpointRan {
+        let CheckpointWork {
+            mut live,
+            slot,
+            fuel,
+            slice,
+        } = self;
+        let mut noop_host = |seq: u64, req: HostRequest| default_noop_reply(seq, req);
+        CheckpointRan(poll_sync_future(
+            &slot,
+            Box::pin(async move {
+                let _ = arm_guest_fuel(&mut live.store, fuel, slice)?;
+                let checkpoint_fn = live
+                    .instance
+                    .get_typed_func::<i32, i32>(&mut live.store, "checkpoint")
+                    .map_err(|_| CoreError::MissingExport("checkpoint".to_string()))?;
+                let rc = checkpoint_fn
+                    .call_async(&mut live.store, 1)
+                    .await
+                    .map_err(|e| {
+                        stopped(format!("the program was stopped as it got ready: {e:#}"))
+                    })?;
+                if rc != 0 {
+                    // Restore checkpoint mode before refusing, so the session stays usable.
+                    let _ = checkpoint_fn.call_async(&mut live.store, 0).await;
+                    let refused = CoreError::SnapshotFailed {
+                        reason: "exit".to_string(),
+                        message: format!(
+                            "cannot snapshot the session: the program could not get ready (status {rc})"
+                        ),
+                        output: None,
+                    };
+                    return Ok((live, Err(refused)));
+                }
+                let captured = live
+                    .instance
+                    .get_memory(&mut live.store, "memory")
+                    .ok_or_else(|| CoreError::MissingExport("memory".to_string()))
+                    .map(|mem| mem.data(&live.store).to_vec());
+                checkpoint_fn
+                    .call_async(&mut live.store, 0)
+                    .await
+                    .map_err(|e| {
+                        stopped(format!("the program was stopped as it resumed: {e:#}"))
+                    })?;
+                Ok((live, captured))
+            }),
+            &mut noop_host,
+        ))
+    }
+}
+
+/// A snapshot the program was stopped during, with `why`.
+fn stopped(why: String) -> CoreError {
+    CoreError::SnapshotFailed {
+        reason: "stopped".to_string(),
+        message: format!("cannot snapshot the session: {why}"),
+        output: None,
+    }
+}
+
+/// Give the warning that a session's timer could not start; call it with no lock held.
+pub fn warn(warning: String) {
+    process().emit_warning("session", warning);
 }
 
 /// A session shared between its owner and the process's timer, which ends it at its idle time
@@ -1081,15 +1271,23 @@ impl SharedMachine {
     /// time, an ended one taken off. A warning that the timer could not start is given once
     /// the lock is let go.
     pub fn with<R>(&self, f: impl FnOnce(&mut SessionMachine) -> R) -> R {
+        let (out, warning) = self.with_warning(f);
+        if let Some(warning) = warning {
+            warn(warning);
+        }
+        out
+    }
+
+    /// Use the session under its lock as [`SharedMachine::with`] does, and hand back the
+    /// warning that the timer could not start, for a caller that still holds a lock of its own
+    /// to give with [`warn`] once it has let that go.
+    pub fn with_warning<R>(&self, f: impl FnOnce(&mut SessionMachine) -> R) -> (R, Option<String>) {
         let mut machine = self.lock();
         let out = f(&mut machine);
         let queued = self.follow(&mut machine);
         drop(machine);
         self.inner.changed.notify_all();
-        if let Err(warning) = queued {
-            process().emit_warning("session", warning);
-        }
-        out
+        (out, queued.err())
     }
 
     fn follow(&self, machine: &mut SessionMachine) -> Result<(), String> {
@@ -1586,6 +1784,11 @@ where
             }
         }
     }
+}
+
+/// The reply of a host that answers nothing: no file, no tool, no clock, no randomness.
+pub fn noop_reply(seq: u64, req: HostRequest) -> HostReply {
+    default_noop_reply(seq, req)
 }
 
 pub(crate) fn default_noop_reply(seq: u64, req: HostRequest) -> HostReply {

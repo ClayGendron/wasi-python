@@ -319,7 +319,7 @@ fn a_missing_working_folder_ends_the_session(program: &str, stepped: bool) {
         ..SessionOptions::default()
     };
     let line = "wasiverse: cannot enter working directory /work/nowhere: No such file or directory";
-    let mut s = wv.open_session(program, opts).unwrap();
+    let s = wv.open_session(program, opts).unwrap();
     let refused = if stepped {
         s.start("1", TurnOptions::default()).unwrap();
         // No code runs, so the first step ends the turn: no event comes before it.
@@ -587,7 +587,7 @@ fn a_perl_turn_reads_only_its_own_input_after_a_decoding_layer() {
     let Some((_store, wv)) = front_door(&["perl"]) else {
         return;
     };
-    let mut s = wv.open_session("perl", SessionOptions::default()).unwrap();
+    let s = wv.open_session("perl", SessionOptions::default()).unwrap();
     let mut big = b"first\n".to_vec();
     big.extend(std::iter::repeat_n(b'x', 50_000));
     big.extend(b"\nlast\n");
@@ -623,7 +623,7 @@ fn a_turns_fuel_limit_stops_it_in_a_session_opened_with_none() {
     let Some((_tmp, wv)) = front_door(&["js"]) else {
         return;
     };
-    let mut s = wv.open_session("js", SessionOptions::default()).unwrap();
+    let s = wv.open_session("js", SessionOptions::default()).unwrap();
     let limited = TurnOptions {
         max_fuel: Some(Some(1_000_000)),
         timeout: Some(Some(std::time::Duration::from_secs(20))),
@@ -638,7 +638,7 @@ fn a_turn_with_no_output_limit_keeps_no_copy_cap_from_the_turn_before() {
     let Some((_store, wv)) = front_door(&["python"]) else {
         return;
     };
-    let mut s = wv
+    let s = wv
         .open_session(
             "python",
             SessionOptions {

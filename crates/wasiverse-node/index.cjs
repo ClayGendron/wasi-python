@@ -543,6 +543,23 @@ async function driveAsync(stepper, handlers, signal, cancel) {
   }
 }
 
+// One signal that aborts when either `a` or `b` does, and the function that stops listening.
+function eitherSignal(a, b) {
+  if (!a) return { signal: b, release() {} };
+  const both = new AbortController();
+  const abort = () => both.abort();
+  if (a.aborted || b.aborted) both.abort();
+  a.addEventListener("abort", abort, { once: true });
+  b.addEventListener("abort", abort, { once: true });
+  return {
+    signal: both.signal,
+    release() {
+      a.removeEventListener("abort", abort);
+      b.removeEventListener("abort", abort);
+    },
+  };
+}
+
 function checkSignal(signal) {
   if (signal === undefined || signal === null) return null;
   if (typeof signal.aborted !== "boolean" || typeof signal.addEventListener !== "function") {
@@ -596,6 +613,8 @@ class Session {
     this._native = nativeSession;
     this._handlers = handlers;
     this._maker = maker;
+    // Aborted at a close, so a turn's wait on the caller's gate or tool ends with it.
+    this._closing = new AbortController();
   }
 
   get program() {
@@ -627,15 +646,23 @@ class Session {
   async runAsync(code, options) {
     const signal = checkSignal(options && options.signal);
     const handlers = this._start(code, options);
-    return driveAsync(this._native, handlers, signal, () => this._native.cancelTurn());
+    const either = eitherSignal(signal, this._closing.signal);
+    try {
+      return await driveAsync(this._native, handlers, either.signal, () => this._native.cancelTurn());
+    } finally {
+      either.release();
+    }
   }
 
   snapshot() {
     return new Snapshot(rethrow(() => this._native.snapshot()), this._maker);
   }
 
+  // End the session. It never waits: a step under way ends the session when it returns, and a
+  // turn waiting on the caller's gate or tool stops waiting and settles.
   close() {
     this._native.close();
+    this._closing.abort();
   }
 }
 

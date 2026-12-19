@@ -30,6 +30,9 @@ pub enum Error {
     NotSupported { program: String, feature: Feature },
     /// The session has ended, for the reason given (`closed`, `idle`, `lifetime`, `quit`, ...).
     SessionEnded { reason: String },
+    /// The session is doing something else: a turn is running in it, a step of that turn is in
+    /// flight, or a snapshot of it is being made. The message says which.
+    SessionBusy { message: String },
     /// A snapshot was given to another program than the one that made it, or to a program whose
     /// files changed since.
     SnapshotMismatch { reason: String },
@@ -67,7 +70,8 @@ pub enum Error {
 
 impl Error {
     /// The error's stable code, the same in every library: `UNKNOWN_PROGRAM`, `NOT_DOWNLOADED`,
-    /// `DOWNLOAD_FAILED`, `NOT_SUPPORTED`, `SESSION_ENDED`, `SNAPSHOT_MISMATCH`, `SNAPSHOT_FAILED`, `TOOL_ERROR`,
+    /// `DOWNLOAD_FAILED`, `NOT_SUPPORTED`, `SESSION_ENDED`, `SESSION_BUSY`, `SNAPSHOT_MISMATCH`,
+    /// `SNAPSHOT_FAILED`, `TOOL_ERROR`,
     /// `TOOL_DENIED`, `INVALID`, `INVALID_GRANT`, `DISALLOWED_IMPORT`, `POOL_EXHAUSTED`,
     /// `PROTOCOL`, or `RUNTIME` for the rest. The variant's fields carry its details.
     pub fn code(&self) -> &'static str {
@@ -86,6 +90,7 @@ impl Error {
             Error::DownloadFailed { .. } => "DOWNLOAD_FAILED",
             Error::NotSupported { .. } => "NOT_SUPPORTED",
             Error::SessionEnded { .. } => "SESSION_ENDED",
+            Error::SessionBusy { .. } => "SESSION_BUSY",
             Error::SnapshotMismatch { .. } => "SNAPSHOT_MISMATCH",
             Error::SnapshotFailed { .. } => "SNAPSHOT_FAILED",
             Error::ToolError { .. } => "TOOL_ERROR",
@@ -263,6 +268,7 @@ impl fmt::Display for Error {
                 reason, message, ..
             } => write!(f, "snapshot failed ({reason}): {message}"),
             Self::ToolError { message }
+            | Self::SessionBusy { message }
             | Self::ToolDenied { message }
             | Self::Invalid { message }
             | Self::InvalidGrant { message } => f.write_str(message),
@@ -333,6 +339,7 @@ impl fmt::Debug for Error {
             Self::DownloadFailed { .. } => "DownloadFailed",
             Self::NotSupported { .. } => "NotSupported",
             Self::SessionEnded { .. } => "SessionEnded",
+            Self::SessionBusy { .. } => "SessionBusy",
             Self::SnapshotMismatch { .. } => "SnapshotMismatch",
             Self::SnapshotFailed { .. } => "SnapshotFailed",
             Self::ToolError { .. } => "ToolError",

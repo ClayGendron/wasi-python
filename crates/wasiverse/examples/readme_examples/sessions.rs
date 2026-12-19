@@ -10,7 +10,7 @@ fn main() -> Result<(), wasiverse::Error> {
 
     // all three turns run in the same interpreter
     let wv = Wasiverse::with_options(page_options())?;
-    let mut session = wv.open_session("python", SessionOptions::default())?;
+    let session = wv.open_session("python", SessionOptions::default())?;
     for code in turns {
         let done = session.run(code, TurnOptions::default())?;
         let millions = done.fuel_used.unwrap_or_default() as f64 / 1e6;

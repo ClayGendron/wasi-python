@@ -372,7 +372,7 @@ fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
         shutdown_timeout: Duration::ZERO,
         ..SessionOptions::default()
     };
-    let mut s = wv.open_session("toy", lifted).unwrap();
+    let s = wv.open_session("toy", lifted).unwrap();
     assert_eq!(
         refused(s.run("one;", TurnOptions::default().timeout(Duration::ZERO))),
         positive("timeout")
@@ -517,7 +517,7 @@ fn pythons_library_folder_is_pythons_alone() {
 
 /// A toy snapshot, for a start of another program from it.
 fn toy_image(wv: &Wasiverse) -> Snapshot {
-    let mut toy = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let toy = wv.open_session("toy", SessionOptions::default()).unwrap();
     toy.run("one;", TurnOptions::default()).unwrap();
     toy.snapshot().unwrap()
 }

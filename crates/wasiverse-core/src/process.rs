@@ -3,7 +3,8 @@
 //! lock-free warning delivery, fork-after-engine detection, and the sessions' timer.
 //!
 //! Documented lock acquisition order (never acquire out of order):
-//! 1. a lock the front door keeps for one session, before that session's own
+//! 1. a lock the front door keeps for one session, its turn slot, before that session's own;
+//!    it records what the session is doing and which thread does it
 //! 2. a session's machine (`SharedMachine`)
 //! 3. the session timer's queue (`expiry`), or `live_dirs` (active writable grant and snapshot
 //!    folder identities); never one inside the other
@@ -14,9 +15,10 @@
 //! alone.
 //!
 //! The timer's thread holds the queue's lock alone or one session's lock alone, never both, and
-//! only tries a session's lock. It frees a session it ended with neither held. No lock here is
-//! held while the program's code or a caller's code runs, except a session's machine during its
-//! own long operations: a turn's end, a snapshot, and a close's shutdown. A warning that the
+//! only tries a session's lock. It frees a session it ended with neither held. No lock here, and
+//! no turn slot, is held while the program's code or a caller's code runs: a turn's step, a
+//! snapshot's `checkpoint`, and a shutdown each move the store out of the machine under its lock,
+//! run with no lock in a phase of their own, and move it back under the lock. A warning that the
 //! timer could not start is given once every lock is let go.
 //!
 //! Atomic counters (`Stats`) and the warning sink are read without holding any of the above locks.

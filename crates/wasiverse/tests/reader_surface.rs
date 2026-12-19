@@ -306,7 +306,7 @@ sha256 = "{sha}"
 fn a_snapshots_life_is_written_from_the_crates_names_alone() {
     let store = tempfile::tempdir().unwrap();
     let wv = toy_door(store.path());
-    let mut session = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let session = wv.open_session("toy", SessionOptions::default()).unwrap();
     session.run("one;", TurnOptions::default()).unwrap();
     let made: Snapshot = session.snapshot().unwrap();
     let origin: &SnapshotOrigin = made.origin();

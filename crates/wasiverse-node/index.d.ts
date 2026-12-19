@@ -4,6 +4,7 @@ export type ErrorCode =
   | "ERR_WASIVERSE_DOWNLOAD_FAILED"
   | "ERR_WASIVERSE_NOT_SUPPORTED"
   | "ERR_WASIVERSE_SESSION_ENDED"
+  | "ERR_WASIVERSE_SESSION_BUSY"
   | "ERR_WASIVERSE_SNAPSHOT_MISMATCH"
   | "ERR_WASIVERSE_SNAPSHOT_FAILED"
   | "ERR_WASIVERSE_TOOL_ERROR"
@@ -42,6 +43,8 @@ export declare const ERROR_CODES: Readonly<{
   NOT_SUPPORTED: "ERR_WASIVERSE_NOT_SUPPORTED";
   /** The session has ended; the message gives the reason. */
   SESSION_ENDED: "ERR_WASIVERSE_SESSION_ENDED";
+  /** The session is doing something else: a turn runs in it, a step is in flight, or a snapshot is being made. The message says which. */
+  SESSION_BUSY: "ERR_WASIVERSE_SESSION_BUSY";
   /** A snapshot was given to another program, or to one whose files changed since. */
   SNAPSHOT_MISMATCH: "ERR_WASIVERSE_SNAPSHOT_MISMATCH";
   /** A snapshot could not be made: a file was left open, or its code failed. */
@@ -477,9 +480,9 @@ export declare class Snapshot {
 export declare class Session {
   private constructor();
   readonly program: string;
-  /** Why the session ended, or `null` while it lives. */
+  /** Why the session ended, or will once its shutdown returns; `null` while it lives. A session past its idle time or its lifetime ends when this is read. */
   readonly endedReason: string | null;
-  /** How the program's own shutdown went at a close, or `null` before one. */
+  /** How the program's own shutdown went once the session ended, or `null` before. */
   readonly shutdownOutcome: "finished" | "stopped" | "skipped" | null;
   /**
    * Run `code` as one turn. A first turn whose working folder cannot be entered runs no code:
@@ -487,7 +490,9 @@ export declare class Session {
    */
   run(code: string, options?: TurnOptions): Completed;
   runAsync(code: string, options?: TurnOptions): Promise<Completed>;
+  /** Keep the session's memory, between turns. Before a turn has returned, a session not started from a snapshot is refused with `ERR_WASIVERSE_SNAPSHOT_FAILED`. */
   snapshot(): Snapshot;
+  /** End the session; it never waits. A step under way is cancelled and ends the session `closed`, and a turn waiting on a gate or a tool settles. */
   close(): void;
   [Symbol.dispose](): void;
 }

@@ -2,17 +2,20 @@
 //! Sessions of catalog programs at wasiverse: one live instance a program keeps across
 //! turns, its snapshots, and the sessions that start from them.
 
-use crate::drive::{Answer, Callbacks, HostSetup, HostSide, Next, completed};
+use crate::drive::{Answer, Callbacks, Event, HostSetup, HostSide, Next, completed};
 use crate::error::{Error, SnapshotUse};
 use crate::front_door::Completed;
 use crate::lower::{self, PythonOptions, Scratch};
 use crate::options::{SessionOptions, TurnOptions, invalid};
 use crate::program;
 use crate::snapshot::Snapshot;
-use std::time::Instant;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
+use std::time::{Duration, Instant};
 use wasiverse_core::config::{OutputConfig, SessionConfig};
 use wasiverse_core::session::{
-    SharedMachine, ShutdownOutcome, TurnConfig, TurnStep, TurnStepMachine,
+    Closing, SessionPhase, SharedMachine, ShutdownDone, ShutdownOutcome, ShutdownWork, TurnConfig,
+    TurnStep, TurnStepFinished, TurnStepMachine,
 };
 use wasiverse_core::snapshot::SnapshotProvenance;
 use wasiverse_core::step::HostRequest;
@@ -24,11 +27,11 @@ use wasiverse_manifest::{CatalogManifest, ProgramEntry};
 /// use wasiverse::{SessionOptions, TurnOptions, Wasiverse};
 ///
 /// let wv = Wasiverse::new()?;
-/// let mut base = wv.open_session("python", SessionOptions::default())?;
+/// let base = wv.open_session("python", SessionOptions::default())?;
 /// base.run("import json\nseen = [1]", TurnOptions::default())?;
 /// let image = base.snapshot()?;
 /// let fork = SessionOptions { snapshot: Some(image), ..SessionOptions::default() };
-/// let mut agent = wv.open_session("python", fork)?;
+/// let agent = wv.open_session("python", fork)?;
 /// let done = agent.run("print(json.dumps(seen))", TurnOptions::default())?;
 /// assert_eq!(done.stdout, b"[1]\n");
 /// # Ok::<(), wasiverse::Error>(())
@@ -36,6 +39,12 @@ use wasiverse_manifest::{CatalogManifest, ProgramEntry};
 ///
 /// A turn can also be stepped by hand: [`Session::start`] begins it, [`Session::step`] runs it
 /// to its next event or its end, and [`Session::answer`] answers an event.
+///
+/// A session may be shared between threads. One thing happens in it at a time: a turn, a
+/// snapshot, or a close. A call that finds it doing something else is answered at once, never
+/// held up by the program's code or the caller's: [`Error::SessionBusy`] while a turn runs or a
+/// snapshot is made, [`Error::SessionEnded`] once a close or a quit is under way. Only
+/// [`Session::close`] waits, for a step or a shutdown in flight on another thread to end.
 pub struct Session {
     /// The engine's session, shared with the process's timer, which ends it at its idle time
     /// or its lifetime with no call.
@@ -47,8 +56,94 @@ pub struct Session {
     callbacks: Callbacks,
     /// Each turn's limits when the turn sets none of its own.
     turn_defaults: TurnDefaults,
-    turn: Option<(TurnStepMachine, HostSide)>,
+    /// What the session is doing, under its own lock, which is taken before the machine's and
+    /// never held while the program's code or the caller's runs.
+    slot: Mutex<Slot>,
     _scratch: Option<Scratch>,
+}
+
+/// The session's turn slot.
+struct Slot {
+    work: Work,
+    /// A turn of this session has returned, so its program is ready to be snapshotted.
+    turn_returned: bool,
+}
+
+/// What a session is doing. The thread named is the one doing it: a close from that thread,
+/// from the caller's code it runs, records the close and returns.
+enum Work {
+    /// Nothing: the session is open between turns, or it has ended.
+    Idle,
+    /// A turn between steps, while its caller answers the event it handed out.
+    Parked(Box<Turn>),
+    /// A step runs, with the turn out of the slot.
+    Stepping(ThreadId),
+    /// [`Session::run`] answers an event with the caller's functions, with the turn out of the
+    /// slot.
+    Serving(ThreadId),
+    /// A snapshot is made.
+    Snapshotting(ThreadId),
+    /// The program's shutdown runs.
+    Stopping(ThreadId),
+}
+
+/// A turn of the session: the engine's steps and the host's side of them.
+struct Turn {
+    machine: TurnStepMachine,
+    host: HostSide,
+}
+
+/// The calls the turn slot answers for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Call {
+    Turn,
+    Step,
+    Answer,
+    Snapshot,
+}
+
+/// Why the slot refuses a call, before anything else is looked at.
+#[derive(PartialEq, Eq, Debug)]
+enum Refusal {
+    Busy(&'static str),
+    Invalid(&'static str),
+    /// The session has no turn: it is open, or it has ended, and the machine says which.
+    NoTurn,
+    /// The session is ending or has ended.
+    Ended,
+}
+
+const TURN_RUNNING: &str = "a turn is already running in this session";
+const SNAPSHOT_MAKING: &str = "a snapshot is being made in this session";
+const STEP_IN_FLIGHT: &str = "a step is in flight; wait for it";
+const NO_TURN: &str = "no turn is running in this session";
+
+impl Work {
+    /// How `call` is answered while the session does this, or `None` when it goes on.
+    fn refusal(&self, call: Call) -> Option<Refusal> {
+        let starts = matches!(call, Call::Turn | Call::Snapshot);
+        match self {
+            Work::Idle if starts => None,
+            Work::Idle => Some(Refusal::NoTurn),
+            Work::Parked(_) if starts => Some(Refusal::Busy(TURN_RUNNING)),
+            Work::Parked(_) => None,
+            Work::Stepping(_) | Work::Serving(_) if starts => Some(Refusal::Busy(TURN_RUNNING)),
+            Work::Stepping(_) | Work::Serving(_) => Some(Refusal::Busy(STEP_IN_FLIGHT)),
+            Work::Snapshotting(_) if starts => Some(Refusal::Busy(SNAPSHOT_MAKING)),
+            Work::Snapshotting(_) => Some(Refusal::Invalid(NO_TURN)),
+            Work::Stopping(_) => Some(Refusal::Ended),
+        }
+    }
+
+    /// The thread doing the work, when a thread is.
+    fn worker(&self) -> Option<ThreadId> {
+        match self {
+            Work::Stepping(t) | Work::Serving(t) | Work::Snapshotting(t) | Work::Stopping(t) => {
+                Some(*t)
+            }
+            Work::Idle | Work::Parked(_) => None,
+        }
+    }
 }
 
 /// The session's own limits and tools for its turns.
@@ -228,7 +323,10 @@ impl Session {
             snapshot_memory_sha256: opened.start.map(|s| s.origin().memory_sha256.clone()),
             callbacks: opened.callbacks,
             turn_defaults: opened.turn_defaults,
-            turn: None,
+            slot: Mutex::new(Slot {
+                work: Work::Idle,
+                turn_returned: false,
+            }),
             _scratch: opened.scratch,
         })
     }
@@ -238,23 +336,15 @@ impl Session {
         &self.program
     }
 
-    /// Why the session ended (`closed`, `idle`, `lifetime`, `quit`, `exit`, a trap), or `None`
-    /// while it is open. The process's timer ends a session at its idle time or its lifetime,
-    /// with no call; [`Session::check`] ends one past its bound at once.
+    /// Why the session ended (`closed`, `idle`, `lifetime`, `quit`, `exit`, a trap), or will end
+    /// once the shutdown under way returns; `None` while it is open. A session past its idle
+    /// time or its lifetime ends here, at once, as the process's timer would end it.
     pub fn ended_reason(&self) -> Option<String> {
-        self.machine.with(|m| m.ended().map(str::to_string))
-    }
-
-    /// Apply the idle and lifetime bounds now, between turns: a session past one ends here, with
-    /// `idle` or `lifetime` as its reason, and its memory goes back at once. Every turn and
-    /// snapshot does this first. Returns why the session ended, if it has.
-    pub fn check(&mut self) -> Option<String> {
-        let between_turns = self.turn.is_none();
         self.machine.with(|m| {
-            if between_turns && m.ended().is_none() {
+            if m.phase() == SessionPhase::Open {
                 let _ = m.check_bounds();
             }
-            m.ended().map(str::to_string)
+            m.ended().or(m.stopping_reason()).map(str::to_string)
         })
     }
 
@@ -271,7 +361,7 @@ impl Session {
 
     /// How the program's own shutdown went once the session ended: `finished` when it returned,
     /// `stopped` when it trapped or ran past its bound, `skipped` when it was not run. `None`
-    /// while the session is open.
+    /// until the session has ended.
     pub fn shutdown_outcome(&self) -> Option<&'static str> {
         self.machine.with(|m| {
             m.shutdown_outcome().map(|o| match o {
@@ -282,9 +372,36 @@ impl Session {
         })
     }
 
+    fn slot(&self) -> MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The error of a call on a session that has ended, or is ending, with its reason.
+    fn ended_error(&self) -> Error {
+        let reason = self
+            .machine
+            .with(|m| m.ended().or(m.stopping_reason()).map(str::to_string));
+        Error::SessionEnded {
+            reason: reason.unwrap_or_else(|| "closed".to_string()),
+        }
+    }
+
+    /// The error a refusal of the slot is answered with.
+    fn refused(&self, refusal: Refusal) -> Error {
+        match refusal {
+            Refusal::Busy(message) => Error::SessionBusy {
+                message: message.to_string(),
+            },
+            Refusal::Invalid(message) => invalid(message),
+            Refusal::NoTurn if self.machine.with(|m| m.ended().is_some()) => self.ended_error(),
+            Refusal::NoTurn => invalid(NO_TURN),
+            Refusal::Ended => self.ended_error(),
+        }
+    }
+
     /// Run `code` as one turn with this turn's input and limits, and wait for it to end,
     /// answering each event from the session's callbacks and the turn's `on_output`.
-    pub fn run(&mut self, code: &str, opts: TurnOptions) -> Result<Completed, Error> {
+    pub fn run(&self, code: &str, opts: TurnOptions) -> Result<Completed, Error> {
         let on_output = opts.on_output.clone();
         self.start(code, opts)?;
         let mut callbacks = self.callbacks.clone();
@@ -292,24 +409,39 @@ impl Session {
         loop {
             match self.step()? {
                 Next::Done(done) => return Ok(done),
-                Next::Event(event) => match self.turn.as_mut() {
-                    Some((_, host)) => callbacks.serve(event, host)?,
-                    None => return Err(invalid("no turn is running in this session")),
-                },
+                Next::Event(event) => self.serve(event, &callbacks)?,
             }
         }
     }
 
     /// Begin a turn that runs `code`, to step by hand with [`Session::step`].
-    pub fn start(&mut self, code: &str, opts: TurnOptions) -> Result<(), Error> {
+    pub fn start(&self, code: &str, opts: TurnOptions) -> Result<(), Error> {
         let limits = crate::options::Limits {
             timeout: opts.timeout.flatten(),
             ..crate::options::Limits::default()
         };
         limits.check()?;
-        if self.turn.is_some() {
-            return Err(invalid("a turn is already running in this session"));
+        let mut slot = self.slot();
+        if let Some(refusal) = slot.work.refusal(Call::Turn) {
+            return Err(self.refused(refusal));
         }
+        let (turn, setup) = self.turn_config(code, opts);
+        let defaults = &self.turn_defaults;
+        let machine = self.machine.with(|m| m.start_turn_step(turn))?;
+        // Every turn sets its own cap, so none is left from the turn before; a turn without
+        // results or tools has the session's own limit.
+        machine.set_max_host_request_bytes(crate::lower::pre_copy_cap(
+            setup.results.as_ref(),
+            setup.tools.as_ref(),
+            defaults.max_host_call_bytes,
+        ));
+        let host = HostSide::new(setup, Some(machine.cancel_handle()));
+        slot.work = Work::Parked(Box::new(Turn { machine, host }));
+        Ok(())
+    }
+
+    /// The engine's turn and the host's side of it for `code` with `opts`.
+    fn turn_config(&self, code: &str, opts: TurnOptions) -> (TurnConfig, HostSetup) {
         let defaults = &self.turn_defaults;
         // A turn cannot outlast its session. The engine stops the program at the session's
         // lifetime; this stops a wait on a gate or a tool there too, which the engine cannot.
@@ -340,107 +472,152 @@ impl Session {
             override_output: opts.max_output_bytes.is_some(),
             ..TurnConfig::default()
         };
-        let tools = defaults.tool_host(self.callbacks.gate.is_some());
-        let results =
-            defaults.result_host(opts.max_output_bytes.unwrap_or(defaults.max_output_bytes));
-        let running = defaults.running.clone();
-        let machine = self.machine.with(|m| m.start_turn_step(turn))?;
-        // Every turn sets its own cap, so none is left from the turn before; a turn without
-        // results or tools has the session's own limit.
-        machine.set_max_host_request_bytes(crate::lower::pre_copy_cap(
-            results.as_ref(),
-            tools.as_ref(),
-            defaults.max_host_call_bytes,
-        ));
         let setup = HostSetup {
             deadline_at,
             providers: self.callbacks.providers.clone(),
             stream_cap,
             snapshot_memory_sha256: self.snapshot_memory_sha256.clone(),
             cancel: opts.cancel,
-            tools,
-            results,
-            running,
+            tools: defaults.tool_host(self.callbacks.gate.is_some()),
+            results: defaults
+                .result_host(opts.max_output_bytes.unwrap_or(defaults.max_output_bytes)),
+            running: defaults.running.clone(),
         };
-        let host = HostSide::new(setup, Some(machine.cancel_handle()));
-        self.turn = Some((machine, host));
-        Ok(())
+        (turn, setup)
     }
 
     /// Run the turn [`Session::start`] began until its next event or its end. A first turn whose
     /// working folder cannot be entered ran no code: it ends the session and is refused with
     /// [`Error::SessionEnded`], the program's one line as the reason.
-    pub fn step(&mut self) -> Result<Next, Error> {
-        let Some((machine, host)) = self.turn.as_mut() else {
-            return Err(invalid("no turn is running in this session"));
+    pub fn step(&self) -> Result<Next, Error> {
+        let me = std::thread::current().id();
+        let mut turn = {
+            let mut slot = self.slot();
+            if let Some(refusal) = slot.work.refusal(Call::Step) {
+                return Err(self.refused(refusal));
+            }
+            if let Work::Parked(turn) = &mut slot.work
+                && let Some(event) = turn.host.take_event()
+            {
+                return Ok(Next::Event(event));
+            }
+            match std::mem::replace(&mut slot.work, Work::Stepping(me)) {
+                Work::Parked(turn) => turn,
+                _ => unreachable!("the slot refuses a step with no parked turn"),
+            }
         };
-        if let Some(event) = host.take_event() {
-            return Ok(Next::Event(event));
-        }
-        loop {
-            let reply = host.take_reply()?;
-            if let Some(cap) = host.take_door_cap() {
-                machine.set_max_host_request_bytes(Some(cap));
+        let mut guard = Unwinding::new(self, "error");
+        let stepped = step_turn(&mut turn);
+        guard.disarm();
+        self.after_step(turn, stepped)
+    }
+
+    /// Put a stepped turn back, or end it: the session ends `closed` when a close was asked for
+    /// meanwhile, its shutdown skipped.
+    fn after_step(&self, turn: Box<Turn>, stepped: Stepped) -> Result<Next, Error> {
+        let me = std::thread::current().id();
+        let mut slot = self.slot();
+        let (finished, host) = match stepped {
+            Stepped::Event(event) => {
+                if self.machine.with(|m| m.close_requested()) {
+                    self.machine.with(|m| m.abort_in_flight_turn("closed"));
+                    slot.work = Work::Idle;
+                    drop(slot);
+                    drop(turn);
+                    return Err(self.ended_error());
+                }
+                slot.work = Work::Parked(turn);
+                return Ok(Next::Event(event));
             }
-            match machine.step(reply) {
-                Ok(TurnStep::NeedsHost {
-                    seq,
-                    request,
-                    stdout_bytes_written,
-                    stderr_bytes_written,
-                }) => {
-                    host.written(stdout_bytes_written, stderr_bytes_written);
-                    if let Some(event) = host.on_request(seq, request) {
-                        return Ok(Next::Event(event));
-                    }
-                }
-                Ok(TurnStep::Yielded) => {}
-                Ok(TurnStep::Done(finished)) => {
-                    let image = host.snapshot_memory_sha256();
-                    let tools = host.tool_record();
-                    let kept = host.kept();
-                    self.turn = None;
-                    let out = self.machine.with(|m| m.finish_turn_step(finished));
-                    if out.cwd_not_entered {
-                        return Err(Error::SessionEnded {
-                            reason: String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
-                        });
-                    }
-                    return Ok(Next::Done(completed(
-                        wasiverse_core::step::RunOutput {
-                            termination: out.termination,
-                            stdout: out.stdout,
-                            stderr: out.stderr,
-                            stdout_truncated: out.stdout_truncated,
-                            stderr_truncated: out.stderr_truncated,
-                            stdout_dropped_bytes: out.stdout_dropped_bytes,
-                            stderr_dropped_bytes: out.stderr_dropped_bytes,
-                            fuel_used: out.fuel_used,
-                            peak_memory_bytes: out.peak_memory_bytes,
-                            file_record: out.file_record,
-                        },
-                        image,
-                        tools,
-                        kept,
-                    )));
-                }
-                Err(e) => {
-                    self.turn = None;
-                    self.machine.with(|m| m.abort_in_flight_turn("error"));
-                    return Err(e.into());
-                }
+            Stepped::Failed(e) => {
+                let reason = match self.machine.with(|m| m.close_requested()) {
+                    true => "closed",
+                    false => "error",
+                };
+                self.machine.with(|m| m.abort_in_flight_turn(reason));
+                slot.work = Work::Idle;
+                return Err(e);
             }
+            Stepped::Done(finished) => (finished, turn.host),
+        };
+        let ((out, shutdown), warning) = self.machine.with_warning(|m| m.return_turn(finished));
+        slot.turn_returned = true;
+        slot.work = match shutdown {
+            Some(_) => Work::Stopping(me),
+            None => Work::Idle,
+        };
+        drop(slot);
+        if let Some(warning) = warning {
+            wasiverse_core::session::warn(warning);
         }
+        if let Some(work) = shutdown {
+            // A quit's shutdown answers nothing of the caller's, as the engine's own does.
+            let mut noop = wasiverse_core::session::noop_reply;
+            self.shut_down(work, &mut noop);
+        }
+        if out.cwd_not_entered {
+            return Err(Error::SessionEnded {
+                reason: String::from_utf8_lossy(&out.stderr).trim_end().to_string(),
+            });
+        }
+        let run = wasiverse_core::step::RunOutput {
+            termination: out.termination,
+            stdout: out.stdout,
+            stderr: out.stderr,
+            stdout_truncated: out.stdout_truncated,
+            stderr_truncated: out.stderr_truncated,
+            stdout_dropped_bytes: out.stdout_dropped_bytes,
+            stderr_dropped_bytes: out.stderr_dropped_bytes,
+            fuel_used: out.fuel_used,
+            peak_memory_bytes: out.peak_memory_bytes,
+            file_record: out.file_record,
+        };
+        let (image, tools, kept) = (
+            host.snapshot_memory_sha256(),
+            host.tool_record(),
+            host.kept(),
+        );
+        Ok(Next::Done(completed(run, image, tools, kept)))
+    }
+
+    /// Answer `event` with `callbacks` for [`Session::run`], with the turn out of the slot, so
+    /// no lock is held while the caller's functions run.
+    fn serve(&self, event: Event, callbacks: &Callbacks) -> Result<(), Error> {
+        let me = std::thread::current().id();
+        let mut turn = {
+            let mut slot = self.slot();
+            if let Some(refusal) = slot.work.refusal(Call::Answer) {
+                return Err(self.refused(refusal));
+            }
+            match std::mem::replace(&mut slot.work, Work::Serving(me)) {
+                Work::Parked(turn) => turn,
+                _ => unreachable!("the slot refuses an answer with no parked turn"),
+            }
+        };
+        let mut guard = Unwinding::new(self, "error");
+        let served = callbacks.serve(event, &mut turn.host);
+        guard.disarm();
+        let mut slot = self.slot();
+        if self.machine.with(|m| m.close_requested()) {
+            self.machine.with(|m| m.abort_in_flight_turn("closed"));
+            slot.work = Work::Idle;
+            drop(slot);
+            drop(turn);
+            return Err(self.ended_error());
+        }
+        slot.work = Work::Parked(turn);
+        served
     }
 
     /// Answer the event the last step returned.
-    pub fn answer(&mut self, answer: Answer) -> Result<(), Error> {
-        match self.turn.as_mut() {
-            Some((_, host)) => host.answer(answer),
-            None => match self.ended_reason() {
-                Some(reason) => Err(Error::SessionEnded { reason }),
-                None => Err(invalid("no turn is running in this session")),
-            },
+    pub fn answer(&self, answer: Answer) -> Result<(), Error> {
+        let mut slot = self.slot();
+        if let Some(refusal) = slot.work.refusal(Call::Answer) {
+            return Err(self.refused(refusal));
+        }
+        match &mut slot.work {
+            Work::Parked(turn) => turn.host.answer(answer),
+            _ => unreachable!("the slot refuses an answer with no parked turn"),
         }
     }
 
@@ -452,49 +629,232 @@ impl Session {
     }
 
     /// How long the caller may wait on the gate or the tool the last step handed out, as
-    /// [`crate::Run::wait_limit`] says.
-    pub fn wait_limit(&self) -> Option<std::time::Duration> {
-        self.turn.as_ref().and_then(|(_, host)| host.wait_limit())
+    /// [`crate::Run::wait_limit`] says; `None` unless a turn is parked on such an event.
+    pub fn wait_limit(&self) -> Option<Duration> {
+        match &self.slot().work {
+            Work::Parked(turn) => turn.host.wait_limit(),
+            _ => None,
+        }
     }
 
     /// Save the live session's memory between two turns as a snapshot, for a session or a run of
     /// the same program to start from. A program whose catalog entry has no snapshots is
-    /// refused by name, and so is a session with a file left open.
-    pub fn snapshot(&mut self) -> Result<Snapshot, Error> {
-        if self.turn.is_some() {
-            return Err(invalid("a turn is running; snapshot between turns"));
-        }
-        if let Some(refused) =
-            program::snapshot_refusal(&self.manifest, &self.program, SnapshotUse::Snapshot)
-        {
-            return Err(refused);
-        }
+    /// refused by name, and so is a session with a file left open, and one that has not yet
+    /// finished a turn and did not start from a snapshot.
+    pub fn snapshot(&self) -> Result<Snapshot, Error> {
+        let me = std::thread::current().id();
+        let refused =
+            program::snapshot_refusal(&self.manifest, &self.program, SnapshotUse::Snapshot);
+        let work = {
+            let mut slot = self.slot();
+            if let Some(refusal) = slot.work.refusal(Call::Snapshot) {
+                return Err(self.refused(refusal));
+            }
+            let ready = slot.turn_returned || self.snapshot_memory_sha256.is_some();
+            let work = self.machine.with(|m| -> Result<_, Error> {
+                m.check_bounds()?;
+                if let Some(refused) = refused {
+                    return Err(refused);
+                }
+                if !ready {
+                    return Err(no_turn_yet());
+                }
+                Ok(m.begin_checkpoint()?)
+            })?;
+            slot.work = Work::Snapshotting(me);
+            work
+        };
+        let mut guard = Unwinding::new(self, "snapshot error");
+        let ran = work.run();
+        guard.disarm();
         let provenance = SnapshotProvenance {
             made_at: program::utc_now(),
             ..self.provenance.clone()
         };
-        Ok(Snapshot::of(
-            self.machine.with(|m| m.checkpoint(provenance))?,
-        ))
+        let ((made, shutdown), warning) = {
+            let mut slot = self.slot();
+            let ended = self
+                .machine
+                .with_warning(|m| m.end_checkpoint(ran, provenance));
+            slot.work = match ended.0.1 {
+                Some(_) => Work::Stopping(me),
+                None => Work::Idle,
+            };
+            ended
+        };
+        if let Some(warning) = warning {
+            wasiverse_core::session::warn(warning);
+        }
+        if let Some(work) = shutdown {
+            self.shut_down(work, &mut direct(&self.callbacks));
+        }
+        Ok(Snapshot::of(made?))
     }
 
-    /// End the session, running the program's own shutdown within the session's bound.
-    pub fn close(&mut self) {
-        let in_turn = self.turn.take().is_some();
-        let callbacks = self.callbacks.clone();
-        self.machine.with(|m| {
-            if in_turn {
-                m.abort_in_flight_turn("closed");
+    /// End the session, running the program's own shutdown within the session's bound. During
+    /// a turn's step, or the caller's function [`Session::run`] answers an event with, the turn
+    /// is cancelled and the session ends `closed` once it is back, its shutdown skipped; a turn
+    /// between steps ends at once. During a snapshot the close is done at its end. This waits
+    /// for a step, a snapshot, or a shutdown under way on another thread; from the thread doing
+    /// it, the caller's own code, it records the close and returns, as
+    /// [`Session::request_close`] does.
+    pub fn close(&self) {
+        self.close_and(true);
+    }
+
+    /// Close the session as [`Session::close`] does, but never wait for another thread: a step,
+    /// a snapshot, or a shutdown under way ends the session when it is done. An open session's
+    /// shutdown runs here.
+    pub fn request_close(&self) {
+        self.close_and(false);
+    }
+
+    fn close_and(&self, wait: bool) {
+        let me = std::thread::current().id();
+        let mut slot = self.slot();
+        let worker = match &slot.work {
+            Work::Idle => {
+                let closing = self.machine.with(|m| m.begin_close());
+                if let Closing::Shutdown(work) = closing {
+                    slot.work = Work::Stopping(me);
+                    drop(slot);
+                    self.shut_down(work, &mut direct(&self.callbacks));
+                }
+                return;
             }
-            m.close_with_handler(&mut direct(&callbacks));
+            Work::Parked(_) => {
+                let parked = std::mem::replace(&mut slot.work, Work::Idle);
+                self.machine.with(|m| m.abort_in_flight_turn("closed"));
+                drop(slot);
+                drop(parked);
+                return;
+            }
+            work => work.worker(),
+        };
+        self.machine.with(|m| {
+            let _ = m.begin_close();
         });
+        drop(slot);
+        if wait && worker != Some(me) {
+            let _ = self.machine.wait_ended(Duration::MAX);
+        }
+    }
+
+    /// Run the shutdown `work` with `host` and no lock held, then end the session. The slot names
+    /// this thread as the one stopping it.
+    fn shut_down<F>(&self, work: ShutdownWork, host: &mut F)
+    where
+        F: FnMut(u64, HostRequest) -> wasiverse_core::step::HostReply,
+    {
+        let reason = work.reason().to_string();
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.run(host)));
+        let done = match &ran {
+            Ok(done) => ShutdownDone {
+                reason: done.reason.clone(),
+                outcome: done.outcome.clone(),
+            },
+            Err(_) => ShutdownDone {
+                reason,
+                outcome: ShutdownOutcome::Trapped("the host panicked".to_string()),
+            },
+        };
+        let mut slot = self.slot();
+        self.machine.with(|m| m.end_shutdown(done));
+        slot.work = Work::Idle;
+        drop(slot);
+        if let Err(panic) = ran {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+/// How a step came out, with no lock held.
+enum Stepped {
+    Event(Event),
+    Done(TurnStepFinished),
+    Failed(Error),
+}
+
+/// Run `turn` to its next event or its end.
+fn step_turn(turn: &mut Turn) -> Stepped {
+    let Turn { machine, host } = turn;
+    loop {
+        let reply = match host.take_reply() {
+            Ok(reply) => reply,
+            Err(e) => return Stepped::Failed(e),
+        };
+        if let Some(cap) = host.take_door_cap() {
+            machine.set_max_host_request_bytes(Some(cap));
+        }
+        match machine.step(reply) {
+            Ok(TurnStep::NeedsHost {
+                seq,
+                request,
+                stdout_bytes_written,
+                stderr_bytes_written,
+            }) => {
+                host.written(stdout_bytes_written, stderr_bytes_written);
+                if let Some(event) = host.on_request(seq, request) {
+                    return Stepped::Event(event);
+                }
+            }
+            Ok(TurnStep::Yielded) => {}
+            Ok(TurnStep::Done(finished)) => return Stepped::Done(finished),
+            Err(e) => return Stepped::Failed(e.into()),
+        }
+    }
+}
+
+/// The refusal of a snapshot before the session's first turn has returned.
+fn no_turn_yet() -> Error {
+    Error::SnapshotFailed {
+        reason: "no turn".to_string(),
+        message: "a snapshot needs a turn that returned: run a turn first".to_string(),
+        completed: None,
+    }
+}
+
+/// Ends the session as `reason` if a step, a serve, or a snapshot unwinds with its work out of
+/// the slot, so the slot is free and a close that waits is told.
+struct Unwinding<'a> {
+    session: &'a Session,
+    reason: &'static str,
+    armed: bool,
+}
+
+impl<'a> Unwinding<'a> {
+    fn new(session: &'a Session, reason: &'static str) -> Self {
+        Self {
+            session,
+            reason,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Unwinding<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut slot = self.session.slot();
+        let reason = self.reason;
+        self.session
+            .machine
+            .with(|m| m.abort_in_flight_turn(reason));
+        slot.work = Work::Idle;
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if self.ended_reason().is_none() {
-            self.close();
+        // No other thread holds the session now, so nothing is in flight to wait for.
+        if self.machine.with(|m| m.ended().is_none()) {
+            self.request_close();
         }
     }
 }
@@ -547,7 +907,7 @@ fn snapshot_after_a_turn(
     code: &str,
     opts: SessionOptions,
 ) -> Result<Snapshot, Error> {
-    let mut session = Session::open(wv, name, opts)?;
+    let session = Session::open(wv, name, opts)?;
     let done = session.run(code, TurnOptions::default())?;
     let failed = |reason: &str, message: String| Error::SnapshotFailed {
         reason: reason.to_string(),
@@ -572,4 +932,66 @@ fn snapshot_after_a_turn(
         return Err(failed("exit", message));
     }
     session.snapshot()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every column of the table but a parked turn's, which needs a program and is held by the
+    /// session checks: a turn, a step, an answer, and a snapshot, in the order of `CALLS`.
+    #[test]
+    fn the_slot_answers_each_call_as_the_table_says() {
+        const CALLS: [Call; 4] = [Call::Turn, Call::Step, Call::Answer, Call::Snapshot];
+        let me = std::thread::current().id();
+        let busy = |m| Some(Refusal::Busy(m));
+        let rows = [
+            (
+                Work::Idle,
+                [None, Some(Refusal::NoTurn), Some(Refusal::NoTurn), None],
+            ),
+            (
+                Work::Stepping(me),
+                [
+                    busy(TURN_RUNNING),
+                    busy(STEP_IN_FLIGHT),
+                    busy(STEP_IN_FLIGHT),
+                    busy(TURN_RUNNING),
+                ],
+            ),
+            (
+                Work::Serving(me),
+                [
+                    busy(TURN_RUNNING),
+                    busy(STEP_IN_FLIGHT),
+                    busy(STEP_IN_FLIGHT),
+                    busy(TURN_RUNNING),
+                ],
+            ),
+            (
+                Work::Snapshotting(me),
+                [
+                    busy(SNAPSHOT_MAKING),
+                    Some(Refusal::Invalid(NO_TURN)),
+                    Some(Refusal::Invalid(NO_TURN)),
+                    busy(SNAPSHOT_MAKING),
+                ],
+            ),
+            (
+                Work::Stopping(me),
+                [
+                    Some(Refusal::Ended),
+                    Some(Refusal::Ended),
+                    Some(Refusal::Ended),
+                    Some(Refusal::Ended),
+                ],
+            ),
+        ];
+        for (work, answers) in rows {
+            for (call, answer) in CALLS.into_iter().zip(answers) {
+                assert_eq!(work.refusal(call), answer, "{call:?}");
+            }
+            assert_eq!(work.worker(), (!matches!(work, Work::Idle)).then_some(me));
+        }
+    }
 }

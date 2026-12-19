@@ -1133,6 +1133,70 @@
           }
         }
       ]
+    },
+    {
+      "id": "python-a-snapshot-needs-a-turn-that-returned",
+      "program": "python",
+      "pending": {
+        "python": "the Python library refuses an early snapshot with its own words, and a session from a snapshot too, until its own copy of a session's life goes"
+      },
+      "steps": [
+        {
+          "open": "",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "snapshot": "early",
+          "expect": {
+            "error": "SnapshotFailed",
+            "message": "snapshot failed (no turn): a snapshot needs a turn that returned: run a turn first"
+          }
+        },
+        {
+          "turn": "seen = 1",
+          "expect": {
+            "status": 0,
+            "stderr": "",
+            "stdout": ""
+          }
+        },
+        {
+          "snapshot": "s",
+          "expect": {
+            "snapshot": true
+          }
+        },
+        {
+          "open": "",
+          "from": "s",
+          "session": "a",
+          "expect": {
+            "opened": true
+          }
+        },
+        {
+          "snapshot": "again",
+          "session": "a",
+          "expect": {
+            "snapshot": true
+          }
+        },
+        {
+          "close": true,
+          "session": "a",
+          "expect": {
+            "ended": "closed"
+          }
+        },
+        {
+          "close": true,
+          "expect": {
+            "ended": "closed"
+          }
+        }
+      ]
     }
   ]
 }

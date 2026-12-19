@@ -303,15 +303,13 @@ impl Task for DownloadTask {
     }
 }
 
-/// Something that steps: a run, or a session with a turn under way.
+/// Something that steps: a run.
 trait Stepper: Send + 'static {
     fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error>;
     fn wait_limit(&self) -> Option<std::time::Duration>;
     /// End it, as a close asked for during a step does once the step returns. `true` when the
     /// value is spent and is dropped.
     fn close_now(&mut self) -> bool;
-    /// Apply its time bounds now, as every use from JavaScript does first.
-    fn touch(&mut self) {}
 }
 
 impl Stepper for Run {
@@ -328,25 +326,6 @@ impl Stepper for Run {
     }
 }
 
-impl Stepper for Session {
-    fn step_once(&mut self) -> std::result::Result<Next, wasiverse::Error> {
-        self.step()
-    }
-
-    fn wait_limit(&self) -> Option<std::time::Duration> {
-        Session::wait_limit(self)
-    }
-
-    fn close_now(&mut self) -> bool {
-        self.close();
-        false
-    }
-
-    fn touch(&mut self) {
-        let _ = self.check();
-    }
-}
-
 /// The error of a step or a use after a run ended, as the library gives it: the run is dropped
 /// once it ends, so its memory goes back at once, and its own answer is said here.
 fn ran_out() -> napi::Error {
@@ -359,7 +338,7 @@ fn poisoned() -> napi::Error {
     coded_error("ERR_WASIVERSE_RUNTIME", "a lock was poisoned")
 }
 
-/// A stepped run or session, shared with the worker thread that steps it: one step at a time.
+/// A stepped run, shared with the worker thread that steps it: one step at a time.
 struct Stepped<T> {
     inner: Arc<Mutex<Option<T>>>,
     in_flight: Arc<AtomicBool>,
@@ -410,9 +389,6 @@ impl<T: Stepper> Stepped<T> {
         }
         let mut guard = self.inner.lock().map_err(|_| poisoned())?;
         close_if_asked(&mut guard, &self.close_requested);
-        if let Some(v) = guard.as_mut() {
-            v.touch();
-        }
         match guard.as_mut() {
             Some(v) => f(v),
             None => Err(ran_out()),
@@ -438,38 +414,52 @@ impl<T: Stepper> Stepped<T> {
             self.in_flight.store(false, Ordering::Release);
             e
         };
-        let guard = begin_env_task(env, cancel).map_err(release)?;
-        let ticket = pool
-            .reserve()
-            .map_err(|r| release(coded_error("ERR_WASIVERSE_RUNTIME", r)))?;
-        let (deferred, promise) = env.create_deferred::<Value, _>().map_err(release)?;
         let inner = Arc::clone(&self.inner);
         let in_flight = Arc::clone(&self.in_flight);
         let close = Arc::clone(&self.close_requested);
-        ticket.submit(move || {
-            let outcome = catch_unwind(AssertUnwindSafe(|| step_locked(&inner, done_ends, &close)))
-                .unwrap_or_else(|_| {
-                    Err(coded_error(
-                        "ERR_WASIVERSE_RUNTIME",
-                        "a worker panicked during a run or turn",
-                    ))
-                });
+        let step = move || {
+            let outcome = catch_unwind(AssertUnwindSafe(|| step_locked(&inner, done_ends, &close)));
             step_ended(&inner, &in_flight, &close);
-            if !guard.is_env_alive() {
-                deferred.reject(coded_error(
-                    "ERR_WASIVERSE_RUNTIME",
-                    "the Node environment closed during a run or turn",
-                ));
-            } else {
-                match outcome {
-                    Ok(v) => deferred.resolve(move |_env| Ok(v)),
-                    Err(e) => deferred.reject(e),
-                }
-            }
-            drop(guard);
-        });
-        Ok(promise)
+            outcome
+        };
+        step_on_worker(env, pool, cancel, step).map_err(release)
     }
+}
+
+/// Run `step` on one of `pool`'s workers, off JavaScript's thread, and settle the promise
+/// returned with its value. `step` gives `Err` when it panicked.
+fn step_on_worker(
+    env: &mut Env,
+    pool: &WorkerPool,
+    cancel: CancelHandle,
+    step: impl FnOnce() -> std::thread::Result<Result<Value>> + Send + 'static,
+) -> Result<JsObject> {
+    let guard = begin_env_task(env, cancel)?;
+    let ticket = pool
+        .reserve()
+        .map_err(|r| coded_error("ERR_WASIVERSE_RUNTIME", r))?;
+    let (deferred, promise) = env.create_deferred::<Value, _>()?;
+    ticket.submit(move || {
+        let outcome = step().unwrap_or_else(|_| {
+            Err(coded_error(
+                "ERR_WASIVERSE_RUNTIME",
+                "a worker panicked during a run or turn",
+            ))
+        });
+        if !guard.is_env_alive() {
+            deferred.reject(coded_error(
+                "ERR_WASIVERSE_RUNTIME",
+                "the Node environment closed during a run or turn",
+            ));
+        } else {
+            match outcome {
+                Ok(v) => deferred.resolve(move |_env| Ok(v)),
+                Err(e) => deferred.reject(e),
+            }
+        }
+        drop(guard);
+    });
+    Ok(promise)
 }
 
 fn step_locked<T: Stepper>(
@@ -595,14 +585,16 @@ impl NativeRun {
     }
 }
 
-/// A session of a catalog program, its turns stepped from JavaScript.
+/// A session of a catalog program, its turns stepped from JavaScript. The front door's session
+/// is shared with the worker that steps it, and answers every call at once while a step is in
+/// flight; nothing here waits for a step.
 #[napi]
 pub struct NativeSession {
-    stepped: Stepped<Session>,
+    session: Arc<Session>,
     program: String,
     turn_cancel: Mutex<CancelHandle>,
     running: RunningCalls,
-    /// Waits for the session's end without the lock a step holds.
+    /// Waits for the session's end, off JavaScript's thread.
     end: wasiverse::internal::EndWatch,
 }
 
@@ -631,7 +623,7 @@ impl NativeSession {
             end: wasiverse::internal::end_watch(&session),
             program: session.program().to_string(),
             running: session.running_calls(),
-            stepped: Stepped::new(session),
+            session: Arc::new(session),
             turn_cancel: Mutex::new(CancelHandle::new()),
         }
     }
@@ -651,15 +643,11 @@ impl NativeSession {
         self.program.clone()
     }
 
-    /// Why the session ended, or `null` while it lives.
+    /// Why the session ended, or will once the shutdown under way returns; `null` while it
+    /// lives. A session past its idle time or its lifetime ends here.
     #[napi(getter)]
     pub fn ended_reason(&self) -> Option<String> {
-        if self.stepped.in_flight.load(Ordering::Acquire) {
-            return None;
-        }
-        self.stepped
-            .with(|s| Ok(s.ended_reason()))
-            .unwrap_or_else(|_| Some("closed".to_string()))
+        self.session.ended_reason()
     }
 
     /// Resolves with why the session ended once it has, or `null` once `backstop_ms` has
@@ -674,25 +662,18 @@ impl NativeSession {
         })
     }
 
-    /// How the program's own shutdown went at a close, or `null` before one.
+    /// How the program's own shutdown went once the session ended, or `null` before.
     #[napi(getter)]
     pub fn shutdown_outcome(&self) -> Option<String> {
-        self.stepped
-            .with(|s| Ok(s.shutdown_outcome().map(str::to_string)))
-            .unwrap_or(None)
+        self.session.shutdown_outcome().map(str::to_string)
     }
 
     #[napi]
     pub fn start_turn(&self, code: String, options: Value) -> Result<()> {
-        if self.stepped.in_flight.load(Ordering::Acquire) {
-            // The step in flight is a turn's: refused in the session's own words, at once.
-            return Err(invalid("a turn is already running in this session"));
-        }
         let mut opts = options::turn_options(&options)?;
         let cancel = CancelHandle::new();
         opts.cancel = Some(cancel.clone());
-        self.stepped
-            .with(|s| s.start(&code, opts).map_err(lib_err))?;
+        self.session.start(&code, opts).map_err(lib_err)?;
         if let Ok(mut slot) = self.turn_cancel.lock() {
             *slot = cancel;
         }
@@ -702,7 +683,7 @@ impl NativeSession {
     /// How long JavaScript may wait on the gate or the tool the last step handed out.
     #[napi(getter)]
     pub fn wait_ms(&self) -> Option<f64> {
-        self.stepped.wait_ms()
+        self.session.wait_limit().map(|d| d.as_secs_f64() * 1000.0)
     }
 
     #[napi]
@@ -714,20 +695,25 @@ impl NativeSession {
 
     #[napi]
     pub fn step_sync(&self) -> Result<Value> {
-        self.stepped.step_sync(false)
+        self.session.step().map(next_json).map_err(lib_err)
     }
 
     #[napi]
     pub fn step_async(&self, mut env: Env) -> Result<JsObject> {
         let pool = acquire_worker_pool(&mut env)?;
-        self.stepped
-            .step_async(&mut env, &pool, self.cancel_handle(), false)
+        let session = Arc::clone(&self.session);
+        let step = move || {
+            catch_unwind(AssertUnwindSafe(|| {
+                session.step().map(next_json).map_err(lib_err)
+            }))
+        };
+        step_on_worker(&mut env, &pool, self.cancel_handle(), step)
     }
 
     #[napi]
     pub fn answer(&self, answer: Value) -> Result<()> {
         let answer = answer_of(&answer)?;
-        self.stepped.with(|s| s.answer(answer).map_err(lib_err))
+        self.session.answer(answer).map_err(lib_err)
     }
 
     #[napi]
@@ -737,14 +723,17 @@ impl NativeSession {
 
     #[napi]
     pub fn snapshot(&self) -> Result<NativeSnapshot> {
-        self.stepped
-            .with(|s| s.snapshot().map(NativeSnapshot::new).map_err(lib_err))
+        self.session
+            .snapshot()
+            .map(NativeSnapshot::new)
+            .map_err(lib_err)
     }
 
+    /// End the session, never waiting on a step or a shutdown in flight: the one in flight ends
+    /// the session when it is done. An open session's shutdown runs here.
     #[napi]
     pub fn close(&self) {
-        self.cancel_handle().cancel();
-        self.stepped.close();
+        self.session.request_close();
     }
 }
 

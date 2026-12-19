@@ -142,7 +142,7 @@ fn fork_of(image: &Snapshot) -> SessionOptions {
 fn a_session_opens_by_name_and_keeps_its_state_across_turns() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let s = wv.open_session("toy", SessionOptions::default()).unwrap();
     assert_eq!(s.program(), "toy");
     assert_eq!(
         s.run("one;", TurnOptions::default()).unwrap().stdout,
@@ -179,7 +179,7 @@ fn a_session_gets_its_name_as_given_and_the_callers_environment() {
         env: BTreeMap::from([("K".to_string(), "v".to_string())]),
         ..SessionOptions::default()
     };
-    let mut s = wv.open_session("toy-alias", opts).unwrap();
+    let s = wv.open_session("toy-alias", opts).unwrap();
     assert_eq!(
         s.run("a", TurnOptions::default()).unwrap().stdout,
         b"toy-alias\0"
@@ -212,7 +212,7 @@ fn a_program_without_sessions_or_snapshots_is_refused_by_name() {
         wv.open_session("nope", SessionOptions::default()),
         Err(Error::UnknownProgram { .. })
     ));
-    let mut quiet = wv.open_session("quiet", SessionOptions::default()).unwrap();
+    let quiet = wv.open_session("quiet", SessionOptions::default()).unwrap();
     quiet.run("one;", TurnOptions::default()).unwrap();
     assert_eq!(
         quiet.snapshot().err().unwrap().to_string(),
@@ -223,7 +223,7 @@ fn a_program_without_sessions_or_snapshots_is_refused_by_name() {
         quiet.run("two;", TurnOptions::default()).unwrap().stdout,
         b"one;two;"
     );
-    let mut toy = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let toy = wv.open_session("toy", SessionOptions::default()).unwrap();
     toy.run("one;", TurnOptions::default()).unwrap();
     let image = toy.snapshot().unwrap();
     assert_eq!(
@@ -249,7 +249,7 @@ fn a_program_without_sessions_or_snapshots_is_refused_by_name() {
 fn a_checkpoint_forks_sessions_and_runs_that_start_where_it_was_taken() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let mut base = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let base = wv.open_session("toy", SessionOptions::default()).unwrap();
     base.run("one;", TurnOptions::default()).unwrap();
     let image = base.snapshot().unwrap();
     base.run("base;", TurnOptions::default()).unwrap();
@@ -260,8 +260,8 @@ fn a_checkpoint_forks_sessions_and_runs_that_start_where_it_was_taken() {
     );
     assert_eq!(origin.wasm_sha256, sha256_hex(&reactor()));
     assert_eq!(origin.made_at.len(), "2026-12-17T00:00:00Z".len());
-    let mut a = wv.open_session("toy", fork_of(&image)).unwrap();
-    let mut b = wv.open_session("toy-alias", fork_of(&image)).unwrap();
+    let a = wv.open_session("toy", fork_of(&image)).unwrap();
+    let b = wv.open_session("toy-alias", fork_of(&image)).unwrap();
     assert_eq!(
         a.run("two;", TurnOptions::default()).unwrap().stdout,
         b"one;two;"
@@ -276,7 +276,7 @@ fn a_checkpoint_forks_sessions_and_runs_that_start_where_it_was_taken() {
     let loaded = Snapshot::load(&path).unwrap();
     assert_eq!(loaded.origin(), image.origin());
     wv.check_snapshot(&loaded).unwrap();
-    let mut c = wv.open_session("toy", fork_of(&loaded)).unwrap();
+    let c = wv.open_session("toy", fork_of(&loaded)).unwrap();
     assert_eq!(
         c.run("four;", TurnOptions::default()).unwrap().stdout,
         b"one;four;"
@@ -293,7 +293,7 @@ fn a_checkpoint_forks_sessions_and_runs_that_start_where_it_was_taken() {
 fn one_programs_image_is_refused_by_name_for_another() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let mut toy = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let toy = wv.open_session("toy", SessionOptions::default()).unwrap();
     toy.run("one;", TurnOptions::default()).unwrap();
     let image = toy.snapshot().unwrap();
     let refused =
@@ -314,7 +314,7 @@ fn one_programs_image_is_refused_by_name_for_another() {
 fn an_image_is_refused_once_its_programs_file_changes() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let mut toy = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let toy = wv.open_session("toy", SessionOptions::default()).unwrap();
     toy.run("one;", TurnOptions::default()).unwrap();
     let image = toy.snapshot().unwrap();
     wv.check_snapshot(&image).unwrap();
@@ -364,7 +364,7 @@ fn the_package_listing_is_pythons_and_refuses_another_name() {
 fn a_turn_steps_by_hand_streams_its_output_and_records_where_the_session_started() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let s = wv.open_session("toy", SessionOptions::default()).unwrap();
     let streamed = TurnOptions {
         on_output: Some(wasiverse::OnOutput::new(|_| {})),
         ..TurnOptions::default()
@@ -384,7 +384,7 @@ fn a_turn_steps_by_hand_streams_its_output_and_records_where_the_session_started
     assert_eq!(done.snapshot_memory_sha256, None);
     assert!(s.step().is_err());
     let image = s.snapshot().unwrap();
-    let mut fork = wv.open_session("toy", fork_of(&image)).unwrap();
+    let fork = wv.open_session("toy", fork_of(&image)).unwrap();
     let again = fork.run("two;", TurnOptions::default()).unwrap();
     assert_eq!(again.stdout, b"one;two;");
     assert_eq!(
@@ -400,7 +400,7 @@ fn make_snapshot_runs_code_in_a_new_session_and_keeps_its_memory() {
     let image = wv
         .make_snapshot("toy", "one;", SessionOptions::default())
         .unwrap();
-    let mut s = wv.open_session("toy", fork_of(&image)).unwrap();
+    let s = wv.open_session("toy", fork_of(&image)).unwrap();
     assert_eq!(
         s.run("two;", TurnOptions::default()).unwrap().stdout,
         b"one;two;"
@@ -439,7 +439,7 @@ fn a_streamed_turn_keeps_the_sessions_output_limit() {
         max_output_bytes: Some(4),
         ..SessionOptions::default()
     };
-    let mut s = wv.open_session("toy", opts).unwrap();
+    let s = wv.open_session("toy", opts).unwrap();
     let plain = s.run("bcdefg;", TurnOptions::default()).unwrap();
     assert_eq!(plain.stdout, b"bcde");
     assert_eq!(plain.truncated, vec![wasiverse::OutputStream::Stdout]);
@@ -466,7 +466,7 @@ fn a_streamed_turn_keeps_the_sessions_output_limit() {
 fn a_turn_stepped_by_hand_keeps_its_own_limits() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let s = wv.open_session("toy", SessionOptions::default()).unwrap();
     let limited = TurnOptions {
         max_output_bytes: Some(Some(3)),
         ..TurnOptions::default()
@@ -485,7 +485,7 @@ fn a_turn_stepped_by_hand_keeps_its_own_limits() {
 fn a_cancelled_turn_stops_and_the_next_turn_runs() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let s = wv.open_session("toy", SessionOptions::default()).unwrap();
     s.run("one;", TurnOptions::default()).unwrap();
     let cancel = wasiverse::CancelHandle::new();
     cancel.cancel();
@@ -512,7 +512,7 @@ fn each_turn_of_a_session_with_tools_has_its_own_frames_and_record() {
         max_tool_requests: Some(1),
         ..SessionOptions::default()
     };
-    let mut s = wv.open_session("doorman", opts).unwrap();
+    let s = wv.open_session("doorman", opts).unwrap();
     let not_json = concat!(
         r#"{"v":1,"id":null,"ok":false,"error":{"kind":"protocol","#,
         r#""message":"the frame is not JSON (Expecting value: line 1 column 1 (char 0))"}}"#
@@ -586,7 +586,7 @@ fn a_snapshot_of_packages_is_pythons_alone() {
 fn a_closed_session_says_its_program_shut_down() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let s = wv.open_session("toy", SessionOptions::default()).unwrap();
     s.run("one;", TurnOptions::default()).unwrap();
     s.close();
     assert_eq!(
@@ -603,7 +603,7 @@ fn a_private_root_lasts_as_long_as_its_session() {
         root: Some(wasiverse::Root::Private),
         ..SessionOptions::default()
     };
-    let mut s = wv.open_session("toy", opts).unwrap();
+    let s = wv.open_session("toy", opts).unwrap();
     let root = s.private_root().unwrap().to_path_buf();
     assert!(root.is_dir());
     s.close();
@@ -718,7 +718,7 @@ fn the_package_listing_finds_the_python_set_as_a_run_does() {
 fn an_answer_to_an_ended_session_says_it_ended() {
     let store = TempDir::new().unwrap();
     let wv = front_door(store.path());
-    let mut s = wv.open_session("toy", SessionOptions::default()).unwrap();
+    let s = wv.open_session("toy", SessionOptions::default()).unwrap();
     s.close();
     let err = s.answer(wasiverse::Answer::HostCall(None)).unwrap_err();
     assert!(
@@ -750,7 +750,7 @@ fn an_idle_session_ends_at_its_idle_time_with_no_call_and_skips_its_shutdown() {
         idle_timeout: Some(Duration::from_millis(1)),
         ..SessionOptions::default()
     };
-    let mut s = wv.open_session("toy", opts).unwrap();
+    let s = wv.open_session("toy", opts).unwrap();
     let ended = wasiverse::internal::wait_ended(&s, BACKSTOP);
     assert_eq!(
         ended.as_deref(),

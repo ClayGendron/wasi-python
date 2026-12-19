@@ -82,6 +82,7 @@ fn error_row(err: &Error) -> Value {
         Error::NotDownloaded { .. } => "NotDownloaded",
         Error::NotSupported { .. } => "NotSupported",
         Error::SessionEnded { .. } => "SessionEnded",
+        Error::SessionBusy { .. } => "SessionBusy",
         Error::SnapshotMismatch { .. } => "SnapshotMismatch",
         Error::SnapshotFailed { .. } => "SnapshotFailed",
         Error::ToolError { .. } => "ToolError",
@@ -285,7 +286,7 @@ fn main() {
             snapshots: BTreeMap::new(),
         };
         let steps: Vec<Value> = case.steps.iter().map(|s| run.step(s)).collect();
-        for (_, mut s) in std::mem::take(&mut run.sessions) {
+        for (_, s) in std::mem::take(&mut run.sessions) {
             s.close();
         }
         rows.push(json!({ "id": case.id, "steps": steps }));

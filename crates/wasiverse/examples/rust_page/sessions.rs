@@ -6,7 +6,7 @@ use wasiverse::{SessionOptions, Snapshot, TurnOptions, Wasiverse};
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::with_options(page_options())?;
     // load once, keep the snapshot in a file, then start each session from it
-    let mut base = wv.open_session("python", SessionOptions::default())?;
+    let base = wv.open_session("python", SessionOptions::default())?;
     let setup = "import pandas as pd\nsales = pd.Series({'east': 165, 'west': 80})";
     base.run(setup, TurnOptions::default())?;
     base.snapshot()?.save(Path::new("sales.snapshot"))?;
@@ -14,7 +14,7 @@ fn main() -> Result<(), wasiverse::Error> {
 
     let snapshot = Snapshot::load(Path::new("sales.snapshot"))?;
     let fork = SessionOptions { snapshot: Some(snapshot), ..SessionOptions::default() };
-    let mut session = wv.open_session("python", fork)?;
+    let session = wv.open_session("python", fork)?;
     // this turn's own time limit
     let turn = TurnOptions::default().timeout(Duration::from_secs(5));
     let done = session.run("sales.sum()", turn)?;

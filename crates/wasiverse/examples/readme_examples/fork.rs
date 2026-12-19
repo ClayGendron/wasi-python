@@ -10,7 +10,7 @@ sales = pd.Series({'east': 165, 'west': 80, 'north': 45})
 fn main() -> Result<(), wasiverse::Error> {
     // load once, then keep the snapshot
     let wv = Wasiverse::with_options(page_options())?;
-    let mut base = wv.open_session("python", SessionOptions::default())?;
+    let base = wv.open_session("python", SessionOptions::default())?;
     let loaded = base.run(SETUP, TurnOptions::default())?;
     let snapshot = base.snapshot()?;
     base.close();
@@ -27,7 +27,7 @@ fn main() -> Result<(), wasiverse::Error> {
             snapshot: Some(snapshot.clone()),
             ..Default::default()
         };
-        let mut fork = wv.open_session("python", opts)?;
+        let fork = wv.open_session("python", opts)?;
         let code = format!("sales['{region}'] = 0\nprint(sales.sum())");
         let done = fork.run(&code, TurnOptions::default())?;
         fork.close();

@@ -224,11 +224,18 @@ fn a_waiter_wakes_only_once_the_timer_freed_the_session() {
                 (reason, granted())
             })
         };
+        // The waiter holds the session's lock for each look, and the timer only tries it and
+        // queues the session again a little later when it is held; each sweep here is later
+        // than the last, past that retry, until one ends the session.
         let sweeper = {
             let queue = Arc::clone(&queue);
-            std::thread::spawn(move || queue.sweep(at))
+            std::thread::spawn(move || {
+                (1..1000u64)
+                    .map(|k| queue.sweep(at + Duration::from_secs(2 * k)))
+                    .find(|ended| *ended > 0)
+            })
         };
-        assert_eq!(sweeper.join().unwrap(), 1);
+        assert_eq!(sweeper.join().unwrap(), Some(1));
         let (reason, still_granted) = waiter.join().unwrap();
         assert_eq!(reason.as_deref(), Some("idle"));
         assert!(!still_granted, "the grant was freed before the waiter woke");

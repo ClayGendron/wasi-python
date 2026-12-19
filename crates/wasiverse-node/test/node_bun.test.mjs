@@ -1384,7 +1384,7 @@ testCase("a_refused_second_turn_keeps_the_first_turns_cancel", async () => {
   const abort = new AbortController();
   const first = sess.runAsync("d-held", { signal: abort.signal });
   await inDoor;
-  throwsWith(() => sess.run("i"), ERROR_CODES.INVALID, "a turn is already running in this session");
+  throwsWith(() => sess.run("i"), ERROR_CODES.SESSION_BUSY, "a turn is already running in this session");
   abort.abort();
   const done = await first;
   assert.equal(done.stopped, "cancelled");
@@ -1395,8 +1395,8 @@ testCase("a_close_during_a_step_closes_after_it_and_nothing_waits_on_the_step", 
   const wv = storeFront(sessionStore());
   const sess = wv.openSession("toy");
   const pending = sess.runAsync("s;", { stdin: Buffer.alloc(8 * 1024 * 1024, 120), maxOutputBytes: 16 });
-  // The getters are read first, and the refused snapshot then says whether the step was still
-  // under way. A step that was answers both getters with null at once. How long a step takes is
+  // The getters are read first, and the refused snapshot then says whether the turn was still
+  // under way. A turn that was answers both getters with null at once. How long a step takes is
   // not the test's to fix, so either case may come, and each is checked exactly.
   const read = [sess.endedReason, sess.shutdownOutcome];
   let refusal = null;
@@ -1405,9 +1405,9 @@ testCase("a_close_during_a_step_closes_after_it_and_nothing_waits_on_the_step", 
   } catch (err) {
     refusal = [err.code, err.message];
   }
-  if (refusal && refusal[1] === "a run or turn is under way; wait for it to end") {
+  if (refusal && refusal[0] === ERROR_CODES.SESSION_BUSY) {
     assert.deepEqual(read, [null, null]);
-    assert.equal(refusal[0], ERROR_CODES.INVALID);
+    assert.equal(refusal[1], "a turn is already running in this session");
   } else {
     assert.equal(refusal[0], ERROR_CODES.SESSION_ENDED, JSON.stringify([read, refusal]));
   }
@@ -1418,6 +1418,123 @@ testCase("a_close_during_a_step_closes_after_it_and_nothing_waits_on_the_step", 
   assert.ok(["error", "cancelled", "closed"].includes(sess.endedReason), sess.endedReason);
   assert.equal(sess.shutdownOutcome, "skipped");
   assert.throws(() => sess.run("i"), (err) => err.code === ERROR_CODES.SESSION_ENDED);
+});
+
+// A store of one program, `life`: a session program with snapshots and the host door. Its turn
+// `d` sends the rest of its code through the door, `s` sleeps until the turn is cancelled, `q`
+// quits, and any other code is written back.
+function lifeStore() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasiverse-node-life-"));
+  const manifest = CATALOG_HEAD + catalogEntry(dir, "life", "", true, true, "reactor", loadWasm("session_life"), true);
+  const manifestPath = path.join(dir, "catalog.toml");
+  fs.writeFileSync(manifestPath, manifest);
+  return { dir, manifestPath };
+}
+
+// `promise`, or a failure named `what` once the backstop passes first; the backstop fails the
+// test, and no result depends on it.
+async function settles(promise, what) {
+  let timer;
+  const backstop = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not settle before the backstop`)), 60_000);
+  });
+  try {
+    return await Promise.race([promise.then((value) => ({ value }), (error) => ({ error })), backstop]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const TURN_RUNNING = "a turn is already running in this session";
+
+testCase("a_sessions_calls_answer_with_the_tables_codes_and_words", async () => {
+  const wv = storeFront(lifeStore());
+  let entered;
+  let release;
+  const inDoor = new Promise((resolve) => (entered = resolve));
+  const sess = wv.openSession("life", {
+    onHostCall: () => {
+      entered();
+      return new Promise((resolve) => (release = resolve));
+    },
+  });
+  // Before a turn has returned, a session not started from a snapshot is refused in plain words.
+  assert.throws(
+    () => sess.snapshot(),
+    (err) =>
+      err.code === ERROR_CODES.SNAPSHOT_FAILED &&
+      err.message === "snapshot failed (no turn): a snapshot needs a turn that returned: run a turn first" &&
+      err.reason === "no turn" &&
+      err.completed === null
+  );
+  assert.throws(
+    () => sess._native.stepSync(),
+    (err) => err.message === "[ERR_WASIVERSE_INVALID] no turn is running in this session"
+  );
+  // While a turn waits on the caller's function, a turn and a snapshot are busy, and the
+  // getters answer at once.
+  const first = sess.runAsync("dwait");
+  await inDoor;
+  throwsWith(() => sess.run("x"), ERROR_CODES.SESSION_BUSY, TURN_RUNNING);
+  throwsWith(() => sess.snapshot(), ERROR_CODES.SESSION_BUSY, TURN_RUNNING);
+  assert.deepEqual([sess.endedReason, sess.shutdownOutcome], [null, null]);
+  release(Buffer.from("ok"));
+  await first;
+  assert.ok(sess.snapshot() instanceof Snapshot);
+  const fork = wv.openSession("life", { snapshot: sess.snapshot() });
+  assert.ok(fork.snapshot() instanceof Snapshot, "a session from a snapshot needs no turn of its own");
+  fork.close();
+  const quit = sess.run("q");
+  assert.equal(quit.exitCode, 7);
+  for (const call of [() => sess.run("x"), () => sess.snapshot()]) {
+    throwsWith(call, ERROR_CODES.SESSION_ENDED, "the session has ended: quit");
+  }
+  assert.throws(
+    () => sess._native.stepSync(),
+    (err) => err.message === "[ERR_WASIVERSE_SESSION_ENDED] the session has ended: quit"
+  );
+  sess.close();
+  assert.deepEqual([sess.endedReason, sess.shutdownOutcome], ["quit", "finished"]);
+});
+
+testCase("a_close_during_a_turn_never_waits_and_the_turn_settles", async () => {
+  const wv = storeFront(lifeStore());
+  const sess = wv.openSession("life");
+  const pending = sess.runAsync("sleep");
+  throwsWith(() => sess.run("x"), ERROR_CODES.SESSION_BUSY, TURN_RUNNING);
+  throwsWith(() => sess.snapshot(), ERROR_CODES.SESSION_BUSY, TURN_RUNNING);
+  assert.deepEqual([sess.endedReason, sess.shutdownOutcome], [null, null]);
+  sess.close();
+  await settles(pending, "the sleeping turn");
+  assert.equal(sess.endedReason, "closed");
+  assert.equal(sess.shutdownOutcome, "skipped");
+  throwsWith(() => sess.run("x"), ERROR_CODES.SESSION_ENDED, "the session has ended: closed");
+});
+
+testCase("a_close_during_runAsync_while_a_tool_with_no_limit_waits_returns_and_the_turn_settles", async () => {
+  const wv = storeFront(lifeStore());
+  let entered;
+  const inTool = new Promise((resolve) => (entered = resolve));
+  const stuck = tool({
+    name: "stuck",
+    description: "Wait.",
+    inputSchema: EMPTY,
+    fn: () => {
+      entered();
+      return new Promise(() => {});
+    },
+  });
+  // No timeout for the turn, so nothing but the close can end the tool's wait.
+  const sess = wv.openSession("life", { tools: [stuck], timeoutMs: null });
+  const pending = sess.runAsync('d{"v":1,"id":1,"op":"call","tool":"stuck","args":{}}');
+  await inTool;
+  sess.close();
+  assert.equal(sess.endedReason, "closed");
+  const settled = await settles(pending, "the turn waiting on the tool");
+  assert.ok(settled.error, "the turn's promise is rejected");
+  assert.equal(settled.error.code, ERROR_CODES.SESSION_ENDED);
+  assert.equal(settled.error.message, "the session has ended: closed");
+  assert.equal(sess.shutdownOutcome, "skipped");
 });
 
 testCase("session_stateful_turns_streaming_door_and_error_end", async () => {
@@ -1470,7 +1587,7 @@ testCase("session_stateful_turns_streaming_door_and_error_end", async () => {
     const first = sess.runAsync("d-held");
     assert.throws(
       () => sess.run("i"),
-      (err) => err.code === ERROR_CODES.INVALID && err.message === "a turn is already running in this session"
+      (err) => err.code === ERROR_CODES.SESSION_BUSY && err.message === "a turn is already running in this session"
     );
     held = null;
     release();
