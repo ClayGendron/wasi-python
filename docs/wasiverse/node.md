@@ -256,7 +256,7 @@ HELLO
 
 `snapshot.save(path)` writes a snapshot to a file, and `Snapshot.load(path)` reads it back.
 
-A session ends when you close it, after `idleTimeoutMs` with no turn (15 minutes by default), or after `lifetimeMs` (no limit by default). `null` turns off either limit. A timer ends a session at its idle limit or its lifetime, with no call from you, and its memory goes back then. A turn on an ended session throws an error whose code is `ERR_WASIVERSE_SESSION_ENDED`, and `session.endedReason` says why it ended. A session whose working directory cannot be entered runs no code. Its first turn ends it, with the program's message as the reason.
+A session ends when you close it, after `idleTimeoutMs` with no turn (15 minutes by default), or after `lifetimeMs` (no limit by default). `null` turns off either limit. A timer ends a session at its idle limit or its lifetime, with no call from you, and its memory goes back then. `session.close()` does not wait for a running turn. A turn that was waiting on a tool or a gate then rejects with `ERR_WASIVERSE_SESSION_ENDED`. A turn or a snapshot asked while a turn is running throws an error whose code is `ERR_WASIVERSE_SESSION_BUSY`. A turn on an ended session throws an error whose code is `ERR_WASIVERSE_SESSION_ENDED`, and `session.endedReason` says why it ended. A session whose working directory cannot be entered runs no code. Its first turn ends it, with the program's message as the reason.
 
 ```js
 import { openSession } from "wasiverse";
@@ -345,6 +345,7 @@ true
 | `ERR_WASIVERSE_DOWNLOAD_FAILED` | A download could not reach a program's file, or could not write it to the store |
 | `ERR_WASIVERSE_NOT_SUPPORTED` | The program has no sessions, snapshots, tools, or package listing |
 | `ERR_WASIVERSE_SESSION_ENDED` | A turn on a session that has ended |
+| `ERR_WASIVERSE_SESSION_BUSY` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made |
 | `ERR_WASIVERSE_SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |
 | `ERR_WASIVERSE_SNAPSHOT_FAILED` | A snapshot the program could not take |
 | `ERR_WASIVERSE_INVALID` | A wrong argument or option |

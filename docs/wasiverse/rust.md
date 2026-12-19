@@ -284,7 +284,7 @@ use wasiverse::{SessionOptions, Snapshot, TurnOptions, Wasiverse};
 fn main() -> Result<(), wasiverse::Error> {
     let wv = Wasiverse::new()?;
     // load once, keep the snapshot in a file, then start each session from it
-    let mut base = wv.open_session("python", SessionOptions::default())?;
+    let base = wv.open_session("python", SessionOptions::default())?;
     let setup = "import pandas as pd\nsales = pd.Series({'east': 165, 'west': 80})";
     base.run(setup, TurnOptions::default())?;
     base.snapshot()?.save(Path::new("sales.snapshot"))?;
@@ -292,7 +292,7 @@ fn main() -> Result<(), wasiverse::Error> {
 
     let snapshot = Snapshot::load(Path::new("sales.snapshot"))?;
     let fork = SessionOptions { snapshot: Some(snapshot), ..SessionOptions::default() };
-    let mut session = wv.open_session("python", fork)?;
+    let session = wv.open_session("python", fork)?;
     // this turn's own time limit
     let turn = TurnOptions::default().timeout(Duration::from_secs(5));
     let done = session.run("sales.sum()", turn)?;
@@ -309,7 +309,7 @@ A Python turn prints the value of its last expression, as the Python prompt does
 
 `wv.make_snapshot(program, from, SessionOptions)` runs code in a new session and returns its snapshot in one call. `from` is the code as a `&str`, or a `SnapshotFrom` that names Python packages to import.
 
-A session ends when you close it, after `idle_timeout` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended_reason()` gives the reason. A timer ends a session at its idle time or its lifetime, with no call from you, and its memory goes back then. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`. In `TurnOptions`, a limit left unset is the session's. `TurnOptions::default().timeout(d)` gives one turn its own time limit, and `.no_timeout()` lifts it for that turn. `max_fuel` and `max_output_bytes` have the same pair. A turn may set its own fuel limit whether or not the session has one. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle_timeout` with no turn (15 minutes by default), or after `lifetime` (no limit by default). `None` turns off either limit. A turn on an ended session returns `Error::SessionEnded`, and `session.ended_reason()` gives the reason. A timer ends a session at its idle time or its lifetime, with no call from you, and its memory goes back then. A session can be shared between threads, and its methods take `&self`. A turn or a snapshot asked while a turn is running returns `Error::SessionBusy`. `session.close()` from another thread waits for a running step to return. `session.request_close()` asks for the same close and returns at once. A session whose working directory cannot be entered opens, and its first turn returns `Error::SessionEnded`. In `TurnOptions`, a limit left unset is the session's. `TurnOptions::default().timeout(d)` gives one turn its own time limit, and `.no_timeout()` lifts it for that turn. `max_fuel` and `max_output_bytes` have the same pair. A turn may set its own fuel limit whether or not the session has one. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
 
 ## Results
 
@@ -421,6 +421,7 @@ fn main() -> Result<(), wasiverse::Error> {
 | `Error::DownloadFailed` | `DOWNLOAD_FAILED` | A download could not reach a program's file, or could not write it to the store. It holds the program's name and the reason, which names the file |
 | `Error::NotSupported` | `NOT_SUPPORTED` | The program has no sessions, snapshots, tools, or package listing |
 | `Error::SessionEnded` | `SESSION_ENDED` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
+| `Error::SessionBusy` | `SESSION_BUSY` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made |
 | `Error::SnapshotMismatch` | `SNAPSHOT_MISMATCH` | A snapshot given to another program, or to a program whose files changed |
 | `Error::SnapshotFailed` | `SNAPSHOT_FAILED` | A snapshot could not be made, because a file was left open or the code failed |
 | `Error::Invalid` | `INVALID` | An option out of range, or one the program cannot take |
