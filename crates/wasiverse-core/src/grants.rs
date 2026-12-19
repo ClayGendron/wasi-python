@@ -58,7 +58,7 @@ fn collect_protected_dirs(ctx: &GrantJudgeContext) -> Result<Vec<ProtectedDir>, 
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(CoreError::InvalidGrant(format!(
-                "cannot verify protected directory {label}: {e}"
+                "cannot verify the protected folder {label}: {e}"
             ))),
         }
     };
@@ -106,7 +106,7 @@ fn check_writable_walked(
     };
     if overlaps_snap {
         return Err(CoreError::InvalidGrant(format!(
-            "writable grant '{}' overlaps an active snapshot directory",
+            "writable grant '{}' overlaps a snapshot folder in use",
             grant.host_path.display()
         )));
     }
@@ -163,7 +163,7 @@ pub fn judge_host_grants_with_identities(
         })?;
         if walked.missing.is_empty() && !walked.existing_path.is_dir() {
             return Err(CoreError::InvalidGrant(format!(
-                "grant '{}' is not a directory",
+                "grant '{}' is not a folder",
                 grant.host_path.display()
             )));
         }
@@ -179,7 +179,7 @@ pub fn judge_host_grants_with_identities(
         let final_walked = if grant.writable && !walked.missing.is_empty() {
             std::fs::create_dir_all(&grant.host_path).map_err(|e| {
                 CoreError::InvalidGrant(format!(
-                    "failed creating root directory '{}': {e}",
+                    "cannot create the root folder '{}': {e}",
                     grant.host_path.display()
                 ))
             })?;
@@ -212,7 +212,7 @@ pub fn judge_host_grants_with_identities(
                 && ro_walked.chain.contains(&rw_id)
             {
                 return Err(CoreError::InvalidGrant(format!(
-                    "read-only grant '{}' ('{}') is inside writable grant '{}' ('{}'); a guest would change it through that grant",
+                    "read-only grant '{}' ('{}') is inside writable grant '{}' ('{}'); the program could change it through that grant",
                     ro_grant.guest_path,
                     ro_grant.host_path.display(),
                     rw_grant.guest_path,
@@ -252,7 +252,7 @@ pub fn check_snapshot_dir_against_writable_grants(
 ) -> Result<SnapshotDirGuard, CoreError> {
     let walked = walk_host_path(snapshot_dir, true, true).map_err(|e| {
         CoreError::SnapshotMismatch(format!(
-            "cannot verify snapshot directory '{}': {e}",
+            "cannot verify the snapshot folder '{}': {e}",
             snapshot_dir.display()
         ))
     })?;
@@ -261,14 +261,14 @@ pub fn check_snapshot_dir_against_writable_grants(
     for wid in reg.active_writable_ids() {
         if snap_chain.contains(&wid) {
             return Err(CoreError::InvalidGrant(format!(
-                "snapshot directory '{}' overlaps an active writable guest grant",
+                "snapshot folder '{}' overlaps a writable grant in use",
                 snapshot_dir.display()
             )));
         }
     }
     let Some(&dir_id) = walked.chain.first() else {
         return Err(CoreError::SnapshotMismatch(format!(
-            "cannot resolve identity for snapshot directory '{}'",
+            "cannot resolve the identity of the snapshot folder '{}'",
             snapshot_dir.display()
         )));
     };
@@ -294,7 +294,7 @@ impl Drop for SnapshotDirGuard {
 pub fn check_unattested_cache_dir(cache_path: &Path) -> Result<(), CoreError> {
     let walked_target = walk_host_path(cache_path, true, true).map_err(|e| {
         CoreError::InvalidGrant(format!(
-            "cannot resolve cache_dir '{}' for unattested manifest: {e}",
+            "cannot resolve cache_dir '{}' for an unattested catalog: {e}",
             cache_path.display()
         ))
     })?;
@@ -306,14 +306,14 @@ pub fn check_unattested_cache_dir(cache_path: &Path) -> Result<(), CoreError> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
                 return Err(CoreError::InvalidGrant(format!(
-                    "cannot verify protected cache directory '{}': {e}",
+                    "cannot verify the protected cache folder '{}': {e}",
                     prot.display()
                 )));
             }
         };
         if paths_overlap(&walked_target, &walked_prot) {
             return Err(CoreError::InvalidGrant(format!(
-                "unattested manifest cannot target or overlap protected cache directory '{}'",
+                "an unattested catalog cannot use or overlap the protected cache folder '{}'",
                 prot.display()
             )));
         }

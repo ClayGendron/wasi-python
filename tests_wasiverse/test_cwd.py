@@ -372,8 +372,8 @@ def test_no_file_calls_at_all_traps_before_the_step_reports(v: Variant, catalog:
 
 REFUSED: list[tuple[Any, dict[str, str] | None, type[Exception], str]] = [
     ("work", None, ValueError, "absolute"),
-    ("/a/../b", None, ValueError, "plain guest path"),
-    ("/work/", None, ValueError, "plain guest path"),
+    ("/a/../b", None, ValueError, "plain sandbox path"),
+    ("/work/", None, ValueError, "plain sandbox path"),
     (b"/work", None, TypeError, "cwd must be a str"),
     (7, None, TypeError, "cwd must be a str"),
     (None, {"PWD": "/work"}, ValueError, "name the working directory with cwd"),

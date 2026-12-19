@@ -91,7 +91,7 @@ impl ArtifactStore {
             .ok_or_else(|| CatalogError::Artifact(format!("unknown program '{program_name}'")))?;
         if program.files.is_empty() {
             return Err(CatalogError::Artifact(format!(
-                "program '{}' has no pinned files in manifest",
+                "program '{}' has no pinned files in the catalog",
                 program.name
             )));
         }

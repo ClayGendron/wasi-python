@@ -188,7 +188,7 @@ def _rows(tmp: Path) -> list[tuple[str, Callable[[], Any], str]]:
         (
             "no memory",
             _run(max_memory_bytes=0),
-            "max_memory_bytes must be positive, or None for no bound",
+            "max_memory_bytes must be positive, or None for no limit",
         ),
         (
             "memory past 4 GiB",
@@ -198,15 +198,15 @@ def _rows(tmp: Path) -> list[tuple[str, Callable[[], Any], str]]:
         (
             "no open files",
             _run(max_open_files=0),
-            "max_open_files must be positive, or None for no bound",
+            "max_open_files must be positive, or None for no limit",
         ),
-        ("no time", _run(timeout_s=0), "timeout must be positive, or None for no bound"),
+        ("no time", _run(timeout_s=0), "timeout must be positive, or None for no limit"),
         (
             "no idle time",
             _session(idle_timeout_s=0),
-            "idle_timeout must be positive, or None for no bound",
+            "idle_timeout must be positive, or None for no limit",
         ),
-        ("no lifetime", _session(lifetime_s=0), "lifetime must be positive, or None for no bound"),
+        ("no lifetime", _session(lifetime_s=0), "lifetime must be positive, or None for no limit"),
     ]
 
 

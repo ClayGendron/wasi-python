@@ -249,7 +249,7 @@ pub(crate) fn vet(name: &str, root: &Value, validates_input: bool) -> Result<(),
         if !is_identifier(prop) || is_keyword(prop) {
             return Err(format!(
                 "{at}: the property '{prop}' is not a Python identifier, or is a keyword; the \
-                 guest calls the tool with it as a keyword argument (rename it and map it back)"
+                 program calls the tool with it as a keyword argument (rename it and map it back)"
             ));
         }
     }
@@ -320,7 +320,7 @@ impl<'a> Vetting<'a> {
                     continue;
                 }
                 let why = if key == "pattern" {
-                    " (pattern stays refused: a regular expression run on guest text can \
+                    " (pattern stays refused: a regular expression run on a program's text can \
                      backtrack without end)"
                 } else {
                     ""

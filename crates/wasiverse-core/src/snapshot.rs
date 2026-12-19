@@ -134,7 +134,7 @@ impl Snapshot {
         let digest = sha256_hex(&image);
         if !origin.memory_sha256.is_empty() && origin.memory_sha256 != digest {
             return Err(CoreError::SnapshotMismatch(format!(
-                "snapshot image digest mismatch: header {}, actual {digest}",
+                "snapshot memory digest mismatch: header {}, actual {digest}",
                 origin.memory_sha256
             )));
         }
@@ -187,7 +187,7 @@ impl Snapshot {
             && self.image.len() > limit
         {
             return Err(CoreError::SnapshotMismatch(format!(
-                "snapshot image size {} exceeds memory limit {limit}",
+                "snapshot memory size {} exceeds the memory limit {limit}",
                 self.image.len()
             )));
         }
@@ -297,7 +297,7 @@ impl Snapshot {
                 .is_multiple_of(SNAPSHOT_PAGE_BYTES)
         {
             return Err(CoreError::SnapshotMismatch(format!(
-                "invalid snapshot declared image size {} (limit {cap})",
+                "the snapshot declares an invalid memory size of {} (limit {cap})",
                 header.origin.memory_bytes
             )));
         }
@@ -319,7 +319,7 @@ impl Snapshot {
         let actual_sha = sha256_hex(&image);
         if actual_sha != header.origin.memory_sha256 {
             return Err(CoreError::SnapshotMismatch(format!(
-                "snapshot image SHA-256 mismatch: expected {}, got {actual_sha}",
+                "snapshot memory SHA-256 mismatch: expected {}, got {actual_sha}",
                 header.origin.memory_sha256
             )));
         }
@@ -358,7 +358,7 @@ fn validate_snapshot_bytes(image: &[u8]) -> Result<(), CoreError> {
         || !image.len().is_multiple_of(SNAPSHOT_PAGE_BYTES)
     {
         return Err(CoreError::SnapshotMismatch(format!(
-            "snapshot image size {} must be non-empty, <= 4 GiB, and a multiple of 64 KiB",
+            "snapshot memory size {} must be non-empty, <= 4 GiB, and a multiple of 64 KiB",
             image.len()
         )));
     }
@@ -380,7 +380,7 @@ fn read_bounded_line<R: BufRead>(
             let take = pos + 1;
             if out.len().saturating_add(take) > max_len {
                 return Err(CoreError::SnapshotMismatch(
-                    "snapshot header line exceeded size bound".to_string(),
+                    "snapshot header line is over its size limit".to_string(),
                 ));
             }
             out.extend_from_slice(&buf[..take]);
@@ -390,7 +390,7 @@ fn read_bounded_line<R: BufRead>(
         let len = buf.len();
         if out.len().saturating_add(len) > max_len {
             return Err(CoreError::SnapshotMismatch(
-                "snapshot header line exceeded size bound".to_string(),
+                "snapshot header line is over its size limit".to_string(),
             ));
         }
         out.extend_from_slice(buf);

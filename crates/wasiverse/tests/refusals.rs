@@ -289,7 +289,7 @@ fn an_env_key_or_value_or_an_argument_the_guest_cannot_read_is_refused() {
 fn a_limit_that_cannot_hold_is_refused_for_a_run_a_session_and_a_turn() {
     let store = TempDir::new().unwrap();
     let wv = door(store.path());
-    let positive = |name: &str| invalid(&format!("{name} must be positive, or None for no bound"));
+    let positive = |name: &str| invalid(&format!("{name} must be positive, or None for no limit"));
     let past = invalid("max_memory_bytes cannot exceed 4 GiB (4294967296)");
     for (opts, expected) in [
         (
@@ -433,7 +433,7 @@ fn a_working_directory_and_pythons_library_folder_are_refused_before_the_store_i
     );
     assert_eq!(
         run(cwd("work")),
-        invalid_grant(r#"cwd must be an absolute guest path; got "work""#)
+        invalid_grant(r#"cwd must be an absolute sandbox path; got "work""#)
     );
     let with_pwd = RunOptions {
         env: BTreeMap::from([("PWD".to_string(), "/data".to_string())]),

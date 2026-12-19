@@ -488,6 +488,10 @@ jobs:
           # The README's examples after its first program run in Python, Node, Bun, and Rust.
           WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
             uv run --no-sync pytest tests_wasiverse/test_readme_examples.py -q
+          # A snapshot one library saved loads in another. The addon, Bun, and the set are all
+          # here, and a skip for any of them is a failure.
+          WASIVERSE_REQUIRE_TREE_PYTHON_SET=1 WASIVERSE_REQUIRE_JAVASCRIPT=1 WASIVERSE_BUN="$PWD/build/bun/bun-linux-x64/bun" \
+            uv run --no-sync pytest tests_wasiverse/test_snapshot_across_libraries.py -q
 
   guests:
     name: Guest build and license verification

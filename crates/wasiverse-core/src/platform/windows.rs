@@ -406,7 +406,7 @@ fn check_no_reparse_ancestors(path: &Path) -> io::Result<()> {
         if is_reparse_point(&meta) || !meta.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "cache ancestor must be a real directory, not a reparse point",
+                "each folder above the cache must be a real folder, not a reparse point",
             ));
         }
     }
@@ -449,7 +449,7 @@ pub fn verify_existing_cache_dir(
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "cache directory must be a real directory, not a reparse point",
+            "the cache folder must be a real folder, not a reparse point",
         ));
     }
     verify_handle_security(handle, allow_system_cache)?;

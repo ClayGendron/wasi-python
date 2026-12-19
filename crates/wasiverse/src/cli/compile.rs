@@ -88,7 +88,7 @@ pub fn cmd_compile(args: &[String]) -> u8 {
     if let Some(wasm_path) = opts.wasm.as_deref() {
         let Some(out_path) = opts.out.as_deref() else {
             errln!(
-                "error: --wasm requires explicit --out <path> (arbitrary modules are never written into the guarded cache)"
+                "error: --wasm requires explicit --out <path> (a WebAssembly file of your own is never written into the guarded cache)"
             );
             return 2;
         };

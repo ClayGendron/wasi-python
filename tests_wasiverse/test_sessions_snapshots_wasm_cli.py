@@ -117,6 +117,18 @@ def test_a_refused_snapshot_keeps_how_its_code_ended(artifacts_ready: Path) -> N
     assert b"ZeroDivisionError" in done.stderr
 
 
+def test_a_snapshot_whose_code_ends_the_program_says_it_exited(artifacts_ready: Path) -> None:
+    """Code that ends the program outright did not stop at a limit: the refusal says it exited,
+    with its status, as it does for code that raises."""
+    with pytest.raises(wasiverse.SnapshotFailed) as refused:
+        wasiverse.make_snapshot("python", "import os\nos._exit(3)\n")
+    assert refused.value.reason == "exit"
+    assert str(refused.value) == "snapshot failed (exit): the code exited with status 3"
+    done = refused.value.completed
+    assert done is not None
+    assert (done.exit_code, done.stopped) == (3, None)
+
+
 def test_make_snapshot_from_code_and_from_packages(artifacts_ready: Path, tmp_path: Path) -> None:
     snap = wasiverse.make_snapshot("python", "PRELUDE_N = 77\n")
     assert snap.origin.made_from == "code"

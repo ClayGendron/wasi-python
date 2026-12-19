@@ -247,7 +247,7 @@ pub fn walk_host_path(
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     format!(
-                        "symlink '{}' inside user-writable directory '{}' is refused",
+                        "symlink '{}' inside the user-writable folder '{}' is refused",
                         seg,
                         parent_path.display()
                     ),
@@ -458,7 +458,7 @@ fn verify_existing_cache_dir_fd(
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "cache directory '{}' must be owned by current user with mode 0700 (got uid={}, mode={:o})",
+                "cache folder '{}' must be owned by the current user with mode 0700 (got uid={}, mode={:o})",
                 resolved.display(),
                 st.st_uid,
                 mode
@@ -469,7 +469,7 @@ fn verify_existing_cache_dir_fd(
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "cache directory '{}' has an unexpected POSIX ACL",
+                "cache folder '{}' has an unexpected POSIX ACL",
                 resolved.display()
             ),
         ));

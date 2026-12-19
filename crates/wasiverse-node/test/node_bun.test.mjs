@@ -1405,7 +1405,7 @@ testCase("a_close_during_a_step_closes_after_it_and_nothing_waits_on_the_step", 
   } catch (err) {
     refusal = [err.code, err.message];
   }
-  if (refusal && refusal[1] === "a step is in flight; wait for it") {
+  if (refusal && refusal[1] === "a run or turn is under way; wait for it to end") {
     assert.deepEqual(read, [null, null]);
     assert.equal(refusal[0], ERROR_CODES.INVALID);
   } else {
@@ -1551,7 +1551,7 @@ testCase("a_session_opens_by_name_and_forks_from_its_snapshot", async () => {
     throwsWith(
       () => image.save(path.join(out, "again.wpsnap")),
       ERROR_CODES.INVALID_GRANT,
-      `invalid grant or mount configuration: snapshot directory '${out}' overlaps an active writable guest grant`
+      `invalid grant or mount configuration: snapshot folder '${out}' overlaps a writable grant in use`
     );
     writer.close();
     fs.rmSync(out, { recursive: true, force: true });
@@ -1663,8 +1663,8 @@ testCase("a_sessions_bounds_are_checked_and_default_to_idle_alone", () => {
   const wv = storeFront(store);
   try {
     for (const [opts, message] of [
-      [{ idleTimeoutMs: 0 }, "idleTimeoutMs must be finite and positive, or null for no bound"],
-      [{ lifetimeMs: -1 }, "lifetimeMs must be finite and positive, or null for no bound"],
+      [{ idleTimeoutMs: 0 }, "idleTimeoutMs must be finite and positive, or null for no limit"],
+      [{ lifetimeMs: -1 }, "lifetimeMs must be finite and positive, or null for no limit"],
       [{ shutdownTimeoutMs: null }, "shutdownTimeoutMs must be finite and not negative"],
     ]) {
       throwsWith(() => wv.openSession("toy", opts), ERROR_CODES.INVALID, message);

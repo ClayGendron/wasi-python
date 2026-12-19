@@ -36,7 +36,7 @@ pub fn check_cwd_spelling(cwd: &str) -> Result<(), CoreError> {
     }
     if !cwd.starts_with('/') {
         return Err(CoreError::InvalidCwd(format!(
-            "cwd must be an absolute guest path; got {cwd:?}"
+            "cwd must be an absolute sandbox path; got {cwd:?}"
         )));
     }
     if cwd == "/" {
@@ -47,7 +47,7 @@ pub fn check_cwd_spelling(cwd: &str) -> Result<(), CoreError> {
         .any(|part| part.is_empty() || part == "." || part == "..")
     {
         return Err(CoreError::InvalidCwd(format!(
-            "cwd {cwd:?} is not a plain guest path: no empty, '.' or '..' component and no \
+            "cwd {cwd:?} is not a plain sandbox path: no empty, '.' or '..' component and no \
              trailing '/'"
         )));
     }

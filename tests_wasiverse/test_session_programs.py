@@ -423,9 +423,7 @@ def test_a_save_into_a_folder_a_live_session_may_write_is_refused_by_the_reason_
     with wasiverse.open_session("toy", grants=[grant]), pytest.raises(ValueError) as refused:
         image.save(writable / "toy.wpsnap")
     assert type(refused.value) is ValueError
-    assert str(refused.value) == (
-        f"snapshot directory '{writable}' overlaps an active writable guest grant"
-    )
+    assert str(refused.value) == (f"snapshot folder '{writable}' overlaps a writable grant in use")
 
 
 def test_one_programs_image_is_refused_by_name_for_another(toy_beside_python: Path) -> None:

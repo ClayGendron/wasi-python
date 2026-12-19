@@ -472,7 +472,7 @@ impl FileRecord {
 #[derive(Debug, Error)]
 pub enum WasiExit {
     /// Guest called `proc_exit(code)` (status masked to `0..=255`).
-    #[error("guest exited with status {0}")]
+    #[error("the program exited with status {0}")]
     ProcExit(u8),
     /// Guest exceeded the configured `max_file_calls` budget.
     #[error("out of file calls")]

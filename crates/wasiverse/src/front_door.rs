@@ -433,14 +433,14 @@ impl Wasiverse {
         // The two options that are a module's alone, refused once the program is known.
         if opts.entrypoint != crate::options::Entrypoint::Command {
             return Err(crate::options::invalid(
-                "entrypoint is for a module of the caller's own; a catalog program starts where \
+                "entrypoint is for a WebAssembly file of your own; a catalog program starts where \
                  its catalog says",
             ));
         }
         if opts.allow_host_call {
             return Err(crate::options::invalid(
-                "allow_host_call is for a module of the caller's own; a catalog program's entry \
-                 says whether it has the door",
+                "allow_host_call is for a WebAssembly file of your own; a catalog program's entry \
+                 says whether it may make host calls",
             ));
         }
         let python = PythonOptions {
@@ -488,12 +488,12 @@ impl Wasiverse {
         }
         if opts.results.is_on() {
             return Err(crate::options::invalid(
-                "results= is for the Python program alone, not a module of the caller's own",
+                "results= is for the Python program alone, not a WebAssembly file of your own",
             ));
         }
         if opts.snapshot.is_some() {
             return Err(crate::options::invalid(
-                "a snapshot starts a catalog program, not a module of the caller's own",
+                "a snapshot starts a catalog program, not a WebAssembly file of your own",
             ));
         }
         let entrypoint = match &opts.entrypoint {

@@ -721,6 +721,22 @@ def test_the_conformance_job_runs_the_node_pages_examples() -> None:
     assert any("tests_wasiverse/test_node_page.py" in line for line in lines)
 
 
+def test_the_conformance_job_carries_a_snapshot_between_the_libraries() -> None:
+    """The job with the addon, Bun, and the set runs the check that a snapshot one library saved
+    loads in another, and there a skip for a missing runtime or addon is a failure."""
+    steps = _steps(_ci().get("conformance", []))
+    lines = [line.strip() for line in "\n".join(s_run(s) for s in steps).splitlines()]
+    name = "tests_wasiverse/test_snapshot_across_libraries.py"
+    at = next(i for i, line in enumerate(lines) if name in line)
+    command = " ".join(lines[at - 1 : at + 1]).replace("\\ ", "")
+    assert f"{REQUIRE_TREE_SET}=1" in command
+    assert "WASIVERSE_REQUIRE_JAVASCRIPT=1" in command
+    assert "WASIVERSE_BUN=" in command
+    check = (REPO_ROOT / name).read_text(encoding="utf-8")
+    assert 'REQUIRE_JAVASCRIPT = "WASIVERSE_REQUIRE_JAVASCRIPT"' in check
+    assert "pytest.fail(" in check
+
+
 def test_the_conformance_job_runs_the_readmes_examples_through_every_library() -> None:
     steps = _steps(_ci().get("conformance", []))
     lines = [line.strip() for line in "\n".join(s_run(s) for s in steps).splitlines()]

@@ -1371,7 +1371,7 @@ where
                     let output = Some(capture_out(&mut store, term, fuel_opt));
                     CoreError::SnapshotFailed {
                         reason,
-                        message: format!("prepare instantiate failed: {e:#}"),
+                        message: format!("the program could not start to run the code: {e:#}"),
                         output,
                     }
                 }
@@ -1404,7 +1404,7 @@ where
                         let output = Some(capture_out(&mut store, term, fuel_opt));
                         CoreError::SnapshotFailed {
                             reason,
-                            message: format!("host_alloc(prepare) failed: {e:#}"),
+                            message: format!("the program could not take the code: {e:#}"),
                             output,
                         }
                     })?;
@@ -1433,9 +1433,6 @@ where
                     let rem = store.get_fuel().unwrap_or(0);
                     let used = budget.saturating_sub(rem);
                     let (term, fuel_opt) = classify_error(&e, mem_hit, used);
-                    let reason = term
-                        .trapped_string()
-                        .unwrap_or_else(|| "stopped".to_string());
                     let err_bytes = store.data().wasi.stderr_bytes();
                     let detail = String::from_utf8_lossy(&err_bytes);
                     let last_line = detail
@@ -1445,10 +1442,26 @@ where
                         .unwrap_or("")
                         .trim()
                         .to_string();
-                    let msg = if last_line.is_empty() {
-                        format!("prepare failed ({reason}): {e:#}")
-                    } else {
-                        format!("prepare failed ({reason}): {last_line}")
+                    // Code that ends the program outright was not stopped at a limit: it exited,
+                    // and the refusal says so in the words of code that returned a failure.
+                    let (reason, msg) = match term.trapped_string() {
+                        None => {
+                            let code = term.exit_code().unwrap_or(1);
+                            let msg = if last_line.is_empty() {
+                                format!("the code exited with status {code}")
+                            } else {
+                                format!("the code exited with status {code}: {last_line}")
+                            };
+                            ("exit".to_string(), msg)
+                        }
+                        Some(reason) => {
+                            let msg = if last_line.is_empty() {
+                                format!("the code was stopped ({reason}): {e:#}")
+                            } else {
+                                format!("the code was stopped ({reason}): {last_line}")
+                            };
+                            (reason, msg)
+                        }
                     };
                     let output = Some(capture_out(&mut store, term, fuel_opt));
                     CoreError::SnapshotFailed {
@@ -1471,9 +1484,9 @@ where
                     .trim()
                     .to_string();
                 let msg = if last_line.is_empty() {
-                    format!("prepare exited with status {rc}")
+                    format!("the code exited with status {rc}")
                 } else {
-                    format!("prepare exited with status {rc}: {last_line}")
+                    format!("the code exited with status {rc}: {last_line}")
                 };
                 let output = Some(capture_out(
                     &mut store,
@@ -1545,7 +1558,7 @@ fn write_guest_bytes(
     let data = mem.data_mut(&mut *store);
     if end > data.len() {
         return Err(CoreError::Wasmtime(
-            "the program's host_alloc pointer is out of memory bounds".to_string(),
+            "the program's host_alloc pointer is outside its memory".to_string(),
         ));
     }
     data[start..end].copy_from_slice(bytes);

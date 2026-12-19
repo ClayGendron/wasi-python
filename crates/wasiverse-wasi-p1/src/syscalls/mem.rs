@@ -14,7 +14,7 @@ pub(crate) fn get_memory<T: WasiHostAccess>(caller: &mut Caller<'_, T>) -> Wasmt
         .and_then(Extern::into_memory)
         .ok_or_else(|| {
             WasmtimeError::new(WasiExit::AbiViolation(
-                "guest module does not export linear memory".to_string(),
+                "the program does not export its memory".to_string(),
             ))
         })
 }

@@ -121,14 +121,16 @@ fn native_download_programs(
         None if catalog.is_some() => front::parse_catalog(catalog.as_deref().unwrap_or(""))?,
         Some(path) => {
             let text = std::fs::read_to_string(path).map_err(|e| {
-                PyRuntimeError::new_err(format!("cannot read manifest '{path}': {e}"))
+                PyRuntimeError::new_err(format!("cannot read the catalog '{path}': {e}"))
             })?;
             wasiverse::internal::catalog_from_toml(&text)
-                .map_err(|e| PyValueError::new_err(format!("invalid manifest '{path}': {e}")))?
+                .map_err(|e| PyValueError::new_err(format!("invalid catalog '{path}': {e}")))?
         }
         None => {
             wasiverse::internal::catalog_from_toml(wasiverse::internal::built_in_catalog_toml())
-                .map_err(|e| PyRuntimeError::new_err(format!("embedded manifest error: {e}")))?
+                .map_err(|e| {
+                    PyRuntimeError::new_err(format!("the built-in catalog does not parse: {e}"))
+                })?
         }
     };
 

@@ -16,9 +16,9 @@ pub const EMBEDDED_MANIFEST_TOML: &str = include_str!("../artifacts.toml");
 /// Errors returned while parsing or querying a catalog manifest.
 #[derive(Debug, Error)]
 pub enum ManifestError {
-    #[error("failed to parse manifest TOML: {0}")]
+    #[error("failed to parse the catalog's TOML: {0}")]
     Parse(#[from] toml::de::Error),
-    #[error("unsupported manifest schema version {0}")]
+    #[error("unsupported catalog schema version {0}")]
     UnsupportedSchema(u32),
     #[error("unknown program '{0}'")]
     UnknownProgram(String),

@@ -70,7 +70,7 @@ print(str(caught[0].message).split(" at ")[0])
 
 ```text
 3
-[cache] ignoring untrusted module cache
+[cache] ignoring untrusted compile cache
 ```
 
 The run still works. It pays again for what the cache would have saved. A container built as one user and run as another meets this warning. Run `download` as the user the service runs as.

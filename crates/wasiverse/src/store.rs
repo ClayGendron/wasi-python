@@ -54,7 +54,7 @@ impl PrecompiledCache for EngineCache<'_> {
             .precompiled_for(platform, cpu_profile)
             .ok_or_else(|| {
                 format!(
-                    "no pinned precompiled module for program '{}' on '{platform}' ({cpu_profile})",
+                    "no pinned compiled program for '{}' on '{platform}' ({cpu_profile})",
                     program.name
                 )
             })?;

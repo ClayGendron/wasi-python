@@ -99,7 +99,7 @@ impl VerifiedCompiledBytes {
     ) -> Result<Self, CoreError> {
         verify_bytes_sha256(&cwasm_bytes, expected_cwasm_sha256, asset_name).map_err(|e| {
             CoreError::UnverifiedModule(format!(
-                "downloaded precompiled module failed pinned SHA-256 verification: {e}"
+                "the downloaded compiled program does not match its SHA-256 pin: {e}"
             ))
         })?;
         Ok(Self {
@@ -185,7 +185,7 @@ fn deserialize_verified_file(engine: &Engine, file: File) -> Result<Module, Core
     // SAFETY: Caller guarantees `file` points to a guarded, verified `.cwasm` artifact written
     // atomically by Wasmtime or verified against a pinned manifest SHA-256.
     unsafe { Module::deserialize_open_file(engine, file) }
-        .map_err(|e| CoreError::Wasmtime(format!("failed to load cached module: {e:#}")))
+        .map_err(|e| CoreError::Wasmtime(format!("failed to load the cached program: {e:#}")))
 }
 
 /// The pin of a downloaded precompiled module: its program, its own hash and file name, the
@@ -287,7 +287,7 @@ impl ModuleCache {
             && expected_compat != self.engine_compat_hash()
         {
             return Err(CoreError::UnverifiedModule(format!(
-                "precompiled module engine compatibility hash mismatch for '{}': manifest has {}, host engine has {}",
+                "compiled program engine hash mismatch for '{}': the catalog has {}, this engine has {}",
                 pin.program,
                 expected_compat,
                 self.engine_compat_hash()
@@ -317,7 +317,7 @@ impl ModuleCache {
     ) -> Result<PathBuf, CoreError> {
         let Some(dir) = self.config.dir.as_deref() else {
             return Err(CoreError::EngineConfig(
-                "cannot install precompiled module when disk cache is disabled".to_string(),
+                "cannot save a compiled program while the disk cache is off".to_string(),
             ));
         };
         let filename = cwasm_filename(
@@ -417,7 +417,7 @@ impl ModuleCache {
                         Err(e) => {
                             process().emit_warning(
                                 "cache",
-                                format!("cached module '{filename}' failed to load: {e}"),
+                                format!("cached program '{filename}' failed to load: {e}"),
                             );
                         }
                     }
@@ -456,7 +456,7 @@ impl ModuleCache {
             && actual_sha256 != expected
         {
             return Err(CoreError::UnverifiedModule(format!(
-                "guest .wasm SHA-256 mismatch: expected {expected}, got {actual_sha256}"
+                "WebAssembly file SHA-256 mismatch: expected {expected}, got {actual_sha256}"
             )));
         }
 
@@ -474,7 +474,7 @@ impl ModuleCache {
         #[cfg(feature = "cranelift")]
         {
             let module = Module::new(engine, wasm_bytes).map_err(|e| {
-                CoreError::Wasmtime(format!("failed to compile wasm module: {e:#}"))
+                CoreError::Wasmtime(format!("failed to compile the WebAssembly file: {e:#}"))
             })?;
             process().stats.compiled.fetch_add(1, Ordering::Relaxed);
 
@@ -491,7 +491,7 @@ impl ModuleCache {
                             process().emit_warning(
                                 "cache",
                                 format!(
-                                    "not writing module cache at '{}': {e}; keeping compiled module in memory",
+                                    "not writing the compile cache at '{}': {e}; keeping the compiled program in memory",
                                     dir.display()
                                 ),
                             );
@@ -500,7 +500,9 @@ impl ModuleCache {
                     Err(e) => {
                         process().emit_warning(
                             "cache",
-                            format!("failed to serialize compiled module for cache: {e:#}"),
+                            format!(
+                                "failed to serialize the compiled program for the cache: {e:#}"
+                            ),
                         );
                     }
                 }
@@ -515,8 +517,7 @@ impl ModuleCache {
         #[cfg(not(feature = "cranelift"))]
         {
             Err(CoreError::EngineConfig(
-                "cranelift feature is disabled and no precompiled module was found in cache"
-                    .to_string(),
+                "the cranelift feature is off, and the cache holds no compiled program".to_string(),
             ))
         }
     }

@@ -170,7 +170,7 @@ pub fn millis(
                 Ok(Some(Duration::from_secs_f64(ms / 1000.0)))
             }
             _ => Err(invalid(format!(
-                "{field} must be finite and positive, or null for no bound"
+                "{field} must be finite and positive, or null for no limit"
             ))),
         },
     }

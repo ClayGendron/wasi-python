@@ -358,8 +358,8 @@ fn a_snapshots_life_is_written_from_the_crates_names_alone() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "invalid grant or mount configuration: snapshot directory '{}' overlaps an active \
-             writable guest grant",
+            "invalid grant or mount configuration: snapshot folder '{}' overlaps a writable grant \
+             in use",
             writable.path().display()
         )
     );

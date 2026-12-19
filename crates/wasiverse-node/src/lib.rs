@@ -399,14 +399,14 @@ impl<T: Stepper> Stepped<T> {
         self.in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| ())
-            .map_err(|_| invalid("another step is already in flight"))
+            .map_err(|_| invalid("another run or turn is already under way"))
     }
 
     /// Use the value between steps. During a step it is refused at once, never waited for, so
     /// JavaScript's thread does not block. A close the last step could not do is done first.
     fn with<R>(&self, f: impl FnOnce(&mut T) -> Result<R>) -> Result<R> {
         if self.in_flight.load(Ordering::Acquire) {
-            return Err(invalid("a step is in flight; wait for it"));
+            return Err(invalid("a run or turn is under way; wait for it to end"));
         }
         let mut guard = self.inner.lock().map_err(|_| poisoned())?;
         close_if_asked(&mut guard, &self.close_requested);
@@ -451,14 +451,14 @@ impl<T: Stepper> Stepped<T> {
                 .unwrap_or_else(|_| {
                     Err(coded_error(
                         "ERR_WASIVERSE_RUNTIME",
-                        "a worker panicked mid-step",
+                        "a worker panicked during a run or turn",
                     ))
                 });
             step_ended(&inner, &in_flight, &close);
             if !guard.is_env_alive() {
                 deferred.reject(coded_error(
                     "ERR_WASIVERSE_RUNTIME",
-                    "the Node environment closed during a step",
+                    "the Node environment closed during a run or turn",
                 ));
             } else {
                 match outcome {

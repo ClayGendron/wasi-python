@@ -84,7 +84,7 @@ impl SandboxEngine {
         }
         if pool_config.max_memory_size > config::MAX_MEMORY_BYTES {
             return Err(CoreError::EngineConfig(format!(
-                "max_memory_size ({}) exceeds 32-bit Wasm ceiling ({})",
+                "max_memory_size ({}) is over WebAssembly's 32-bit limit ({})",
                 pool_config.max_memory_size,
                 config::MAX_MEMORY_BYTES
             )));

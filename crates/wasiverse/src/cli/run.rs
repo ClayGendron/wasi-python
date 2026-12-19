@@ -41,8 +41,8 @@ Options:
                                sees only the variables named here, none of the command's own
     --entrypoint <name>        With --wasm, start at this export, or 'command' or 'reactor'
     --max-memory-mib <N>       Memory limit, MiB
-    --timeout-s <F>            Wall-clock limit, seconds
-    --max-fuel <N>             Instruction budget
+    --timeout-s <F>            Time limit, seconds
+    --max-fuel <N>             Fuel limit, in WebAssembly instructions
     --max-output-bytes <N>     Output limit, bytes
     --max-stdin-bytes <N>      Standard input limit, bytes
     --max-file-calls <N>       File-call limit

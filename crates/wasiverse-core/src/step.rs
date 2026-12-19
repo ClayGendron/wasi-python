@@ -31,7 +31,7 @@ pub(crate) const UNLIMITED_FUEL_BUDGET: u64 = u64::MAX / 4;
 /// Sentinel error returned by `epoch_deadline_callback` to distinguish deadline vs cancellation.
 #[derive(Debug, Error)]
 pub(crate) enum EpochStop {
-    #[error("deadline")]
+    #[error("timeout")]
     Deadline,
     #[error("cancelled")]
     Cancelled,
@@ -516,7 +516,7 @@ pub(crate) fn restore_memory_image(
 ) -> Result<(), CoreError> {
     if !image.len().is_multiple_of(65536) {
         return Err(CoreError::SnapshotMismatch(format!(
-            "snapshot image size {} is not a multiple of 64 KiB pages",
+            "snapshot memory size {} is not a multiple of 64 KiB pages",
             image.len()
         )));
     }
@@ -524,7 +524,7 @@ pub(crate) fn restore_memory_image(
         && image.len() > limit
     {
         return Err(CoreError::SnapshotMismatch(format!(
-            "snapshot image size {} exceeds configured memory limit {limit}",
+            "snapshot memory size {} exceeds the memory limit {limit}",
             image.len()
         )));
     }

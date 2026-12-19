@@ -656,7 +656,7 @@ impl Limits {
     /// Refuse a limit that cannot hold, the first in the order the fields are listed.
     pub(crate) fn check(&self) -> Result<(), Error> {
         let positive =
-            |name: &str| invalid(format!("{name} must be positive, or None for no bound"));
+            |name: &str| invalid(format!("{name} must be positive, or None for no limit"));
         if self.max_memory_bytes == Some(0) {
             return Err(positive("max_memory_bytes"));
         }
