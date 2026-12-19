@@ -1,4 +1,4 @@
-"""Tests for Session, reaper, Snapshot, run_wasm, multi-program, and wasiverse-py CLI."""
+"""Tests for Session, its idle end, Snapshot, run_wasm, multi-program, and wasiverse-py CLI."""
 
 from __future__ import annotations
 
@@ -22,10 +22,7 @@ __all__ = ["_wasiverse_test_env", "artifacts_ready"]
 def test_session_multi_turn_async_quit_checkpoint_and_reaper(
     artifacts_ready: Path, tmp_path: Path
 ) -> None:
-    fake_now = [1000.0]
-    process().clock = lambda: fake_now[0]
-
-    with wasiverse.open_session("python", idle_timeout_s=10.0, lifetime_s=60.0) as sess:
+    with wasiverse.open_session("python", idle_timeout_s=600.0, lifetime_s=3600.0) as sess:
         assert wasiverse.stats()["sessions_open"] >= 1
         t1 = sess.run("x = 21 * 2\nprint(x)\n")
         assert t1.exit_code == 0 and t1.stdout.strip() == b"42"
@@ -61,13 +58,12 @@ def test_session_multi_turn_async_quit_checkpoint_and_reaper(
             sess.snapshot()
         sess.run("_f.close()\n")
 
-        # Advance injectable clock past idle_timeout_s (10s) and reap with zero wall-clock sleeps!
-        fake_now[0] += 15.0
-        reaped = process().reap_sessions()
-        assert reaped == 1
-        assert sess.ended_reason == "idle"
+    # A session past its idle time ends on its own, with no call; the test waits for the end.
+    with wasiverse.open_session("python", idle_timeout_s=0.001) as idle:
+        assert process().wait_session_ended(idle, 60.0) == "idle"
+        assert idle.ended_reason == "idle"
         with pytest.raises(wasiverse.SessionEnded):
-            sess.run("print(1)\n")
+            idle.run("print(1)\n")
 
     # Separate session testing quit(3), clean shutdown_outcome, and async tools in run_async.
     @tool
@@ -306,9 +302,11 @@ def test_typed_exception_translation_for_snapshot_mismatch_and_missing_artifacts
         wasiverse.Wasiverse(store=str(empty)).run("python", ["-c", "pass"])
 
 
-def test_session_mid_turn_close_waits_for_turn_before_releasing_root(
+def test_session_mid_turn_close_returns_and_the_root_goes_once_the_turn_lets_go(
     artifacts_ready: Path,
 ) -> None:
+    """A close from another thread while the turn waits on the caller's callback ends the session
+    at once. The private root stays while the turn still holds the session, and goes with it."""
     import threading
 
     in_cb = threading.Event()
@@ -317,7 +315,7 @@ def test_session_mid_turn_close_waits_for_turn_before_releasing_root(
 
     def _host(req: bytes) -> bytes:
         in_cb.set()
-        release_cb.wait(5.0)
+        release_cb.wait(30.0)
         return b"ok"
 
     sess = wasiverse.open_session("python", root=True, on_host_call=_host)
@@ -325,30 +323,30 @@ def test_session_mid_turn_close_waits_for_turn_before_releasing_root(
     assert priv_path is not None and priv_path.is_dir()
 
     def _run_turn() -> None:
-        observed["res"] = sess.run("import _host; _host.call(b'hi')\n")
+        # Only the words are kept: an exception would hold the turn's frames, and the session.
+        try:
+            observed["res"] = sess.run("import _host; _host.call(b'hi')\n").stopped
+        except wasiverse.SessionEnded as e:
+            observed["res"] = str(e)
 
     turn_t = threading.Thread(target=_run_turn)
     turn_t.start()
-    assert in_cb.wait(5.0)
+    assert in_cb.wait(30.0)
 
-    close_done = threading.Event()
-
-    def _closer() -> None:
-        sess.close()
-        close_done.set()
-
-    close_t = threading.Thread(target=_closer)
+    close_t = threading.Thread(target=sess.close)
     close_t.start()
-
-    # While turn is paused inside callback, close() must NOT delete private_root or finish early.
+    close_t.join(30.0)
+    # The close returned while the callback still waits, and the session ended then.
+    assert not close_t.is_alive()
+    assert not release_cb.is_set()
+    assert sess.ended_reason == "closed"
+    # The turn still holds the session, so its private root is still there.
     assert priv_path.is_dir()
-    assert not close_done.is_set()
 
     release_cb.set()
-    turn_t.join(timeout=10.0)
-    close_t.join(timeout=10.0)
+    turn_t.join(timeout=30.0)
     assert not turn_t.is_alive()
-    assert close_done.is_set()
+    assert observed["res"] == "the session has ended: closed"
     assert not priv_path.exists()
     assert sess.ended_reason == "closed"
 

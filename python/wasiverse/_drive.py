@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from wasiverse import _mounts
 from wasiverse._process import process, translate_native_error
-from wasiverse._types import OutputChunk
+from wasiverse._types import Errno, OutputChunk
 
 if TYPE_CHECKING:
     from wasiverse._door_tools import DoorTools
@@ -205,6 +205,38 @@ async def drain(in_flight: asyncio.Future[Any], cancel: Callable[[], None] | Non
             break
 
 
+def _file_call_cancelled(run: Any) -> None:
+    """Answer the file call a cancelled task was waiting on: the call was cancelled."""
+    run.answer_file(_mounts._err_reply(0, Errno.ECANCELED))
+
+
+async def _stop_cancelled(
+    loop: asyncio.AbstractEventLoop,
+    pool: concurrent.futures.Executor,
+    run: Any,
+    answer: Callable[[Any], None] | None,
+) -> None:
+    """A task cancelled while its call waited on the caller's code. The program is told to stop
+    and stepped until it has, so the call ends `cancelled` here as it does when the cancel lands
+    during a step, whichever moment the cancel found. `answer` gives the waiting call its
+    answer first, where the wait has not given one. An event that cannot be answered here is
+    left for the call's owner to end."""
+    run.cancel()
+    try:
+        if answer is not None:
+            answer(run)
+        while True:
+            in_flight: asyncio.Future[dict[str, Any]] = loop.run_in_executor(pool, run.step)
+            await drain(in_flight, run.cancel)
+            kind = in_flight.result()["kind"]
+            if kind in ("gate", "tool"):
+                run.answer_cancelled()
+            elif kind != "output":
+                return
+    except BaseException:
+        return
+
+
 async def drive_async(
     run: Any, answers: Answers, *, executor: concurrent.futures.Executor | None
 ) -> dict[str, Any]:
@@ -233,12 +265,12 @@ async def drive_async(
             try:
                 reply = await answers.dispatcher.handle_async(0, event["request"])
             except asyncio.CancelledError:
-                run.cancel()
+                await _stop_cancelled(loop, pool, run, _file_call_cancelled)
                 raise
             run.answer_file(reply)
         elif kind in ("gate", "tool") and answers.tools is not None:
             try:
                 await answers.tools.answer_async(run, event)
             except asyncio.CancelledError:
-                run.cancel()
+                await _stop_cancelled(loop, pool, run, None)
                 raise

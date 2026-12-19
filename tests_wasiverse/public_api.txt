@@ -45,6 +45,7 @@ exports:
     def run(code, kw:max_fuel=<unset>, kw:timeout_s=<unset>, kw:max_output_bytes=<unset>, kw:cancel=None, kw:stdin=None, kw:on_output=None, kw:output_keep='head')
     def run_async(code, kw:max_fuel=<unset>, kw:timeout_s=<unset>, kw:max_output_bytes=<unset>, kw:executor=None, kw:stdin=None, kw:on_output=None, kw:output_keep='head')
     def snapshot()
+  exception SessionBusy(RuntimeError)
   exception SessionEnded(RuntimeError)
   class Snapshot
     __init__(native_snapshot)

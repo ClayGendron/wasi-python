@@ -138,7 +138,7 @@ def test_parity_map_covers_every_accepted_check_with_closed_categories() -> None
         if cat == "ported" and any(k.startswith(f"{f}::") for f in all_legacy_files)
     }
     assert shard_selected == expected_runnable
-    assert len(shard_selected) >= 489
+    assert len(shard_selected) >= 486
 
     # Fast CI parity slice must cover every runnable legacy file and never include excluded checks.
     ex_nodes, ex_prefixes = run_legacy_parity.legacy_excluded_matchers()

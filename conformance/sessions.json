@@ -1137,9 +1137,6 @@
     {
       "id": "python-a-snapshot-needs-a-turn-that-returned",
       "program": "python",
-      "pending": {
-        "python": "the Python library refuses an early snapshot with its own words, and a session from a snapshot too, until its own copy of a session's life goes"
-      },
       "steps": [
         {
           "open": "",

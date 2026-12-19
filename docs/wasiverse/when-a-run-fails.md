@@ -274,11 +274,11 @@ snapshot -> SnapshotFailed (open file)
 | `DownloadFailed` | A download could not reach a program's file, or could not write it to the store. Its message names the file and the reason | Check the network, the mirror, or the folder, and the room in the store. Then download again |
 | `NotSupported` | The program has no sessions, snapshots, tools, or package listing | Use `run` for that program. Only `python`, `js`, and `perl` have sessions |
 | `SessionEnded` | A turn on a session that has ended. Its `reason` says why | Open a new session, from a snapshot if you have one. The reasons are listed below |
-| `SnapshotFailed` | A snapshot could not be made. Its `reason` says why, such as `open file`, `exit`, `timeout`, or `out of fuel` | For `open file`, close the files the session opened. For the others, fix the code the snapshot runs |
+| `SessionBusy` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made, from a tool or another thread | Wait for the turn or the snapshot to return. A session does one thing at a time |
+| `SnapshotFailed` | A snapshot could not be made. Its `reason` says why, such as `no turn`, `open file`, `exit`, `timeout`, or `out of fuel` | For `no turn`, run one turn of the session before the snapshot. For `open file`, close the files the session opened. For the others, fix the code the snapshot runs |
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files have changed | Make the snapshot again with the program you run |
 | `ValueError` | A grant whose folder does not exist, a sandbox path that is not absolute, a `cwd` that no grant serves, or a limit out of range, such as `max_memory_bytes` over 4 GiB | Fix the call |
 | `TypeError` | An argument of the wrong type, such as a string where the arguments should be a list | Fix the call |
-| `RuntimeError` | A snapshot taken before any turn of the session has returned | Run one turn before the snapshot |
 
 `SessionEnded` carries the reason the session ended, and `session.ended_reason` holds the same reason, or `None` while the session is open.
 

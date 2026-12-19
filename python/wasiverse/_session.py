@@ -1,8 +1,9 @@
 """A `Session`: one program kept alive across turns in wasiverse.
 
-Wasiverse opens the session, runs each turn and ends it. Python keeps the session's phase,
-its clocks for the idle and lifetime bounds, and the caller's mounts, host and tools, which
-`_drive` answers turn by turn; `run_async` holds no worker thread across an await.
+Wasiverse opens the session, runs each turn and ends it, and it alone says what the session is
+doing: a second turn, a snapshot too early, a session past its idle time or its lifetime, each
+is its answer. Python keeps the caller's mounts, host and tools, which `_drive` answers turn by
+turn; `run_async` holds no worker thread across an await.
 """
 
 from __future__ import annotations
@@ -10,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import dataclasses
-import enum
 import os
 import threading
 import weakref
@@ -39,34 +39,15 @@ if TYPE_CHECKING:
     from wasiverse.tools import Tool, ToolCall
 
 
-class _SessionPhase(enum.Enum):
-    OPENING = "opening"
-    OPEN = "open"
-    TURN = "turn"
-    STOPPING = "stopping"
-    ENDED = "ended"
-
-
-_TRANSITIONS: dict[_SessionPhase, frozenset[_SessionPhase]] = {
-    _SessionPhase.OPENING: frozenset({_SessionPhase.OPEN, _SessionPhase.ENDED}),
-    _SessionPhase.OPEN: frozenset(
-        {_SessionPhase.TURN, _SessionPhase.STOPPING, _SessionPhase.ENDED}
-    ),
-    _SessionPhase.TURN: frozenset(
-        {_SessionPhase.OPEN, _SessionPhase.STOPPING, _SessionPhase.ENDED}
-    ),
-    _SessionPhase.STOPPING: frozenset({_SessionPhase.ENDED}),
-    _SessionPhase.ENDED: frozenset({_SessionPhase.ENDED}),
-}
-
-
-def _finalize_door_session(owner_pid: int, native: Any) -> None:
+def _finalize_door_session(owner_pid: int, native: Any, tool_loop: Any) -> None:
     """Close a session the caller dropped unclosed; a forked child lets its copy go unrun."""
     try:
         if os.getpid() != owner_pid:
             native.forget()
         else:
             native.close()
+            if tool_loop is not None:
+                tool_loop.close()
     except Exception:
         pass
 
@@ -76,9 +57,6 @@ class _DoorRoot:
     """A session's private root that wasiverse made; it goes with the native session."""
 
     path: Path
-
-    def cleanup(self) -> None:
-        return None
 
 
 def _noop() -> None:
@@ -166,20 +144,15 @@ class Session:
         self._owner_pid = os.getpid()
         self._tools: tuple[Tool, ...] | None = None
         self._results_mode: str | None = None
-        self._lock = threading.Lock()
-        self._phase = _SessionPhase.OPENING
-        self._turn_done = threading.Event()
-        self._turn_done.set()
-        self._closed_event = threading.Event()
-        self._close_requested = False
-        self._ended_reason: str | None = None
-        self._shutdown_outcome: str | None = None
+        # The native session, until a close or a forked child lets go of it; then `_let_go_of`
+        # keeps why it ended and how its shutdown went, the last answers it gave.
         self._native: Any = None
+        self._last_answers: tuple[str | None, str | None] = (None, None)
         self._private_root: _DoorRoot | None = None
         self._root_finalizer: weakref.finalize[Any, Any] | None = None
         self._tool_loop: Any = None
-        self._had_completed_turn: bool = False
-        self._turn_thread_id: int | None = None
+        # The cancel event of the turn under way, which a close sets so that a wait in Python
+        # on the turn's gate or tool ends. It is a reference, not a claim on the session.
         self._active_turn_cancel: _TurnCancel | None = None
 
     def _init_from_params(self, p: Mapping[str, Any]) -> None:
@@ -264,156 +237,65 @@ class Session:
         try:
             self._native = _run.open_session(door, self._argv0, opts, serve)
         except BaseException:
-            self._finish_ended_locked("open failed", "skipped")
+            self._close_tool_loop()
             raise
-        self._idle_s, self._lifetime_s = self._native.bounds()
         root = self._native.private_root()
         self._private_root = None if root is None else _DoorRoot(Path(root))
-        self._opened_at = process().clock()
-        self._last_activity = self._opened_at
         self._root_finalizer = weakref.finalize(
-            self, _finalize_door_session, self._owner_pid, self._native
+            self, _finalize_door_session, self._owner_pid, self._native, self._tool_loop
         )
-        self._transition(_SessionPhase.OPEN)
         process().register_session(self)
 
-    def _close_native(self, native: Any) -> None:
-        """Close the native session, running the program's own shutdown."""
-        native.close()
+    def _close_tool_loop(self) -> None:
+        # Taken first, then closed: a close on another thread may be letting the same loop go.
+        tool_loop, self._tool_loop = self._tool_loop, None
+        if tool_loop is not None:
+            tool_loop.close()
 
-    def _transition(self, target: _SessionPhase) -> None:
-        allowed = _TRANSITIONS[self._phase]
-        if target not in allowed:
-            raise SessionEnded(f"invalid session transition {self._phase.value} -> {target.value}")
-        self._phase = target
-
-    def _check_clock_bounds_locked(self, now: float) -> str | None:
-        if self._ended_reason is not None:
-            return self._ended_reason
-        if self._lifetime_s is not None and (now - self._opened_at) >= self._lifetime_s:
-            return "lifetime"
-        if self._idle_s is not None and (now - self._last_activity) >= self._idle_s:
-            return "idle"
-        return None
-
-    def _reap_if_expired(self, now: float) -> bool:
-        with self._lock:
-            if self._phase != _SessionPhase.OPEN:
-                return False
-            reason = self._check_clock_bounds_locked(now)
-            if reason is None:
-                return False
-            self._transition(_SessionPhase.STOPPING)
-            self._ended_reason = reason
-            native = self._native
-        if native is not None:
-            try:
-                self._close_native(native)
-            except Exception:
-                pass
-        with self._lock:
-            self._finish_ended_locked(reason, "skipped")
-        return True
-
-    def _finish_ended_locked(self, reason: str, outcome: str | None) -> None:
-        if self._ended_reason is None:
-            self._ended_reason = reason
-        if self._shutdown_outcome is None and outcome is not None:
-            self._shutdown_outcome = outcome
-        self._phase = _SessionPhase.ENDED
-        self._native = None
-        if self._tool_loop is not None:
-            self._tool_loop.close()
-            self._tool_loop = None
-        if self._root_finalizer is not None:
-            self._root_finalizer.detach()
-            self._root_finalizer = None
-        if self._private_root is not None:
-            self._private_root.cleanup()
-            self._private_root = None
-        self._closed_event.set()
-        process().unregister_session(self)
-
-    def _claim_turn_slot(
-        self,
-        *,
-        require_completed_turn: bool = False,
-        turn_cancel: _TurnCancel | None = None,
-    ) -> Any:
-        now = process().clock()
-        with self._lock:
-            if self._phase == _SessionPhase.TURN:
-                raise RuntimeError("a turn is already running in this session")
-            if self._phase != _SessionPhase.OPEN:
-                raise SessionEnded(self._ended_reason or f"session is {self._phase.value}")
-            expired = self._check_clock_bounds_locked(now)
-            if expired is not None:
-                native_exp = self._native
-                self._transition(_SessionPhase.STOPPING)
-            else:
-                if require_completed_turn and not self._had_completed_turn:
-                    raise RuntimeError("snapshot() requires a turn that returned")
-                native = self._native
-                self._transition(_SessionPhase.TURN)
-                self._turn_done.clear()
-                self._turn_thread_id = threading.get_ident()
-                self._active_turn_cancel = turn_cancel
-        if expired is not None:
-            if native_exp is not None:
-                self._close_native(native_exp)
-            with self._lock:
-                self._finish_ended_locked(expired, "skipped")
-            raise SessionEnded(expired)
+    def _live(self) -> Any:
+        """The native session, or `SessionEnded` once this handle let go of it."""
+        native = self._native
+        if native is None:
+            raise SessionEnded(self._last_answers[0] or "closed")
         return native
 
-    def _release_turn_slot(self, native: Any, ended_now: str | None, shut_out: str | None) -> None:
-        need_close = False
-        with self._lock:
-            self._turn_thread_id = None
-            self._active_turn_cancel = None
-            if self._phase == _SessionPhase.ENDED:
-                return
-            if ended_now is not None:
-                reason = (
-                    "closed" if self._close_requested and ended_now == "cancelled" else ended_now
-                )
-                self._finish_ended_locked(reason, shut_out)
-                return
-            if self._close_requested:
-                self._transition(_SessionPhase.STOPPING)
-                need_close = True
-            else:
-                self._last_activity = process().clock()
-                self._transition(_SessionPhase.OPEN)
-        if need_close:
-            outcome: str | None = "skipped"
-            try:
-                self._close_native(native)
-                outcome = native.shutdown_outcome() or "finished"
-            except Exception:
-                outcome = "skipped"
-            with self._lock:
-                self._finish_ended_locked("closed", outcome)
+    def _after_call(self, native: Any) -> None:
+        """Let the tool loop go at the first call that finds the session ended."""
+        if native.ended() is not None:
+            self._close_tool_loop()
+
+    def _let_go_of(self, native: Any) -> None:
+        """Once the session has ended, keep its last answers and let go of it and its private
+        root; a session whose close is still under way on another thread is kept."""
+        reason = native.ended()
+        if reason is None:
+            return
+        self._last_answers = (reason, native.shutdown_outcome())
+        self._close_tool_loop()
+        finalizer, self._root_finalizer = self._root_finalizer, None
+        if finalizer is not None:
+            finalizer.detach()
+        self._private_root = None
+        self._native = None
+        process().unregister_session(self)
 
     @property
     def ended_reason(self) -> str | None:
-        with self._lock:
-            if self._ended_reason is not None:
-                return self._ended_reason
-            if self._native is not None:
-                val: str | None = self._native.ended()
-                return val
-            return None
+        """Why the session ended, or `None` while it is open. Wasiverse ends a session past its
+        idle time or its lifetime when it is read."""
+        native = self._native
+        if native is None:
+            return self._last_answers[0]
+        reason: str | None = native.ended()
+        return reason
 
     @property
     def shutdown_outcome(self) -> str | None:
-        with self._lock:
-            if self._shutdown_outcome is not None:
-                return self._shutdown_outcome
-            if self._native is not None:
-                val: str | None = self._native.shutdown_outcome()
-                return val
-            return None
+        native = self._native
+        if native is None:
+            return self._last_answers[1]
+        outcome: str | None = native.shutdown_outcome()
+        return outcome
 
     def __enter__(self) -> Session:
         return self
@@ -425,14 +307,13 @@ class Session:
         """Keep this live session's memory as a `Snapshot`, between turns."""
         from wasiverse._snapshot import Snapshot
 
-        native = self._claim_turn_slot(require_completed_turn=True)
+        native = self._live()
         try:
             return Snapshot(native.snapshot())
         except BaseException as exc:
             raise translate_native_error(exc) from None
         finally:
-            self._release_turn_slot(native, native.ended(), native.shutdown_outcome())
-            self._turn_done.set()
+            self._after_call(native)
 
     @staticmethod
     def _turn_limits(
@@ -477,18 +358,6 @@ class Session:
         named = self._turn_limits(max_fuel, timeout_s, max_output_bytes)
         return checked_code, checked_stdin, checked_on_output, checked_keep, named
 
-    def _abort_turn_state(self, native: Any, default_reason: str) -> None:
-        with self._lock:
-            self._turn_thread_id = None
-            self._active_turn_cancel = None
-            reason = "closed" if self._close_requested else default_reason
-        try:
-            native.close()
-        except Exception:
-            pass
-        with self._lock:
-            self._finish_ended_locked(reason, "skipped")
-
     def _door_turn(
         self,
         code: str,
@@ -501,8 +370,9 @@ class Session:
         cancel: threading.Event | None,
         asynchronous: bool,
     ) -> tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None]:
-        """Check a turn's arguments, take the session's turn and begin it in wasiverse. The
-        session's tools answer the turn's calls within the turn's bounds."""
+        """Check a turn's arguments and begin the turn in wasiverse, which refuses it while the
+        session does something else. The session's tools answer the turn's calls within the
+        turn's bounds."""
         checked_code, checked_stdin, checked_on_output, keep, named = self._validate_turn_args(
             code=code,
             max_fuel=max_fuel,
@@ -515,8 +385,7 @@ class Session:
             asynchronous=asynchronous,
         )
         turn_cancel = _TurnCancel(cancel)
-        native = self._claim_turn_slot(turn_cancel=turn_cancel)
-        self._dispatcher.recorder.reset_turn()
+        native = self._live()
         feed = checked_on_output if isinstance(checked_on_output, OutputFeed) else None
         opts = {
             **named,
@@ -531,9 +400,15 @@ class Session:
         except BaseException as exc:
             if feed is not None:
                 feed._end()
-            self._release_turn_slot(native, native.ended(), native.shutdown_outcome())
-            self._turn_done.set()
+            self._after_call(native)
             raise translate_native_error(exc) from None
+        # The turn is this thread's now: its record starts afresh, and a close finds its cancel.
+        # A close that came before the reference was set has ended the session; its cancel is
+        # set here instead.
+        self._dispatcher.recorder.reset_turn()
+        self._active_turn_cancel = turn_cancel
+        if native.ended() is not None:
+            turn_cancel.set()
         tools = None
         if self._tools is not None:
             tools = _door_tools.DoorTools(
@@ -550,39 +425,49 @@ class Session:
         )
         return native, answers, turn_cancel, feed
 
-    def _door_abort(
-        self, turn: tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None], reason: str
-    ) -> None:
-        native, answers, _, feed = turn
+    def _turn_ended(self, turn: tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None]) -> None:
+        native, answers, turn_cancel, feed = turn
         answers.close()
         if feed is not None:
             feed._end()
-        self._abort_turn_state(native, reason)
-        self._turn_done.set()
+        if self._active_turn_cancel is turn_cancel:
+            self._active_turn_cancel = None
+        self._after_call(native)
 
     def _door_finish(
         self,
         turn: tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None],
         drive: Callable[[], dict[str, Any]],
     ) -> Completed:
-        """Drive the turn to its end and give the session back for the next turn. A session the
-        wasiverse ended keeps wasiverse's reason, such as the line of a program that could
-        not enter its working folder before the first turn ran."""
-        native, answers, _, feed = turn
+        """Drive the turn to its end. A turn that raised is ended with the session, by a close,
+        so no turn is left waiting in it for an answer that will not come; a session that
+        wasiverse ended keeps wasiverse's reason, such as the line of a program that could not
+        enter its working folder before the first turn ran."""
         try:
             out = drive()
         except BaseException as exc:
-            self._door_abort(turn, exc.reason if isinstance(exc, SessionEnded) else "error")
+            self._door_abort(turn, exc)
             raise
-        answers.close()
-        if feed is not None:
-            feed._end()
-        ended_now = native.ended()
-        if ended_now is None:
-            self._had_completed_turn = True
-        self._release_turn_slot(native, ended_now, native.shutdown_outcome())
-        self._turn_done.set()
-        return _run.completed(out, answers.dispatcher)
+        self._turn_ended(turn)
+        return _run.completed(out, turn[1].dispatcher)
+
+    def _door_abort(
+        self,
+        turn: tuple[Any, _drive.Answers, _TurnCancel, OutputFeed | None],
+        exc: BaseException,
+    ) -> None:
+        """End a turn that raised `exc`, and the session with it; an error of wasiverse's, such
+        as the end of a session another thread closed, is raised as the library's own."""
+        self._turn_ended(turn)
+        try:
+            turn[0].close()
+            self._let_go_of(turn[0])
+        except Exception:
+            self._close_tool_loop()
+        # No local holds the error raised here, so its traceback makes no cycle that would keep
+        # the session, and its private root, after the caller lets the error go.
+        if translate_native_error(exc) is not exc:
+            raise translate_native_error(exc) from None
 
     def run(
         self,
@@ -611,9 +496,12 @@ class Session:
                 cancel=cancel,
                 asynchronous=False,
             )
-            native = self._claim_turn_slot()
-            self._release_turn_slot(native, native.ended(), native.shutdown_outcome())
-            self._turn_done.set()
+            # Not started, so wasiverse is asked only whether the session has ended.
+            native = self._live()
+            reason = native.ended()
+            if reason is not None:
+                self._close_tool_loop()
+                raise SessionEnded(reason)
             return Completed(
                 exit_code=None,
                 stdout=b"",
@@ -667,75 +555,36 @@ class Session:
         )
         try:
             out = await _drive.drive_async(*turn[:2], executor=executor)
-        except BaseException:
-            self._door_abort(turn, "cancelled")
+        except BaseException as exc:
+            self._door_abort(turn, exc)
             raise
         return self._door_finish(turn, lambda: out)
 
     def close(self) -> None:
-        """Close cleanly; if a turn is active, cancel it and wait before releasing grants/root."""
+        """Close the session, running the program's own shutdown. A turn under way is cancelled
+        and the session ends `closed`: wasiverse waits for a step in flight, and a turn that
+        waits on the caller's gate or tool ends at once, its wait in Python with it."""
+        native = self._native
+        if native is None:
+            return
         if os.getpid() != self._owner_pid:
-            if self._root_finalizer is not None:
-                self._root_finalizer.detach()
-                self._root_finalizer = None
-            self._ended_reason = self._ended_reason or "closed"
-            self._shutdown_outcome = self._shutdown_outcome or "skipped"
-            self._phase = _SessionPhase.ENDED
-            if self._native is not None:
-                self._native.forget()
+            # A forked child's copy belongs to the parent: nothing of it runs here.
+            finalizer, self._root_finalizer = self._root_finalizer, None
+            if finalizer is not None:
+                finalizer.detach()
+            self._last_answers = ("closed", "skipped")
+            native.forget()
             self._native = None
             self._private_root = None
-            self._closed_event.set()
             return
-        while True:
-            with self._lock:
-                if self._phase == _SessionPhase.ENDED:
-                    return
-                if self._phase == _SessionPhase.STOPPING:
-                    wait_closed = self._closed_event
-                    wait_turn = None
-                    cancel_h = None
-                    active_cancel = None
-                    same_thread = False
-                    native = None
-                elif self._phase == _SessionPhase.TURN:
-                    self._close_requested = True
-                    cancel_h = self._native
-                    active_cancel = self._active_turn_cancel
-                    same_thread = self._turn_thread_id == threading.get_ident()
-                    wait_turn = self._turn_done
-                    wait_closed = None
-                    native = None
-                else:
-                    self._transition(_SessionPhase.STOPPING)
-                    native = self._native
-                    cancel_h = None
-                    active_cancel = None
-                    same_thread = False
-                    wait_turn = None
-                    wait_closed = None
-            if wait_closed is not None:
-                wait_closed.wait()
-                return
-            if wait_turn is not None:
-                if active_cancel is not None:
-                    active_cancel.set()
-                if cancel_h is not None:
-                    cancel_h.cancel()
-                if same_thread:
-                    return
-                wait_turn.wait()
-                continue
-            outcome: str | None = "skipped"
-            if native is not None:
-                try:
-                    self._close_native(native)
-                    outcome = native.shutdown_outcome() or "finished"
-                except Exception:
-                    outcome = "skipped"
-            with self._lock:
-                self._finish_ended_locked("closed", outcome)
-            return
+        active = self._active_turn_cancel
+        if active is not None:
+            active.set()
+        native.close()
+        active = self._active_turn_cancel
+        if active is not None:
+            active.set()
+        self._let_go_of(native)
 
 
 def open_session(

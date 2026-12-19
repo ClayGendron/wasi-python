@@ -58,6 +58,11 @@ class SessionEnded(RuntimeError):
         super().__init__(f"the session has ended: {reason}")
 
 
+class SessionBusy(RuntimeError):
+    """Raised when a turn or a snapshot is asked for while the session does something else: a
+    turn runs in it, a step of that turn is under way, or a snapshot of it is being made."""
+
+
 class SnapshotFailed(RuntimeError):
     """Raised when making a snapshot fails."""
 

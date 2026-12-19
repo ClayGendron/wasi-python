@@ -9,7 +9,8 @@ use crate::front_tools;
 use crate::snapshot::NativeSnapshot;
 use crate::{
     NativeArtifactsMissing, NativeDownloadFailed, NativeNotSupported, NativePoolExhausted,
-    NativeSessionEnded, NativeSnapshotFailed, NativeSnapshotMismatch, NativeUnknownProgram,
+    NativeSessionBusy, NativeSessionEnded, NativeSnapshotFailed, NativeSnapshotMismatch,
+    NativeUnknownProgram,
 };
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -42,6 +43,7 @@ pub fn error_to_py(err: Error) -> PyErr {
     // One map, on the front door's stable code; the details are the variant's fields.
     match (err.code(), err) {
         ("SESSION_ENDED", Error::SessionEnded { reason }) => NativeSessionEnded::new_err(reason),
+        ("SESSION_BUSY", Error::SessionBusy { message }) => NativeSessionBusy::new_err(message),
         (
             "SNAPSHOT_FAILED",
             Error::SnapshotFailed {
@@ -200,15 +202,11 @@ impl NativeWasiverse {
         serve: Option<Py<PyAny>>,
     ) -> PyResult<NativeDoorSession> {
         let opts = front_session::session_options(options, serve)?;
-        let bounds = (
-            opts.idle_timeout.map(|d| d.as_secs_f64()),
-            opts.lifetime.map(|d| d.as_secs_f64()),
-        );
         let wv = Arc::clone(&self.inner);
         let session = py
             .allow_threads(move || wv.open_session(&program, opts))
             .map_err(error_to_py)?;
-        Ok(NativeDoorSession::new(session, bounds))
+        Ok(NativeDoorSession::new(session))
     }
 
     /// Run code, or the imports of `packages` (every listed package with `all_packages`), in a

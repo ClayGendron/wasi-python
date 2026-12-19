@@ -11,6 +11,7 @@ use crate::snapshot::NativeSnapshot;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wasiverse::{
     Answer, CancelHandle, Errno, FsError, FsReply, FsRequest, HandleFileProvider, OnOutput,
@@ -166,37 +167,34 @@ fn turn_options(d: &Bound<'_, PyDict>, cancel: CancelHandle) -> PyResult<TurnOpt
 /// answers every call at once while another thread works in it, so a turn on one thread and a
 /// question on another cannot hold each other up. Every call into it, a read included, is made
 /// with Python's lock released, so the caller's code a shutdown runs can always take that lock.
+/// The binding keeps no lock of its own over the session and no copy of its state: what the
+/// session is doing, and when it ends, is the front door's to say.
 #[pyclass(name = "NativeDoorSession", module = "wasiverse._native", frozen)]
 pub struct NativeDoorSession {
     private_root: Option<String>,
-    /// The session's idle and lifetime bounds in seconds, as the front door settled them.
-    bounds: (Option<f64>, Option<f64>),
-    /// The session, until a forked child lets go of its copy. The lock is held only to take a
-    /// handle, never across a call.
-    inner: Mutex<Option<Arc<Session>>>,
+    session: Arc<Session>,
+    /// Set once a forked child let go of its copy of the session; every call is refused then.
+    forgotten: AtomicBool,
     running: wasiverse::tools::RunningCalls,
     turn_cancel: Mutex<Option<CancelHandle>>,
 }
 
 impl NativeDoorSession {
-    pub(crate) fn new(session: Session, bounds: (Option<f64>, Option<f64>)) -> Self {
+    pub(crate) fn new(session: Session) -> Self {
         Self {
-            bounds,
             private_root: session
                 .private_root()
                 .map(|p| p.to_string_lossy().into_owned()),
             running: session.running_calls(),
-            inner: Mutex::new(Some(Arc::new(session))),
+            session: Arc::new(session),
+            forgotten: AtomicBool::new(false),
             turn_cancel: Mutex::new(None),
         }
     }
 
     /// The session, or `None` once a forked child let go of it.
-    fn session(&self) -> PyResult<Option<Arc<Session>>> {
-        self.inner
-            .lock()
-            .map(|slot| slot.clone())
-            .map_err(|_| PyRuntimeError::new_err("the session's lock is poisoned"))
+    fn session(&self) -> Option<&Arc<Session>> {
+        (!self.forgotten.load(Ordering::Acquire)).then_some(&self.session)
     }
 
     /// Call `f` on the session with Python's lock released.
@@ -206,9 +204,9 @@ impl NativeDoorSession {
         f: impl FnOnce(&Session) -> Result<T, wasiverse::Error> + Send,
     ) -> PyResult<T> {
         let session = self
-            .session()?
+            .session()
             .ok_or_else(|| PyRuntimeError::new_err("the session is gone"))?;
-        py.allow_threads(|| f(&session)).map_err(error_to_py)
+        py.allow_threads(|| f(session)).map_err(error_to_py)
     }
 
     /// Read the session with Python's lock released; `None` once a forked child let go of it.
@@ -217,8 +215,8 @@ impl NativeDoorSession {
         py: Python<'_>,
         f: impl FnOnce(&Session) -> Option<T> + Send,
     ) -> Option<T> {
-        let session = self.session().ok().flatten()?;
-        py.allow_threads(|| f(&session))
+        let session = self.session()?;
+        py.allow_threads(|| f(session))
     }
 }
 
@@ -228,10 +226,13 @@ impl NativeDoorSession {
     fn start(&self, py: Python<'_>, code: String, options: &Bound<'_, PyDict>) -> PyResult<()> {
         let cancel = CancelHandle::default();
         let opts = turn_options(options, cancel.clone())?;
+        self.with(py, move |s| s.start(&code, opts))?;
+        // Only a turn that began takes the place: a refused one leaves the running turn's
+        // cancel where a Ctrl-C or the caller's event will find it.
         if let Ok(mut slot) = self.turn_cancel.lock() {
             *slot = Some(cancel);
         }
-        self.with(py, move |s| s.start(&code, opts))
+        Ok(())
     }
 
     /// Run the turn to its next event or its end, as `NativeRun.step` does.
@@ -336,20 +337,11 @@ impl NativeDoorSession {
     }
 
     /// Let go of the session without running anything in it: a forked child's copy of a
-    /// parent's session.
+    /// parent's session. The copy is never dropped, so nothing of it runs in the child.
     fn forget(&self) {
-        if let Ok(mut slot) = self.inner.lock()
-            && let Some(session) = slot.take()
-        {
-            // Another handle is only held during a call, which a forked child makes none of.
-            std::mem::forget(session);
+        if !self.forgotten.swap(true, Ordering::AcqRel) {
+            std::mem::forget(Arc::clone(&self.session));
         }
-    }
-
-    /// How long the session may go with no turn, and how long it may live, in seconds; `None`
-    /// for no bound.
-    fn bounds(&self) -> (Option<f64>, Option<f64>) {
-        self.bounds
     }
 
     /// The private folder on the host the session sees as `/`, if it has one.
@@ -365,5 +357,17 @@ impl NativeDoorSession {
 
     fn shutdown_outcome(&self, py: Python<'_>) -> Option<&'static str> {
         self.read(py, Session::shutdown_outcome)
+    }
+
+    /// Wait, with Python's lock released, until the session has ended, and return why; `None`
+    /// once `backstop_s` seconds have passed, or once a forked child let go of the session. It
+    /// applies no bound itself: the process's timer ends an idle session, and this sees it.
+    fn wait_ended(&self, py: Python<'_>, backstop_s: f64) -> PyResult<Option<String>> {
+        let backstop = crate::front::seconds_of("backstop_s", backstop_s)?;
+        let watch = match self.session() {
+            Some(session) => wasiverse::internal::end_watch(session),
+            None => return Ok(None),
+        };
+        Ok(py.allow_threads(move || watch.wait(backstop)))
     }
 }

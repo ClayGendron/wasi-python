@@ -435,6 +435,14 @@ class DoorTools:
         try:
             how = await self._awaited(task, limit)
         except asyncio.CancelledError:
+            # The caller's task was cancelled: the call is answered cancelled and left to end,
+            # as one that outlived its wait is.
+            try:
+                run.answer_cancelled()
+            except Exception:
+                pass
+            else:
+                task.add_done_callback(lambda _t: self._running.ended())
             task.cancel()
             raise
         if how is None:

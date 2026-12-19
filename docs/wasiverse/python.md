@@ -215,7 +215,7 @@ with wasiverse.open_session("python", snapshot=snapshot) as session:
 np.int64(245)
 ```
 
-A session ends when you close it, after `idle_timeout_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_timeout_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended_reason` holds the reason. A session whose working directory cannot be entered opens, and its first turn raises `SessionEnded`. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
+A session ends when you close it, after `idle_timeout_s` seconds with no turn (900 by default), or after `lifetime_s` seconds (no limit by default). `idle_timeout_s=None` turns off the idle limit. A turn on an ended session raises `SessionEnded`, and `session.ended_reason` holds the reason. A timer ends a session at its idle limit or its lifetime, with no call from you, and its program's shutdown does not run. A turn or a snapshot asked while a turn is running, or while a snapshot is being made, raises `SessionBusy`. `close()` from another thread cancels a running turn, and the session ends `closed`. A session whose working directory cannot be entered opens, and its first turn raises `SessionEnded`. [Sessions and Snapshots](sessions.md) shows the pattern of one session per conversation.
 
 ## A Store of Your Own
 
@@ -239,8 +239,9 @@ done = wv.run("python", ["-c", "print('hello')"])
 | `DownloadFailed` | A download could not reach a program's file, or could not write it to the store |
 | `NotSupported` | The program has no sessions, snapshots, tools, or package listing |
 | `SessionEnded` | A turn on a session that is closed, idle too long, past its lifetime, or ended by its program, or whose earlier turn was stopped at a limit |
+| `SessionBusy` | A turn or a snapshot asked of a session while a turn is running or a snapshot is being made |
 | `SnapshotMismatch` | A snapshot given to another program, or to a program whose files changed |
-| `SnapshotFailed` | A snapshot could not be made, because a file was left open or the code failed |
+| `SnapshotFailed` | A snapshot could not be made, because a file was left open, the code failed, or no turn of the session has returned yet |
 | `TypeError`, `ValueError` | An argument of the wrong type or value |
 
 [When a Run Fails](when-a-run-fails.md) shows each failure and what to do about it.

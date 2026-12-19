@@ -1,8 +1,8 @@
-"""Single owner of Python-side process state, locks, wasiverse instances, executors,
-sessions, and fork hooks.
+"""Single owner of Python-side process state, locks, wasiverse instances, executors, the
+open sessions the exit hook closes, and fork hooks.
 
 Documented lock acquisition order (never acquire out of order):
-1. `_process.lock` (wasiverse map, executor, live session weakset)
+1. `_process.lock` (wasiverse map, executor, open session weakset)
 2. Core locks inside `wasiverse._native` (`live_dirs -> cache -> ticker`)
 
 Warning callbacks from `wasiverse-core` are dispatched after core releases all internal locks and
@@ -27,6 +27,7 @@ from wasiverse._types import (
     NotDownloaded,
     NotSupported,
     PoolExhausted,
+    SessionBusy,
     SessionEnded,
     SnapshotFailed,
     SnapshotMismatch,
@@ -46,9 +47,9 @@ class _Process:
         self._native_mod: Any = None
         self._front_doors: dict[tuple[str | None, str | None, bool, bool, str | None], Any] = {}
         self._executor: concurrent.futures.ThreadPoolExecutor | None = None
+        # The open sessions, which the exit hook closes; a session's life is wasiverse's.
         self._sessions: weakref.WeakSet[Session] = weakref.WeakSet()
-        self._reaper_stop = threading.Event()
-        self._reaper_thread: threading.Thread | None = None
+        # The clock that the waits on a tool or a gate read, a seam a check may set.
         self.clock: Callable[[], float] = time.monotonic
         self._catalog: Any = None
         self._tool_threads_running: int = 0
@@ -127,41 +128,20 @@ class _Process:
     def register_session(self, session: Session) -> None:
         with self.lock:
             self._sessions.add(session)
-            self._ensure_reaper_locked()
 
     def unregister_session(self, session: Session) -> None:
         with self.lock:
             self._sessions.discard(session)
 
-    def _ensure_reaper_locked(self) -> None:
-        if self._reaper_thread is not None and self._reaper_thread.is_alive():
-            return
-        self._reaper_stop.clear()
-        t = threading.Thread(
-            target=self._reaper_loop,
-            name="wasiverse-session-reaper",
-            daemon=True,
-        )
-        t.start()
-        self._reaper_thread = t
-
-    def _reaper_loop(self) -> None:
-        while not self._reaper_stop.wait(1.0):
-            self.reap_sessions()
-            with self.lock:
-                if not self._sessions:
-                    return
-
-    def reap_sessions(self) -> int:
-        """Close any open sessions past their idle or lifetime limit using `self.clock()`."""
-        now = self.clock()
-        with self.lock:
-            live = list(self._sessions)
-        reaped = 0
-        for s in live:
-            if s._reap_if_expired(now):
-                reaped += 1
-        return reaped
+    def wait_session_ended(self, session: Session, backstop_s: float) -> str | None:
+        """Wait until `session` has ended and return why, or `None` once `backstop_s` seconds
+        have passed. A check waits on this, not on a clock, for wasiverse's timer to end an idle
+        session; it applies no bound itself."""
+        native = session._native
+        if native is None:
+            return session.ended_reason
+        reason: str | None = native.wait_ended(backstop_s)
+        return reason
 
     def adjust_tool_threads(self, delta: int) -> int:
         with self.lock:
@@ -172,7 +152,6 @@ class _Process:
         return self._tool_threads_running
 
     def shutdown_all(self) -> None:
-        self._reaper_stop.set()
         with self.lock:
             sessions = list(self._sessions)
             self._sessions.clear()
@@ -251,6 +230,8 @@ def translate_native_error(exc: BaseException) -> BaseException:
         return _translate_snapshot_failed(exc, msg)
     if isinstance(exc, native.NativeSessionEnded):
         return SessionEnded(msg)
+    if isinstance(exc, native.NativeSessionBusy):
+        return SessionBusy(msg)
     return exc
 
 

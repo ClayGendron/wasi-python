@@ -261,15 +261,6 @@ def test_omitted_file_and_tool_limits_hold_in_a_run_and_in_a_session(
         assert session.run(STAT_PAST_THE_LIMIT).exit_code == 0
 
 
-def test_a_session_reads_its_idle_and_lifetime_bounds_from_the_front_door(
-    artifacts_ready: Path,
-) -> None:
-    with wasiverse.open_session("python") as omitted:
-        assert omitted._native.bounds() == (900.0, None)
-    with wasiverse.open_session("python", idle_timeout_s=None, lifetime_s=30) as named:
-        assert named._native.bounds() == (None, 30.0)
-
-
 def test_omitted_output_host_request_and_memory_limits_hold_in_a_run(
     artifacts_ready: Path,
 ) -> None:

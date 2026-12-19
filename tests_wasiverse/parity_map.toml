@@ -172,7 +172,7 @@ targets = [
   "tests_wasiverse/test_sessions_snapshots_wasm_cli.py",
   "tests_wasiverse/test_legacy_parity.py",
 ]
-reason = "All 22 public-API multi-turn Session, run_async, quit/close, grant/mount persistence, Ctrl-C, and SessionEnded checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-core shard)."
+reason = "All public-API multi-turn Session, run_async, quit/close, grant/mount persistence, Ctrl-C, and SessionEnded checks execute unmodified directly on wasiverse via run_legacy_parity.py (legacy-v14-core shard)."
 
 [[mappings]]
 prefix = "tests/checks/test_v1_4_starting_image.py::"
@@ -283,7 +283,7 @@ reason = "Probes legacy internal _process.process().held registry; session impor
 [[mappings]]
 node = "tests/checks/test_v1_4_sessions.py::test_a_turn_waits_on_the_sessions_clock_base_end_to_end"
 category = "legacy_runner_internal"
-reason = "Uses legacy internal clock/ticker fixture; injectable-clock session reaping is verified in tests_wasiverse/test_sessions_snapshots_wasm_cli.py and test_audit_regressions.py."
+reason = "Uses legacy internal clock/ticker fixture; wasiverse has no clock of its own in Python: the engine's timer ends an idle session, verified through the end event in tests_wasiverse/test_session_life.py and test_sessions_snapshots_wasm_cli.py."
 
 [[mappings]]
 node = "tests/checks/test_v1_4_sessions.py::test_a_hostile_atexit_is_stopped"
@@ -293,17 +293,17 @@ reason = "Probes legacy internal _process.process().held registry; fuel-bounded 
 [[mappings]]
 node = "tests/checks/test_v1_4_sessions.py::test_the_idle_bound_by_an_injected_clock"
 category = "legacy_runner_internal"
-reason = "Monkeypatches legacy internal _process.process().observers.clock seam; injectable-clock idle expiry is verified in tests_wasiverse/test_sessions_snapshots_wasm_cli.py."
+reason = "Monkeypatches legacy internal _process.process().observers.clock seam; wasiverse keeps no session clock in Python, and the engine's timer ends an idle session, verified through the end event in tests_wasiverse/test_session_life.py and test_sessions_snapshots_wasm_cli.py."
 
 [[mappings]]
 node = "tests/checks/test_v1_4_sessions.py::test_the_lifetime_by_an_injected_clock"
 category = "legacy_runner_internal"
-reason = "Monkeypatches legacy internal _process.process().observers.clock seam; injectable-clock lifetime expiry is verified in tests_wasiverse/test_sessions_snapshots_wasm_cli.py, test_audit_regressions.py and test_session_programs.py. It also opens its session with no lifetime_s and expects one hour; a wasiverse session has no lifetime unless the call gives one, so that hour cannot apply."
+reason = "Monkeypatches legacy internal _process.process().observers.clock seam; wasiverse keeps no session clock in Python, and the engine's timer ends a session at its lifetime, verified through the end event in tests_wasiverse/test_session_life.py and test_session_programs.py. It also opens its session with no lifetime_s and expects one hour; a wasiverse session has no lifetime unless the call gives one, so that hour cannot apply."
 
 [[mappings]]
 node = "tests/checks/test_v1_4_sessions.py::test_expiry_runs_python_shutdown"
 category = "legacy_runner_internal"
-reason = "Monkeypatches legacy internal _process.process().observers.clock seam; shutdown on expiry is verified in tests_wasiverse/test_sessions_snapshots_wasm_cli.py. Its lifetime case opens with no lifetime_s and expects one hour; a wasiverse session has no lifetime unless the call gives one, so that hour cannot apply."
+reason = "Monkeypatches legacy internal _process.process().observers.clock seam, and holds that expiry runs the program's shutdown; in wasiverse a session ended by its idle time or lifetime skips its shutdown in every library, verified in tests_wasiverse/test_session_life.py and crates/wasiverse/tests/sessions.rs. Its lifetime case opens with no lifetime_s and expects one hour; a wasiverse session has no lifetime unless the call gives one, so that hour cannot apply."
 
 [[mappings]]
 node = "tests/checks/test_v1_4_sessions.py::test_no_guest_code_after_a_stopped_ending"
@@ -324,6 +324,21 @@ reason = "Monkeypatches legacy internal _process.process().observers.on_export s
 node = "tests/checks/test_v1_4_sessions.py::test_a_closer_sees_the_openings_context"
 category = "legacy_runner_internal"
 reason = "Monkeypatches legacy internal _process.process().observers.clock seam."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_sessions.py::test_one_turn_at_a_time"
+category = "legacy_runner_internal"
+reason = "A documented wasiverse difference: a second turn asked for while a turn runs raises SessionBusy, a subclass of RuntimeError, so pytest.raises(RuntimeError) still holds; but the tool's fault names the class, 'SessionBusy: a turn is already running in this session', where the check holds that it starts with 'RuntimeError'. The refusal's type and words are verified in tests_wasiverse/test_session_life.py."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_sessions.py::test_close_on_the_turns_own_thread"
+category = "legacy_runner_internal"
+reason = "A documented wasiverse difference: a close from the turn's own host callback, while the turn waits on that answer, ends the session at once, as in Rust and Node, and the turn raises SessionEnded 'closed'; the legacy runner let the turn run on to a cancelled result. A close while a turn waits on the caller is verified in tests_wasiverse/test_sessions_snapshots_wasm_cli.py and test_audit_regressions.py."
+
+[[mappings]]
+node = "tests/checks/test_v1_4_sessions.py::test_ctrl_c_during_a_turn"
+category = "legacy_runner_internal"
+reason = "A documented wasiverse difference: the reason a session ends is wasiverse's in every library, not Python's. Ctrl-C cancels the turn, and the session ends 'cancelled', where the legacy runner named it 'error'."
 
 # --- test_v1_2_hostile_guest.py (88 checks) ---
 

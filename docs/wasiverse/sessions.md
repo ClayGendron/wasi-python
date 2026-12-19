@@ -211,7 +211,7 @@ Alice's second turn uses `by_region` from her first. Bob's session never sees it
 A session holds its interpreter's memory until it ends. It ends for one of these reasons.
 
 - **You close it.** Call `close()`, or leave a `with` block.
-- **It sits idle.** A session with no turn for 15 minutes ends. This keeps a forgotten session from holding memory. Set the idle limit when you open the session, or turn it off. A timer ends the session at its idle limit in every library, with no call from you, and its memory goes back then.
+- **It sits idle.** A session with no turn for 15 minutes ends. This keeps a forgotten session from holding memory. Set the idle limit when you open the session, or turn it off. A timer ends the session at its idle limit in every library, with no call from you, and its memory goes back then. Its program's shutdown does not run.
 - **It reaches its lifetime.** A session has no lifetime limit unless you set one.
 - **A turn is stopped.** A turn that hits its time, fuel, or file-call limit is stopped where it stands, and the session ends with it. A turn whose code only raises an error, `MemoryError` included, does not end the session.
 
