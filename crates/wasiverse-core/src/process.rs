@@ -10,6 +10,9 @@
 //! 4. `cache` (in-memory compiled module and cache registries), after `live_dirs`
 //! 5. `ticker` (epoch ticker weak engine list)
 //!
+//! A session's count of ends not yet freed is a lock of its own, taken last and held for the count
+//! alone.
+//!
 //! The timer's thread holds the queue's lock alone or one session's lock alone, never both, and
 //! only tries a session's lock. It frees a session it ended with neither held. No lock here is
 //! held while the program's code or a caller's code runs, except a session's machine during its

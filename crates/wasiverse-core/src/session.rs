@@ -949,7 +949,9 @@ pub enum Expired {
     Off,
 }
 
-/// The memory and the grants of a session that ended, freed when this is dropped.
+/// The memory and the grants of a session that ended, freed when this is dropped. The timer
+/// drops it once it has let the session's lock go, so a read of the session's reason can see it
+/// ended a moment before its memory is back; [`SharedMachine::wait_ended`] returns only after.
 pub struct Released {
     _live: Option<LiveInstance>,
     _grant_guard: Option<ActiveGrantGuard>,
@@ -966,8 +968,78 @@ pub struct SharedMachine {
 pub(crate) struct SharedSession {
     pub(crate) machine: Mutex<SessionMachine>,
     pub(crate) changed: Condvar,
+    /// How many ends by the timer have not yet freed what they held. A lock of its own, taken
+    /// last and for the count alone.
+    releasing: Mutex<usize>,
+    freed: Condvar,
     number: u64,
     expiry: Arc<Expiry>,
+}
+
+impl SharedSession {
+    /// The timer's look at the session, under its lock: an end is counted as not yet freed
+    /// before the lock is let go, so a waiter that sees the end also waits for the freeing.
+    pub(crate) fn expire(&self, machine: &mut SessionMachine, now: Instant) -> Expired {
+        let expired = machine.expire_if_due(now);
+        if matches!(expired, Expired::Ended(_)) {
+            *self
+                .releasing
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) += 1;
+        }
+        expired
+    }
+
+    /// Free what an end by the timer held, with no lock of the session's held, then wake every
+    /// waiter.
+    pub(crate) fn free(&self, released: Released) {
+        drop(released);
+        let mut releasing = self
+            .releasing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *releasing = releasing.saturating_sub(1);
+        drop(releasing);
+        self.freed.notify_all();
+        self.changed.notify_all();
+    }
+}
+
+impl Drop for SharedSession {
+    /// A session dropped by its last owner takes its entry off the timer's queue at once. No
+    /// lock of the session's is held here, only the queue's.
+    fn drop(&mut self) {
+        self.expiry.dequeue(self.number);
+    }
+}
+
+/// Wait on `signal` until `done` holds of what `lock` guards, or until `until` passes; `false`
+/// when it passed first.
+fn wait_for<T>(
+    lock: &Mutex<T>,
+    signal: &Condvar,
+    until: Option<Instant>,
+    mut done: impl FnMut(&T) -> bool,
+) -> bool {
+    let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        if done(&guard) {
+            return true;
+        }
+        guard = match until {
+            Some(until) => {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return false;
+                }
+                signal
+                    .wait_timeout(guard, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
+            }
+            None => signal.wait(guard).unwrap_or_else(PoisonError::into_inner),
+        };
+    }
 }
 
 impl SharedMachine {
@@ -982,6 +1054,8 @@ impl SharedMachine {
             inner: Arc::new(SharedSession {
                 machine: Mutex::new(machine),
                 changed: Condvar::new(),
+                releasing: Mutex::new(0),
+                freed: Condvar::new(),
                 number: expiry.next_number(),
                 expiry,
             }),
@@ -1036,32 +1110,19 @@ impl SharedMachine {
         Ok(())
     }
 
-    /// Wait until the session has ended and return why, or `None` once `backstop` has passed.
-    /// It applies no bound itself: the timer or a call ends the session.
+    /// Wait until the session has ended, and what an end by the timer held is freed, and
+    /// return why it ended, or `None` once `backstop` has passed. It applies no bound itself:
+    /// the timer or a call ends the session.
     pub fn wait_ended(&self, backstop: Duration) -> Option<String> {
         let until = Instant::now().checked_add(backstop);
-        let mut machine = self.lock();
-        loop {
-            if let Some(reason) = machine.ended() {
-                return Some(reason.to_string());
-            }
-            let changed = &self.inner.changed;
-            machine = match until {
-                Some(until) => {
-                    let left = until.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return None;
-                    }
-                    changed
-                        .wait_timeout(machine, left)
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0
-                }
-                None => changed
-                    .wait(machine)
-                    .unwrap_or_else(PoisonError::into_inner),
-            };
-        }
+        let inner = &self.inner;
+        let mut reason = None;
+        let ended = wait_for(&inner.machine, &inner.changed, until, |m| {
+            reason = m.ended().map(str::to_string);
+            reason.is_some()
+        });
+        let freed = ended && wait_for(&inner.releasing, &inner.freed, until, |n| *n == 0);
+        reason.filter(|_| freed)
     }
 }
 

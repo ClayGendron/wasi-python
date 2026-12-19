@@ -182,15 +182,57 @@ fn a_sweep_skips_a_held_machine_and_queues_it_again() {
 }
 
 #[test]
-fn a_dropped_sessions_entry_is_skipped() {
+fn a_dropped_sessions_entry_is_gone_at_once() {
     let sandbox = engine();
     let queue = Expiry::manual();
     let s = shared_on(&sandbox, &queue, 60);
     let at = s.with(|m| due(m));
     drop(s);
-    assert_eq!(queue.len(), 1, "the entry is left for the sweep");
+    assert_eq!(queue.len(), 0, "the drop took the entry off");
     assert_eq!(queue.sweep(at), 0);
-    assert_eq!(queue.len(), 0);
+}
+
+/// A waiter told that the timer ended a session finds what the session held already freed:
+/// here, the writable grant it registered. The waiter reads the grant as it wakes, while the
+/// sweep that ended the session runs on another thread.
+#[test]
+fn a_waiter_wakes_only_once_the_timer_freed_the_session() {
+    use wasiverse_core::config::HostGrant;
+    use wasiverse_core::grants::{GrantJudgeContext, judge_host_grants};
+    use wasiverse_core::platform::path_identity;
+    use wasiverse_core::process::process;
+    let sandbox = engine();
+    let queue = Expiry::manual();
+    let folder = tempfile::TempDir::new().unwrap();
+    let id = path_identity(folder.path()).unwrap();
+    let granted = move || process().live_dirs.lock().unwrap().is_writable_active(&id);
+    for _ in 0..20 {
+        let grant = HostGrant {
+            host_path: folder.path().to_path_buf(),
+            guest_path: "/data".to_string(),
+            writable: true,
+        };
+        let guard = judge_host_grants(&[grant], &GrantJudgeContext::default()).unwrap();
+        let machine = open(&sandbox, Some(60), None).with_grant_guard(guard);
+        let s = SharedMachine::queued_on(machine, Arc::clone(&queue));
+        assert!(granted());
+        let at = s.with(|m| due(m));
+        let waiter = {
+            let s = s.clone();
+            std::thread::spawn(move || {
+                let reason = s.wait_ended(Duration::from_secs(60));
+                (reason, granted())
+            })
+        };
+        let sweeper = {
+            let queue = Arc::clone(&queue);
+            std::thread::spawn(move || queue.sweep(at))
+        };
+        assert_eq!(sweeper.join().unwrap(), 1);
+        let (reason, still_granted) = waiter.join().unwrap();
+        assert_eq!(reason.as_deref(), Some("idle"));
+        assert!(!still_granted, "the grant was freed before the waiter woke");
+    }
 }
 
 #[test]

@@ -189,6 +189,7 @@ impl Expiry {
 
     /// The thread: end each session at its due time, and leave once none is queued.
     fn run(self: Arc<Self>) {
+        let _running = Running(&self);
         let mut queue = self.lock();
         loop {
             let now = Instant::now();
@@ -218,8 +219,8 @@ impl Expiry {
             return false;
         };
         let expired = match shared.machine.try_lock() {
-            Ok(mut machine) => machine.expire_if_due(now),
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner().expire_if_due(now),
+            Ok(mut machine) => shared.expire(&mut machine, now),
+            Err(TryLockError::Poisoned(poisoned)) => shared.expire(&mut poisoned.into_inner(), now),
             Err(TryLockError::WouldBlock) => {
                 let _ = self.queue(number, now + RETRY_HELD, session);
                 return false;
@@ -227,8 +228,7 @@ impl Expiry {
         };
         match expired {
             Expired::Ended(released) => {
-                shared.changed.notify_all();
-                drop(released);
+                shared.free(released);
                 true
             }
             Expired::NotYet(due) => {
@@ -240,10 +240,44 @@ impl Expiry {
     }
 }
 
+/// Held by the thread while it runs. A thread that panics clears the flag as it unwinds, so the
+/// next queuing call starts another, and warns once no lock is held.
+struct Running<'a>(&'a Expiry);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        self.0.lock().running = false;
+        process().emit_warning(
+            "session",
+            "the session timer stopped on a panic; the next session queued starts it again",
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_thread_that_panics_clears_the_running_flag() {
+        let queue = Arc::new(Expiry::with_pid(current_pid(), true));
+        queue.lock().running = true;
+        let held = Arc::clone(&queue);
+        let died = std::thread::spawn(move || {
+            let _running = Running(&held);
+            panic!("a panic in the timer's thread");
+        })
+        .join();
+        assert!(died.is_err());
+        assert!(
+            !queue.lock().running,
+            "the next queuing call starts a thread"
+        );
+    }
 
     #[test]
     fn a_queue_of_another_process_starts_no_thread_and_takes_no_lock() {

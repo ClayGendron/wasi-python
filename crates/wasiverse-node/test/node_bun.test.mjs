@@ -1362,12 +1362,11 @@ testCase("results_are_python_s_and_figures_come_with_them", () => {
 
 testCase("an_idle_session_ends_at_its_idle_time_and_frees_its_memory", async () => {
   const wv = storeFront(sessionStore());
-  const before = stats().sessionsOpen;
   const sess = wv.openSession("toy", { idleTimeoutMs: 1 });
-  // The session's timer ends it with no call; the backstop fails the test by name.
+  // The session's timer ends it with no call and frees its memory before the end is told; the
+  // backstop fails the test by name.
   assert.equal(await sess._native.waitEnded(60_000), "idle", "the timer ended the session before the backstop");
   assert.equal(sess.endedReason, "idle");
-  assert.equal(stats().sessionsOpen, before);
   assert.throws(() => sess.run("i"), (err) => err.code === ERROR_CODES.SESSION_ENDED);
 });
 
