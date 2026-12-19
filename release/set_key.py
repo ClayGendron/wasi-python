@@ -32,8 +32,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 FORMAT = "format 1"
 PREFIX = "wasi-python-set-v1-"
-# Every variable the build steps see from release.yml's top-level env (the rules check holds the
-# list equal to it): step 10's `uv pip install` runs the uv UV_VERSION names.
+# Every variable the build steps see from wasi-python-release.yml's top-level env (the rules check
+# holds the list equal to it): step 10's `uv pip install` runs the uv UV_VERSION names.
 ENV = ("SOURCE_DATE_EPOCH", "UV_BUILD_CONSTRAINT", "UV_LOCKED", "UV_PYTHON", "UV_VERSION")
 TREES = ("scripts", "recipes")
 FILES = ("downloads/SHA256SUMS", "release/set_key.py", "release/build-constraints.txt")

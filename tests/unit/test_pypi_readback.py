@@ -35,7 +35,12 @@ WHEEL_URL = (
 )
 SDIST = "wasi_python-0.1.4.tar.gz"
 LINUX_WHEEL = "wasi_python-0.1.4-py3-none-manylinux_2_17_x86_64.whl"
-PUBLISHER = {"kind": "GitHub", "repository": REPO, "workflow": "release.yml", "environment": "pypi"}
+PUBLISHER = {
+    "kind": "GitHub",
+    "repository": REPO,
+    "workflow": "wasi-python-release.yml",
+    "environment": "pypi",
+}
 
 
 def _entry(name: str = WHEEL, sha: str = SHA, url: str | None = None) -> dict:
@@ -98,6 +103,8 @@ def test_another_file_beside_the_wheel_fails_at_once_and_is_named() -> None:
         {JSON_URL: [_files(sha="ef" * 32)], PROV_URL: [_prov(PUBLISHER)]},
         {JSON_URL: [_files()], PROV_URL: [_prov({**PUBLISHER, "repository": "someone/else"})]},
         {JSON_URL: [_files()], PROV_URL: [_prov({**PUBLISHER, "workflow": "other.yml"})]},
+        # The file that signed the releases up to 0.1.8, and is another product's now.
+        {JSON_URL: [_files()], PROV_URL: [_prov({**PUBLISHER, "workflow": "release.yml"})]},
         {JSON_URL: [_files()], PROV_URL: [_prov({**PUBLISHER, "environment": "staging"})]},
         {JSON_URL: [_files()], PROV_URL: [_prov({**PUBLISHER, "kind": "GitLab"})]},
         {JSON_URL: [_files()], PROV_URL: [_prov(PUBLISHER, attestations=0)]},
@@ -119,6 +126,7 @@ def test_another_file_beside_the_wheel_fails_at_once_and_is_named() -> None:
         "another digest",
         "another repository",
         "another workflow",
+        "the workflow that signed the old releases",
         "another environment",
         "another kind",
         "a bundle with no attestation",
@@ -197,7 +205,7 @@ def test_the_rehearsal_reads_a_released_wheel() -> None:
         fetched.append(url)
         if url.endswith("/json"):
             return _files(sha=rb.REHEARSAL_SHA256, name=rb.REHEARSAL_WHEEL)
-        return _prov(PUBLISHER)
+        return _prov({**PUBLISHER, "workflow": "release.yml"})
 
     assert rb.rehearse(fetch=fetch, sleep=lambda _: None, out=lambda _: None, keep=kept.append) == 0
     assert fetched == [

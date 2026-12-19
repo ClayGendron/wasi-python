@@ -13,7 +13,7 @@ precheck = importlib.util.module_from_spec(SPEC)
 sys.modules["precheck"] = precheck
 SPEC.loader.exec_module(precheck)
 
-WORKFLOW = (paths.REPO / ".github" / "workflows" / "release.yml").read_text()
+WORKFLOW = (paths.REPO / ".github" / "workflows" / "wasi-python-release.yml").read_text()
 
 
 def test_the_precheck_runs_every_scripted_step_of_quick_in_order() -> None:

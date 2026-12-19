@@ -415,7 +415,7 @@ def test_wasiverse_release_workflow_and_npm_matrix_contracts() -> None:
     """Release workflow enforces two-stage ordering, 8+2 host targets, and pinned SHAs."""
     import re
 
-    wf = (REPO_ROOT / ".github" / "workflows" / "wasiverse-release.yml").read_text(encoding="utf-8")
+    wf = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     release = REPO_ROOT / "release"
     github_release = (release / "github_release.py").read_text(encoding="utf-8")
     crates_release = (release / "crates_release.py").read_text(encoding="utf-8")

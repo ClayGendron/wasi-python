@@ -7,7 +7,7 @@
 # the set from the pins on arm64 Linux, checks it, and saves it. A cached set is rebuilt from the
 # pins and compared byte for byte at the weekly run, at the release pull request and at the tag,
 # so a stale set or a planted entry is caught before any release and never published.
-# It holds no secret, signs nothing and publishes nothing. Its env is release.yml's, name for name
+# It holds no secret, signs nothing and publishes nothing. Its env is wasi-python-release.yml's, name for name
 # and value for value, as the key holds it (the rules check). Third-party actions are pinned by
 # commit, their release named beside each. Values reach scripts through env:, never as expressions.
 name: set-cache

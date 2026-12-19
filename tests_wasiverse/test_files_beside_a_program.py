@@ -750,7 +750,7 @@ def test_the_manual_example_loads_a_file_beside_it(
 
 # The release's guest job runs these checks, and test_cwd's, against the guests it built.
 
-RELEASE = REPO_ROOT / ".github" / "workflows" / "wasiverse-release.yml"
+RELEASE = REPO_ROOT / ".github" / "workflows" / "release.yml"
 GUEST_CHECKS = "tests_wasiverse/test_cwd.py tests_wasiverse/test_files_beside_a_program.py"
 SESSION_CHECKS = "tests_wasiverse/test_program_sessions.py"
 

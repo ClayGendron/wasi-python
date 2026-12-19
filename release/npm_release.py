@@ -28,7 +28,7 @@ also fails the run.
 
 `readback` asks the registry, for every package, that the version's `dist.integrity` is the
 SHA-512 of the attested file, and that npm's SLSA provenance names that file and was made by this
-repository's `wasiverse-release.yml` at the tag's ref.
+repository's `release.yml` at the tag's ref.
 
 `rehearse` runs `publish` and `readback` against a stand-in registry on a loopback address, with
 made-up packages, and then the cases that must fail: the registry serving another integrity, a
@@ -61,7 +61,7 @@ if str(HERE) not in sys.path:
 import publish_common as common  # noqa: E402
 
 REGISTRY = "https://registry.npmjs.org"
-WORKFLOW_PATH = ".github/workflows/wasiverse-release.yml"
+WORKFLOW_PATH = ".github/workflows/release.yml"
 SLSA = "https://slsa.dev/provenance/v1"
 SCOPE = "@wasiverse/native-"
 # Who the stand-in registry says built the rehearsal's packages.

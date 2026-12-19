@@ -9,9 +9,9 @@
     uv run python release/version.py assets <artifact dir> <wheel> <out dir>
 
 `__version__` in src/wasi_python/__init__.py is the only place the version is written;
-pyproject.toml reads it through hatchling. A release is the annotated tag `v<version>` on a
-pushed commit of main; pushing it starts .github/workflows/release.yml. Pushing a release tag is
-cutting a release, which only the owner decides. The version's section is dated (`date`) on dev,
+pyproject.toml reads it through hatchling. A release is the annotated tag `v<version>` on a pushed
+commit of main; pushing it starts .github/workflows/wasi-python-release.yml. Pushing a release tag
+is cutting a release, which only the owner decides. The version's section is dated (`date`) on dev,
 before the release pull request from dev to main, so the commit that pull request judges is the
 commit main receives and the tag names (`release`), with nothing committed between.
 
@@ -479,7 +479,8 @@ def _release(a: argparse.Namespace) -> int:
 
 def verify_note(version: str, repository: str = REPOSITORY) -> str:
     """How a user checks this release's assets: appended to the release's notes, not to the tag's
-    message. The command is the one the release's attest job runs before it publishes."""
+    message. The command is the one the release's attest job runs before it publishes. It is for
+    the version being released: 0.1.8 and every release before it are signed by release.yml."""
     return (
         "\n**Verify a download** (`gh` logged in; see "
         "[Verify a download](https://claygendron.github.io/wasi-python/how-to/verify-a-download/)):"
@@ -487,7 +488,7 @@ def verify_note(version: str, repository: str = REPOSITORY) -> str:
         "```\n"
         f"gh attestation verify <asset> --repo {repository} \\\n"
         "  --signer-workflow "
-        f"{repository}/.github/workflows/release.yml@refs/tags/v{version} \\\n"
+        f"{repository}/.github/workflows/wasi-python-release.yml@refs/tags/v{version} \\\n"
         f"  --source-ref refs/tags/v{version} --deny-self-hosted-runners\n"
         "```\n"
     )

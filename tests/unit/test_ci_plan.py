@@ -64,7 +64,7 @@ ROWS = [
     ("tests/upstream/numpy.toml", {"upstream"}),
     ("tests/upstream/expected/numpy.txt", {"upstream"}),
     ("tests/checks/test_v1_3_upstream_suites.py", {"upstream"}),
-    (".github/workflows/release.yml", {"workflow"}),
+    (".github/workflows/wasi-python-release.yml", {"workflow"}),
     (".github/actions/verify-artifact/action.yml", {"workflow"}),
     ("release/version.py", {"workflow"}),
     ("release/ci_plan.py", {"workflow"}),
@@ -248,7 +248,7 @@ def _whole(tier: str) -> dict:
 @pytest.mark.parametrize(
     ("changed", "event", "labels", "messages"),
     [
-        ([".github/workflows/release.yml"], PR_DEV, (), ()),
+        ([".github/workflows/wasi-python-release.yml"], PR_DEV, (), ()),
         (["release/version.py"], PR_DEV, (), ()),
         (["src/x.py"], PR_DEV, ("ci:full",), ()),
         (["docs/index.md"], PR_DEV, ("ci:full",), ()),
@@ -657,7 +657,9 @@ def test_the_command_line_reads_paths_and_writes_github_output(tmp_path) -> None
 def test_the_top_level_env_is_read_as_the_workflow_writes_it() -> None:
     text = 'name: x\non:\n  push:\nenv:\n  A: "1"\n  # a comment\n  B: two # trailing\njobs:\n'
     assert ci_plan.top_env(text) == {"A": "1", "B": "two"}
-    real = ci_plan.top_env((paths.REPO / ".github" / "workflows" / "release.yml").read_text())
+    real = ci_plan.top_env(
+        (paths.REPO / ".github" / "workflows" / "wasi-python-release.yml").read_text()
+    )
     assert set(real) >= {"SOURCE_DATE_EPOCH", "UV_VERSION", "UV_PYTHON", "UV_LOCKED"}
 
 
@@ -674,7 +676,7 @@ def test_the_key_moves_with_an_env_value_and_not_with_a_test(tmp_path) -> None:
         "tests/harness/__init__.py": "",
         "tests/harness/constructors.py": "",
         "tests/unit/test_x.py": "",
-        ".github/workflows/release.yml": (
+        ".github/workflows/wasi-python-release.yml": (
             "env:\n  SOURCE_DATE_EPOCH: '1'\n  UV_VERSION: '2'\n  UV_LOCKED: '1'\n"
             "  UV_PYTHON: '3'\n  UV_BUILD_CONSTRAINT: release/build-constraints.txt\njobs:\n"
         ),
@@ -696,7 +698,7 @@ def test_the_key_moves_with_an_env_value_and_not_with_a_test(tmp_path) -> None:
     git("add", "-A")
     git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a test")
     assert ci_plan.key_moved(repo, base) is False
-    workflow = repo / ".github/workflows/release.yml"
+    workflow = repo / ".github/workflows/wasi-python-release.yml"
     workflow.write_text(workflow.read_text().replace("UV_VERSION: '2'", "UV_VERSION: '9'"))
     git("add", "-A")
     git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "an env value")

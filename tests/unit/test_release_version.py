@@ -307,7 +307,10 @@ def test_the_release_notes_say_how_to_verify_this_version() -> None:
     assert "(https://claygendron.github.io/wasi-python/how-to/verify-a-download/)" in note
     assert "README" not in note  # the README no longer carries the steps; the site's page does
     assert "--source-ref refs/tags/v0.1.0a2" in note
-    assert "--signer-workflow ClayGendron/wasi-python/.github/workflows/release.yml" in note
+    assert (
+        "--signer-workflow ClayGendron/wasi-python/.github/workflows/wasi-python-release.yml"
+        in note
+    )
     assert "--deny-self-hosted-runners" in note
 
 
@@ -321,7 +324,9 @@ def test_the_notes_command_prints_the_verify_note(capsys) -> None:
 def test_the_verify_note_names_the_repository_it_is_given() -> None:
     note = version.verify_note("0.2.0", "ClayGendron/wasi-python")
     assert "--repo ClayGendron/wasi-python " in note
-    assert "ClayGendron/wasi-python/.github/workflows/release.yml@refs/tags/v0.2.0" in note
+    assert (
+        "ClayGendron/wasi-python/.github/workflows/wasi-python-release.yml@refs/tags/v0.2.0" in note
+    )
     other = version.verify_note("0.2.0", "someone/fork")
     assert "--repo someone/fork " in other and "ClayGendron" not in other
 
@@ -331,7 +336,7 @@ def test_the_notes_command_takes_the_repository(capsys) -> None:
     assert capsys.readouterr().out.endswith(version.verify_note("0.1.0a1", "someone/fork"))
 
 
-RELEASE_YML = paths.REPO / ".github" / "workflows" / "release.yml"
+RELEASE_YML = paths.REPO / ".github" / "workflows" / "wasi-python-release.yml"
 
 
 def _one_line(text: str) -> str:

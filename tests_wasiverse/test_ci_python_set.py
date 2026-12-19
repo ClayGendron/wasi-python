@@ -31,7 +31,7 @@ from tests_wasiverse._fixtures import (
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CI = WORKFLOWS / "wasiverse-ci.yml"
 TAKE_ACTION = REPO_ROOT / ".github" / "actions" / "python-set" / "action.yml"
-RELEASE = WORKFLOWS / "release.yml"
+RELEASE = WORKFLOWS / "wasi-python-release.yml"
 SET_JOB = "python-set"
 SET_PATH = "wasi-python-set"
 CONSUMERS = ("rust-core", "python-binding", "conformance")
@@ -470,9 +470,11 @@ def env_problems(ci: dict[str, list[str]], release_text: str, names: tuple[str, 
     job_env = _mapping(_block(ci.get(SET_JOB, []), "env", 4))
     problems = []
     if set(release_env) != set(names):
-        problems.append(f"release.yml's env is {sorted(release_env)}, the key reads {names}")
+        problems.append(
+            f"wasi-python-release.yml's env is {sorted(release_env)}, the key reads {names}"
+        )
     if job_env != release_env:
-        problems.append(f"{SET_JOB}'s env {job_env} is not release.yml's {release_env}")
+        problems.append(f"{SET_JOB}'s env {job_env} is not wasi-python-release.yml's {release_env}")
     return problems
 
 

@@ -2685,7 +2685,7 @@ def test_step_folder_with_a_command_substitution_is_unresolved(work) -> None:
 # release judges in parallel shards (acceptance 5). The good workflow is the real one; each variant
 # breaks one rule of release_shard_errors, or one of the signing ties' widened rules.
 
-REAL_WORKFLOW = (paths.REPO / ".github" / "workflows" / "release.yml").read_text()
+REAL_WORKFLOW = (paths.REPO / ".github" / "workflows" / "wasi-python-release.yml").read_text()
 WASM_STEP = (
     "      - name: The SHA-256 of python.wasm, handed to the gather\n"
     "        id: wasm\n"
@@ -4368,7 +4368,7 @@ def test_the_real_release_acceptance_holds() -> None:
 
 
 BAD_ACCEPT_RELEASE = [
-    ("    workflows: [release]\n", "    workflows: [docs]\n",
+    ("    workflows: [wasi-python release]\n", "    workflows: [docs]\n",
      "the release acceptance does not run"),
     ("    types: [completed]\n", "    types: [requested]\n", "the release acceptance does not run"),
     ("github.event.workflow_run.conclusion == 'success' && ", "", "accept-release's if:"),

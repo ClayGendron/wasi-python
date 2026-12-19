@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://pypi.org/project/wasi-python/"><img alt="PyPI" src="https://img.shields.io/pypi/v/wasi-python"></a>
   <a href="https://pypi.org/project/wasi-python/"><img alt="Python versions" src="https://img.shields.io/pypi/pyversions/wasi-python"></a>
-  <a href="https://github.com/ClayGendron/wasi-python/actions/workflows/release.yml"><img alt="Release" src="https://github.com/ClayGendron/wasi-python/actions/workflows/release.yml/badge.svg"></a>
+  <a href="https://github.com/ClayGendron/wasi-python/actions/workflows/wasi-python-release.yml"><img alt="Release" src="https://github.com/ClayGendron/wasi-python/actions/workflows/wasi-python-release.yml/badge.svg"></a>
   <a href="https://github.com/ClayGendron/wasi-python/blob/main/LICENSE"><img alt="Licence" src="https://img.shields.io/github/license/ClayGendron/wasi-python"></a>
   <a href="https://codecov.io/gh/ClayGendron/wasi-python"><img alt="Coverage" src="https://codecov.io/gh/ClayGendron/wasi-python/graph/badge.svg"></a>
   <img alt="CPython 3.15" src="https://img.shields.io/badge/CPython-3.15-3776AB">

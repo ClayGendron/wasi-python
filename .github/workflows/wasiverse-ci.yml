@@ -109,7 +109,7 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
-    # The variables the key hashes, release.yml's top-level values name for name, so a tree whose
+    # The variables the key hashes, wasi-python-release.yml's top-level values name for name, so a tree whose
     # inputs equal dev's reads the set dev's cache keeps.
     env:
       SOURCE_DATE_EPOCH: "1767225600"

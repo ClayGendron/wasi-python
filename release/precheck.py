@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-WORKFLOW = REPO / ".github" / "workflows" / "release.yml"
+WORKFLOW = REPO / ".github" / "workflows" / "wasi-python-release.yml"
 HOOK = "#!/bin/sh\n# Installed by release/precheck.py --install: the checks CI makes first.\n"
 HOOK_BODY = 'exec uv run python release/precheck.py "$@" < /dev/null\n'
 BASE = "origin/dev"

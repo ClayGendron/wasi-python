@@ -58,8 +58,8 @@ class Workflow:
 
     repository: str
     ref: str
-    path: str = ".github/workflows/wasiverse-release.yml"
-    file: str = "wasiverse-release.yml"
+    path: str = ".github/workflows/release.yml"
+    file: str = "release.yml"
     environment: str = "pypi"
 
 

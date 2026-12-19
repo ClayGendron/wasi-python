@@ -24,7 +24,7 @@ from tests_wasiverse._fixtures import REPO_ROOT
 GUESTS = REPO_ROOT / "guests"
 TOOLCHAIN = GUESTS / "rust-toolchain.toml"
 RUST_SH = GUESTS / "common" / "rust.sh"
-WORKFLOW = REPO_ROOT / ".github" / "workflows" / "wasiverse-release.yml"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 RUST_PROGRAMS = ("js", "jq", "rg", "utils")
 OTHER_PROGRAMS = ("awk", "perl", "sed", "sqlite3")
 

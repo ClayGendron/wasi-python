@@ -589,12 +589,12 @@ def test_the_news_files_have_their_shape() -> None:
 
 
 def test_releases_attest_and_verify_their_assets() -> None:
-    workflow = paths.REPO / ".github" / "workflows" / "release.yml"
+    workflow = paths.REPO / ".github" / "workflows" / "wasi-python-release.yml"
     errors = scan.release_attestation_errors(workflow.read_text())
     assert not errors, scan.report(errors)
 
 
-RELEASE_WORKFLOW = paths.REPO / ".github" / "workflows" / "release.yml"
+RELEASE_WORKFLOW = paths.REPO / ".github" / "workflows" / "wasi-python-release.yml"
 # The local action every reader of the build's files runs.
 ASSETS_ACTION = paths.REPO / scan.ASSETS_ACTION_FILE
 
@@ -748,7 +748,9 @@ def test_the_accept_jobs_accept_a_green_merge_and_only_the_push_holds_the_key() 
     only onto the commit judged; no other job or workflow names the key."""
     github = paths.REPO / ".github" / "workflows"
     others = {
-        w.name: w.read_text() for w in sorted(github.glob("*.y*ml")) if w.name != "release.yml"
+        w.name: w.read_text()
+        for w in sorted(github.glob("*.y*ml"))
+        if w.name != "wasi-python-release.yml"
     }
     errors = scan.accept_job_errors(RELEASE_WORKFLOW.read_text(), others)
     assert not errors, scan.report(errors)

@@ -339,14 +339,14 @@ def licence_step_errors(workflow: str) -> list[str]:
     lines = [line.strip() for line in workflow.splitlines()]
     builds = [i for i, line in enumerate(lines) if line.startswith(WHEEL_BUILD)]
     if not builds:
-        return ["release.yml builds no wheel"]
+        return ["wasi-python-release.yml builds no wheel"]
     errors = [
-        f"release.yml line {i + 1}: a wheel built without the licence append before it"
+        f"wasi-python-release.yml line {i + 1}: a wheel built without the licence append before it"
         for i in builds
         if i == 0 or lines[i - 1] != LICENCE_APPEND
     ]
     if not any(i + 1 < len(lines) and lines[i + 1].startswith(LICENCE_CHECK) for i in builds):
-        errors.append("release.yml checks no built wheel's LICENSE")
+        errors.append("wasi-python-release.yml checks no built wheel's LICENSE")
     return errors
 
 
@@ -1622,7 +1622,7 @@ def assets_action_errors(text: str) -> list[str]:
 
 # A step's command words that run code of the repository or a package: uv, Python or pip as a
 # word of their own (a path to one counts; `wasi-python` in a title does not), or a path under
-# release/, `./release/` among them (never release-assets/ or release.yml).
+# release/, `./release/` among them (never release-assets/ or wasi-python-release.yml).
 CODE_WORDS = re.compile(r"(?<![\w.-])(uvx?|python[0-9.]*|pip[0-9.]*)\b|(?<![\w-])release/")
 UV_WORD = re.compile(r"(?<![\w.-])uvx?\b")
 TOKEN = re.compile(r"github\.token|secrets\.")
@@ -3021,7 +3021,9 @@ def accept_job_errors(text: str, others: dict[str, str] | None = None) -> list[s
 # The release pull request's acceptance onto dev, pushed by a workflow its completion runs on
 # dev's own context: the one holder of the deploy key beside accept-push.
 ACCEPT_RELEASE_FILE = "accept-release.yml"
-ACCEPT_RELEASE_ON = "on:\n  workflow_run:\n    workflows: [release]\n    types: [completed]\n"
+ACCEPT_RELEASE_ON = (
+    "on:\n  workflow_run:\n    workflows: [wasi-python release]\n    types: [completed]\n"
+)
 ACCEPT_RELEASE_IF = (
     "${{ github.event.workflow_run.event == 'pull_request' "
     "&& github.event.workflow_run.conclusion == 'success' "
@@ -5769,7 +5771,8 @@ def set_cache_errors(cache_text: str, release_text: str, key_env: Iterable[str])
                 errors.append(f"C5: set-cache.yml's {name} saves to the cache")
         errors += [f"C6: set-cache.yml's {e}" for e in _build_step_errors(name, js)]
         # A build here saves under dev's key, so it runs under the workflow's env alone, as
-        # release.yml's builds do: a variable the key does not hold would make every reader red.
+        # wasi-python-release.yml's builds do: a variable the key does not hold would make every
+        # reader red.
         if any("scripts/build.sh" in r for r in _step_runs(js)):
             if _job_map(lines, "env"):
                 errors.append(f"C10: set-cache.yml's {name} builds under a job-level env")
@@ -5782,7 +5785,10 @@ def set_cache_errors(cache_text: str, release_text: str, key_env: Iterable[str])
     env, release_env = top_env(cache_text), top_env(release_text)
     keyed = {n: release_env.get(n) for n in key_env}
     if env != keyed:
-        errors.append("C7: set-cache.yml's env is not the key's env lines as release.yml sets them")
+        errors.append(
+            "C7: set-cache.yml's env is not the key's env lines as "
+            "wasi-python-release.yml sets them"
+        )
     seed = [step_fields(s) for s in workflow_steps(jobs.get("seed", []))]
     if "scripts/build.sh" not in _step_runs(seed):
         errors.append("C6: set-cache.yml's seed does not build from the pins")
@@ -5925,7 +5931,8 @@ def set_key_errors(
     env = top_env(release_text)
     if set(env) != set(key_env):
         errors.append(
-            f"K4: release.yml's top-level env {sorted(env)} is not the key's {sorted(key_env)}"
+            f"K4: wasi-python-release.yml's top-level env {sorted(env)} is not the key's "
+            f"{sorted(key_env)}"
         )
     for name in key_env:
         value = env.get(name, "")

@@ -4,15 +4,15 @@
         --repository <owner>/<repo> --version <version> --url-out <file>
     python3 -I release/pypi_readback.py rehearse --url-out <file>
 
-`check` finds the one wheel SHA256SUMS names and requires two answers from PyPI: the JSON API
-lists that file alone for the version, with that SHA-256, at an address on files.pythonhosted.org,
-and the Integrity API holds its provenance with at least one attestation whose publisher is this
-repository's release.yml in the pypi environment. A file uploaded without its attestation has no
-provenance, and PyPI's page then warns that it was lost. Another file under the version, beside
-the wheel or in its place, is never "not there yet": it fails. On success it writes the wheel's
-address on PyPI to the --url-out file, and the signature check that follows verifies the bytes at
-that address, so it never looks the file up again in a page that can lag the JSON API. The
-command-line verifier prints OK for a provenance with no attestation and does not check the
+`check` finds the one wheel SHA256SUMS names and requires two answers from PyPI: the JSON API lists
+that file alone for the version, with that SHA-256, at an address on files.pythonhosted.org, and
+the Integrity API holds its provenance with at least one attestation whose publisher is this
+repository's wasi-python-release.yml in the pypi environment. A file uploaded without its
+attestation has no provenance, and PyPI's page then warns that it was lost. Another file under the
+version, beside the wheel or in its place, is never "not there yet": it fails. On success it writes
+the wheel's address on PyPI to the --url-out file, and the signature check that follows verifies
+the bytes at that address, so it never looks the file up again in a page that can lag the JSON API.
+The command-line verifier prints OK for a provenance with no attestation and does not check the
 workflow, so this check comes first and the signature check after it.
 
 PyPI's APIs can lag an upload by a few seconds, so an answer that says something is not there
@@ -39,7 +39,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 PROJECT = "wasi-python"
-WORKFLOW = "release.yml"
+WORKFLOW = "wasi-python-release.yml"
 ENVIRONMENT = "pypi"
 TRIES = 6
 WAIT = 30
@@ -50,6 +50,8 @@ FILES_HOST = "https://files.pythonhosted.org/packages/"
 REHEARSAL_VERSION = "0.1.1"
 REHEARSAL_WHEEL = "wasi_python-0.1.1-py3-none-any.whl"
 REHEARSAL_SHA256 = "191f22a3320a71e471ad202c7e98d60ed4c647f0ba3866a20d96dc29a1715547"
+# The file that signed 0.1.8 and every release before it: its name is in their provenance for good.
+REHEARSAL_WORKFLOW = "release.yml"
 REHEARSAL_REPOSITORY = "ClayGendron/wasi-python"
 
 Fetch = Callable[[str], tuple[int, bytes]]
@@ -121,7 +123,12 @@ def _address(entry: dict, wheel: str) -> str:
 
 
 def judge_once(
-    fetch: Fetch, version: str, wheel: str, sha256: str, repository: str
+    fetch: Fetch,
+    version: str,
+    wheel: str,
+    sha256: str,
+    repository: str,
+    workflow: str = WORKFLOW,
 ) -> tuple[str, str]:
     """One reading of both APIs: (a line saying what holds, the wheel's address), or Missing, or
     Wrong."""
@@ -149,7 +156,7 @@ def judge_once(
         if (
             _same(publisher.get("kind"), "GitHub")
             and _same(publisher.get("repository"), repository)
-            and _same(publisher.get("workflow"), WORKFLOW)
+            and _same(publisher.get("workflow"), workflow)
             and _same(publisher.get("environment"), ENVIRONMENT)
             and bundle.get("attestations")
         ):
@@ -157,7 +164,7 @@ def judge_once(
             return line, address
     publishers = [bundle.get("publisher") for bundle in bundles]
     raise Wrong(
-        f"{wheel}'s provenance names {publishers}, not {repository} {WORKFLOW} in {ENVIRONMENT} "
+        f"{wheel}'s provenance names {publishers}, not {repository} {workflow} in {ENVIRONMENT} "
         "with an attestation"
     )
 
@@ -167,6 +174,7 @@ def check(
     repository: str,
     version: str,
     *,
+    workflow: str = WORKFLOW,
     fetch: Fetch = fetch_url,
     sleep: Callable[[float], object] = time.sleep,
     out: Callable[[str], object] = print,
@@ -181,7 +189,7 @@ def check(
         return 1
     for attempt in range(1, TRIES + 1):
         try:
-            line, address = judge_once(fetch, version, wheel, sha256, repository)
+            line, address = judge_once(fetch, version, wheel, sha256, repository, workflow)
             keep(address)
             out(line)
             return 0
@@ -207,7 +215,14 @@ def rehearse(
     """The check on a released wheel that carries provenance."""
     sums = f"{REHEARSAL_SHA256}  {REHEARSAL_WHEEL}\n"
     return check(
-        sums, REHEARSAL_REPOSITORY, REHEARSAL_VERSION, fetch=fetch, sleep=sleep, out=out, keep=keep
+        sums,
+        REHEARSAL_REPOSITORY,
+        REHEARSAL_VERSION,
+        workflow=REHEARSAL_WORKFLOW,
+        fetch=fetch,
+        sleep=sleep,
+        out=out,
+        keep=keep,
     )
 
 
@@ -255,13 +270,13 @@ def main(argv: list[str]) -> int:
 # every other wheel is uploaded with its attestation by `uv publish` through trusted publishing.
 # `readback` requires PyPI to list exactly the release's wheels for the version, each with its
 # SHA-256 at an address on files.pythonhosted.org, and each with provenance from this
-# repository's wasiverse-release.yml in the pypi environment; it writes the addresses, one per
+# repository's release.yml in the pypi environment; it writes the addresses, one per
 # line, for the signature check that follows. `rehearse` runs both against a stand-in for PyPI on
 # a loopback address, and the cases that must fail (a wrong digest, a wheel with no provenance, a
 # wheel missing, a wheel held with other bytes) or be skipped (one held with the same bytes).
 
 WASIVERSE_PROJECT = "wasiverse"
-WASIVERSE_WORKFLOW = "wasiverse-release.yml"
+WASIVERSE_WORKFLOW = "release.yml"
 WASIVERSE_REHEARSAL_REPOSITORY = "ClayGendron/wasiverse"
 PYPI = "https://pypi.org"
 ATTESTATION = ".publish.attestation"

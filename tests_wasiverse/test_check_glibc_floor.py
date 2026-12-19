@@ -439,7 +439,7 @@ def release_floor_problems(workflow: str) -> list[str]:
 
 
 def test_the_release_builds_and_checks_both_glibc_rows_at_the_floor() -> None:
-    workflow = (WORKFLOWS / "wasiverse-release.yml").read_text(encoding="utf-8")
+    workflow = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
     assert release_floor_problems(workflow) == []
 
 

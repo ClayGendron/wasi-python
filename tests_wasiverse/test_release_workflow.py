@@ -34,7 +34,7 @@ import pytest
 
 from tests_wasiverse._fixtures import REPO_ROOT
 
-WORKFLOW = REPO_ROOT / ".github" / "workflows" / "wasiverse-release.yml"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 CI_WORKFLOW = WORKFLOW.with_name("wasiverse-ci.yml")
 REQUIRE = "WASIVERSE_REQUIRE_RELEASE_LINT"
 TEST_JOBS = (
@@ -973,6 +973,67 @@ def test_a_runner_lane_renders_no_install_script_or_package_manifest(wf: dict[st
         "release/package_manifests.py",
         'build/package-manifests/*; do stage_file "$f"; done\n  fi\n',
     )
+
+
+def test_each_product_is_released_by_the_file_that_names_it(wf: dict[str, Any]) -> None:
+    """The release workflow is wasiverse's and wasi-python has its own. PyPI, npm and every
+    attestation know a release by its workflow's file, so a name left behind would stop a
+    release half way, or trust the other product's workflow."""
+    import yaml  # present, as the fixture `wf` ensures
+
+    folder = WORKFLOW.parent
+    mine, theirs = "release.yml", "wasi-python-release.yml"
+    # Written joined, since this check refuses the name written out.
+    retired = "-".join(("wasiverse", mine))
+    listed = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=REPO_ROOT, check=True, capture_output=True, text=True
+    ).stdout.split("\0")
+    knowledge = "/".join(("context", ""))
+    stale = []
+    for name in filter(None, listed):
+        path = REPO_ROOT / name
+        if name == "CHANGELOG.md" or name.startswith(knowledge) or not path.is_file():
+            continue
+        if retired.encode() in path.read_bytes():
+            stale.append(name)
+    assert stale == []
+    signer = re.compile(r"--signer-workflow \"[^\"]*/\.github/workflows/([\w.-]+\.yml)")
+    signers = {}
+    for f in sorted(folder.glob("*.yml")):
+        text = f.read_text(encoding="utf-8")
+        named = signer.findall(text)
+        # A signer written any other way would go unread here, so none is.
+        assert text.count("--signer-workflow") == len(named), f.name
+        signers[f.name] = set(named)
+    assert {f: names for f, names in signers.items() if names} == {mine: {mine}, theirs: {theirs}}
+    # The release's acceptance starts on wasi-python's workflow, which it finds by its shown name.
+    shown = {
+        f.name: yaml.safe_load(f.read_text(encoding="utf-8"))["name"] for f in folder.glob("*.yml")
+    }
+    assert len(set(shown.values())) == len(shown)
+    assert (shown[mine], shown[theirs]) == ("release", "wasi-python release")
+    accept = yaml.safe_load((folder / "accept-release.yml").read_text(encoding="utf-8"))
+    assert accept[True]["workflow_run"]["workflows"] == [shown[theirs]]
+    npm, pypi = _release_module("npm_release"), _release_module("pypi_readback")
+    assert npm.WORKFLOW_PATH == f".github/workflows/{mine}"
+    assert (pypi.WASIVERSE_WORKFLOW, pypi.WORKFLOW) == (mine, theirs)
+    # A wheel already published keeps the name of the file that signed it.
+    assert pypi.REHEARSAL_WORKFLOW == "release.yml"
+    loopback = (REPO_ROOT / "release" / "loopback_registries.py").read_text(encoding="utf-8")
+    assert f'path: str = ".github/workflows/{mine}"' in loopback
+    assert f'file: str = "{mine}"' in loopback
+
+
+def test_the_plan_reads_wasi_pythons_own_workflow() -> None:
+    plan = (REPO_ROOT / "release" / "ci_plan.py").read_text(encoding="utf-8")
+    theirs = "wasi-python-release.yml"
+    assert f'WORKFLOWS = (".github/workflows/{theirs}", ' in plan
+    # The runs it may re-use are that workflow's, never wasiverse's.
+    assert f"/actions/workflows/{theirs}/runs?" in plan
+    env = (REPO_ROOT / ".github" / "workflows" / theirs).read_text(encoding="utf-8")
+    top = env.split("\nenv:\n", 1)[1].split("\n\n", 1)[0]
+    for name in _release_module("set_key").ENV:
+        assert re.search(rf"^  {name}: ", top, re.MULTILINE), name
 
 
 def test_the_npm_token_lives_in_the_publish_step_alone(wf: dict[str, Any]) -> None:

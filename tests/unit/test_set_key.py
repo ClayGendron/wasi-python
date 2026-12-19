@@ -19,7 +19,7 @@ ENV = {
     "UV_PYTHON": "3.14.2",
     "UV_BUILD_CONSTRAINT": "release/build-constraints.txt",
 }
-RELEASE = paths.REPO / ".github" / "workflows" / "release.yml"
+RELEASE = paths.REPO / ".github" / "workflows" / "wasi-python-release.yml"
 SET_CACHE = paths.REPO / ".github" / "workflows" / "set-cache.yml"
 
 
@@ -229,7 +229,7 @@ KEY_MUTANTS = {
     ),
     "a top-level env the key does not hold": (
         lambda i: {"release_text": i["release_text"].replace("env:\n", "env:\n  FOO: 1\n", 1)},
-        "K4: release.yml's top-level env",
+        "K4: wasi-python-release.yml's top-level env",
     ),
     "a tests/sitecustomize.py": (
         lambda i: {"tests_names": [*i["tests_names"], "sitecustomize.py"]},

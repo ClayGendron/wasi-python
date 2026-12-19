@@ -14,17 +14,17 @@ The same wheel is published on PyPI as `wasi-python`. See [Artifacts](../referen
 
 ## Check an asset's provenance with `gh`
 
-Every release asset carries *build provenance*: a statement, signed by the release workflow, that names the source and the workflow that built the file. The GitHub CLI, `gh`, checks it. Log `gh` in first, then run this, with `<asset>` the file you downloaded and `<version>` the release's version:
+Every release asset carries *build provenance*: a statement, signed by the release workflow, that names the source and the workflow that built the file. The GitHub CLI, `gh`, checks it. Log `gh` in first, then run this, with `<asset>` the file you downloaded, `<version>` the release's version, and `<workflow>` the file that signed it. That is `release.yml` for 0.1.8 and earlier, and `wasi-python-release.yml` for later releases.
 
 ```
 gh attestation verify <asset> --repo ClayGendron/wasi-python \
-  --signer-workflow ClayGendron/wasi-python/.github/workflows/release.yml@refs/tags/v<version> \
+  --signer-workflow ClayGendron/wasi-python/.github/workflows/<workflow>@refs/tags/v<version> \
   --source-ref refs/tags/v<version> --deny-self-hosted-runners
 ```
 
 The command fails if any check does not hold. When it passes, it has shown that:
 
-- the asset was signed by this repository's release workflow, `release.yml`;
+- the asset was signed by this repository's release workflow for wasi-python;
 - the workflow ran at the release's tag, `v<version>`, and the source it built was that tag;
 - the workflow ran on a GitHub-hosted runner, not a self-hosted one.
 

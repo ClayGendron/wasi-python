@@ -43,7 +43,7 @@ WASI_PYTHON_FILES = frozenset(
     {
         "CHANGELOG.md",
         "pyproject.toml",
-        ".github/workflows/release.yml",
+        ".github/workflows/wasi-python-release.yml",
         "release/version.py",
         "release/pypi_readback.py",
         "scripts/00_download.sh",

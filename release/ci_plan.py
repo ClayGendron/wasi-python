@@ -76,7 +76,7 @@ COVERAGE_SHARDS = (
 )
 OWN_SYSTEMS = ("macos", "linux", "windows")
 # The two workflows whose top-level env the set's key holds.
-WORKFLOWS = (".github/workflows/release.yml", ".github/workflows/set-cache.yml")
+WORKFLOWS = (".github/workflows/wasi-python-release.yml", ".github/workflows/set-cache.yml")
 FULL_LABEL = "ci:full"
 FULL_LINE = "citest:full"
 ACCEPTED = "context/progress/accepted.json"
@@ -1013,8 +1013,8 @@ def green_runs(environ, head_ref: str) -> list[dict] | None:
     if not head_ref or not repository:
         return None
     query = urllib.parse.urlencode({"branch": head_ref, "event": "pull_request", "per_page": 20})
-    got = _gh(environ, "api", f"repos/{repository}/actions/workflows/release.yml/runs?{query}",
-              repo_flag=False)  # fmt: skip
+    runs = f"repos/{repository}/actions/workflows/wasi-python-release.yml/runs?{query}"
+    got = _gh(environ, "api", runs, repo_flag=False)
     m = re.fullmatch(r"refs/pull/(\d+)/merge", environ.get("GITHUB_REF", ""))
     if m is None:
         return None
