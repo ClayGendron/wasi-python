@@ -1,9 +1,10 @@
 name: Wasiverse Release
 
 # A tag publishes; a dispatch builds and tests every file and publishes nothing. The order:
-# build -> sign (macOS and Windows) -> pack -> tests -> ARCHIVE_SHA256SUMS -> install scripts and
-# package manifests -> SHA256SUMS -> attest and verify -> a draft GitHub release, whole, then
-# published -> npm, crates.io and PyPI -> read back -> every asset downloaded and checked.
+# build -> sign (macOS always; Windows only when a service is named) -> pack -> tests ->
+# ARCHIVE_SHA256SUMS -> install scripts and package manifests -> SHA256SUMS -> attest and verify ->
+# a draft GitHub release, whole, then published -> npm, crates.io and PyPI -> read back -> every
+# asset downloaded and checked.
 # A red publish job is recovered by re-running the failed jobs, never by a new run of the tag:
 # a re-run keeps the earlier jobs' files, so the bytes stay the attested ones.
 
@@ -50,6 +51,7 @@ jobs:
       build_guests: ${{ steps.plan.outputs.build_guests }}
       build_python_guest: ${{ steps.plan.outputs.build_python_guest }}
       build_runners: ${{ steps.plan.outputs.build_runners }}
+      sign_windows: ${{ steps.plan.outputs.sign_windows }}
       release_version: ${{ steps.plan.outputs.release_version }}
       release_tag: ${{ steps.plan.outputs.release_tag }}
       upstream_shards: ${{ steps.plan.outputs.upstream_shards }}
@@ -66,6 +68,7 @@ jobs:
           INPUT_LANE: ${{ inputs.lane }}
           INPUT_GUEST: ${{ inputs.guest }}
           PUBLISH_ENABLED: ${{ vars.ENABLE_WASIVERSE_PUBLISH }}
+          WINDOWS_SERVICE: ${{ vars.WASIVERSE_WINDOWS_SIGNING_SERVICE }}
         run: |
           set -euo pipefail
           PKG_VERSION="$(python3 -I -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"])')"
@@ -151,6 +154,11 @@ jobs:
               BUILD_PYTHON="true"
               ;;
           esac
+          # Windows ships unsigned only when the variable says exactly `none`. An empty or unknown
+          # value still runs the sign job, which refuses it. Every later job decides by this one
+          # answer, so a run cannot hold two.
+          SIGN_WINDOWS="true"
+          if [ "${WINDOWS_SERVICE:-}" = "none" ]; then SIGN_WINDOWS="false"; fi
           # A runner lane's tag publishes the workspace's version to every registry. A version
           # already there would meet other bytes (a rebuild, a new signature) and stop part way,
           # so the tag is refused before anything is built.
@@ -178,6 +186,7 @@ jobs:
             echo "build_guests=$BUILD_GUESTS"
             echo "build_python_guest=$BUILD_PYTHON"
             echo "build_runners=$BUILD_RUNNERS"
+            echo "sign_windows=$SIGN_WINDOWS"
             echo "release_version=$VERSION"
             echo "release_tag=$RELEASE_TAG"
             echo "upstream_shards=$UPSTREAM_SHARDS"
@@ -1038,10 +1047,11 @@ jobs:
           name: crates
           path: dist/crates/
 
-  # The macOS and Windows commands are signed between the build and the pack, so every copy of
-  # the command a user installs is the signed one. On a tag each sign job, and the signed macOS
-  # commands' runs, must succeed or nothing is packed; a dispatch run skips them, packs the
-  # unsigned commands, and publishes nothing. The sign jobs build nothing and check out only
+  # The macOS and Windows commands are signed between the build and the pack, so every packed copy
+  # of a signed command is the signed one. On a tag both sign jobs, and the signed macOS commands'
+  # runs, must succeed or nothing is packed. The one exception is the Windows job, skipped when
+  # the owner has set Windows to ship unsigned. A dispatch run skips them, packs the unsigned
+  # commands, and publishes nothing. The sign jobs build nothing and check out only
   # release/signing/: each downloads its rows' built-<platform> commands, checks them against the
   # build rows' sums, signs, verifies, and uploads signed-<platform>, holding the signed
   # `wasiverse` (`wasiverse.exe` on Windows) alone. They are the only jobs that name the
@@ -1252,7 +1262,7 @@ jobs:
   sign-windows:
     name: Stage 2 - Sign the Windows commands
     needs: [plan-lane, build-runners]
-    if: always() && needs.plan-lane.outputs.is_tag == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.build-runners.result == 'success'
+    if: always() && needs.plan-lane.outputs.is_tag == 'true' && needs.plan-lane.outputs.build_runners == 'true' && needs.build-runners.result == 'success' && needs.plan-lane.outputs.sign_windows == 'true'
     environment: signing
     runs-on: windows-2025
     timeout-minutes: 30
@@ -1344,7 +1354,7 @@ jobs:
   pack:
     name: Stage 2 - Pack the archive, npm package and wheel (${{ matrix.platform }})
     needs: [plan-lane, build-runners, sign-macos, run-signed-macos, sign-windows]
-    if: always() && needs.plan-lane.outputs.build_runners == 'true' && needs.build-runners.result == 'success' && (needs.plan-lane.outputs.is_tag != 'true' || (needs.sign-macos.result == 'success' && needs.run-signed-macos.result == 'success' && needs.sign-windows.result == 'success'))
+    if: always() && needs.plan-lane.outputs.build_runners == 'true' && needs.build-runners.result == 'success' && (needs.plan-lane.outputs.is_tag != 'true' || (needs.sign-macos.result == 'success' && needs.run-signed-macos.result == 'success' && (needs.sign-windows.result == 'success' || (needs.sign-windows.result == 'skipped' && needs.plan-lane.outputs.sign_windows == 'false'))))
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -1417,7 +1427,7 @@ jobs:
           path: incoming/built
           digest-mismatch: error
       - name: Download the signed command
-        if: matrix.signed == 'true' && needs.plan-lane.outputs.is_tag == 'true'
+        if: matrix.signed == 'true' && needs.plan-lane.outputs.is_tag == 'true' && (runner.os != 'Windows' || needs.plan-lane.outputs.sign_windows != 'false')
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed-${{ matrix.platform }}
@@ -1431,6 +1441,7 @@ jobs:
           TARGET_PLATFORM: ${{ matrix.platform }}
           RUST_TARGET: ${{ matrix.rust_target }}
           IS_SIGNED: ${{ matrix.signed }}
+          SIGN_WINDOWS: ${{ needs.plan-lane.outputs.sign_windows }}
           IS_ANDROID: ${{ matrix.android }}
           PACK_ROOT: ${{ matrix.pack_root }}
         run: |
@@ -1443,11 +1454,14 @@ jobs:
           case "$RUST_TARGET" in *-windows-*) exe=".exe" ;; esac
           command="incoming/built/wasiverse${exe}"
           if [ "$IS_SIGNED" = "true" ]; then
-            if [ "$IS_TAG" = "true" ]; then
+            if [ "$IS_TAG" != "true" ]; then
+              echo "unsigned: a dispatch run publishes nothing (${TARGET_PLATFORM})" >> "$GITHUB_STEP_SUMMARY"
+            elif [ -n "$exe" ] && [ "$SIGN_WINDOWS" = "false" ]; then
+              # Only a Windows row may ship the built command, and only when the plan says so.
+              echo "unsigned: ${TARGET_PLATFORM} ships without a signature" >> "$GITHUB_STEP_SUMMARY"
+            else
               command="incoming/signed/wasiverse${exe}"
               [ -f "$command" ] || { echo "ERROR: the sign job left no ${command}" >&2; exit 1; }
-            else
-              echo "unsigned: a dispatch run publishes nothing (${TARGET_PLATFORM})" >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
           row="$(py release/archives.py names "$VERSION" | tr -d '\r' | awk -F '\t' -v t="$RUST_TARGET" '$1 == t')"
@@ -1685,7 +1699,7 @@ jobs:
           sh release/signing/judge_macos.sh "incoming/packed/wasiverse-${VERSION}-${RUST_TARGET}" \
             "incoming/notary/notary-log-${TARGET_PLATFORM}.json" "$WASIVERSE_APPLE_TEAM_ID"
       - name: Windows - judge the packed command's signature
-        if: runner.os == 'Windows' && needs.plan-lane.outputs.is_tag == 'true'
+        if: runner.os == 'Windows' && needs.plan-lane.outputs.is_tag == 'true' && needs.plan-lane.outputs.sign_windows == 'true'
         shell: pwsh
         env:
           VERSION: ${{ needs.plan-lane.outputs.release_version }}
@@ -2304,6 +2318,8 @@ jobs:
           TAG: ${{ needs.plan-lane.outputs.release_tag }}
           VERSION: ${{ needs.plan-lane.outputs.release_version }}
           EXPECTED_SUMS_SHA: ${{ needs.stage2-attest-and-verify.outputs.sums-sha256 }}
+          BUILD_RUNNERS: ${{ needs.plan-lane.outputs.build_runners }}
+          SIGN_WINDOWS: ${{ needs.plan-lane.outputs.sign_windows }}
         run: |
           set -euo pipefail
           actual="$(sha256sum release-assets/SHA256SUMS | awk '{print $1}')"
@@ -2317,6 +2333,10 @@ jobs:
             echo
             echo "Every file of this release is listed with its SHA-256 in SHA256SUMS, and each has"
             echo "a GitHub attestation: gh attestation verify <file> --repo ${REPO}"
+            if [ "$BUILD_RUNNERS" = "true" ] && [ "$SIGN_WINDOWS" = "false" ]; then
+              echo
+              echo "The Windows command is not signed. Windows may warn about it or block it."
+            fi
           } > build/release-notes.md
           python3 -I release/github_release.py upload --repo "$REPO" --tag "$TAG" \
             --dir release-assets --sums release-assets/SHA256SUMS --notes build/release-notes.md
@@ -2669,7 +2689,7 @@ jobs:
           sh release/signing/judge_macos.sh "$PUBLISHED" "incoming/notary/notary-log-${TARGET_PLATFORM}.json" \
             "$WASIVERSE_APPLE_TEAM_ID"
       - name: Windows - judge the published command's signature
-        if: runner.os == 'Windows' && needs.plan-lane.outputs.build_runners == 'true'
+        if: runner.os == 'Windows' && needs.plan-lane.outputs.build_runners == 'true' && needs.plan-lane.outputs.sign_windows == 'true'
         shell: pwsh
         env:
           PUBLISHED: ${{ steps.published.outputs.command }}

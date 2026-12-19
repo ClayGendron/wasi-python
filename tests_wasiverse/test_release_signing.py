@@ -807,14 +807,36 @@ def test_the_install_page_gives_a_reader_the_same_checks() -> None:
         "codesign --verify --strict wasiverse",
         "codesign -dvvv wasiverse",
         "spctl --assess --type execute -vv wasiverse",
-        "Get-AuthenticodeSignature .\\wasiverse.exe",
     ):
         assert line in lines, line
-    for words in ("Developer ID Application", "flags=0x10000(runtime)", "Status", "Valid"):
+    for words in ("Developer ID Application", "flags=0x10000(runtime)"):
         assert words in page, words
     # No ticket is stapled to a bare command, so a downloaded copy's first launch checks online.
     assert "offline" in page.lower() or "without a network" in page.lower()
     assert "quarantine" not in page.lower()
+
+
+def test_the_pages_say_the_windows_command_is_not_signed() -> None:
+    install = REPO_ROOT / "docs" / "wasiverse" / "install.md"
+    page = install.read_text(encoding="utf-8")
+    assert "On Windows, `wasiverse.exe` is not signed." in page
+    for words in ("SmartScreen", "Smart App Control", "SHA256SUMS"):
+        assert words in page, words
+    pages = [
+        REPO_ROOT / "README.md",
+        *sorted((REPO_ROOT / "docs" / "wasiverse").rglob("*.md")),
+        *sorted((REPO_ROOT / "crates").glob("*/README.md")),
+    ]
+    claims = (
+        "Authenticode",
+        "macOS and Windows commands are signed",
+        "Windows command is signed",
+        "`wasiverse.exe` is signed",
+    )
+    for path in pages:
+        text = path.read_text(encoding="utf-8")
+        for claim in claims:
+            assert claim not in text, (str(path.relative_to(REPO_ROOT)), claim)
 
 
 # The signed command's runs, judged from its own --json output

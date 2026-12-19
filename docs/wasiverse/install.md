@@ -135,7 +135,7 @@ Windows archives end in `.zip`. The command, `wasiverse`, sits at the archive's 
 
 ## Signatures
 
-The macOS and Windows commands are signed. Every route installs the same signed bytes.
+The macOS command is signed. The Windows, Linux, and Android commands are not. Every route that downloads the command installs the same bytes for your platform. `cargo install wasiverse` builds the command on your machine, and that copy does not carry the project's signature.
 
 On macOS, `wasiverse` is signed with a Developer ID certificate, for the hardened runtime, and notarized by Apple. A bare command cannot carry Apple's ticket. When a browser has downloaded it, macOS checks the notarization online the first time it opens, and offline that first launch is refused.
 
@@ -147,15 +147,9 @@ spctl --assess --type execute -vv wasiverse
 
 `codesign -dvvv` shows `Authority=Developer ID Application: …`, a `TeamIdentifier`, and `flags=0x10000(runtime)`. The release refuses a command whose `TeamIdentifier` is not the project's Apple team. `spctl` may answer that the code does not seem to be an app, since the command is not inside one.
 
-On Windows, `wasiverse.exe` carries an Authenticode signature with a timestamp.
+On Windows, `wasiverse.exe` is not signed. SmartScreen may warn about a copy a browser downloaded, and runs it once you choose "Run anyway". Where Smart App Control is on, Windows 11 may block the command, and it has no setting that allows one program.
 
-```powershell
-Get-AuthenticodeSignature .\wasiverse.exe
-```
-
-It shows `Status` `Valid` and the signer. The release refuses a command signed by any name but the project's. SmartScreen may still warn about a new release until the release has a reputation.
-
-The Linux and Android commands are not signed. `SHA256SUMS` and the attestation check them, as they check every file.
+`SHA256SUMS` and the attestation check every file, signed or not.
 
 ## Android
 

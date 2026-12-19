@@ -1,7 +1,8 @@
 """The release workflow, read as YAML: the order of its jobs and the flags each step must carry.
 
-Build, sign, pack, test, then the sums, the install scripts and the package manifests, then
-attest and verify, then one draft GitHub release published once whole, then the registries.
+Build, sign (Windows only when a service is named), pack, test, then the sums, the install
+scripts and the package manifests, then attest and verify, then one draft GitHub release
+published once whole, then the registries.
 Every test job is in the attest job's `needs`, so a red test publishes nothing. A dispatch run
 publishes nothing; a `sec-runner-*` tag signs as a release tag does; a `sec-guest-*` tag builds,
 signs and packs no host file. Images are pinned by digest, the Android rows are linked and
@@ -17,7 +18,9 @@ in the CI job that installs that group, the same reason fails them.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import itertools
 import os
 import re
 import shutil
@@ -159,13 +162,23 @@ def test_build_then_sign_then_pack(wf: dict[str, Any]) -> None:
     assert {"build-runners", "sign-macos", "sign-windows", "run-signed-macos"} <= set(
         needs(wf, "pack")
     )
-    condition = job(wf, "pack")["if"]
-    # On a tag each sign job, and the signed macOS commands' runs, must have succeeded; a
-    # skipped one packs nothing.
-    assert "needs.sign-macos.result == 'success'" in condition
-    assert "needs.sign-windows.result == 'success'" in condition
-    assert "needs.run-signed-macos.result == 'success'" in condition
-    assert "needs.plan-lane.outputs.is_tag != 'true' ||" in condition
+    built = (
+        "needs.plan-lane.outputs.build_runners == 'true' && needs.build-runners.result == 'success'"
+    )
+    signs = f"always() && needs.plan-lane.outputs.is_tag == 'true' && {built}"
+    assert job(wf, "sign-macos")["if"] == signs
+    # The owner's setting may leave the Windows command unsigned; it is asked of nothing else.
+    assert job(wf, "sign-windows")["if"] == (
+        f"{signs} && needs.plan-lane.outputs.sign_windows == 'true'"
+    )
+    # On a tag the macOS sign job and the signed commands' runs must have succeeded. The Windows
+    # one must have too, or have been skipped by that setting; any other result packs nothing.
+    assert job(wf, "pack")["if"] == (
+        f"always() && {built} && (needs.plan-lane.outputs.is_tag != 'true' || "
+        "(needs.sign-macos.result == 'success' && needs.run-signed-macos.result == 'success' && "
+        "(needs.sign-windows.result == 'success' || (needs.sign-windows.result == 'skipped' && "
+        "needs.plan-lane.outputs.sign_windows == 'false'))))"
+    )
     text = scripts(job(wf, "pack"))
     assert in_order(
         text,
@@ -176,6 +189,128 @@ def test_build_then_sign_then_pack(wf: dict[str, Any]) -> None:
         "release/archives.py same",
         'want="$("${out}/${binary_name}" --version)"',
     )
+
+
+def run_bash(script: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """A workflow step's script under bash, with this interpreter as its python3."""
+    if os.name == "nt":
+        pytest.skip("these steps run on Linux and macOS runners' bash here")
+    path = os.pathsep.join((str(Path(sys.executable).parent), os.environ["PATH"]))
+    return subprocess.run(
+        ["bash", "-c", script],
+        cwd=cwd,
+        env={"PATH": path, "HOME": str(cwd), **env},
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_only_the_value_none_leaves_windows_unsigned(wf: dict[str, Any], tmp_path: Path) -> None:
+    variable = "vars.WASIVERSE_WINDOWS_SIGNING_SERVICE"
+    readers = {name for name, j in wf["jobs"].items() if variable in str(j)}
+    # The sign job reads it for the service's name; every other job decides by the plan's output.
+    assert readers == {"plan-lane", "sign-windows"}
+    plan = job(wf, "plan-lane")
+    assert plan["outputs"]["sign_windows"] == "${{ steps.plan.outputs.sign_windows }}"
+    step = next(s for s in plan["steps"] if s.get("id") == "plan")
+    assert step["env"]["WINDOWS_SERVICE"] == f"${{{{ {variable} }}}}"
+    refs = ("refs/heads/dev", "refs/tags/sec-runner-probe")
+    values = ("none", "", "trusted-signing", "None", " none", "nonesuch")
+    # A tag is the only run that ships; with publishing off it asks no registry here.
+    for i, (ref, value) in enumerate(itertools.product(refs, values)):
+        output = tmp_path / f"output-{i}"
+        env = {
+            "EVENT_REF": ref,
+            "INPUT_LANE": "sec-runner",
+            "INPUT_GUEST": "",
+            "PUBLISH_ENABLED": "",
+            "WINDOWS_SERVICE": value,
+            "GITHUB_OUTPUT": str(output),
+        }
+        done = run_bash(step["run"], REPO_ROOT, env)
+        assert done.returncode == 0, done.stderr
+        want = "false" if value == "none" else "true"
+        lines = output.read_text(encoding="utf-8").splitlines()
+        assert f"sign_windows={want}" in lines, (ref, value)
+        assert f"is_tag={'true' if ref.startswith('refs/tags/') else 'false'}" in lines
+
+
+def test_a_tag_packs_an_unsigned_command_for_windows_alone_and_only_when_told(
+    wf: dict[str, Any], tmp_path: Path
+) -> None:
+    pack = job(wf, "pack")
+    download = next(s for s in pack["steps"] if s.get("name") == "Download the signed command")
+    assert download["if"] == (
+        "matrix.signed == 'true' && needs.plan-lane.outputs.is_tag == 'true' && "
+        "(runner.os != 'Windows' || needs.plan-lane.outputs.sign_windows != 'false')"
+    )
+    signed = {r["platform"]: r["rust_target"] for r in rows(pack) if r.get("signed") == "true"}
+    assert set(signed) == {"macos-x86_64", "macos-aarch64", "windows-x86_64", "windows-aarch64"}
+    step = next(s for s in pack["steps"] if 'command="incoming/signed/' in s.get("run", ""))
+    assert step["env"]["SIGN_WINDOWS"] == "${{ needs.plan-lane.outputs.sign_windows }}"
+    choice, rest = step["run"].split('row="$(', 1)
+    assert rest and "command=" not in rest
+    # The command chosen is the one packed.
+    assert 'cp "$command" "${out}/${binary_name}"' in rest
+    assert "incoming/built/wasiverse${exe}" not in rest
+    for platform, target in signed.items():
+        windows = platform.startswith("windows-")
+        name = "wasiverse.exe" if windows else "wasiverse"
+        for answer in ("true", "false", ""):
+            for has_signed in (False, True):
+                cwd = tmp_path / f"{platform}-{answer or 'empty'}-{has_signed}"
+                (cwd / "incoming" / "built").mkdir(parents=True)
+                (cwd / "incoming" / "built" / name).write_bytes(b"built")
+                digest = hashlib.sha256(b"built").hexdigest()
+                (cwd / "incoming" / "built" / "BUILD_SHA256SUMS").write_text(f"{digest}  {name}\n")
+                if has_signed:
+                    (cwd / "incoming" / "signed").mkdir()
+                    (cwd / "incoming" / "signed" / name).write_bytes(b"signed")
+                summary = cwd / "summary.md"
+                env = {
+                    "VERSION": "0.1.0",
+                    "IS_TAG": "true",
+                    "TARGET_PLATFORM": platform,
+                    "RUST_TARGET": target,
+                    "IS_SIGNED": "true",
+                    "SIGN_WINDOWS": answer,
+                    "GITHUB_STEP_SUMMARY": str(summary),
+                }
+                done = run_bash(choice + '\necho "chose $command"\n', cwd, env)
+                case = (platform, answer, has_signed, done.stderr)
+                if windows and answer == "false":
+                    assert f"chose incoming/built/{name}" in done.stdout, case
+                    assert f"unsigned: {platform}" in summary.read_text(encoding="utf-8"), case
+                    continue
+                assert not summary.exists(), case
+                if has_signed:
+                    assert f"chose incoming/signed/{name}" in done.stdout, case
+                else:
+                    assert done.returncode == 1 and "chose" not in done.stdout, case
+
+
+def test_the_release_notes_say_when_the_windows_command_is_unsigned(
+    wf: dict[str, Any], tmp_path: Path
+) -> None:
+    release = job(wf, "publish-github-release")
+    step = next(s for s in release["steps"] if "build/release-notes.md" in s.get("run", ""))
+    assert step["env"]["SIGN_WINDOWS"] == "${{ needs.plan-lane.outputs.sign_windows }}"
+    assert step["env"]["BUILD_RUNNERS"] == "${{ needs.plan-lane.outputs.build_runners }}"
+    start = step["run"].index("mkdir -p build\n")
+    end = step["run"].index("python3 -I release/github_release.py upload")
+    script = "set -euo pipefail\n" + step["run"][start:end]
+    for i, (signs, runners, said) in enumerate(
+        (("false", "true", True), ("true", "true", False), ("", "true", False))
+        + (("false", "false", False),)
+    ):
+        cwd = tmp_path / str(i)
+        cwd.mkdir()
+        env = {"VERSION": "0.1.0", "REPO": "o/r", "SIGN_WINDOWS": signs, "BUILD_RUNNERS": runners}
+        done = run_bash(script, cwd, env)
+        assert done.returncode == 0, done.stderr
+        notes = (cwd / "build" / "release-notes.md").read_text(encoding="utf-8")
+        assert "gh attestation verify <file> --repo o/r" in notes
+        assert ("The Windows command is not signed." in notes) is said, (signs, runners)
 
 
 SIGN_JOBS = ("sign-macos", "sign-windows")
@@ -397,7 +532,11 @@ def test_the_packed_and_the_published_commands_signatures_are_judged(wf: dict[st
         assert len(logs) == len(mac) == len(win) == 1, name
         for s in (*logs, *mac):
             assert s["if"] == f"runner.os == 'macOS' && {condition}", name
-        assert win[0]["if"] == f"runner.os == 'Windows' && {condition}", name
+        # No signature is judged where the owner's setting had none made.
+        assert win[0]["if"] == (
+            f"runner.os == 'Windows' && {condition} && "
+            "needs.plan-lane.outputs.sign_windows == 'true'"
+        ), name
         assert win[0]["shell"] == "pwsh"
         assert steps.index(logs[0]) < steps.index(mac[0])
         assert "incoming/notary/notary-log-${TARGET_PLATFORM}.json" in mac[0]["run"]
